@@ -908,6 +908,9 @@ class Fleet:
                     if job.get(field) is not None:
                         rec[field] = job[field]
                 rec["losses"], rec["probes"] = series.get("losses") or [], series.get("probes") or []
+                for field in ("clock", "clock_racers", "clock_of"):
+                    if field in series:
+                        rec[field] = series[field]
             if rec.get("dph") and rec.get("elapsed") is not None:
                 rec["cost"] = round(float(rec["elapsed"]) / 3600.0 * float(rec["dph"]), 3)
             if json.dumps(rec, sort_keys=True, default=str) != before:
@@ -1386,6 +1389,9 @@ class Fleet:
             status = data.get("status") or {}
             r["config"] = data.get("config") or r.get("config") or {}
             r["probes"], r["losses"] = data.get("probes") or [], data.get("losses") or []
+            for field in ("clock", "clock_racers", "clock_of"):
+                if field in data:
+                    r[field] = data[field]
             for field in ("step", "total", "loss", "avg_loss", "elapsed", "error", "lr", "last_probe", "saved_count",
                           "samples_count", "probes_count", "likeness", "stage"):
                 if status.get(field) is not None:
@@ -2253,7 +2259,7 @@ def cmd_run(fleet: Fleet, args) -> int:
         show(dict(fleet.delete_run(rec["key"]), deleted=rec["key"]))
         return 0
     if not args.full:
-        rec = {k: v for k, v in rec.items() if k not in ("losses", "config")}
+        rec = {k: v for k, v in rec.items() if k not in ("losses", "config", "clock", "clock_racers", "clock_of")}
         rec["probes"] = (rec.get("probes") or [])[-args.probes:] if args.probes > 0 else rec.get("probes")
     show(rec)
     return 0

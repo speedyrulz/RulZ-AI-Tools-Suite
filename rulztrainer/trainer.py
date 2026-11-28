@@ -28,6 +28,7 @@ from . import profiling
 from . import race as race_mod
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
 from . import weightnoise
+from .trainclock import Clock
 from .ema import LoraEMA
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
@@ -890,6 +891,9 @@ class Trainer(RaceParallelMixin):
         self.hull_unarmed: set[int] = set()  # id() of the configurations warned that a batch came without parts
         self.race_id_loss = None  # the identity loss shared by the configurations that use it
         self.race_parallel = False  # race_parallel: one configuration per GPU at the same time (race_parallel.py)
+        self.clock: Clock | None = None  # the training clock of the run (trainclock.py); None in a race
+        self.race_clocks: dict[str, Clock] = {}  # a race: each configuration's clock, by name (not in v.state)
+        self.resumed_clock = None  # the clock dict of a resumed training state (None: the state had none)
         self.look_outliers: set[str] = set()  # look_warmup: the look filter's outlier images (_look_outlier_images)
         self.isolation = None  # LoRA Isolation's subjects (isolation.py) when it is on
         self.dop_values: list[float] = []  # DOP losses since the last log line
@@ -1781,6 +1785,7 @@ class Trainer(RaceParallelMixin):
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
         self.recent_step_times = step_times  # (sweep_split sizes a sweep from them)
+        self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
         peak_ram = profiling.PeakRam().start()
@@ -2170,6 +2175,7 @@ class Trainer(RaceParallelMixin):
             if snap is not None:
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
+            self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
@@ -2258,7 +2264,7 @@ class Trainer(RaceParallelMixin):
                                losses=losses[-2000:], step_times=[round(t, 3) for t in step_times[-2000:]],
                                grad_norm=grad_norm, grad_norms=round_norms(grad_norms[-2000:]),
                                grad_clip=cfg.clip_norm, peak_mem=peak, peak_ram=peak_ram.peak_gb(),
-                               **self._second_gpu_status(), **id_extra)
+                               **self._second_gpu_status(), **self._clock_status(), **id_extra)
             if self.loss_watch is not None and self.loss_watch.epoch_complete():
                 summary = self.loss_watch.end_epoch(step)
                 log.info("Loss watch epoch %d: %s (median residual %.3f, %d/%d active)", summary["epoch"],
@@ -2385,6 +2391,10 @@ class Trainer(RaceParallelMixin):
                  "the page cache need more)", peak_ram.peak_gb())
         if cfg.reward_steps > 0 and not self.stop_file.exists():
             path = self._reward_stage(model, injected, step) or path
+        if self.race is not None:  # a race's last probe may hand over after the loop's last status: the one that
+            # trains on is the status's, with its own clock, step and losses together (the Time charts pair them)
+            self.status.update(**self._clock_status(), race_step=step, losses=losses[-2000:],
+                               grad_norms=round_norms(grad_norms[-2000:]), id_losses=id_losses[-2000:])
         self.status.update(stage="finished", done=True)
         self._save_history("finished" if step >= cfg.steps else "stopped")
         self._record_memory()
@@ -2662,6 +2672,7 @@ class Trainer(RaceParallelMixin):
                 "controller": controller.resume_state() if controller is not None else None,
                 "id_aligner": align_state, "id_align_opt": align_opt_state, "align_layer": align_layer,
                 "id_loss": id_loss_state,
+                "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
             }, tmp)
         log.info("Saved training state %s", state_dir)
         self.status.data["states"].append(str(state_dir))
@@ -2854,7 +2865,39 @@ class Trainer(RaceParallelMixin):
         self.resumed_id_loss = st.get("id_loss")
         self.resumed_dp_counts = st.get("dp_counts")
         self.resumed_controller = st.get("controller")
+        self.resumed_clock = st.get("clock")  # None in states saved before clocks existed
         return int(st["step"])
+
+    def _clock_begin(self, step: int, start_step: int) -> None:
+        """The training loop starts (at `step`): the run's clock, restored from the resume state (a state without one:
+        a partial clock from the resumed step) or fresh. A race's clocks are made per configuration as each starts."""
+        if self.race is not None:
+            return
+        if self.clock is None:  # (a fine-tune's window rotation never comes back here: one clock for the loop)
+            clock = Clock.from_dict(self.resumed_clock) if self.resumed_clock is not None else None
+            if clock is None and start_step > 0:
+                clock = Clock(start_step, partial=True)
+            self.clock = clock or Clock(start_step)
+        self.clock.begin_session()
+
+    def _clock_tick(self, step: int, step_seconds: float, loop_wall_seconds: float) -> None:
+        """One optimizer step done: tick the clock of what trained it (a race: that configuration, by its own step)."""
+        if self.race is not None:
+            active = self.race.active
+            clock = self.race_clocks.get(active.name) if active is not None else None
+        else:
+            clock = self.clock
+        if clock is not None:
+            clock.tick(step, step_seconds, loop_wall_seconds)
+
+    def _clock_status(self) -> dict:
+        """The clock fields of a status update: the run's `clock`; in a race `clock_racers` by configuration name and
+        `clock_of`, the configuration that trains now (after the race: the one that trains on), and no `clock`."""
+        if self.race is not None:
+            active = self.race.active
+            return {"clock": None, "clock_racers": {n: c.to_dict() for n, c in self.race_clocks.items()},
+                    "clock_of": active.name if active is not None else None}
+        return {"clock": self.clock.to_dict()} if self.clock is not None else {}
 
     def _rescale_resumed_alpha_lr(self, optimizer, scheduler, saved_config: dict) -> None:
         """A state saved with lr_alpha_scale's factor different from now (the toggle switched, or a state from before
@@ -3216,6 +3259,7 @@ class Trainer(RaceParallelMixin):
             st["optimizer"].bind_ema(st["ema"])
         st["rng"], st["gen"] = random.Random(cfg.seed), torch.Generator("cpu").manual_seed(cfg.seed)
         st["step"], st["losses"], st["grad_norms"], st["id_losses"] = 0, [], [], []
+        self.race_clocks.setdefault(v.name, Clock(0, shared=bool(self.race_parallel)))  # (on the trainer: _race_drop clears v.state)
         st["ts_strata"] = make_strata(cfg)
         st["curriculum_w"], st["ts_logit_shift"] = None, 0.0
         self.all_items, self.curriculum_w, self.ts_logit_shift, self.loss_watch = st["items"], None, 0.0, None

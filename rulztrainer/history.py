@@ -27,7 +27,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import storage
+from . import storage, trainclock
 
 log = logging.getLogger(__name__)
 
@@ -370,12 +370,19 @@ def keep_maps(run_id: str, job_dir, root: Path | None = None) -> bool:
     return (dest / "maps.jsonl").is_file()
 
 
+def _valid_clock(value) -> bool:
+    try:
+        return trainclock.Clock.from_dict(value) is not None
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def build_record(cfg: dict, arch: str, run_id: str, started: float, status: dict, state: str,
                  updated: float | None = None, folder=...) -> dict:
     """folder: where the run's files are when that is not the config's output_dir/job_name (a vast.ai download), or None
     when they are not here; its region_sweep.jsonl stands in for a status without the sweep history."""
     job_dir = Path(cfg.get("output_dir") or "output") / cfg.get("job_name", "")
-    return {"version": 1, "id": run_id, "job": cfg.get("job_name", ""), "job_dir": str(job_dir.resolve()),
+    record = {"version": 1, "id": run_id, "job": cfg.get("job_name", ""), "job_dir": str(job_dir.resolve()),
             "label": "", "arch": arch,
             "started": started, "updated": updated or time.time(), "state": state,
             "step": status.get("step") or 0, "total": status.get("total") or cfg.get("steps") or 0,
@@ -384,6 +391,16 @@ def build_record(cfg: dict, arch: str, run_id: str, started: float, status: dict
             "probes": probe_series(status.get("probes") or [], race_names(status)),
             "probe_raw": probe_raw(status),
             "sweeps": sweep_series(status, job_dir if folder is ... else folder)}
+    clock = status.get("clock")
+    if _valid_clock(clock):
+        record["clock"] = clock
+    racers = status.get("clock_racers")
+    if isinstance(racers, dict) and all(isinstance(k, str) and _valid_clock(v)
+                                       for k, v in racers.items()):
+        record["clock_racers"] = racers
+    if isinstance(status.get("clock_of"), str):
+        record["clock_of"] = status["clock_of"]
+    return record
 
 
 def has_data(record: dict) -> bool:
@@ -400,7 +417,7 @@ VAST_STATES = {"done": "finished", "error": "error", "ended": "stopped", "runnin
 # something new (2: sweeps and maps, 3.47.0), so the runs imported before that are imported once more. Without it a
 # finished run's stamp never changes and its record never gets the new fields (3.47.0 left the runs imported under
 # 3.46.0 without region sweeps on Previous Runs).
-VAST_IMPORT_VERSION = 2
+VAST_IMPORT_VERSION = 3
 
 REPLACE_TRIES = 6  # on Windows a reader (the Previous Runs poll, a scan) can briefly hold the target open
 
@@ -690,12 +707,14 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
             old = {}
         if (old.get("source") or {}).get("stamp") == stamp:
             continue
-        status, cfg = None, None
+        status, cfg, downloaded_status = None, None, None
         if status_path and status_path.is_file():
             try:
                 st = json.loads(status_path.read_text(encoding="utf-8"))
-                if isinstance(st, dict) and st.get("probes"):
-                    status = st
+                if isinstance(st, dict):
+                    downloaded_status = st
+                    if st.get("probes"):
+                        status = st
             except (OSError, ValueError):
                 pass
             if status is not None:
@@ -707,6 +726,11 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
                     cfg = None
         if status is None:
             status = {"probes": fr.get("probes") or [], "step": fr.get("step"), "total": fr.get("total")}
+        for field in ("clock", "clock_racers", "clock_of"):
+            if downloaded_status is not None and field in downloaded_status:
+                status[field] = downloaded_status[field]
+            elif field in fr:
+                status[field] = fr[field]
         if not isinstance(cfg, dict) or not cfg:
             cfg = fr.get("config") if isinstance(fr.get("config"), dict) else {}
         cfg = {**cfg, "job_name": cfg.get("job_name") or fr.get("job") or ""}

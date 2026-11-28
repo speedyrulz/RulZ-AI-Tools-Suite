@@ -280,7 +280,7 @@ def cmd_status(args) -> int:
     return 0
 
 
-def thin(values: list, limit: int = SERIES_POINTS) -> list[list]:
+def thin(values: list, limit: int = SERIES_POINTS, start: int = 1) -> list[list]:
     """A per-step series as at most about `limit` [step, value] points, the last one always among them."""
     n = len(values)
     if n == 0:
@@ -289,7 +289,31 @@ def thin(values: list, limit: int = SERIES_POINTS) -> list[list]:
     picked = list(range(stride - 1, n, stride))
     if picked[-1:] != [n - 1]:
         picked.append(n - 1)
-    return [[i + 1, round(float(values[i]), 5)] for i in picked if values[i] is not None]
+    return [[start + i, round(float(values[i]), 5)] for i in picked if values[i] is not None]
+
+
+def clock_fields(status: dict) -> dict:
+    """The clock payloads, passed through when their outer shapes are valid."""
+    def clock(value):
+        return isinstance(value, dict) and isinstance(value.get("rows"), list)
+
+    fields = {}
+    if clock(status.get("clock")):
+        fields["clock"] = status["clock"]
+    racers = status.get("clock_racers")
+    if isinstance(racers, dict) and all(isinstance(k, str) and clock(v) for k, v in racers.items()):
+        fields["clock_racers"] = racers
+    if isinstance(status.get("clock_of"), str):
+        fields["clock_of"] = status["clock_of"]
+    return fields
+
+
+def loss_points(status: dict) -> list[list]:
+    losses = status.get("losses") or []
+    race_step = status.get("race_step") if isinstance(status.get("race"), dict) else None  # (race: null = none)
+    step = race_step if isinstance(race_step, int) else status.get("step")
+    start = step - len(losses) + 1 if isinstance(step, int) else 1
+    return thin(losses, start=start)
 
 
 def probe_rows(rows: list[dict], last: int = 0) -> list[dict]:
@@ -357,8 +381,9 @@ def cmd_snapshot(args) -> int:
         times = [t for t in (status.get("step_times") or [])[-20:] if t]
         data["job"] = dict(status_brief(status), job=current.name, running=active is not None,
                            step_time=round(sum(times) / len(times), 3) if times else None)
-        data["series"] = {"losses": thin(status.get("losses") or []),
-                          "probes": probe_rows(status.get("probes") or [], SERIES_PROBES)}
+        data["series"] = {"losses": loss_points(status),
+                          "probes": probe_rows(status.get("probes") or [], SERIES_PROBES),
+                          **clock_fields(status)}
     show(data)
     return 0
 
@@ -377,7 +402,8 @@ def cmd_record(args) -> int:
     active = running_dir()
     show({"job": d.name, "run_id": status.get("run_id"), "config": config, "status": status_brief(status),
           "state": job_state(status, active is not None and d.resolve() == active.resolve()),
-          "probes": probe_rows(status.get("probes") or []), "losses": thin(status.get("losses") or [])})
+          "probes": probe_rows(status.get("probes") or []), "losses": loss_points(status),
+          **clock_fields(status)})
     return 0
 
 
