@@ -915,7 +915,10 @@ as it is (no transposed copy per call). Its output is bit-identical to the `torc
 RTX 5090 (Krea 2 layer shapes at 1 and 2 MP): 17.2 -> 13.8 ms for that part of the backward. In a Krea 2 Raw
 int8_convrot run at 1 MP with every block checkpointed, a step went from 1.42 to 1.34 s (-5.6%) and the peak memory
 from 16.61 to 16.38 GB, with the same loss. In that run the `int8` backward was already faster than `bf16` (1.59 s per
-step). The same kernel for the exact `bf16` backward was measured too and not used: it was 14% slower than cuBLAS, and
+step). Against the default (`bf16` backward, auto kept blocks), on another RTX 5090 with the same model, rank 32 and
+adamw8bit at 1 MP: 1.389 -> 1.141 s per step (-18%), the loss within run-to-run noise over 60 steps (not raced for
+likeness yet).
+The same kernel for the exact `bf16` backward was measured too and not used: it was 14% slower than cuBLAS, and
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
 
@@ -1853,7 +1856,11 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   suffice (LoRA+ is not needed). `keel_gauge_eps` (0.01) is the solve's floor as a fraction of the larger Gram's
   mean diagonal: `lora_up` starts at zero, so the still-small factor is scaled by about the identity until it has
   grown. The solves run in `step()`, after gradient clipping; LoKr, OFT and a fine-tune have no pairs, so there Keel
-  is Automagic 4 (the log says so).
+  is Automagic 4 (the log says so). Since 4.10.0 the pairs are done in batches, not one at a time: pairs of the same
+  shape are stacked (at most 256 MB at once), their r x r matrices inverted together and applied with one batched
+  matrix multiply, the cautious mask on the stack. Same results to rounding (5e-7 to 3e-6 relative). One pair at a
+  time was thousands of small GPU launches per step: on an RTX 5090 with a rank-64 Krea 2 LoRA (1 MP, compiled) a
+  step went from 1.285 to 1.200 s (-6.6%), and a slower CPU gains more.
 - **Cautious mask** (`keel_cautious`, on): Cautious Optimizers (ICLR 2026) zero an update element whose sign
   disagrees with the gradient's, so a step never climbs the loss along a weight. Every scaling in Automagic 4's step
   is positive, so on its own its update has the gradient's sign and the mask would never fire; what can flip a
@@ -4895,7 +4902,19 @@ Measured, 20 steps at 1 MP, seconds per step without and with auto:
 | Krea 2 nvfp4, one 16 GB card | 8.31 | 8.37 (1 of 28) | none |
 
 The gain is small on 16 GB cards: there is little spare memory, and with int8/nvfp4 the forward a kept block skips
-is cheap next to its bf16 backward. Cards with more free memory keep more blocks; that case is not measured here.
+is cheap next to its bf16 backward. On a 32 GB RTX 5090 (Krea 2 Raw int8_convrot, rank 32, 1 MP, compiled, `int8`
+backward) auto kept 13 of 28 blocks: 1.141 s per step against 1.298 s with every block checkpointed (-12%).
+
+**The count is checked before training (since 4.10.0).** The count comes from two measured points (one and three
+blocks kept), so anything above three is an extrapolation. When it is above three, the trainer runs that count for
+real before the first step (two forward and backward passes back to back) and steps it down, by halving the distance
+to the highest count known to fit, for at most three rounds, if a pass runs out of memory, makes the allocator retry,
+or leaves less than max(0.5 GB, 2% of the card) free. It never raises the count. The log line then ends with
+`verified: 20 -> 11`. It matters most with `activation_offload`, which makes the measured slope read too low:
+measured on the 5090 with the rank-64 Keel config above and offload on, the old calibration picked 20 blocks, step 1
+ran out of memory and the run went on with 9 (1.315 s per step); now it verifies 11 and runs at 1.213 s with the
+batched Keel gauge. Without offload the predicted 12 passed at once. The check costs up to six extra passes at start
+and none when the count is three or fewer.
 
 **Memory for samples and probes after training steps.** The activations a step frees stay reserved by PyTorch's
 allocator, and with its default segments they are cut into hundreds of pieces by small tensors that live on, so a
@@ -4907,7 +4926,7 @@ gradients and returns the cached memory. Measured on Linux: the probe after two 
 allocated / 8.52 GB reserved, the one before training at 8.28 / 8.29 GB. The Windows CUDA driver has no expandable
 segments; there only the cleanup applies.
 
-### Activation offloading (`activation_offload`, experimental, untested)
+### Activation offloading (`activation_offload`, experimental)
 
 A checkpointed block keeps only its inputs for the backward, but every checkpointed block's inputs stay on the GPU
 from its forward until the backward reaches it: about tokens x hidden x 2 bytes each, roughly 0.8 GB over MiniMax H3's
@@ -4922,8 +4941,19 @@ traffic. The log reports how much went to RAM in steps 1 and 3.
 How: torch's non-reentrant checkpoint saves a block's inputs before it installs its own hooks for the block's insides,
 so saved-tensor hooks around the `checkpoint()` call (`checkpointing.checkpointed`, used by every model family) see
 exactly those inputs; unlike torch's `save_on_cpu` the copy out does not stop the CPU. After OneTrainer's activation
-offloading. Needs gradient checkpointing. **Never run in a real training here:** compare the step time and peak VRAM
-with a run without it before relying on it.
+offloading. Needs gradient checkpointing.
+
+Measured on an RTX 5090 (PCIe 5.0 x16), Krea 2 Raw int8_convrot, 1 MP, compiled, `int8` backward, 60 steps (mean of
+the steady steps; same loss within run-to-run noise):
+
+| run | without | with offload |
+|---|---|---|
+| rank 32, adamw8bit, every block checkpointed | 1.298 s, 17.6 GB | 1.293 s, 16.7 GB (1.43 GB per step to RAM) |
+| rank 32, adamw8bit, auto kept blocks | 1.141 s (13 kept) | 1.101 s (16 kept, -3.5%) |
+| rank 64, Keel, auto kept blocks (4.10.0) | 1.200 s (12 kept) | 1.213 s (11 kept) |
+
+So it costs no speed, and it pays where the memory it frees turns into kept blocks; with the rank-64 Keel config it
+does not. Not measured on 16 GB cards, where it could save swapping a block or two: compare with a run without it.
 
 ### Keep attention outputs (`checkpoint_save_attention`, experimental)
 
@@ -5038,13 +5068,17 @@ stay on the GPU.
     logs, job folders): no training run has been planned from a measurement yet, and the two figures a new run
     saves at its start and end have not been written by a real run. Compare the first measured pick with the run's
     own *Checkpointing* log line before relying on it.
-- **Compile with block swap (`block_swap_compile`, experimental, untested).** `block.compile()` compiles a block's
+- **Compile with block swap (`block_swap_compile`, experimental).** `block.compile()` compiles a block's
   whole call, its hooks included, so dynamo would trace block swap's streaming (CUDA streams, events, weights swapped
   in and out); that is why block swap turns compile off. With `block_swap_compile: true` the swapped blocks compile
   their forward only and the swap hooks run eagerly around it, as OneTrainer compiles its offloaded blocks; the other
   blocks compile as usual. It could bring compile's 12-26% to runs that swap, such as H3 and P-H3 on one card, but the
-  faster compute also leaves less time to hide the transfers. **Never run in a real training here:** check the compile
-  report for recompiles and compare the step time with a run without it.
+  faster compute also leaves less time to hide the transfers. Measured on an RTX 5090 (PCIe 5.0 x16), Krea 2 Raw
+  int8_convrot, 14 of 28 blocks swapped, 1 MP, every block checkpointed, 60 steps: 1.458 s per step without it,
+  1.312 s with it (-10%), as fast as no swap at all (1.298 s) with 5.7 GB less (11.9 GB), the loss the same within
+  rounding. The copies took 17% of the kernel time and ran behind the compute. Not yet measured on a 16 GB card,
+  whose narrower link (x8) leaves less room to hide them, or over a long run with several bucket shapes: check the
+  compile report for recompiles there.
 
 ## torch.compile (`compile_model`)
 
@@ -5097,7 +5131,12 @@ per operating system and Python version, so before the names carried them a Wind
 and compiled as long as cold. For vast.ai, upload a file a rental made.
 
 `RULZ_PROFILE_STEP=N` writes such a profile of step N (`profile_step_N.txt` in the job folder), and
-`scripts/bench.py` runs the short timing runs used here (it waits for idle GPUs).
+`scripts/bench.py` runs the short timing runs used here (it waits for idle GPUs). Since 4.10.0 the profile no longer
+counts the optimizer's own range (`Optimizer.step#...`, which spans its kernels) as a kernel, which hid that much idle
+time, and files the fused `int8` backward kernel under matmul. Two things to know when reading bench timings: the first
+pass over the pictures is slower with cuDNN attention, which builds a plan for each new caption length (on an RTX 5090
+about 11 of the first 42 steps took 1.4 s longer, none after that), so compare steady steps or long runs; and a
+wizard config with `compile_model: auto` does not compile a run under 100 steps, so pass `--set compile_model=true`.
 
 **Peak RAM and memory snapshots** (after OneTrainer). Every run samples its own private RAM twice a second (Linux:
 `RssAnon`, so pinned buffers and block swap's copies count but not the page cache or memory-mapped model files;
