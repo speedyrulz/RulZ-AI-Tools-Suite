@@ -3944,6 +3944,8 @@ X_MODE_KEY = "rulz.xaxis"  # this browser's choice, in localStorage
 X_MODE_TIP = ("Draw the charts against training time (the optimizer steps' own seconds: probes, samples and saves "
               "left out) instead of steps")
 NO_CLOCK_NOTE = "No training time recorded (runs from before 4.10.0, or resumed from an older state): "
+# a line's name as text in a tooltip's HTML (run labels and race names can come from a downloaded status.json)
+_ESC_JS = "const esc = (x) => String(x).replace(/[&<>\"']/g, (c) => '&#' + c.charCodeAt(0) + ';'); "
 # seconds -> "45s", "12m", "12m 30s", "1h 05m" (the helper the three formatters below start with)
 _TIME_TEXT_JS = ("const tt = (v) => { const s = Math.round(v); if (s < 60) return s + 's'; "
                  "if (s < 3600) { const m = Math.floor(s / 60), r = s % 60; return m + 'm' + (r ? ' ' + r + 's' : ''); } "
@@ -3952,16 +3954,16 @@ _TIME_TEXT_JS = ("const tt = (v) => { const s = Math.round(v); if (s < 60) retur
 TIME_AXIS_LABEL = "(v) => { " + _TIME_TEXT_JS + "return tt(v); }"
 # the tooltip of a Time chart: "1h 05m · step 12,400" over one row per line (a line whose point is at another step says
 # which); points are [seconds, value, step]
-_TIME_TIP_HEAD_JS = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; " + _TIME_TEXT_JS +
+_TIME_TIP_HEAD_JS = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; " + _TIME_TEXT_JS + _ESC_JS +
                      "const st = (p) => Array.isArray(p.value) && p.value.length > 2 ? p.value[2] : null; "
                      "const fs = (n) => Math.round(n).toLocaleString('en-US'); const s0 = st(ps[0]); "
                      "const t0 = Array.isArray(ps[0].value) ? ps[0].value[0] : ps[0].axisValue; "
                      "let s = tt(t0) + (s0 == null ? '' : ' \\u00b7 step ' + fs(s0)); "
                      "for (const p of ps) { const v = Array.isArray(p.value) ? p.value[1] : p.value; "
                      "const sp = st(p); const at = (sp != null && s0 != null && sp !== s0) ? ' (step ' + fs(sp) + ')' : ''; ")
-TIME_TOOLTIP = (_TIME_TIP_HEAD_JS + "s += '<br>' + p.marker + p.seriesName + ' <b>' + "
+TIME_TOOLTIP = (_TIME_TIP_HEAD_JS + "s += '<br>' + p.marker + esc(p.seriesName) + ' <b>' + "
                 "(v == null ? '-' : Number(Number(v).toPrecision(5))) + '</b>' + at; } return s; }")
-HISTORY_TIME_TOOLTIP = (_TIME_TIP_HEAD_JS + "s += '<br>' + p.marker + p.seriesId + ' <b>' + "
+HISTORY_TIME_TOOLTIP = (_TIME_TIP_HEAD_JS + "s += '<br>' + p.marker + esc(p.seriesId) + ' <b>' + "
                         "(v == null ? '-' : Number(v).toFixed(1) + '%') + '</b>' + at; } return s; }")
 
 
@@ -9480,10 +9482,10 @@ HISTORY_COLUMNS = [
 ]
 # the tooltip of a Previous Runs chart: its lines share their run's name (one legend entry per run), so it names each
 # line by its id, "<run> · <metric>"
-HISTORY_TOOLTIP = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; "
+HISTORY_TOOLTIP = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; " + _ESC_JS +
                    "let s = 'Step ' + Math.round(ps[0].axisValue).toLocaleString('en-US'); "
                    "for (const p of ps) { const v = Array.isArray(p.value) ? p.value[1] : p.value; "
-                   "s += '<br>' + p.marker + p.seriesId + ' <b>' + (v == null ? '-' : Number(v).toFixed(1) + '%') "
+                   "s += '<br>' + p.marker + esc(p.seriesId) + ' <b>' + (v == null ? '-' : Number(v).toFixed(1) + '%') "
                    "+ '</b>'; } return s; }")
 
 
