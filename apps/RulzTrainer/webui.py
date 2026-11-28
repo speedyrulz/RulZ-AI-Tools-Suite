@@ -14880,17 +14880,18 @@ def build_page(local: bool = True):
                                                                 value=d.block_swap_compile) \
                                 .bind_visibility_from(w["multi_gpu"], "value", lambda x: x == "off") \
                                 .tooltip("torch.compile the blocks even with block swap: each block's forward is "
-                                         "compiled and the swap's streaming runs outside it. Experimental and "
-                                         "untested in RulZ AI Trainer: compare the step time and the compile report "
-                                         "with a run without it.")
+                                         "compiled and the swap's streaming runs outside it. Experimental: on an RTX "
+                                         "5090 it made a run with 14 blocks swapped 10% faster, as fast as no swap; "
+                                         "not measured on 16 GB cards.")
                             w["activation_offload"] = ui.switch("Activation offloading (experimental)",
                                                                 value=d.activation_offload) \
                                 .bind_visibility_from(w["gradient_checkpointing"], "value") \
                                 .tooltip("Checkpointed blocks keep their inputs for the backward on the GPU. This "
                                          "sends them to RAM during the forward and streams them back ahead of each "
                                          "block's recomputation, so more blocks can keep their activations or fewer "
-                                         "need swapping, for extra PCIe traffic. Experimental and untested in RulZ "
-                                         "AI Trainer.")
+                                         "need swapping, for extra PCIe traffic. Experimental: on an RTX 5090 it cost "
+                                         "no speed and gained where the freed memory let more blocks keep their "
+                                         "activations; not measured on 16 GB cards.")
                             w["checkpoint_save_attention"] = ui.switch("Keep attention outputs (experimental)",
                                                                         value=d.checkpoint_save_attention) \
                                 .bind_visibility_from(w["gradient_checkpointing"], "value") \
@@ -18931,9 +18932,10 @@ the steps to match. The log says what was measured and chosen.
 streams each block's weights to the GPU just before it runs, the next one copied in while the current one computes.
 Measured on Krea 2 int8 with 14 of 28 blocks swapped: the training step's peak went from 10.8 to 7.7 GB at about the
 same step time. It needs gradient checkpointing and turns torch.compile off, unless *Compile with block swap*
-(experimental, untested) is on: then the swapped blocks compile their forward only and the swap runs outside it.
+(experimental) is on: then the swapped blocks compile their forward only and the swap runs outside it (on an RTX 5090
+10% faster with 14 blocks swapped, as fast as no swap).
 
-*Activation offloading* (next to gradient checkpointing; experimental, untested) sends each checkpointed block's
+*Activation offloading* (next to gradient checkpointing; experimental) sends each checkpointed block's
 saved inputs to RAM during the forward and streams them back just before that block's recomputation: about 0.8 GB
 less on H3 at 1 MP (estimate), for more kept blocks or less block swap, at the cost of PCIe traffic. Compare the step
 time and peak memory with a run without it. The log ends every run with its peak RAM.

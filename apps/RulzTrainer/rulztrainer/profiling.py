@@ -24,9 +24,15 @@ GROUPS = (  # first match wins
     ("ours", re.compile(r"^_(quant_act|rescale|rot_quant_act|nvfp4_dequant|nvfp4_quant_act|dequant\w*)_kernel")),
     ("inductor", re.compile(r"^triton_(poi|red|per|tem)_")),
     ("attention", re.compile(r"flash|fmha|attention|_attn|cudnn_generated_fort_native_sdpa", re.I)),
-    ("matmul", re.compile(r"gemm|cutlass|cublas|nvjet|xmma|_int_mm|scaled_mm|splitk|s16816|i8816|s1688", re.I)),
+    # (_i8_grad_mm: int8_backward's fused triton grad GEMM, quant.py; ours, but a matrix multiply)
+    ("matmul", re.compile(r"gemm|cutlass|cublas|nvjet|xmma|_int_mm|scaled_mm|splitk|s16816|i8816|s1688|_i8_grad_mm",
+                          re.I)),
     ("copy", re.compile(r"memcpy|memset|copy_kernel|Memcpy|Memset")),
 )
+# record_function ranges the profiler also puts on the GPU timeline (torch marks them is_user_annotation; the name is
+# the fallback for builds that don't): Optimizer.step#Keel.step spans the optimizer's kernels, so counting it as one
+# would count them twice and hide that much idle time
+ANNOTATION = re.compile(r"^(Optimizer\.|ProfilerStep#)")
 
 
 def requested_step(variable: str = "RULZ_PROFILE_STEP") -> int:
@@ -124,6 +130,13 @@ class MemorySnapshot:
             self.recording = False
 
 
+def is_kernel(event) -> bool:
+    """A profiler event that is GPU work of its own (a kernel, copy or memset), not a range around other work."""
+    if getattr(event, "is_user_annotation", False) or ANNOTATION.match(event.name or ""):
+        return False
+    return event.device_type == torch.autograd.DeviceType.CUDA and event.device_time_total > 0
+
+
 def group_of(name: str) -> str:
     for group, pattern in GROUPS:
         if pattern.search(name):
@@ -179,8 +192,7 @@ class StepProfile:
         if wall is None:
             self.prof = None
             return
-        kernels = [(e.name, e.device_index, e.device_time_total / 1e6) for e in self.prof.events()
-                   if e.device_type == torch.autograd.DeviceType.CUDA and e.device_time_total > 0]
+        kernels = [(e.name, e.device_index, e.device_time_total / 1e6) for e in self.prof.events() if is_kernel(e)]
         _, lines = summarize(kernels, wall)
         path = self.job_dir / f"profile_step_{self.step}.txt"
         path.write_text(f"step {self.step}, wall {wall:.2f}s (profiler overhead included)\n" + "\n".join(lines) + "\n",
