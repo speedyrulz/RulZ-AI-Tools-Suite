@@ -53,7 +53,8 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
                     lambda path: save_peft_folder(adapters, path, **meta))
         return {"lora": str(single), "peft_folder": str(folder), "step": step}
     # LoKr and DoRA: PEFT cannot hold them, so there is only the single file (it loads in ComfyUI)
-    _write_both(run, single, None, lambda path: save_ace_peft(adapters, path, **meta), None)
+    # an older kept PEFT folder of the same name would no longer match the new file: it goes with the old pair
+    _write_both(run, single, None, lambda path: save_ace_peft(adapters, path, **meta), None, drop=folder)
     return {"lora": str(single), "peft_folder": None, "step": step}
 
 
@@ -119,13 +120,16 @@ def _rebuild_adapter(module: str, got: dict[str, torch.Tensor], settings: AceSte
     return adapter
 
 
-def _write_both(run: Path, single: Path, folder: Path | None, write_single, write_folder) -> None:
+def _write_both(run: Path, single: Path, folder: Path | None, write_single, write_folder,
+                drop: Path | None = None) -> None:
     """Write the single file and the PEFT folder (none when `folder` is None) so that an earlier kept pair is never
     lost: the new pair is written beside the final names, the old pair is moved to backups, the new pair moved in, and
-    the backups deleted only when both are in place. Any failure on the way puts the old pair back."""
+    the backups deleted only when both are in place. Any failure on the way puts the old pair back. `drop` is an old
+    output with no new counterpart (a PEFT folder when the new export has none): it is removed with the old pair."""
     tag = uuid.uuid4().hex[:8]
     new_single, old_single = run / f".{single.name}.new-{tag}", run / f".{single.name}.old-{tag}"
     new_folder = old_folder = None
+    old_drop = run / f".{drop.name}.old-{tag}" if drop is not None else None
     if folder is not None:
         new_folder, old_folder = run / f".{folder.name}.new-{tag}", run / f".{folder.name}.old-{tag}"
     moved: list[tuple[Path, Path]] = []  # (backup, final) of the old outputs moved aside
@@ -134,7 +138,7 @@ def _write_both(run: Path, single: Path, folder: Path | None, write_single, writ
         write_single(new_single)
         if folder is not None:
             write_folder(new_folder)
-        for final, backup in ((single, old_single), (folder, old_folder)):
+        for final, backup in ((single, old_single), (folder, old_folder), (drop, old_drop)):
             if final is not None and final.exists():
                 os.replace(final, backup)
                 moved.append((backup, final))
