@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import io
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -73,13 +75,13 @@ def read_sidecars(audio: Path) -> dict[str, Any]:
     language, custom_tag), `<name>.caption.txt` and `<name>.lyrics.txt` (or `<name>.lyrics`, SimpleTuner's name).
     A caption or lyrics file wins over the same field in the JSON."""
     item: dict[str, Any] = {"audio_path": str(audio)}
-    base = audio.with_suffix("")
-    meta_file = base.with_suffix(".json")
+    base = audio.with_suffix("")  # every sidecar is "<name>" + its own ending: "song.v2.wav" has "song.v2.json"
+    meta_file = Path(str(base) + ".json")
     if meta_file.is_file():
         meta = json.loads(_read_text(meta_file) or "{}")
         item.update({k: meta[k] for k in META_KEYS if meta.get(k) not in (None, "")})
         if meta.get("lyrics"):
-            item["lyrics"] = meta["lyrics"]
+            item["lyrics"] = str(meta["lyrics"]).replace("\r\n", "\n").replace("\r", "\n")
     caption = _read_text(Path(str(base) + ".caption.txt"))
     if caption:
         item["caption"] = caption
@@ -102,6 +104,7 @@ class RunConfig:
     cache_dir: str | None = None
     model: dict = dataclasses.field(default_factory=dict)
     train: dict = dataclasses.field(default_factory=dict)
+    resume_from: str | None = None  # a checkpoint folder of an earlier run to continue from
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunConfig":
@@ -148,8 +151,20 @@ def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
 
 
 def _cache_name(audio: Path, dataset: Path) -> str:
-    rel = audio.relative_to(dataset).with_suffix("")
-    return "__".join(rel.parts) + ".pt"
+    """Cache file of an audio file: its relative path with the extension, made filesystem-safe, plus a short hash of
+    the exact relative POSIX path, so "song.wav" / "song.mp3" and "a/b.wav" / "a__b.wav" never share an entry."""
+    posix = audio.relative_to(dataset).as_posix()
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", posix)[-100:]
+    return f"{safe}-{hashlib.sha256(posix.encode('utf-8')).hexdigest()[:10]}.pt"
+
+
+def _item_key(audio: Path, item: dict, settings: dict) -> str:
+    """What a cached entry was built from: the audio file's size and mtime, the sidecar item and the stage's
+    cache-relevant settings. An entry is reused only while this stays the same."""
+    stat = audio.stat()
+    payload = json.dumps({"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "item": item, "settings": settings},
+                         sort_keys=True, ensure_ascii=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def encode_dataset(cfg: RunConfig, family, stage) -> list[dict]:
@@ -171,14 +186,23 @@ def encode_dataset(cfg: RunConfig, family, stage) -> list[dict]:
         for p in stale:
             p.unlink()
         write_manifest(cache_dir, expected)
+    settings_of = getattr(stage, "cache_settings", None)
+    settings = settings_of() if callable(settings_of) else {}
     items = []
     for i, audio in enumerate(files, 1):
         target = cache_dir / _cache_name(audio, dataset)
-        if target.is_file() and target.stat().st_mtime >= audio.stat().st_mtime:
-            items.append(torch.load(target, map_location="cpu", weights_only=True))
-            continue
+        sidecars = read_sidecars(audio)
+        key = _item_key(audio, sidecars, settings)
+        if target.is_file():
+            try:
+                entry = torch.load(target, map_location="cpu", weights_only=True)
+            except Exception:  # a damaged entry is encoded again
+                entry = None
+            if isinstance(entry, dict) and entry.get("item_key") == key:
+                items.append(entry)
+                continue
         log.info("encoding %d/%d: %s", i, len(files), audio.name)
-        cached = stage.build_cache(read_sidecars(audio))
+        cached = {**stage.build_cache(sidecars), "item_key": key}
         buf = io.BytesIO()
         torch.save(cached, buf)
         atomic_write_bytes(target, buf.getvalue())
@@ -198,8 +222,9 @@ def run(cfg: RunConfig, encode_only: bool = False,
     items = encode_dataset(cfg, family, stage)
     if encode_only:
         return {"items": len(items)}
+    torch.manual_seed(loop_cfg.seed)  # seeds the LoRA initialisation the stage draws while loading
     nets = stage.load_trainable(cfg.model)
-    result = train(stage, items, loop_cfg, nets=nets,
+    result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from,
                    on_step=lambda step, loss, lr: log.info("step %d/%d  loss %.4f  lr %.3g", step, loop_cfg.steps,
                                                            loss, lr))
     out = Path(cfg.output_dir)

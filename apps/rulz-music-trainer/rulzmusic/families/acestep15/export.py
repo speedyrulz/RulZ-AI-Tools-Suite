@@ -15,7 +15,7 @@ import torch
 
 from ... import __version__
 from ...common.atomic import save_safetensors
-from ...common.lora import PEFT_CONFIG_TEMPLATE, PEFT_PREFIX, SAVE_DTYPES, LoRALinear, export_state_dict
+from ...common.lora import PEFT_PREFIX, SAVE_DTYPES, LoRALinear, export_state_dict
 
 ACE_PREFIX = "base_model.model."
 TRAINER_NAME = "RulZ Music Trainer"
@@ -24,6 +24,12 @@ BASE_MODELS = {
     "sft": "ACE-Step/acestep-v15-sft",
     "turbo": "ACE-Step/Ace-Step1.5 (acestep-v15-turbo)",
 }
+BASE_REPOS = {  # valid Hugging Face repo ids, and the folder inside the repo that holds the DiT ("" = the repo root)
+    "base": ("ACE-Step/acestep-v15-base", ""),
+    "sft": ("ACE-Step/acestep-v15-sft", ""),
+    "turbo": ("ACE-Step/Ace-Step1.5", "acestep-v15-turbo"),
+}
+ADAPTER_INFO_NAME = "rulzmusic_adapter.json"
 INFERENCE = {  # shift and steps a LoRA should be used with, per variant
     "turbo": {"shift": 3.0, "steps": 8},
     "base": {"shift": 1.0, "steps": 50},
@@ -95,29 +101,42 @@ def save_ace_peft(injected: dict[str, LoRALinear], path: str | Path, variant: st
 
 
 def peft_adapter_config(injected: dict[str, LoRALinear], variant: str = "base") -> dict[str, Any]:
-    """adapter_config.json of the PEFT folder: lora_alpha = r because alpha is folded into lora_B."""
+    """adapter_config.json of the PEFT folder: lora_alpha = r because alpha is folded into lora_B. Only keys that
+    every PEFT version knows (no keys of newer versions, no extra keys), and a valid repo id as the base model; the
+    folder inside the repo (turbo) goes to `rulzmusic_adapter.json`, not here."""
     live = _check_plain_lora(injected)
-    config = dict(PEFT_CONFIG_TEMPLATE)
     rank = max(m.rank for m in live.values())
-    config["r"] = rank
-    config["lora_alpha"] = float(rank)
-    config["target_modules"] = sorted({name.rsplit(".", 1)[-1] for name in live})
-    config["rank_pattern"] = {n: m.rank for n, m in live.items() if m.rank != rank}
-    config["alpha_pattern"] = {n: float(m.rank) for n, m in live.items() if m.rank != rank}
-    config["peft_type"] = "LORA"
-    config["task_type"] = "FEATURE_EXTRACTION"  # the type ACE-Step's own trainer wraps the decoder with
-    config["base_model_name_or_path"] = BASE_MODELS[variant]
+    config: dict[str, Any] = {
+        "peft_type": "LORA",
+        "task_type": "FEATURE_EXTRACTION",  # the type ACE-Step's own trainer wraps the decoder with
+        "r": rank,
+        "lora_alpha": float(rank),
+        "lora_dropout": 0.0,
+        "target_modules": sorted({name.rsplit(".", 1)[-1] for name in live}),
+        "bias": "none",
+        "fan_in_fan_out": False,
+        "base_model_name_or_path": BASE_REPOS[variant][0],
+    }
+    rank_pattern = {n: m.rank for n, m in live.items() if m.rank != rank}
+    if rank_pattern:
+        config["rank_pattern"] = rank_pattern
+        config["alpha_pattern"] = {n: float(r) for n, r in rank_pattern.items()}
     return config
 
 
 def save_peft_folder(injected: dict[str, LoRALinear], folder: str | Path, variant: str = "base",
                      dtype: torch.dtype | str = torch.float32, **extra: Any) -> Path:
-    """Write `adapter_model.safetensors` (same keys as the single file) and `adapter_config.json`."""
+    """Write `adapter_model.safetensors` (same keys as the single file), `adapter_config.json` and
+    `rulzmusic_adapter.json` (the base repo, the folder inside it, the variant; the same facts are in the weights'
+    header as `rulzmusic_*` entries)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    repo, subfolder = BASE_REPOS[variant]
+    info = {"base_model": repo, "base_model_subfolder": subfolder, "variant": variant, "trainer": TRAINER_NAME}
     save_safetensors(ace_peft_state_dict(injected, _dtype(dtype)), folder / "adapter_model.safetensors",
-                     metadata={"format": "pt"})
+                     metadata={"format": "pt", **{f"rulzmusic_{k}": v for k, v in info.items()}})
     config = peft_adapter_config(injected, variant)
     (folder / "adapter_config.json").write_text(json.dumps(config, indent=2, sort_keys=True) + "\n",
                                                 encoding="utf-8")
+    (folder / ADAPTER_INFO_NAME).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return folder

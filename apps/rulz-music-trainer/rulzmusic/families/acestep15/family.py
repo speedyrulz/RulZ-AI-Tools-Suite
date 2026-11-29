@@ -21,6 +21,7 @@ VAE_FOLDER = "vae"
 TEXT_FOLDER = "Qwen3-Embedding-0.6B"
 CHUNK_SECONDS = 30
 OVERLAP_SAMPLES = 96000  # 2 s at 48 kHz, as in ACE-Step's tiled_vae_encode
+HOP = int(SAMPLE_RATE // LATENT_RATE)  # 1920 audio samples per latent frame
 
 
 def _setting(cfg: Any, name: str, default: Any = None) -> Any:
@@ -85,17 +86,18 @@ class AceStepCodec:
         stride = chunk_size - 2 * overlap
         if stride <= 0:
             raise ValueError(f"chunk of {chunk_size} samples must exceed twice the overlap ({overlap})")
-        factor: float | None = None
+        if stride % HOP or overlap % HOP:
+            raise ValueError(f"chunk stride ({stride}) and overlap ({overlap}) must be multiples of the VAE hop ({HOP} "
+                             "samples), so chunk joins fall on whole latent frames")
         pieces: list[torch.Tensor] = []
         for i in range(math.ceil(total / stride)):
             core_start, core_end = i * stride, min(i * stride + stride, total)
             win_start, win_end = max(0, core_start - overlap), min(total, core_end + overlap)
             latent = run(wave[:, :, win_start:win_end])
-            if factor is None:
-                factor = (win_end - win_start) / latent.shape[-1]
-            trim_start = int(round((core_start - win_start) / factor))
-            trim_end = int(round((win_end - core_end) / factor))
-            pieces.append(latent[:, :, trim_start: latent.shape[-1] - trim_end if trim_end > 0 else None])
+            # exact integer frame indices: win_start is a multiple of the hop; a partial last hop is one frame
+            first = (core_start - win_start) // HOP
+            last = -(-(core_end - win_start) // HOP)
+            pieces.append(latent[:, :, first:last])
         return torch.cat(pieces, dim=-1).transpose(1, 2)
 
     @torch.no_grad()

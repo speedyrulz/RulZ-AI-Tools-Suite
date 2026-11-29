@@ -42,6 +42,8 @@ def pick_window(rng: np.random.Generator, song_length: int, max_length: int, mul
         raise ValueError("song_length, max_length and multiple must be positive")
     if policy == "whole" or song_length <= max_length:
         return Window(0, song_length, song_length)
+    if max_length < multiple:
+        raise ValueError(f"max_length is shorter than one crop multiple ({max_length} < {multiple})")
     length = min(max(multiple, (max_length // multiple) * multiple), song_length)
     if policy == "head":
         start = 0
