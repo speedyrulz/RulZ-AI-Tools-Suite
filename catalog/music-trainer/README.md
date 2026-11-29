@@ -3,9 +3,10 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.4 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
+Version 0.5 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
 BPM and key that are missing, splits songs into vocal and instrumental stems, finds near-duplicate songs, renders and
-scores probe songs while it trains, with a player for each, and exports a LoRA that loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
+scores probe songs while it trains, lets you compare checkpoints by ear (blind if you like) and race settings against
+each other, and exports a LoRA that loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
 | --- | --- |
@@ -149,8 +150,8 @@ Each render gets:
 - **Aesthetics**: Meta's Audiobox Aesthetics (CC-BY-4.0), four 1-to-10 scores; the Monitor shows production quality.
 
 The Monitor's **Scores** card shows each step's numbers with their spread over seeds, a drift chart, and the renders
-of a step with players. There is **no automatic best checkpoint**: compare by ear. A step is worth keeping when drift
-rises clearly above its spread and nothing is flagged.
+of a step with players. There is **no automatic best checkpoint**: compare by ear on the **Compare** page (below). A
+step is worth keeping when drift rises clearly above its spread and nothing is flagged.
 
 What the scores can and cannot tell, measured on a rented RTX 5090:
 
@@ -165,6 +166,32 @@ What the scores can and cannot tell, measured on a rented RTX 5090:
   GPU memory (300 steps with 4 probe sets: about 5 minutes).
 
 The models download the first time: CLAP about 780 MB, Whisper large-v3 about 3 GB, Audiobox Aesthetics about 420 MB.
+
+## Compare and keep
+
+The **Compare** page plays two probe renders of the same probe and seed side by side: two steps of one run, or the same
+step of two runs (a race). One play button and one seek bar drive both; **A** / **B** (or the **F** key) picks which one
+you hear. Both play at the same loudness: the louder one is turned down, because the louder one usually wins.
+
+**Blind mode** hides which is which (they become X and Y, in a random order) and hides the scores and names until you
+vote **X is better**, **Y is better** or **Same** (keys 1, 2, 3). The **Votes** panel tallies blind votes per run and
+step, the latest vote of each comparison counting.
+
+Every scored step keeps a checkpoint. **Keep this one** exports that step's LoRA next to the run as
+`<run name>-chosen.safetensors` and `<run name>-chosen_peft/`, the same files as the run's own export; a kept LoRA from
+before is only replaced once both new files are written. It runs on the CPU in a few seconds and is refused while that
+run is still training.
+
+## Races
+
+The **Race** group on the Train page trains the same dataset 2 to 4 times, with one setting changed: LoRA rank,
+learning rate, crop length, timestep mode or steps. Everything else stays as on the Train page, and every run gets the
+same probes, seeds and held-out songs, so their renders can be compared on the Compare page. With rank, alpha follows
+it (rank 8 with alpha 16 becomes rank 16 with alpha 32), so the LoRA's strength does not change with the rank.
+
+The runs train one after another, each for the full steps (a race of 3 takes about 3 times as long). The Monitor
+follows the current run and shows the race's progress; **Stop** ends the current run (it saves and exports as usual)
+and cancels the rest. Only one job uses the GPU at a time: training, a race, preparation or encoding.
 
 ## Rights
 
@@ -182,7 +209,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 
 `configs/acestep15-example.yaml` lists the settings.
 
-## Status of version 0.4
+## Status of version 0.5
 
 - One model, ACE-Step 1.5 (2B), base and sft; LoRA only.
 - Measured on a rented RTX 5090: the training step matches ACE-Step's own training code, a LoRA changes what the
@@ -193,7 +220,9 @@ python -m rulzmusic.train my-run.yaml --encode-only
   back up to the song, not by listening.
 - Probes and scores were run on the same card, including a resumed run. The lyric overlap part of the memorization
   check (30% of the sung 6-word runs) has not been measured.
-- A checkpoint comparison page with blind listening, and races between settings, come in 0.5.
+- The Compare page was checked in a browser (synced playback, the A/B switch, blind mode and votes) with test runs.
+- A two-run race, a race stopped during its first run, and Keep this one were run on a rented RTX 5090: the kept LoRA
+  matched the run's own export exactly. Each kept checkpoint (one per scored step) takes about 66 MB of disk.
 
 ## Run the tests
 
