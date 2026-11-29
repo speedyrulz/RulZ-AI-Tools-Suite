@@ -21,6 +21,10 @@ from ...core.window import Window
 
 DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
 AUDIO_SOURCES = ("mix", "instrumental")
+VARIANTS = ("base", "sft", "turbo", "xl-base", "xl-sft", "xl-turbo")
+TRAIN_VARIANTS = ("base", "sft", "xl-base", "xl-sft")  # the turbo models are for fast sampling, not for training
+ADAPTERS = ("lora", "lokr")
+BASE_PRECISIONS = ("bf16", "int8")
 SAMPLE_RATE = 48000
 LATENT_RATE = 25.0  # latent frames per second: 48000 / 1920
 LATENT_CHANNELS = 64
@@ -67,10 +71,21 @@ class AceStepSettings:
     timestep_sigma: float = 1.0
     loudness_lufs: float | None = None  # integrated loudness target (LUFS) before the VAE; None leaves audio as is
     audio_source: str = "mix"  # mix (full songs) or instrumental (.rulz_stems instrumental stem)
+    adapter: str = "lora"  # lora (rank / alpha) or lokr (LyCORIS Kronecker factors, lokr_factor)
+    dora: bool = False  # DoRA's magnitude on top of the LoRA or LoKr
+    lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in up to this
+    base_precision: str = "bf16"  # bf16, or int8: the decoder's frozen Linear weights stored as int8 (about half)
 
     def __post_init__(self) -> None:
-        if self.variant not in ("base", "sft", "turbo"):
-            raise ValueError(f"variant must be base, sft or turbo, not {self.variant!r}")
+        if self.variant not in VARIANTS:
+            raise ValueError(f"variant must be one of {', '.join(VARIANTS)}, not {self.variant!r}")
+        if self.adapter not in ADAPTERS:
+            raise ValueError(f"adapter must be lora or lokr, not {self.adapter!r}")
+        if isinstance(self.lokr_factor, bool) or not isinstance(self.lokr_factor, int) or self.lokr_factor < 1:
+            raise ValueError(f"lokr_factor must be a whole number of at least 1, not {self.lokr_factor!r}")
+        if self.base_precision not in BASE_PRECISIONS:
+            raise ValueError(f"base_precision must be bf16 or int8, not {self.base_precision!r}")
+        self.dora = bool(self.dora)
         if self.rank < 1 or self.max_seconds <= 0:
             raise ValueError("rank must be >= 1 and max_seconds > 0")
         if self.audio_source not in AUDIO_SOURCES:
@@ -191,12 +206,17 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
 
 
 def model_class(variant: str):
-    """The official model class of a variant (the vendored Hugging Face code); turbo has its own file."""
-    if variant == "turbo":
-        from .vendor.modeling_acestep_v15_turbo import AceStepConditionGenerationModel
+    """The official model class of a variant (the vendored Hugging Face code). 2B base and sft share one file, turbo
+    has its own; each XL variant imports `vendor.modeling_acestep_v15_xl_<base|sft|turbo>`."""
+    import importlib
+
+    if variant not in VARIANTS:
+        raise ValueError(f"variant must be one of {', '.join(VARIANTS)}, not {variant!r}")
+    if variant.startswith("xl-"):
+        module = f"modeling_acestep_v15_xl_{variant[3:]}"
     else:
-        from .vendor.modeling_acestep_v15_base import AceStepConditionGenerationModel
-    return AceStepConditionGenerationModel
+        module = "modeling_acestep_v15_turbo" if variant == "turbo" else "modeling_acestep_v15_base"
+    return importlib.import_module(f".vendor.{module}", __package__).AceStepConditionGenerationModel
 
 
 def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, attn_implementation: str = "sdpa"):
