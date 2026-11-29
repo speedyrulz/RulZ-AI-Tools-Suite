@@ -22,6 +22,7 @@ from .jobs import job_name_error
 
 VARIANTS = ("base", "sft", "turbo")
 TRAIN_VARIANTS = ("base", "sft")
+AUDIO_SOURCES = {"mix": "Full songs", "instrumental": "Instrumental stems"}
 PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # A "24 GB" card reports 23.99 GiB (an RTX 4090: 24564 MiB), so the threshold sits a little below 24.
 SMALL_GPU_GB = 23.5
@@ -32,6 +33,7 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
     form: dict[str, Any] = {
         "name": "my-style", "dataset": dataset, "output_root": output_root,
         "variant": "base", "rank": 8, "alpha": 16.0, "max_seconds": 30.0, "gradient_checkpointing": True,
+        "audio_source": "mix", "loudness_lufs": None,
         "steps": 300, "lr": 1e-4, "lr_scheduler": "cosine", "warmup_steps": 15, "grad_accum": 4,
         "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference",
         "samples_every": 75, "samples_at_start": True, "samples_seconds": 30.0, "samples_steps": 50,
@@ -81,6 +83,18 @@ def _float(form: dict, key: str) -> float:
         raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
 
 
+def _optional_float(form: dict, key: str) -> float | None:
+    value = form.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{key.replace('_', ' ')} must be a number")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
+
+
 def job_dir_of(form: dict) -> Path:
     return Path(str(form.get("output_root") or "")) / str(form.get("name") or "")
 
@@ -92,9 +106,11 @@ def prompts_of(form: dict) -> list[dict[str, str]]:
 
 def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
     """The nested config dict for the trainer. Raises ValueError when a number field does not hold a number."""
+    audio_source = str(form["audio_source"]) if "audio_source" in form and form["audio_source"] is not None else "mix"
     model: dict[str, Any] = {
         "variant": str(form.get("variant") or "base"), "rank": _int(form, "rank"), "alpha": _float(form, "alpha"),
         "max_seconds": _float(form, "max_seconds"), "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
+        "audio_source": audio_source, "loudness_lufs": _optional_float(form, "loudness_lufs"),
     }
     if hf_cache_dir.strip():
         model["hf_cache_dir"] = hf_cache_dir.strip()
@@ -211,5 +227,5 @@ def validate(form: dict, hf_cache_dir: str = "", check_folders: bool = True) -> 
     return errors, cfg
 
 
-__all__ = ["SCHEDULERS", "VARIANTS", "TRAIN_VARIANTS", "form_defaults", "recommend", "to_config", "to_yaml", "validate",
-           "validate_config", "job_dir_of", "prompts_of"]
+__all__ = ["AUDIO_SOURCES", "SCHEDULERS", "VARIANTS", "TRAIN_VARIANTS", "form_defaults", "recommend", "to_config",
+           "to_yaml", "validate", "validate_config", "job_dir_of", "prompts_of"]

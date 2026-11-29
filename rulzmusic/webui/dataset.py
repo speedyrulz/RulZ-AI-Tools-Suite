@@ -33,6 +33,7 @@ def song_row(audio: Path, root: Path) -> dict[str, Any]:
     record = prep.safe_load(root, audio)
     return {
         "prep": record, "read": prep.needs_read(record), "suggested": prep.suggestions(record),
+        "stems": prep.stem_stamp(root, audio),  # None, or a stamp of the current stem files (changes on a rewrite)
         "path": str(audio),
         "rel": audio.relative_to(root).as_posix(),
         "duration": duration_seconds(audio),
