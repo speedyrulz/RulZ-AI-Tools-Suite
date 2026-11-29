@@ -9,6 +9,7 @@ from nicegui import background_tasks, run, ui
 
 from . import state
 from .frame import STATUS, StatusBadge, confirm, frame, notify_ok, open_folder
+from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
 from .jobs import (ACTIVE_STATES, LOG_FILE, display_state, list_runs, read_status, request_stop, run_folder_target,
                    tail_lines)
 from .player import audio_player
@@ -546,9 +547,18 @@ def build() -> None:
                             await audio_player(job_dir, wav)
 
         def sync_files(job_dir: Path, status: dict) -> None:
-            cps = [str(c) for c in (status.get("checkpoints") or [])]
-            exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
-            key = (tuple(cps), tuple(sorted((str(k), str(v)) for k, v in exports.items())))
+            cps = [str(c) for c in (status.get("checkpoints") or []) if c]
+            raw_exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
+            candidates = {str(k): str(v).strip() for k, v in raw_exports.items()
+                          if isinstance(v, str) and v.strip()}
+            # Only plain relative paths are looked up on disk: an exists() on a share named in status.json would
+            # contact that server (see jobs.safe_relative). Other rows are still listed; open_path refuses them.
+            present = {k for k, rel in candidates.items() if safe_relative(rel) and (job_dir / rel).exists()}
+            if present:
+                exports = {k: rel for k, rel in candidates.items() if k in present or not safe_relative(rel)}
+            else:
+                exports = candidates
+            key = (tuple(cps), tuple(sorted(exports.items())))
             if key == view["cp_key"]:
                 return
             view["cp_key"] = key
@@ -563,8 +573,6 @@ def build() -> None:
                         button("Open folder", icon="folder_open",
                                on_click=lambda r=rel: open_path(job_dir, job_dir / r)).props("dense")
                 for kind, rel in exports.items():
-                    if not rel:
-                        continue
                     target = job_dir / str(rel)
                     with ui.row().classes("w-full items-center gap-2 no-wrap"):
                         ui.icon("inventory_2").classes("rz-ic-muted")

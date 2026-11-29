@@ -75,5 +75,12 @@
     "source_version": "4.9.0",
     "status": "same",
     "source_sha256": "c92134640a4dbf4f693bcf7033661271b199097b0299069181aced21af28b1eb"
+  },
+  {
+    "file": "rulzmusic/common/quant.py",
+    "source": "apps/RulzTrainer/rulztrainer/quant.py",
+    "source_version": "4.12.1",
+    "status": "same",
+    "source_sha256": "423ca6c981b655c52eacc2a5774e2daeb5b20eb6c4edfbeb8ab07ac07a156715"
   }
 ]

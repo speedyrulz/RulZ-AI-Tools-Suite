@@ -8,8 +8,9 @@ from nicegui import ui
 from . import dataset, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
-from .runconfig import (AUDIO_SOURCES, DEFAULT_NEUTRAL_CAPTION, PROBE_DEVICES, PROBE_SCORES, SCHEDULERS, SCORE_LABELS,
-                        TRAIN_VARIANTS, job_dir_of, run_config_fields, to_config, to_yaml, validate)
+from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, PROBE_DEVICES,
+                        PROBE_SCORES, SCHEDULERS, SCORE_LABELS, TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of,
+                        run_config_fields, to_config, to_yaml, validate)
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title
 
@@ -20,6 +21,8 @@ _FALLBACK_RACE_SETTINGS: dict[str, dict[str, str]] = {
     "max_seconds": {"label": "Crop length (seconds)", "type": "float", "note": "Seconds of audio per training step."},
     "timestep_mode": {"label": "Timestep mode", "type": "str", "note": "Timestep sampling distribution."},
     "steps": {"label": "Steps", "type": "int", "note": "Total training steps per run."},
+    "adapter": {"label": "Adapter (LoRA or LoKr)", "type": "adapter",
+                "note": "LoRA or LoKr; a LoKr usually needs another learning rate: give one with @, e.g. lokr@1e-3."},
 }
 
 
@@ -44,7 +47,8 @@ def build() -> None:
     form = st.form
     race_settings = _race_settings()
     default_race_setting = next(iter(race_settings), "rank")
-    for key, value in (("probes_enabled", True), ("probes_seeds", 4), ("probes_neutral", DEFAULT_NEUTRAL_CAPTION),
+    for key, value in (("adapter", "lora"), ("dora", False), ("lokr_factor", 8), ("base_precision", "bf16"),
+                       ("probes_enabled", True), ("probes_seeds", 4), ("probes_neutral", DEFAULT_NEUTRAL_CAPTION),
                        ("probes_scores", list(PROBE_SCORES)), ("probes_device", "auto"),
                        ("race_setting", default_race_setting), ("race_values", "")):
         form.setdefault(key, value)
@@ -75,6 +79,12 @@ def build() -> None:
             return bool(race_job is not None and race_job.is_running())
 
         def refresh() -> None:
+            is_lokr = str(form.get("adapter") or "lora") == "lokr"
+            lora_row.set_visibility(not is_lokr)
+            rank_num.set_visibility(not is_lokr)
+            alpha_num.set_visibility(not is_lokr)
+            lokr_factor_num.set_visibility(is_lokr)
+            lr_lokr_hint.set_visibility(is_lokr)
             errors, cfg = validate(form, st.settings.hf_cache_dir)
             show_banner_errors(errors)
             busy = st.jobs.is_running() or st.prep.is_running() or is_race_running()
@@ -106,10 +116,29 @@ def build() -> None:
 
         with ui.element("div").classes("grid grid-cols-1 md:grid-cols-2 gap-4 w-full"):
             with card("Model", "view_in_ar"):
-                select("Variant", "variant", list(TRAIN_VARIANTS), "base is the one to train")
-                with ui.row().classes("w-full no-wrap gap-3"):
-                    number("Rank", "rank", minimum=1, integer=True)
-                    number("Alpha", "alpha", minimum=0.01)
+                variant_sel = select("Variant", "variant", dict(TRAIN_VARIANT_LABELS), "base is the one to train")
+                variant_sel.mark("variant")
+                ui.label("XL: about 4B parameters, about 20 GB download") \
+                    .classes("rz-hint rz-faint").mark("xl-hint")
+                with ui.row().classes("w-full no-wrap gap-3 items-center"):
+                    adapter_sel = select("Adapter", "adapter", dict(ADAPTER_LABELS))
+                    adapter_sel.mark("adapter")
+                    dora_chk = ui.checkbox("DoRA", value=bool(form.get("dora", False)),
+                                           on_change=lambda e: (form.__setitem__("dora", bool(e.value)), refresh()))
+                    dora_chk.mark("dora")
+                ui.label("LoKr and DoRA files load in ComfyUI; the PEFT folder is written for plain LoRA only") \
+                    .classes("rz-hint rz-faint").mark("adapter-hint")
+                with ui.row().classes("w-full no-wrap gap-3") as lora_row:
+                    rank_num = number("Rank", "rank", minimum=1, integer=True)
+                    rank_num.mark("rank")
+                    alpha_num = number("Alpha", "alpha", minimum=0.01)
+                    alpha_num.mark("alpha")
+                lokr_factor_num = number("LoKr factor", "lokr_factor", minimum=1, integer=True)
+                lokr_factor_num.mark("lokr-factor")
+                base_prec_sel = select("Base weights", "base_precision", list(BASE_PRECISIONS))
+                base_prec_sel.mark("base-precision")
+                ui.label("int8 stores the base model in about half the memory: for XL on 16 GB cards") \
+                    .classes("rz-hint rz-faint").mark("int8-hint")
                 number("Crop length (seconds)", "max_seconds", minimum=1, hint="30 s crops are twice as fast per step; whole songs need 240")
                 with ui.row().classes("w-full no-wrap gap-3"):
                     select("Train on", "audio_source", dict(AUDIO_SOURCES),
@@ -122,6 +151,9 @@ def build() -> None:
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Steps", "steps", minimum=1, integer=True)
                     number("Learning rate", "lr", minimum=0, fmt="%g")
+                lr_lokr_hint = ui.label("LoKr: start around 1e-3. Measured on ACE-Step 2B: 1e-4 barely changed the output, 1e-2 drifted away from the training songs") \
+                    .classes("rz-hint rz-faint").mark("lr-lokr-hint")
+                lr_lokr_hint.set_visibility(str(form.get("adapter") or "lora") == "lokr")
                 with ui.row().classes("w-full no-wrap gap-3"):
                     select("Scheduler", "lr_scheduler", list(SCHEDULERS))
                     number("Warm-up steps", "warmup_steps", minimum=0, integer=True)
@@ -224,8 +256,8 @@ def build() -> None:
                         race_values_in = text("Values", "race_values", "2 to 4 values, comma separated")
                         race_values_in.props('placeholder="2 to 4 values, comma separated"')
                         race_values_in.mark("race-values")
-                race_note_label = ui.label("").classes("rz-hint").mark("race-setting-note")
-                ui.label("2 to 4 values, comma separated").classes("rz-hint")
+                race_note_label = ui.label("").classes("rz-hint rz-faint").mark("race-setting-note")
+                ui.label("2 to 4 values, comma separated").classes("rz-hint rz-faint")
                 with ui.row().classes("w-full items-center gap-3"):
                     start_race_btn = button("Start race", icon="flag", kind="secondary").mark("start-race")
                     race_probes_hint = ui.label(

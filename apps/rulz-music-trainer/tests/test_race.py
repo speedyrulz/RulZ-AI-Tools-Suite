@@ -568,3 +568,11 @@ def test_encoder_and_other_jobs_refuse_each_other(st, tmp_path):
             enc.start(tmp_path / "c.yaml", tmp_path / "e.log")
     finally:
         child.kill()
+
+
+def test_a_long_race_name_is_shortened_before_the_value(tmp_path):
+    from rulzmusic import race as _race
+    long = "a-very-long-race-name-for-testing-the-truncation-rule-xyz"
+    names = _race._run_names(tmp_path, long, "adapter", _race.parse_values("adapter", "lora, lokr@1e-3, lokr@2e-3"))
+    assert [n.rsplit("-adapter-", 1)[1] for n in names] == ["lora", "lokr-0p001", "lokr-0p002"]
+    assert all(len(n) <= 64 for n in names) and len(set(names)) == 3
