@@ -16,7 +16,7 @@ from typing import Any, Callable
 STATUS_NAME = "status.json"
 STOP_NAME = "STOP"
 VERSION = 1
-STATES = ("starting", "downloading", "encoding", "training", "sampling", "exporting",
+STATES = ("starting", "downloading", "encoding", "training", "sampling", "scoring", "exporting",
           "analysing", "separating", "transcribing", "captioning", "comparing",  # the dataset preparation job (rulzmusic.prepare)
           "done", "stopped", "failed")
 FINAL_STATES = ("done", "stopped", "failed")

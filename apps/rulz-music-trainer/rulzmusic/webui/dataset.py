@@ -6,6 +6,7 @@ Nothing is written unless a caller asks for it (the Dataset page's Save button).
 """
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from pathlib import Path
@@ -155,17 +156,18 @@ def _update_dataset_file(folder: str | Path, mutate: Callable[[dict], None], aga
     """Change `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is not a JSON object
     is refused (ValueError) rather than replaced: it may hold something the owner wants."""
     path = Path(folder) / RIGHTS_FILE
-    data: dict = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(_read_text(path) or "{}")
-        except ValueError as e:
-            raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
-        if not isinstance(loaded, dict):
-            raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
-        data = loaded
-    mutate(data)
-    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
+    with dataset_lock(folder):  # the read-modify-write must not interleave with another key's write (lost update)
+        data: dict = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(_read_text(path) or "{}")
+            except ValueError as e:
+                raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
+            data = loaded
+        mutate(data)
+        atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
     return path
 
 
@@ -189,6 +191,36 @@ def read_lrclib(folder: str | Path) -> bool:
 def save_lrclib(folder: str | Path, enabled: bool) -> Path:
     """Write `"lrclib": true|false` into `.rulz_dataset.json`, keeping the other keys; a malformed file is refused."""
     return _update_dataset_file(folder, lambda d: d.__setitem__("lrclib", bool(enabled)), "try again")
+
+
+def read_held_out(folder: str | Path) -> tuple[list[str], bool]:
+    """`(held_out, automatic)`: the dataset's held-out songs (relative POSIX paths). When `.rulz_dataset.json` has a
+    `"held_out"` list, those songs (ignoring paths that no longer exist) are returned with `automatic=False`;
+    otherwise `rulzmusic.probes.choose_held_out` is used (`automatic=True`) and nothing is written."""
+    root = Path(folder)
+    existing = {p.relative_to(root).as_posix() for p in scan_dataset(root)} if root.is_dir() else set()
+    try:
+        data = json.loads((root / RIGHTS_FILE).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        data = None
+    raw = data.get("held_out") if isinstance(data, dict) else None
+    if isinstance(raw, list) and all(isinstance(p, str) for p in raw):
+        cleaned = [p.replace("\\", "/").strip() for p in raw if p.strip()]
+        return [p for p in dict.fromkeys(cleaned) if p in existing], False
+    try:
+        mod = importlib.import_module("rulzmusic.probes")
+        picked = [str(p).replace("\\", "/").strip() for p in mod.choose_held_out(root)]
+    except Exception:  # noqa: BLE001
+        picked = []
+    return [p for p in dict.fromkeys(picked) if not existing or p in existing], True
+
+
+def write_held_out(folder: str | Path, held_out: Iterable[str]) -> Path:
+    """Write `"held_out": [...]` into `.rulz_dataset.json`, keeping any other keys; a malformed file is refused."""
+    if isinstance(held_out, (str, bytes)) or not isinstance(held_out, Iterable):
+        raise ValueError("held_out must be a list of relative song paths")
+    items = list(dict.fromkeys(str(p).replace("\\", "/").strip() for p in held_out if str(p).strip()))
+    return _update_dataset_file(folder, lambda d: d.__setitem__("held_out", items), "try again")
 
 
 def meta_path(audio: Path) -> Path:

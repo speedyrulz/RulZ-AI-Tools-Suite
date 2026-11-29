@@ -26,7 +26,9 @@ import numpy as np
 
 from rulzmusic.prep.store import STORE_DIR, atomic_write, dataset_lock
 
-CLAP_REPO = "laion/larger_clap_music"
+# larger_clap_music (0.3.0) loads with its text and audio towers out of line (every text scored about 0 against
+# every song, in transformers 4.57 and 5.19 alike); this checkpoint lines them up and has less seed noise.
+CLAP_REPO = "laion/larger_clap_music_and_speech"
 CLAP_DOWNLOAD_MB = 780
 # the repository has only pytorch_model.bin (no safetensors): the download must include it
 CLAP_DOWNLOAD_PATTERNS = ["*.json", "*.txt", "*.bin"]
@@ -35,13 +37,14 @@ WINDOW_SECONDS = 10
 HOP_SECONDS = 5
 MAX_WINDOWS = 72  # six minutes at a 5 s hop; longer songs get this many windows, evenly spread
 LOUDNESS_LUFS = -14.0
-METHOD = "clap-windows-v1"  # cached embeddings of another method are made again
+METHOD = "clap-windows-v2"  # cached embeddings of another method are made again
 SIMILAR_LENGTH = 0.8  # window counts at least this close: the whole-song cosine also counts
-# Measured 2026-11-29 on JamendoLyrics' 20 English songs with tools/eval_duplicates.py (CPU), the reference taken from
-# one half and tested on the other, both ways round: at 0.85 no pair of different songs was flagged, whole songs or a
-# 30 s excerpt against another song (0 of 270; the highest excerpt reached 0.81), and 79 of 80 altered copies were (an
-# MP3 at 96 kbps, the first 3 s cut, 6 dB quieter, a 30 s excerpt); the one missed was a cut copy at 0.78.
-DUPLICATE_THRESHOLD = 0.85
+# Measured 2026-11-29 on JamendoLyrics' 20 English songs with tools/eval_duplicates.py (RTX 5090), the reference
+# taken from one half and tested on the other, both ways round, with larger_clap_music_and_speech: at 0.86 all 80
+# altered copies were found (an MP3 at 96 kbps, the first 3 s cut, 6 dB quieter, a 30 s excerpt; the lowest, an MP3,
+# scored 0.869) and 1 of 270 comparisons of different songs was flagged (0.881); at 0.89 none was flagged but 3 copies
+# were missed. The list only suggests pairs (Not the same song hides one), so a missed copy costs more than a false pair.
+DUPLICATE_THRESHOLD = 0.86
 REPORT_NAME = "duplicates.json"
 REFERENCE_FILE = Path(__file__).with_name("clap_reference.json")
 

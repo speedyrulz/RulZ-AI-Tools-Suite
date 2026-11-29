@@ -17,6 +17,8 @@ from .widgets import card, page_title
 
 
 RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
+SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
+               "spread and nothing is flagged.")
 
 
 def fmt_eta(seconds) -> str:
@@ -32,6 +34,18 @@ def fmt_eta(seconds) -> str:
 
 def fmt_loss(value) -> str:
     return "-" if value is None else f"{float(value):.4f}"
+
+
+def fmt_score(value) -> str:
+    return "-" if value is None else f"{float(value):.3f}"
+
+
+def fmt_pm(value, spread) -> str:
+    if value is None:
+        return "-"
+    if spread is None:
+        return f"{float(value):.3f}"
+    return f"{float(value):.3f} \u00b1 {float(spread):.3f}"
 
 
 def chart_options(losses: list, palette: dict[str, str]) -> dict:
@@ -50,6 +64,42 @@ def chart_options(losses: list, palette: dict[str, str]) -> dict:
     }
 
 
+def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
+    """The style drift chart: an accent line per probe step, with the seed spread as a subtle band."""
+    axis = {"axisLine": {"lineStyle": {"color": palette["border"]}}, "axisLabel": {"color": palette["faint"]},
+            "splitLine": {"lineStyle": {"color": palette["border"]}}, "nameTextStyle": {"color": palette["muted"]}}
+    line: list = []
+    low: list = []
+    band: list = []  # the band's height (2 * spread), stacked on `low`, so the filled area runs low..high
+    for row in summary or []:
+        if not isinstance(row, dict) or row.get("drift") is None:
+            continue
+        step = int(row.get("step") or 0)
+        drift = float(row["drift"])
+        spread = float(row.get("drift_spread") or 0.0)
+        line.append([step, drift])
+        low.append([step, drift - spread])
+        band.append([step, 2 * spread])
+    hidden = {"opacity": 0}
+    return {
+        "animation": False, "backgroundColor": "transparent", "textStyle": {"color": palette["muted"]},
+        "grid": {"left": 52, "right": 16, "top": 12, "bottom": 28},
+        "tooltip": {"trigger": "axis", "backgroundColor": palette["surface"], "borderColor": palette["border"],
+                    "textStyle": {"color": palette["text"]}},
+        "xAxis": {"type": "value", "name": "step", "nameLocation": "middle", "nameGap": 22, "min": 0, **axis},
+        "yAxis": {"type": "value", "scale": True, **axis},
+        "series": [
+            {"type": "line", "name": "Style drift", "showSymbol": True, "data": line,
+             "lineStyle": {"width": 1.5, "color": palette["accent"]}, "itemStyle": {"color": palette["accent"]}},
+            {"type": "line", "name": "Spread low", "showSymbol": False, "stack": "band", "data": low,
+             "lineStyle": hidden, "itemStyle": {"color": palette["border"]}},
+            {"type": "line", "name": "Spread band", "showSymbol": False, "stack": "band", "data": band,
+             "lineStyle": hidden, "itemStyle": {"color": palette["border"]},
+             "areaStyle": {"color": palette["border"], "opacity": 0.35}},
+        ],
+    }
+
+
 def fmt_when(ts) -> str:
     try:
         return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
@@ -61,7 +111,7 @@ def build() -> None:
     st = state.get()
     view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
                   "runs_key": None, "log": None, "samples_busy": False, "runs": None, "runs_at": float("-inf"),
-                  "runs_busy": False}
+                  "runs_busy": False, "scores_key": None, "scores_list": [], "probe_summary": [], "score_step": None}
 
     def selected() -> Path | None:
         if st.monitor_job:
@@ -115,6 +165,19 @@ def build() -> None:
                 look.on_change(lambda _: (chart.options.update(chart_options(chart.options["series"][0]["data"], look.palette)),
                                           chart.update()))
 
+            scores_card = ui.column().classes("w-full")
+            with scores_card:
+                with card("Scores", "analytics", SCORES_HINT):
+                    held_out_line = ui.label("").classes("rz-hint")
+                    held_out_line.set_visibility(False)
+                    drift_chart = ui.echart(drift_chart_options([], look.palette)).classes("w-full") \
+                        .style("height: 180px")
+                    look.on_change(lambda _: (drift_chart.options.update(
+                        drift_chart_options(view["probe_summary"], look.palette)), drift_chart.update()))
+                    scores_table = ui.column().classes("w-full gap-0")
+                    scores_detail = ui.column().classes("w-full gap-2")
+            scores_card.set_visibility(False)
+
             with card("Samples", "music_note", "Renders during the run, newest step first."):
                 samples_box = ui.column().classes("w-full gap-3")
                 samples_hint = ui.label("No samples yet.").classes("rz-hint")
@@ -132,13 +195,159 @@ def build() -> None:
 
         # ------------------------------------------------------------------------------------------------------
         def reset_view(job_dir: Path | None) -> None:
-            view.update(dir=job_dir, samples_built=set(), step_cards={}, chart_key=None, cp_key=None, log=None)
+            view.update(dir=job_dir, samples_built=set(), step_cards={}, chart_key=None, cp_key=None, log=None,
+                        scores_key=None, scores_list=[], probe_summary=[], score_step=None)
             samples_box.clear()
             samples_hint.set_visibility(True)
+            scores_card.set_visibility(False)
+            scores_table.clear()
+            scores_detail.clear()
+            held_out_line.set_text("")
+            held_out_line.set_visibility(False)
             files_box.clear()
             log_label.set_text("")
             chart.options["series"][0]["data"] = []
             chart.update()
+            drift_chart.options.update(drift_chart_options([], look.palette))
+            drift_chart.update()
+
+        async def show_step(step: int) -> None:
+            view["score_step"] = step
+            scores_detail.clear()
+            job_dir = view["dir"]
+            renders = [r for r in (view.get("scores_list") or [])
+                       if isinstance(r, dict) and int(r.get("step") or 0) == int(step)]
+            player_slots: list[tuple[ui.element, Path]] = []
+            with scores_detail:
+                ui.label(f"Step {step} renders" + (" (before training)" if step == 0 else "")) \
+                    .classes("rz-card-title rz-num")
+                if not renders:
+                    ui.label("No probe renders for this step.").classes("rz-hint")
+                    return
+                for r in sorted(renders, key=lambda r: (str(r.get("probe") or ""), int(r.get("seed") or 0))):
+                    probe = str(r.get("probe") or "")
+                    seed = r.get("seed")
+                    title = f"{probe} (seed {seed})" if seed is not None else probe
+                    with ui.column().classes("rz-step-card gap-2").mark(f"render-{step}-{probe}-{seed}"):
+                        with ui.row().classes("w-full items-center gap-3"):
+                            ui.label(title).classes("rulz-mono text-sm rz-num")
+                            if r.get("flagged"):
+                                track = r.get("melody_track") or r.get("lyrics_track")
+                                with ui.row().classes("rz-status warn items-center gap-1 no-wrap rz-warn") \
+                                        .mark(f"flagged-render-{step}-{probe}-{seed}"):
+                                    ui.icon("warning").classes("text-base")
+                                    ui.label(f"Flagged: {track}" if track else "Flagged")
+                        parts = [
+                            f"Style (train): {fmt_score(r.get('style_train'))}",
+                            f"Held-out: {fmt_score(r.get('style_held_out'))}",
+                            f"Prompt match: {fmt_score(r.get('prompt_match'))}",
+                            f"From start: {fmt_score(r.get('from_start'))}",
+                            f"WER: {fmt_score(r.get('wer'))}",
+                        ]
+                        aes = r.get("aesthetics")
+                        if isinstance(aes, dict):
+                            aes_text = ", ".join(f"{k} {float(v):.2f}" for k, v in aes.items() if v is not None)
+                            parts.append(f"Aesthetics: {aes_text or '-'}")
+                        if r.get("melody") is not None:
+                            m_track = f" ({r['melody_track']})" if r.get("melody_track") else ""
+                            parts.append(f"Melody copy: {fmt_score(r.get('melody'))}{m_track}")
+                        if r.get("lyrics") is not None:
+                            l_track = f" ({r['lyrics_track']})" if r.get("lyrics_track") else ""
+                            parts.append(f"Lyric overlap: {fmt_score(r.get('lyrics'))}{l_track}")
+                        with ui.row().classes("w-full items-center gap-4"):
+                            for part in parts:
+                                ui.label(part).classes("text-xs rulz-muted rz-num")
+                        if job_dir is not None and r.get("path"):
+                            wav = job_dir / str(r.get("path"))
+                            if wav.is_file():
+                                try:
+                                    wav.resolve().relative_to(job_dir.resolve())
+                                    holder = ui.element("div").classes("w-full")
+                                    player_slots.append((holder, wav))
+                                except ValueError:
+                                    pass
+            for holder, wav in player_slots:
+                if job_dir is not None:
+                    with holder:
+                        await audio_player(job_dir, wav)
+
+        def sync_scores(status: dict) -> None:
+            raw_scores = status.get("scores")
+            if not isinstance(raw_scores, list) or not raw_scores:
+                scores_card.set_visibility(False)
+                return
+            scores = [r for r in raw_scores if isinstance(r, dict)]
+            if not scores:
+                scores_card.set_visibility(False)
+                return
+            scores_card.set_visibility(True)
+            raw_summary = status.get("probe_summary")
+            summary = [s for s in (raw_summary or []) if isinstance(s, dict)]
+            if not summary:
+                steps_seen = sorted({int(r.get("step") or 0) for r in scores})
+                summary = [{"step": stp, "drift": None, "drift_spread": None, "held_out": None, "held_out_spread": None,
+                            "wer_change": None, "wer_change_spread": None, "pq": None, "pq_spread": None,
+                            "flagged": [{"probe": r.get("probe"), "seed": r.get("seed"),
+                                         "track": r.get("melody_track") or r.get("lyrics_track")}
+                                        for r in scores if int(r.get("step") or 0) == stp and r.get("flagged")]}
+                           for stp in steps_seen]
+            held_out = [str(p) for p in (status.get("held_out") or []) if isinstance(p, str)]
+            key = (len(scores), len(summary), tuple(held_out),
+                   tuple((s.get("step"), s.get("drift"), s.get("held_out"), s.get("wer_change"), s.get("pq"),
+                          len(s.get("flagged") or [])) for s in summary))
+            if key == view["scores_key"]:
+                return
+            view["scores_key"] = key
+            view["scores_list"] = scores
+            view["probe_summary"] = summary
+            if isinstance(status.get("held_out"), list):
+                held_out_line.set_text("Held-out songs: " + (", ".join(held_out) if held_out else "none"))
+                held_out_line.set_visibility(True)
+            else:
+                held_out_line.set_visibility(False)
+            drift_chart.options.update(drift_chart_options(summary, look.palette))
+            drift_chart.update()
+            scores_table.clear()
+            with scores_table:
+                with ui.element("div").classes("q-table__container q-table--bordered q-table__card w-full"):
+                    with ui.element("table").classes("q-table q-table--horizontal-separator q-table--flat w-full") \
+                            .style("font-size: 13px"):
+                        with ui.element("thead"):
+                            with ui.element("tr"):
+                                for head in ("Step", "Style drift", "Held-out similarity", "WER change", "PQ",
+                                             "Memorization"):
+                                    with ui.element("th").classes("text-left"):
+                                        ui.label(head)
+                        with ui.element("tbody"):
+                            for s in summary:
+                                stp = int(s.get("step") or 0)
+                                tr = ui.element("tr").classes("cursor-pointer").mark(f"score-step-{stp}")
+                                tr.on("click", lambda _, step_val=stp: show_step(step_val))
+                                with tr:
+                                    with ui.element("td"):
+                                        button(f"Step {stp}", on_click=lambda step_val=stp: show_step(step_val),
+                                               kind="ghost").props("dense").classes("rz-num").mark(f"step-{stp}")
+                                    with ui.element("td"):
+                                        ui.label(fmt_pm(s.get("drift"), s.get("drift_spread"))).classes("rz-num")
+                                    with ui.element("td"):
+                                        ui.label(fmt_pm(s.get("held_out"), s.get("held_out_spread"))).classes("rz-num")
+                                    with ui.element("td"):
+                                        ui.label(fmt_pm(s.get("wer_change"), s.get("wer_change_spread"))) \
+                                            .classes("rz-num")
+                                    with ui.element("td"):
+                                        ui.label(fmt_pm(s.get("pq"), s.get("pq_spread"))).classes("rz-num")
+                                    with ui.element("td"):
+                                        flagged = [f for f in (s.get("flagged") or []) if isinstance(f, dict)]
+                                        if flagged:
+                                            tracks = list(dict.fromkeys(
+                                                str(f.get("track")) for f in flagged if f.get("track")))
+                                            text = f"Flagged: {', '.join(tracks)}" if tracks else "Flagged"
+                                            with ui.row().classes("rz-status warn items-center gap-1 no-wrap rz-warn") \
+                                                    .mark(f"flagged-step-{stp}"):
+                                                ui.icon("warning").classes("text-base")
+                                                ui.label(text)
+                                        else:
+                                            ui.label("Clear").classes("rulz-muted")
 
         def is_current(job_dir: Path | None) -> bool:
             cur = st.jobs.current_job_dir()
@@ -284,6 +493,7 @@ def build() -> None:
                 if status:
                     update_progress(status, name)
                     sync_chart(status)
+                    sync_scores(status)
                     if not view["samples_busy"] and len(view["samples_built"]) < len(status.get("samples") or []):
                         view["samples_busy"] = True
                         background_tasks.create(run_samples(job_dir, status), name="monitor-samples")
