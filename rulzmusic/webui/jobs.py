@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Sequence
 
 from .settings import app_dir, package_root
@@ -167,10 +167,30 @@ def list_races(output_root: str | Path) -> list[dict]:
     return races
 
 
+def safe_relative(rel: str | Path) -> bool:
+    """True when `rel` (a path read from a run's status.json) is a plain relative path that stays inside its folder,
+    judged from the text alone: no drive, no root, no UNC share (a network path such as //server/share) and no `..`. Run it
+    before touching the file system: on Windows even an exists() or resolve() on a UNC path contacts that server and
+    can send the user's NTLM credentials to it."""
+    text = str(rel)
+    if not text or text.startswith(("\\\\", "//")):
+        return False
+    pure = PureWindowsPath(text)
+    return not (pure.drive or pure.root or PurePosixPath(text.replace("\\", "/")).is_absolute()
+                or ".." in pure.parts)
+
+
+def _unc(path: str | Path) -> bool:
+    text = str(path)
+    return text.startswith(("\\\\", "//")) or bool(PureWindowsPath(text).drive.startswith(("\\\\", "//")))
+
+
 def run_folder_target(job_dir: str | Path, path: str | Path) -> Path | None:
     """The folder to show for `path`, only when it lies inside the run folder: a file gives its parent folder, and
     anything outside the run folder (a `..` path, a link out, an absolute path planted in status.json), or that does
     not exist, gives None."""
+    if _unc(path) and not _unc(job_dir):  # a share named in status.json: never touch it (see safe_relative)
+        return None
     try:
         root = Path(job_dir).resolve()
         target = Path(path).resolve()
