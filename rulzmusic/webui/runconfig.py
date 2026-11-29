@@ -52,6 +52,7 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
         "prompts": [],
         "probes_enabled": True, "probes_seeds": 4, "probes_neutral": DEFAULT_NEUTRAL_CAPTION,
         "probes_scores": list(PROBE_SCORES), "probes_device": "auto", "probes_held_out": None,
+        "race_setting": "rank", "race_values": "",
     }
     return form
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import settings as settings_mod
-from .jobs import EncodeJob, JobManager, PrepJob
+from .jobs import EncodeJob, JobManager, PrepJob, RaceJob
 from .runconfig import form_defaults
 
 
@@ -65,6 +65,7 @@ class AppState:
     settings: settings_mod.Settings = field(default_factory=settings_mod.load)
     jobs: JobManager = field(default_factory=JobManager)
     prep: PrepJob = field(default_factory=PrepJob)
+    race: RaceJob = field(default_factory=RaceJob)
     encoder: EncodeJob = field(default_factory=EncodeJob)
     prep_form: dict[str, Any] = field(default_factory=dict)  # the Dataset page's Prepare card
     form: dict[str, Any] = field(default_factory=dict)
@@ -82,15 +83,35 @@ class AppState:
             self.form = form_defaults(str(self.settings.effective_output_dir()), self.dataset_dir)
 
     def link_jobs(self) -> None:
-        """Training and preparation share the GPU: each refuses to start while the other runs."""
-        self.jobs.siblings = [self.prep]
-        self.prep.siblings = [self.jobs]
+        """Training, preparation and races share the GPU: each refuses to start while another runs."""
+        self.jobs.siblings = [self.prep, self.race]
+        self.prep.siblings = [self.jobs, self.race]
+        self.race.siblings = [self.jobs, self.prep]
 
     def save_settings(self) -> None:
         settings_mod.save(self.settings)
 
     def output_root(self) -> Path:
         return self.settings.effective_output_dir()
+
+
+def active_run(st: AppState) -> tuple[Path | None, bool]:
+    """The run folder that is training now or trained last, and whether it is running. A race counts through its
+    current run. When both a training job and a race have a record, the one that started later wins; (None, False)
+    when nothing ever ran."""
+    candidates: list[tuple[float, Path, bool]] = []
+    rec = st.jobs.record()
+    if rec:
+        candidates.append((float(rec.get("started") or 0.0), Path(rec["job_dir"]), st.jobs.is_running()))
+    race_rec = st.race.record()
+    if race_rec:
+        run_dir = st.race.current_run_dir()
+        if run_dir is not None:
+            candidates.append((float(race_rec.get("started") or 0.0), run_dir, st.race.is_running()))
+    if not candidates:
+        return None, False
+    _, path, running = max(candidates, key=lambda c: c[0])
+    return path, running
 
 
 _state: AppState | None = None
@@ -110,4 +131,4 @@ def reset() -> AppState:
     return _state
 
 
-__all__ = ["AppState", "detect_gpu", "gpu_text", "get", "reset"]
+__all__ = ["AppState", "active_run", "detect_gpu", "gpu_text", "get", "reset"]

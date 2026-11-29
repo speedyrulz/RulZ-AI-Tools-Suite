@@ -1,0 +1,104 @@
+// Two <audio> elements driven as one: a single play / pause and seek bar, and a switch that decides which one is
+// heard (the other is muted). `labels` are "A"/"B", or "X"/"Y" when blind. `gains` are 0..1 volumes that make both
+// renders equally loud. Keys: Space plays and pauses, F flips, 1 / 2 / 3 vote (only when `voting`). Tab is not bound.
+export default {
+  template: `
+    <div class="rz-player rz-compare">
+      <q-btn dense round unelevated :icon="playing ? 'pause' : 'play_arrow'" :aria-label="playing ? 'Pause' : 'Play'" @click="toggle" />
+      <input class="rz-seek" type="range" min="0" :max="total || 1" step="0.05" :value="current" @input="seek" aria-label="Seek" style="flex: 1 1 auto" />
+      <span class="rz-time">{{ clock(current) }} / {{ clock(total) }}</span>
+      <q-btn v-for="(label, i) in labels" :key="i" dense unelevated no-caps :label="label" :aria-pressed="heard === i"
+             :color="heard === i ? 'primary' : undefined" :aria-label="'Listen to ' + label" @click="hear(i)" />
+      <audio v-for="(url, i) in urls" :key="'a' + i" :ref="'audio' + i" :src="url" preload="auto"
+             @loadedmetadata="onMeta" @ended="onEnded"></audio>
+    </div>`,
+  props: { urls: Array, labels: Array, gains: Array, voting: Boolean },
+  data() {
+    return { playing: false, current: 0, total: 0, heard: 0 };
+  },
+  mounted() {
+    this.apply();
+    this.keys = (e) => this.onKey(e);
+    window.addEventListener('keydown', this.keys);
+  },
+  beforeUnmount() {
+    window.removeEventListener('keydown', this.keys);
+    clearInterval(this.tick);
+    this.players().forEach((a) => a && a.pause());
+  },
+  methods: {
+    players() {
+      return [0, 1].map((i) => {
+        const r = this.$refs['audio' + i];
+        return Array.isArray(r) ? r[0] : r;
+      });
+    },
+    clock(s) {
+      s = Math.max(0, Math.round(s || 0));
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    },
+    apply() {
+      this.players().forEach((a, i) => {
+        if (!a) return;
+        a.muted = i !== this.heard;
+        a.volume = Math.min(1, Math.max(0, (this.gains && this.gains[i]) || 1));
+      });
+    },
+    hear(i) {
+      this.heard = i;
+      this.apply();
+    },
+    onMeta() {
+      const lengths = this.players().map((a) => (a && isFinite(a.duration) ? a.duration : 0));
+      this.total = Math.max(...lengths);
+    },
+    toggle() {
+      const [a, b] = this.players();
+      if (!a || !b) return;
+      if (a.paused) {
+        b.currentTime = a.currentTime;
+        Promise.all([a.play(), b.play()]).catch(() => {});
+        this.playing = true;
+        // keep the second one on the first one's clock
+        this.tick = setInterval(() => {
+          this.current = a.currentTime;
+          if (Math.abs(b.currentTime - a.currentTime) > 0.12) b.currentTime = a.currentTime;
+        }, 100);
+      } else {
+        this.pause();
+      }
+    },
+    pause() {
+      clearInterval(this.tick);
+      this.players().forEach((a) => a && a.pause());
+      this.playing = false;
+    },
+    onEnded() {
+      this.pause();
+      this.seekTo(0);
+    },
+    seek(e) {
+      this.seekTo(parseFloat(e.target.value));
+    },
+    seekTo(t) {
+      this.players().forEach((a) => {
+        if (a) a.currentTime = t;
+      });
+      this.current = t;
+    },
+    onKey(e) {
+      const t = e.target;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const typing = t && (t.isContentEditable || (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) && t.type !== 'range'));
+      if (typing) return;
+      if (e.key === ' ') {
+        e.preventDefault();
+        this.toggle();
+      } else if (e.key === 'f' || e.key === 'F') {
+        this.hear(1 - this.heard);
+      } else if (this.voting && ['1', '2', '3'].includes(e.key)) {
+        this.$emit('vote', { 1: 'first', 2: 'second', 3: 'tie' }[e.key]);
+      }
+    },
+  },
+};

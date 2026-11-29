@@ -10,7 +10,7 @@ import math
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 import numpy as np
 import torch
@@ -174,6 +174,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
           resume_from: str | Path | None = None, stop_after: int | None = None,
           should_stop: Callable[[], bool] | None = None,
           every_steps: Sequence[tuple[int, Callable[[int], None]]] = (),
+          save_steps: Iterable[int] = (),
           on_checkpoint: Callable[[Path], None] | None = None,
           on_resume: Callable[[int], None] | None = None) -> TrainResult:
     """Train the stage's trainable roots on cached `items` for `cfg.steps` optimizer steps.
@@ -189,6 +190,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     train mode. `on_checkpoint(path)` is called after each checkpoint is written. `on_resume(step)` is called once
     with the restored step when `resume_from` is given, before the first new step.
     """
+    save_steps = set(save_steps)
     if stage.objective not in ("flow", "tokens"):
         raise ValueError(f"unknown objective {stage.objective!r}")
     if not items:
@@ -257,7 +259,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         if on_step is not None:
             on_step(done, total, lr)
         saved = False
-        if out_dir is not None and ((cfg.save_every and done % cfg.save_every == 0) or done == end):
+        if out_dir is not None and ((cfg.save_every and done % cfg.save_every == 0) or done in save_steps or done == end):
             result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
                                                       optimizer, gen, data_rng))
             saved = True
