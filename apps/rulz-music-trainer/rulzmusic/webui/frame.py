@@ -17,7 +17,7 @@ from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
 
 PAGES = (("Wizard", "auto_fix_high", "/wizard", "wizard"), ("Dataset", "library_music", "/dataset", "dataset"),
          ("Train", "tune", "/train", "train"), ("Monitor", "insights", "/monitor", "monitor"),
-         ("Settings", "settings", "/settings", "settings"))
+         ("Compare", "compare", "/compare", "compare"), ("Settings", "settings", "/settings", "settings"))
 
 # state -> (word, icon, tone). Status is always a word plus an icon, never colour alone.
 STATUS = {

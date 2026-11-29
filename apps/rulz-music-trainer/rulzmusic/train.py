@@ -489,6 +489,8 @@ def _save_probe_state(out: Path, scorer, settings, checkpoint: str | Path | None
 
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
          status: StatusWriter | None) -> dict:
+    atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
+                       json.dumps(dataclasses.asdict(cfg), default=str, indent=2).encode("utf-8"))
     loop_cfg = LoopConfig.from_dict({**cfg.train, "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
     check_loop_for_family(cfg.family, loop_cfg)
     samples = None if cfg.samples is None else SampleSettings.from_dict(cfg.samples)
@@ -579,8 +581,10 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
             mem = getattr(scorer, "_memorization", None)
             score_rows.extend(records)
-            summaries.append(summarize(step, records, scorer.baseline,
-                                       getattr(mem, "LYRIC_THRESHOLD", 0.3)))
+            summary = summarize(step, records, scorer.baseline, getattr(mem, "LYRIC_THRESHOLD", 0.3))
+            checkpoint = out / "checkpoints" / f"checkpoint-{step:06d}"
+            summary["checkpoint"] = rel_path(job_root, checkpoint) if step and (checkpoint / "state.json").is_file() else None
+            summaries.append(summary)
             if status is not None:
                 status.update(force=True, scores=list(score_rows), probe_summary=list(summaries))
             if step == 0:
@@ -664,9 +668,14 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             status.add_checkpoint(path)
 
     try:
+        save_steps = set()
+        if scorer is not None and samples is not None:
+            save_steps.add(loop_cfg.steps)
+            if samples.every > 0:
+                save_steps.update(range(samples.every, loop_cfg.steps + 1, samples.every))
         result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
                        should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
-                       every_steps=every_steps, on_checkpoint=on_checkpoint, on_resume=on_resume)
+                       every_steps=every_steps, save_steps=save_steps, on_checkpoint=on_checkpoint, on_resume=on_resume)
         stopped = result.stopped
         if samples is not None and not stopped and result.step not in rendered:
             with eval_mode(nets):

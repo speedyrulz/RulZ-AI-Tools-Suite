@@ -18,10 +18,11 @@ def register_pages() -> None:
     from nicegui import app, ui
     from starlette.responses import RedirectResponse
 
-    from . import dataset_page, monitor_page, player, settings_page, train_page, wizard_page
+    from . import compare_page, dataset_page, monitor_page, player, settings_page, train_page, wizard_page
     from .jobs import list_runs
 
     player.register_routes()
+    compare_page.register_routes()
 
     @ui.page("/")
     def index():
@@ -34,6 +35,7 @@ def register_pages() -> None:
     ui.page("/dataset")(dataset_page.build)
     ui.page("/train")(train_page.build)
     ui.page("/monitor")(monitor_page.build)
+    ui.page("/compare")(compare_page.build)
     ui.page("/settings")(settings_page.build)
     ui.page("/readme")(settings_page.build_readme)
 
