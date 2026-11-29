@@ -433,3 +433,25 @@ async def test_compare_keep_without_peft_folder_shows_only_lora_file(env, monkey
         note = next(iter(user.find(marker="keep-note-run-a-100").elements))
         assert "None" not in note.text and " and " not in note.text
         assert note.text.endswith("run-a-chosen.safetensors")
+
+
+def test_paths_from_status_json_are_checked_as_text_before_any_file_access(tmp_path, monkeypatch):
+    from pathlib import Path as _P
+
+    from rulzmusic.webui import jobs as _jobs
+    bs = chr(92)
+    for good in ("my-lora.safetensors", "sub/x_peft"):
+        assert _jobs.safe_relative(good)
+    for bad in (bs * 2 + "evil" + bs + "share" + bs + "x", "//evil/share/x", "C:/x", "C:" + bs + "x", "/etc/x",
+                "../x", "a" + bs + ".." + bs + ".." + bs + "x", bs + "x", ""):
+        assert not _jobs.safe_relative(bad), bad
+    touched = []
+    real_resolve = _P.resolve
+
+    def spy(self, *a, **k):
+        touched.append(str(self))
+        return real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(_P, "resolve", spy)
+    assert _jobs.run_folder_target(tmp_path, bs * 2 + "evil" + bs + "share" + bs + "x") is None
+    assert not any("evil" in t for t in touched)  # the share is never resolved (no network access)

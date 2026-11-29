@@ -9,6 +9,7 @@ from nicegui import background_tasks, run, ui
 
 from . import state
 from .frame import STATUS, StatusBadge, confirm, frame, notify_ok, open_folder
+from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
 from .jobs import (ACTIVE_STATES, LOG_FILE, display_state, list_runs, read_status, request_stop, run_folder_target,
                    tail_lines)
 from .player import audio_player
@@ -549,7 +550,7 @@ def build() -> None:
             cps = [str(c) for c in (status.get("checkpoints") or []) if c]
             raw_exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
             candidates = {str(k): str(v).strip() for k, v in raw_exports.items()
-                          if isinstance(v, str) and v.strip()}
+                          if isinstance(v, str) and v.strip() and safe_relative(v.strip())}
             if any((job_dir / rel).exists() for rel in candidates.values()):
                 exports = {k: rel for k, rel in candidates.items() if (job_dir / rel).exists()}
             else:
