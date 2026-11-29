@@ -510,7 +510,11 @@ async def build() -> None:
             say("Exporting...", "rulz-muted", "hourglass_top")
             try:
                 result = await run.io_bound(run_export, info["path"], step)
-                say(f"Exported: {result.get('lora')} and {result.get('peft_folder')}", "rz-ok", "check_circle")
+                exported = [str(result[k]).strip() for k in ("lora", "peft_folder")
+                            if isinstance(result.get(k), str) and str(result.get(k)).strip()]
+                if len(exported) > 1 and any(Path(p).exists() for p in exported):
+                    exported = [p for p in exported if Path(p).exists()]
+                say(f"Exported: {' and '.join(exported)}" if exported else "Exported", "rz-ok", "check_circle")
             except Exception as e:  # noqa: BLE001
                 log.warning("export of %s step %s failed: %s", name, step, e)
                 say(f"Export failed: {e}", "rz-err", "error")

@@ -164,9 +164,9 @@ def test_peft_folder(trained, tmp_path):
     assert torch.allclose(want, got, atol=1e-5)
 
 
-def test_only_plain_lora_exports():
+def test_oft_does_not_export():  # LoRA and LoKr (with or without DoRA) do: tests/test_acestep15_adapters.py
     model = tiny_model()
-    injected = inject_lora(model.decoder, 4, 4.0, ("q_proj",), kind="lokr")
+    injected = inject_lora(model.decoder, 4, 4.0, ("q_proj",), kind="oft")
     with pytest.raises(ValueError):
         ace_export.ace_peft_state_dict(injected)
     with pytest.raises(ValueError):

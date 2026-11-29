@@ -14,8 +14,8 @@ import torch
 from safetensors.torch import load_file
 from torch import nn
 
-from .common.lora import LoRALinear
-from .families.acestep15.export import save_ace_peft, save_peft_folder
+from .common.lora import LoRALinear, factorization
+from .families.acestep15.export import is_plain_lora, save_ace_peft, save_peft_folder
 from .families.acestep15.stage import AceStepSettings
 from .train import RunConfig, resolve_rights
 
@@ -40,30 +40,7 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
     if not (checkpoint / "state.json").is_file():
         raise FileNotFoundError(f"checkpoint is incomplete or missing state.json: {checkpoint}")
     tensors = load_file(str(checkpoint / "trainable.safetensors"), device="cpu")
-    pairs: dict[str, dict[str, torch.Tensor]] = {}
-    prefix = "dit.decoder."  # stage.load_trainable returns {"dit": model} and injects into model.decoder
-    for key, tensor in tensors.items():
-        suffix = next((s for s in ("lora_down.weight", "lora_up.weight") if key.endswith("." + s)), None)
-        if not key.startswith(prefix) or suffix is None:
-            raise ValueError(f"unexpected checkpoint parameter: {key}")
-        module = key[len(prefix):-(len(suffix) + 1)]
-        if not module or module.rsplit(".", 1)[-1] not in settings.targets:
-            raise ValueError(f"unexpected checkpoint module: {module}")
-        pairs.setdefault(module, {})[suffix] = tensor
-    adapters = {}
-    for module, pair in pairs.items():
-        if set(pair) != {"lora_down.weight", "lora_up.weight"}:
-            raise ValueError(f"incomplete LoRA pair: {module}")
-        a, b = pair["lora_down.weight"], pair["lora_up.weight"]
-        if a.ndim != 2 or b.ndim != 2 or a.shape[0] != settings.rank or b.shape[1] != settings.rank:
-            raise ValueError(f"invalid LoRA shapes or rank: {module}")
-        adapter = LoRALinear(nn.Linear(a.shape[1], b.shape[0], device="meta"), settings.rank, settings.alpha)
-        with torch.no_grad():
-            adapter.lora_down.weight.copy_(a)
-            adapter.lora_up.weight.copy_(b)
-        adapters[module] = adapter
-    if not adapters:
-        raise ValueError("checkpoint contains no LoRA adapters")
+    adapters = _rebuild_adapters(tensors, settings)
     name = name or f"{cfg.name}-chosen"
     if name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
         raise ValueError("name must be a file name")
@@ -71,29 +48,99 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
     rights = resolve_rights(cfg)
     meta = dict(variant=settings.variant, trainer="RulZ Music Trainer", steps=step,
                 rights_source=rights["source"], rights_note=rights["note"], chosen_step=step)
-    _write_both(run, single, folder, lambda path: save_ace_peft(adapters, path, **meta),
-                lambda path: save_peft_folder(adapters, path, **meta))
-    return {"lora": str(single), "peft_folder": str(folder), "step": step}
+    if is_plain_lora(adapters):
+        _write_both(run, single, folder, lambda path: save_ace_peft(adapters, path, **meta),
+                    lambda path: save_peft_folder(adapters, path, **meta))
+        return {"lora": str(single), "peft_folder": str(folder), "step": step}
+    # LoKr and DoRA: PEFT cannot hold them, so there is only the single file (it loads in ComfyUI)
+    _write_both(run, single, None, lambda path: save_ace_peft(adapters, path, **meta), None)
+    return {"lora": str(single), "peft_folder": None, "step": step}
 
 
-def _write_both(run: Path, single: Path, folder: Path, write_single, write_folder) -> None:
-    """Write the single file and the PEFT folder so that an earlier kept pair is never lost: the new pair is written
-    beside the final names, the old pair is moved to backups, the new pair moved in, and the backups deleted only when
-    both are in place. Any failure on the way puts the old pair back."""
+CHECKPOINT_PARTS = {"lora": ("lora_down.weight", "lora_up.weight"), "lokr": ("lokr_w1", "lokr_w2")}
+
+
+def _rebuild_adapters(tensors: dict[str, torch.Tensor], settings: AceStepSettings) -> dict[str, LoRALinear]:
+    """The adapter wrappers a checkpoint's trainable tensors describe, without the base model: each wraps a stand-in
+    Linear on the meta device, and the tensors are copied in. DoRA's magnitude comes from the checkpoint's own
+    `dora_scale`, never from the base weight's column norms (the stand-in has no data to read)."""
+    prefix = "dit.decoder."  # stage.load_trainable returns {"dit": model} and injects into model.decoder
+    parts = CHECKPOINT_PARTS[settings.adapter] + (("dora_scale",) if settings.dora else ())
+    known = {p for kind in CHECKPOINT_PARTS.values() for p in kind} | {"dora_scale"}
+    found: dict[str, dict[str, torch.Tensor]] = {}
+    for key, tensor in tensors.items():
+        suffix = next((p for p in known if key.endswith("." + p)), None)
+        if not key.startswith(prefix) or suffix is None:
+            raise ValueError(f"unexpected checkpoint parameter: {key}")
+        module = key[len(prefix):-(len(suffix) + 1)]
+        if not module or module.rsplit(".", 1)[-1] not in settings.targets:
+            raise ValueError(f"unexpected checkpoint module: {module}")
+        found.setdefault(module, {})[suffix] = tensor
+    adapters = {}
+    for module, got in found.items():
+        if set(got) != set(parts):
+            raise ValueError(f"incomplete or mismatched {settings.adapter} tensors (the run config needs {parts}): "
+                             f"{module} has {sorted(got)}")
+        adapters[module] = _rebuild_adapter(module, got, settings)
+    if not adapters:
+        raise ValueError("checkpoint contains no adapters")
+    return adapters
+
+
+def _rebuild_adapter(module: str, got: dict[str, torch.Tensor], settings: AceStepSettings) -> LoRALinear:
+    if settings.adapter == "lora":
+        a, b = got["lora_down.weight"], got["lora_up.weight"]
+        if a.ndim != 2 or b.ndim != 2 or a.shape[0] != settings.rank or b.shape[1] != settings.rank:
+            raise ValueError(f"invalid LoRA shapes or rank: {module}")
+        in_features, out_features = a.shape[1], b.shape[0]
+    else:
+        a, b = got["lokr_w1"], got["lokr_w2"]
+        if a.ndim != 2 or b.ndim != 2:
+            raise ValueError(f"invalid LoKr shapes: {module}")
+        out_features, in_features = a.shape[0] * b.shape[0], a.shape[1] * b.shape[1]
+        if (factorization(out_features, settings.lokr_factor), factorization(in_features, settings.lokr_factor)) != (
+                (a.shape[0], b.shape[0]), (a.shape[1], b.shape[1])):
+            raise ValueError(f"invalid LoKr shapes or factor {settings.lokr_factor}: {module}")
+    # DoRA is switched on after building: its constructor would read the (meta) base weight for the magnitude
+    adapter = LoRALinear(nn.Linear(in_features, out_features, bias=False, device="meta"), settings.rank,
+                         settings.alpha, kind=settings.adapter, factor=settings.lokr_factor)
+    with torch.no_grad():
+        for part, tensor in zip(CHECKPOINT_PARTS[settings.adapter], (a, b)):
+            target = adapter.adapter_params()[part.split(".")[0]]  # lora_down.weight -> lora_down
+            if tuple(target.shape) != tuple(tensor.shape):
+                raise ValueError(f"invalid {settings.adapter} shape of {part}: {module}")
+            target.copy_(tensor)
+        if settings.dora:
+            scale = got["dora_scale"]
+            if tuple(scale.shape) != (in_features,):
+                raise ValueError(f"invalid dora_scale shape (expected [{in_features}]): {module}")
+            adapter.dora = True
+            adapter.dora_scale = nn.Parameter(scale.detach().float().clone())
+    return adapter
+
+
+def _write_both(run: Path, single: Path, folder: Path | None, write_single, write_folder) -> None:
+    """Write the single file and the PEFT folder (none when `folder` is None) so that an earlier kept pair is never
+    lost: the new pair is written beside the final names, the old pair is moved to backups, the new pair moved in, and
+    the backups deleted only when both are in place. Any failure on the way puts the old pair back."""
     tag = uuid.uuid4().hex[:8]
-    new_single, new_folder = run / f".{single.name}.new-{tag}", run / f".{folder.name}.new-{tag}"
-    old_single, old_folder = run / f".{single.name}.old-{tag}", run / f".{folder.name}.old-{tag}"
+    new_single, old_single = run / f".{single.name}.new-{tag}", run / f".{single.name}.old-{tag}"
+    new_folder = old_folder = None
+    if folder is not None:
+        new_folder, old_folder = run / f".{folder.name}.new-{tag}", run / f".{folder.name}.old-{tag}"
     moved: list[tuple[Path, Path]] = []  # (backup, final) of the old outputs moved aside
     placed: list[Path] = []  # new outputs already moved to their final names
     try:
         write_single(new_single)
-        write_folder(new_folder)
+        if folder is not None:
+            write_folder(new_folder)
         for final, backup in ((single, old_single), (folder, old_folder)):
-            if final.exists():
+            if final is not None and final.exists():
                 os.replace(final, backup)
                 moved.append((backup, final))
-        os.replace(new_folder, folder)
-        placed.append(folder)
+        if folder is not None:
+            os.replace(new_folder, folder)
+            placed.append(folder)
         os.replace(new_single, single)
         placed.append(single)
     except BaseException:
@@ -108,6 +155,8 @@ def _write_both(run: Path, single: Path, folder: Path, write_single, write_folde
         raise
     finally:
         for leftover in (new_single, new_folder):
+            if leftover is None:
+                continue
             if leftover.is_dir():
                 shutil.rmtree(leftover, ignore_errors=True)
             elif leftover.exists():

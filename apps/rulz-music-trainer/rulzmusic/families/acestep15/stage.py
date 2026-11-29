@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import inspect
+import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -15,9 +17,11 @@ from typing import Any, Callable, Iterable
 import numpy as np
 import torch
 
-from ...common.lora import LoRALinear, inject_lora
+from ...common.lora import LoRALinear, adapter_label, inject_lora
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
+
+log = logging.getLogger("rulzmusic")
 
 DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
 AUDIO_SOURCES = ("mix", "instrumental")
@@ -225,7 +229,8 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
     `from_pretrained` cannot be used: transformers 5 builds the model on the meta device, and the official
     ResidualFSQ layer asserts on a tensor value while it is built. So the model is built on the CPU in `dtype`
     (without random weight init, which the checkpoint overwrites) and the weights are copied in; any weight the
-    checkpoint lacks is an error.
+    checkpoint lacks is an error, and so is any checkpoint weight the model does not have. The shards are loaded one
+    at a time (an XL checkpoint is about 20 GB: all of it in one state dict would double the memory).
     """
     import json
     from contextlib import nullcontext
@@ -252,17 +257,20 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
             model = cls(config)
     finally:
         torch.set_default_dtype(previous)
-    state: dict[str, torch.Tensor] = {}
+    seen: set[str] = set()
+    unexpected: list[str] = []
     for name in names:
-        state.update(load_file(str(folder / name)))
-    missing, unexpected = model.load_state_dict(state, strict=False)
+        shard = load_file(str(folder / name))
+        _, extra = model.load_state_dict(shard, strict=False)  # copies the matching tensors, cast to `dtype`
+        seen.update(shard)
+        unexpected.extend(extra)
+        del shard
+    missing = sorted(set(model.state_dict()) - seen)
     if missing:
         raise RuntimeError(f"{folder} lacks {len(missing)} weights of the model, for example {missing[:3]}")
     if unexpected:
-        import logging
-
-        logging.getLogger("rulzmusic").warning("ignored %d unexpected weights in %s, for example %s", len(unexpected),
-                                               folder, unexpected[:3])
+        raise RuntimeError(f"{folder} has {len(unexpected)} weights the model does not have, for example "
+                           f"{sorted(unexpected)[:3]}")
     # The official from_pretrained computes the rotary inverse frequencies in float32; keep them there through the cast.
     freqs = {n: b.detach().clone() for n, b in model.named_buffers() if n.rsplit(".", 1)[-1].endswith("inv_freq")}
     model = model.to(dtype).eval()
@@ -491,12 +499,16 @@ class AceStepAcousticStage(Stage):
         return load_official_model(s.variant, self.files.dit_dir, torch_dtype(s.model_dtype), s.attn_implementation)
 
     def load_trainable(self, cfg: Any = None) -> dict[str, torch.nn.Module]:
-        """The DiT with every weight frozen and a LoRA on the decoder's attention projections. `cfg` may carry
-        rank / alpha / dropout / gradient_checkpointing to override the stage's settings."""
+        """The DiT with every weight frozen and an adapter (LoRA or LoKr, with or without DoRA) on the decoder's
+        attention projections. `cfg` may carry rank / alpha / dropout / gradient_checkpointing / adapter / dora /
+        lokr_factor / base_precision to override the stage's settings. With base_precision "int8" the decoder's frozen
+        Linear weights are quantized first (on the CPU copy, with the quantizing itself on the training device), so the
+        bf16 decoder never reaches the GPU."""
         s = self.settings
         overrides = {k: (cfg.get(k) if isinstance(cfg, dict) else getattr(cfg, k, None))
-                     for k in ("rank", "alpha", "dropout", "gradient_checkpointing")}
-        s = replace(s, **{k: v for k, v in overrides.items() if v is not None})
+                     for k in ("rank", "alpha", "dropout", "gradient_checkpointing", "adapter", "dora", "lokr_factor",
+                               "base_precision")}
+        s = replace(s, **{k: v for k, v in overrides.items() if v is not None})  # __post_init__ validates them
         model = self._build_model()
         model.requires_grad_(False)
         model.config.use_cache = False
@@ -504,12 +516,20 @@ class AceStepAcousticStage(Stage):
         # audio tokenizer and detokenizer stay on the CPU, so they take no GPU memory.
         null_condition = model.null_condition_emb.detach().float().cpu().clone()
         device = resolve_device(s.device)
+        if s.base_precision == "int8":
+            from .quantize import quantize_decoder
+
+            count = quantize_decoder(model.decoder, work_device=device)
+            log.info("int8 base weights: %d decoder Linear layers quantized", count)
         model.decoder.to(device)
         model.null_condition_emb = torch.nn.Parameter(model.null_condition_emb.detach().to(device),
                                                       requires_grad=False)
-        self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout)
+        self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout, kind=s.adapter,
+                                    factor=s.lokr_factor, dora=s.dora)
         if not self.injected:
-            raise ValueError(f"no decoder module matches the LoRA targets {tuple(s.targets)}")
+            raise ValueError(f"no decoder module matches the adapter targets {tuple(s.targets)}")
+        log.info("adapter: %s on %d modules", adapter_label(s.adapter, s.rank, s.alpha, s.lokr_factor, dora=s.dora),
+                 len(self.injected))
         if s.gradient_checkpointing:
             model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         self.model = model
@@ -575,15 +595,23 @@ class AceStepAcousticStage(Stage):
         return torch.maximum(t, r)
 
     # ---- export
+    def supports_peft_folder(self, adapters: dict[str, LoRALinear] | None = None) -> bool:
+        """True when the adapter can be written as a PEFT folder: plain LoRA only (PEFT has no LoKr, and cannot read
+        DoRA's input axis). The single file loads in ComfyUI for every combination."""
+        from . import export as ace_export
+
+        return ace_export.is_plain_lora(self.injected if adapters is None else adapters)
+
     def export(self, adapters: dict[str, LoRALinear] | None = None, fmt: str = "ace_peft",
                path: str | Path | None = None, **metadata: Any):
-        """"ace_peft": the single-file state dict (written to `path` when given). "peft_folder": a PEFT adapter
-        folder at `path`. `adapters` defaults to the LoRA this stage injected."""
+        """"ace_peft": the single-file state dict (written to `path` when given) for LoRA, LoRA + DoRA, LoKr and
+        LoKr + DoRA. "peft_folder": a PEFT adapter folder at `path`, for plain LoRA only (see `supports_peft_folder`).
+        `adapters` defaults to the adapter this stage injected."""
         from . import export as ace_export
 
         injected = self.injected if adapters is None else adapters
         if not injected:
-            raise ValueError("nothing to export: no LoRA has been injected")
+            raise ValueError("nothing to export: no adapter has been injected")
         meta = dict(variant=self.settings.variant, **metadata)
         if fmt == "ace_peft":
             if path is not None:
@@ -661,9 +689,13 @@ class AceStepAcousticStage(Stage):
                 if silence.shape[1] < length:
                     silence = silence.repeat(1, -(-length // silence.shape[1]), 1)
                 extra: dict[str, Any] = {}
-                if s.variant != "turbo":
-                    extra = dict(infer_steps=int(steps), diffusion_guidance_sale=float(guidance), shift=1.0,
-                                 use_progress_bar=False)
+                if not s.variant.endswith("turbo"):  # turbo and xl-turbo use their own few-step sampler settings
+                    # the XL base / sft generate_audio renamed the misspelt `diffusion_guidance_sale` (the old name
+                    # still works there, with a warning): pass the name this model's generate_audio takes
+                    takes = inspect.signature(model.generate_audio).parameters
+                    guidance_name = "diffusion_guidance_scale" if "diffusion_guidance_scale" in takes                         else "diffusion_guidance_sale"
+                    extra = {"infer_steps": int(steps), guidance_name: float(guidance), "shift": 1.0,
+                             "use_progress_bar": False}
                 used: set[str] = set()
                 for prompt, (th, tm, lh, lm) in zip(prompts, encoded):
                     out = model.generate_audio(

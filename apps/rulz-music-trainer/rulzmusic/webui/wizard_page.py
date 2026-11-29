@@ -15,6 +15,8 @@ from .widgets import card, folder_input, page_title
 VARIANT_TEXT = {
     "base": "base: the one to train on (recommended)",
     "sft": "sft: the supervised fine-tune, an option for a different flavour",
+    "xl-base": "XL base: about 4B parameters, about 20 GB download",
+    "xl-sft": "XL sft: the XL supervised fine-tune (about 4B parameters, about 20 GB download)",
 }
 GOALS = (("Style LoRA", "palette", True, "Teach the model the sound of a set of songs."),
          ("Voice LoRA", "record_voice_over", False, "Coming later."),
@@ -23,9 +25,10 @@ GOALS = (("Style LoRA", "palette", True, "Teach the model the sound of a set of 
 
 
 def settings_summary(rec: dict) -> str:
+    extra = f", {rec['base_precision']} base weights" if rec.get("base_precision", "bf16") != "bf16" else ""
     return (f"rank {rec['rank']}, alpha {rec['alpha']:g}, lr {rec['lr']:g}, {rec['lr_scheduler']}, "
             f"warm-up {rec['warmup_steps']} steps, {rec['steps']} steps, grad_accum {rec['grad_accum']}, "
-            f"crop {rec['max_seconds']:g} s, save and sample every {rec['save_every']} steps")
+            f"crop {rec['max_seconds']:g} s, save and sample every {rec['save_every']} steps{extra}")
 
 
 def build() -> None:
@@ -48,9 +51,13 @@ def build() -> None:
                 ui.label("MIT licence for the weights, Apache-2.0 for the code").classes("rz-hint")
             ui.label("Music from a caption and lyrics. The weights are about 11 GB and download from Hugging Face "
                      "the first time a run needs them.").classes("text-sm rulz-muted")
-            variant = ui.radio({v: VARIANT_TEXT[v] for v in TRAIN_VARIANTS}, value=st.form.get("variant", "base")) \
-                .props("dense")
-            ui.label("turbo is the fast 8-step variant: it renders samples only and is not trained.").classes("rz-hint")
+            default_variant = st.form.get("variant", "base")
+            if default_variant not in TRAIN_VARIANTS:
+                default_variant = "base"
+            variant = ui.radio({v: VARIANT_TEXT.get(v, v) for v in TRAIN_VARIANTS}, value=default_variant) \
+                .props("dense").mark("wizard-variant")
+            ui.label("turbo is the fast 8-step variant: it renders samples only and is not trained.") \
+                .classes("rz-hint rz-faint")
 
         with card("4  Goal", "flag"):
             with ui.row().classes("gap-3 w-full"):
