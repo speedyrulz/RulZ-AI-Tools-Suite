@@ -5,8 +5,9 @@ import argparse
 import dataclasses
 import json
 import os
+import shutil
 import sys
-import tempfile
+import uuid
 from pathlib import Path
 
 import torch
@@ -70,21 +71,52 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
     rights = resolve_rights(cfg)
     meta = dict(variant=settings.variant, trainer="RulZ Music Trainer", steps=step,
                 rights_source=rights["source"], rights_note=rights["note"], chosen_step=step)
-    with tempfile.TemporaryDirectory(prefix=".export-", dir=run) as tmp:
-        tmp = Path(tmp)
-        save_ace_peft(adapters, tmp / "adapter.safetensors", **meta)
-        save_peft_folder(adapters, tmp / "peft", **meta)
-        backup = tmp / "previous"
-        if folder.exists():
-            os.replace(folder, backup)
-        try:
-            os.replace(tmp / "peft", folder)
-        except BaseException:
-            if backup.exists():
-                os.replace(backup, folder)
-            raise
-        os.replace(tmp / "adapter.safetensors", single)
+    _write_both(run, single, folder, lambda path: save_ace_peft(adapters, path, **meta),
+                lambda path: save_peft_folder(adapters, path, **meta))
     return {"lora": str(single), "peft_folder": str(folder), "step": step}
+
+
+def _write_both(run: Path, single: Path, folder: Path, write_single, write_folder) -> None:
+    """Write the single file and the PEFT folder so that an earlier kept pair is never lost: the new pair is written
+    beside the final names, the old pair is moved to backups, the new pair moved in, and the backups deleted only when
+    both are in place. Any failure on the way puts the old pair back."""
+    tag = uuid.uuid4().hex[:8]
+    new_single, new_folder = run / f".{single.name}.new-{tag}", run / f".{folder.name}.new-{tag}"
+    old_single, old_folder = run / f".{single.name}.old-{tag}", run / f".{folder.name}.old-{tag}"
+    moved: list[tuple[Path, Path]] = []  # (backup, final) of the old outputs moved aside
+    placed: list[Path] = []  # new outputs already moved to their final names
+    try:
+        write_single(new_single)
+        write_folder(new_folder)
+        for final, backup in ((single, old_single), (folder, old_folder)):
+            if final.exists():
+                os.replace(final, backup)
+                moved.append((backup, final))
+        os.replace(new_folder, folder)
+        placed.append(folder)
+        os.replace(new_single, single)
+        placed.append(single)
+    except BaseException:
+        for path in placed:  # take the half-placed new pair out again
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        for backup, final in moved:
+            if backup.exists() and not final.exists():
+                os.replace(backup, final)
+        raise
+    finally:
+        for leftover in (new_single, new_folder):
+            if leftover.is_dir():
+                shutil.rmtree(leftover, ignore_errors=True)
+            elif leftover.exists():
+                leftover.unlink(missing_ok=True)
+    for backup, _ in moved:  # both new outputs are in place: the old pair can go
+        if backup.is_dir():
+            shutil.rmtree(backup, ignore_errors=True)
+        else:
+            backup.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:

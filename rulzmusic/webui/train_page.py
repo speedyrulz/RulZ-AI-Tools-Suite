@@ -302,6 +302,9 @@ def build() -> None:
             if is_race_running():
                 notify_error("A race is already running. Stop it or wait for it to end.")
                 return
+            if st.encoder.is_running():
+                notify_error("An encode is running. Wait for it to end or cancel it on the Dataset page.")
+                return
             setting = str(form.get("race_setting") or default_race_setting)
             raw_values = str(form.get("race_values") or "")
             try:

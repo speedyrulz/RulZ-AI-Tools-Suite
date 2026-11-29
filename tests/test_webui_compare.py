@@ -365,3 +365,28 @@ async def test_keep_refuses_while_the_run_is_training(env, monkeypatch):
         user.find(marker="keep-run-y-100").click()
         await user.should_see("chosen_peft", retries=100)
         assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+async def test_only_the_top_keepable_row_is_primary_and_a_long_error_has_its_own_line(env, monkeypatch):
+    root = env["root"]
+    script = env["tmp"] / "bad_export.py"
+    long_path = "C:/" + "very_long_folder_name/" * 12 + "checkpoint"
+    script.write_text(f"import sys\nprint('cannot read {long_path}', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+    export = lambda run_dir, step: [sys.executable, str(script)]  # noqa: E731
+    x, y = {"run": "run-x", "step": 100}, {"run": "run-y", "step": 100}
+    votes.record(root, x, y, "p1", 1, "b", blind=True)  # run-y ranks first
+    async with simulate() as user:
+        cp = await open_page(user, monkeypatch, export=export)
+        await choose(user)
+        await user.should_see("Wins 1", retries=50)
+        first = next(iter(user.find(marker="keep-run-y-100").elements))
+        second = next(iter(user.find(marker="keep-run-x-100").elements))
+        assert first._props.get("color") == "primary" and "rz-secondary" not in first.classes
+        assert "rz-secondary" in second.classes
+        user.find(marker="keep-run-y-100").click()
+        await user.should_see("Export failed: cannot read", retries=100)
+        note = next(iter(user.find(marker="keep-note-run-y-100").elements))
+        assert "rz-err" in note.classes and note._style.get("overflow-wrap") == "anywhere"
+        # the note sits in its own row under the tally row, not beside the run name
+        row = note.parent_slot.parent
+        assert "w-full" in row.classes

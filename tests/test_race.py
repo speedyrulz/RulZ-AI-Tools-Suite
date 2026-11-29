@@ -433,7 +433,7 @@ def st(tmp_path, monkeypatch):
 
 def test_state_wires_the_race_into_the_siblings(st):
     assert st.race in st.jobs.siblings and st.race in st.prep.siblings
-    assert set(st.race.siblings) == {st.jobs, st.prep}
+    assert set(st.race.siblings) == {st.jobs, st.prep, st.encoder}
 
 
 def test_active_run_with_nothing(st):
@@ -472,5 +472,99 @@ def test_active_run_reports_a_running_race(st, tmp_path):
         (st.race.folder / jobs.RACE_RECORD_FILE).write_text(json.dumps(
             {"pid": 0, "job_dir": str(folder), "started": time.time(), "create_time": None}))
         assert state.active_run(st) == (Path(data["runs"][1]["job_dir"]), True)
+    finally:
+        child.kill()
+
+
+# ---------------------------------------------------------------------------------------------------- runner failure
+
+def test_runner_failure_ends_the_child_before_marking_failed(tmp_path, monkeypatch):
+    folder = make(tmp_path)
+    procs = []
+    real_popen = jobs._popen
+
+    def popen(*a, **k):
+        procs.append(real_popen(*a, **k))
+        return procs[-1]
+
+    real_write = race.write_race
+    calls = {"failed_once": False}
+
+    def flaky_write(f, data):
+        if not calls["failed_once"] and any(r.get("pid") for r in data["runs"]):
+            calls["failed_once"] = True
+            raise OSError("disk full")
+        real_write(f, data)
+
+    monkeypatch.setattr(jobs, "_popen", popen)
+    monkeypatch.setattr(race, "write_race", flaky_write)
+    assert race.run_race(folder, command=trainer_for({}, default="wait"), poll=0.05, cwd=tmp_path) == "failed"
+    assert procs and procs[0].poll() is not None  # the trainer was ended
+    data = race.read_race(folder)
+    assert data["runs"][0]["state"] == "failed" and data["runs"][0]["pid"] is None
+    assert data["state"] == "failed"
+
+
+def test_runner_failure_with_an_unstoppable_child_keeps_the_row_running(tmp_path, monkeypatch):
+    folder = make(tmp_path)
+
+    class Stuck:
+        pid = jobs.os.getpid()
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+    real_write = race.write_race
+    calls = {"n": 0}
+
+    def flaky_write(f, data):
+        if any(r.get("pid") for r in data["runs"]):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("disk full")
+        real_write(f, data)
+
+    monkeypatch.setattr(jobs, "_popen", lambda *a, **k: Stuck())
+    monkeypatch.setattr(race, "write_race", flaky_write)
+    monkeypatch.setattr(race, "TERMINATE_WAIT", 0.1)
+    monkeypatch.setattr(race, "KILL_WAIT", 0.1)
+    assert race.run_race(folder, command=trainer_for({}), poll=0.05, cwd=tmp_path) == "failed"
+    run = race.read_race(folder)["runs"][0]
+    assert run["state"] == "running" and run["pid"] == jobs.os.getpid()
+
+
+# ---------------------------------------------------------------------------------------------------- GPU exclusion
+
+def test_encoder_and_other_jobs_refuse_each_other(st, tmp_path):
+    enc = st.encoder
+    enc.command = lambda config: [sys.executable, "-c", "import time; time.sleep(30)"]
+    enc.start(tmp_path / "c.yaml", tmp_path / "e.log")
+    try:
+        with pytest.raises(jobs.JobError, match="encode job is running"):
+            st.race.start(make(tmp_path))
+        with pytest.raises(jobs.JobError, match="encode job is running"):
+            st.jobs.start(tmp_path / "plain", "x: 1")
+        with pytest.raises(jobs.JobError, match="encode job is running"):
+            st.prep.start(tmp_path / "prep", tmp_path)
+    finally:
+        enc.cancel()
+        wait_for(lambda: not enc.is_running())
+    # and the reverse: a live race child blocks the encoder
+    folder = make(tmp_path, name="second")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        data = race.read_race(folder)
+        data["runs"][0].update(state="running", pid=child.pid, create_time=psutil.Process(child.pid).create_time())
+        race.write_race(folder, data)
+        (st.race.folder / jobs.RACE_RECORD_FILE).write_text(json.dumps(
+            {"pid": 0, "job_dir": str(folder), "started": time.time(), "create_time": None}))
+        with pytest.raises(jobs.JobError, match="race job is running"):
+            enc.start(tmp_path / "c.yaml", tmp_path / "e.log")
     finally:
         child.kill()
