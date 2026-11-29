@@ -167,8 +167,9 @@ def is_instrumental_text(lyrics: str | None) -> bool:
 
 def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, train_rels: list[str],
                   held_out: list[str], audio_source: str, custom: list[dict] | None = None) -> list[dict]:
-    """The probes of one set, each {"name", "caption", "lyrics", "own"} (`own`: the held-out song's path, else None).
-    The same list is rendered at every seed."""
+    """The probes of one set, each {"name", "id", "caption", "lyrics", "own"} (`own`: the held-out song's path, else
+    None). `id` is what the step-0 baseline is keyed by: the name, but for a held-out probe the song's path, so a
+    renumbered `held_out_<n>` never meets another song's baseline. The same list is rendered at every seed."""
     from .train import read_sidecars
 
     root = Path(dataset)
@@ -180,18 +181,39 @@ def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, trai
     instrumental = audio_source == "instrumental"
     first = read_sidecars(root / train_rels[0]) if train_rels else {}
     text = caption(first)
-    prompts = [{"name": "in_style", "caption": text, "lyrics": INSTRUMENTAL if instrumental else first.get("lyrics", ""),
-                "own": None},
-               {"name": "instrumental", "caption": text, "lyrics": INSTRUMENTAL, "own": None},
-               {"name": "neutral", "caption": settings.neutral, "lyrics": INSTRUMENTAL, "own": None}]
+    prompts = [{"name": "in_style", "id": "in_style", "caption": text,
+                "lyrics": INSTRUMENTAL if instrumental else first.get("lyrics", ""), "own": None},
+               {"name": "instrumental", "id": "instrumental", "caption": text, "lyrics": INSTRUMENTAL, "own": None},
+               {"name": "neutral", "id": "neutral", "caption": settings.neutral, "lyrics": INSTRUMENTAL, "own": None}]
     for n, rel in enumerate(held_out, 1):
         item = read_sidecars(root / rel)
-        prompts.append({"name": f"held_out_{n}", "caption": caption(item),
+        prompts.append({"name": f"held_out_{n}", "id": f"held_out:{rel}", "caption": caption(item),
                         "lyrics": INSTRUMENTAL if instrumental else item.get("lyrics", ""), "own": rel})
     for p in custom or []:
-        prompts.append({"name": f"custom_{p.get('name') or 'prompt'}", "caption": p.get("caption", ""),
+        name = f"custom_{p.get('name') or 'prompt'}"
+        prompts.append({"name": name, "id": name, "caption": p.get("caption", ""),
                         "lyrics": p.get("lyrics", ""), "own": None})
     return prompts
+
+
+def prompts_from_state(state: dict | None, held_out: list[str]) -> list[dict] | None:
+    """The probes of the run a state file belongs to, so a resumed run compares like with like (the captions, lyrics
+    and held-out songs of the step-0 baseline). Probes of a held-out song that is gone are dropped. None when the
+    state has no usable list (the caller builds the probes from the dataset)."""
+    raw = (state or {}).get("prompts")
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = []
+    for p in raw:
+        if not (isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("caption"), str)
+                and isinstance(p.get("lyrics"), str)):
+            return None
+        own = p.get("own")
+        if own is not None and own not in held_out:
+            continue
+        out.append({"name": p["name"], "id": p.get("id") or p["name"], "caption": p["caption"],
+                    "lyrics": p["lyrics"], "own": own})
+    return out or None
 
 
 # ---------------------------------------------------------------------------------------------------- the maths
@@ -245,13 +267,16 @@ def summarize(step: int, scores: list[dict], baseline: dict, memorization_lyric_
     def base(probe: str, seed: int, key: str):
         return ((baseline.get(probe) or {}).get(str(seed)) or {}).get(key)
 
+    def pid(r: dict) -> str:
+        return r.get("probe_id") or r["probe"]
+
     drift = [(r["seed"], r["style_train"] - base("neutral", r["seed"], "style_train")) for r in scores
-             if r["probe"] == "neutral" and r.get("style_train") is not None
+             if pid(r) == "neutral" and r.get("style_train") is not None
              and base("neutral", r["seed"], "style_train") is not None]
     held = [(r["seed"], r["style_held_out"]) for r in scores
             if r["probe"].startswith("held_out_") and r.get("style_held_out") is not None]
-    wer = [(r["seed"], r["wer"] - base(r["probe"], r["seed"], "wer")) for r in scores
-           if r.get("wer") is not None and base(r["probe"], r["seed"], "wer") is not None]
+    wer = [(r["seed"], r["wer"] - base(pid(r), r["seed"], "wer")) for r in scores
+           if r.get("wer") is not None and base(pid(r), r["seed"], "wer") is not None]
     pq = [(r["seed"], r["aesthetics"]["PQ"]) for r in scores
           if isinstance(r.get("aesthetics"), dict) and r["aesthetics"].get("PQ") is not None]
     out: dict[str, Any] = {"step": int(step)}
@@ -271,16 +296,21 @@ def summarize(step: int, scores: list[dict], baseline: dict, memorization_lyric_
 # ---------------------------------------------------------------------------------------------------- the state file
 
 def state_path(output_dir: str | Path) -> Path:
-    """`probes_state.json` next to the checkpoints (`<output_dir>/checkpoints/`)."""
+    """`probes_state.json` next to the checkpoints (`<output_dir>/checkpoints/`): the latest state of the run, for a
+    person looking; resuming reads the copy inside the checkpoint instead."""
     return Path(output_dir) / "checkpoints" / STATE_NAME
 
 
-def resume_state_path(resume_from: str | Path, output_dir: str | Path) -> Path | None:
-    """The state file of the run a checkpoint belongs to (next to its checkpoint folder), else this run's own."""
-    for candidate in (Path(resume_from).parent / STATE_NAME, state_path(output_dir)):
-        if candidate.is_file():
-            return candidate
-    return None
+def checkpoint_state_path(checkpoint: str | Path) -> Path:
+    """`probes_state.json` inside a checkpoint folder: the state as it was when that checkpoint was written."""
+    return Path(checkpoint) / STATE_NAME
+
+
+def resume_state_path(resume_from: str | Path) -> Path | None:
+    """The state file to resume from: only the one inside the checkpoint being continued (the output folder's own
+    file is replaced by every later run there, so it says nothing about this checkpoint). None when it has none."""
+    path = checkpoint_state_path(resume_from)
+    return path if path.is_file() else None
 
 
 def read_state(path: str | Path) -> dict | None:
@@ -444,32 +474,44 @@ class Scorer:
         clap = self._model("clap")
         if clap is not None:
             clap_mod = self._clap_module()
-            try:
-                for rel in [*self.train_rels, *self.held_out]:
-                    windows = self._cached_windows(rel, clap)
-                    vector = clap_mod.song_vector(windows)
-                    if rel in self.held_out:
-                        self.held_vectors[rel] = vector
-                    else:
-                        self.train_vectors.append(vector)
-            except Exception as e:
-                self._fail("clap", "reading the reference songs", e)
+            for rel in [*self.train_rels, *self.held_out]:  # one unreadable song is skipped, not the whole score
+                try:
+                    vector = clap_mod.song_vector(self._cached_windows(rel, clap))
+                except Exception as e:
+                    log.warning("score clap: reference song %s skipped (%s: %s)", rel, type(e).__name__, e)
+                    continue
+                if rel in self.held_out:
+                    self.held_vectors[rel] = vector
+                else:
+                    self.train_vectors.append(vector)
+            if not self.train_vectors:
+                log.warning("score clap: no readable training song, the CLAP scores stay empty")
                 self.broken.add("clap")
-                self.train_vectors, self.held_vectors = [], {}
+                self.held_vectors = {}
         if self.wants("memorization"):
             try:
                 mem = self._mem()
-                for rel in self.train_rels:
+            except Exception as e:
+                self._fail("memorization", "loading", e)
+                self.broken.add("memorization")
+                mem = None
+            for rel in self.train_rels if mem is not None else []:
+                try:
                     wave, sr = self._reference_audio(rel)
                     self.tracks[rel] = mem.chroma(wave, sr)
-                if not self.instrumental:
-                    from .train import read_sidecars
-
-                    self.lyrics = {rel: read_sidecars(self.dataset / rel).get("lyrics", "") for rel in self.train_rels}
-            except Exception as e:
-                self._fail("memorization", "reading the reference songs", e)
+                except Exception as e:
+                    log.warning("score memorization: reference song %s skipped (%s: %s)", rel, type(e).__name__, e)
+            if mem is not None and not self.tracks:
+                log.warning("score memorization: no readable training song, the memorization check stays empty")
                 self.broken.add("memorization")
-                self.tracks, self.lyrics = {}, {}
+            if self.tracks and not self.instrumental:
+                from .train import read_sidecars
+
+                for rel in self.tracks:
+                    try:
+                        self.lyrics[rel] = read_sidecars(self.dataset / rel).get("lyrics", "")
+                    except Exception as e:
+                        log.warning("score memorization: lyrics of %s skipped (%s)", rel, e)
 
     def _cached_windows(self, rel: str, clap) -> np.ndarray:
         if not self.instrumental:  # the duplicate cache is keyed to the original file
@@ -498,7 +540,9 @@ class Scorer:
 
     def _score_render(self, step: int, r: dict) -> dict:
         probe, seed, lyrics = r["probe"], int(r["seed"]), r.get("lyrics") or ""
-        rec: dict[str, Any] = {"step": int(step), "probe": probe, "seed": seed, "path": r.get("path_out", r["path"]),
+        pid = r.get("id") or probe
+        rec: dict[str, Any] = {"step": int(step), "probe": probe, "probe_id": pid, "seed": seed,
+                               "path": r.get("path_out", r["path"]),
                                "style_train": None, "style_held_out": None, "prompt_match": None, "from_start": None,
                                "melody": None, "melody_track": None, "lyrics": None, "lyrics_track": None,
                                "flagged": False, "wer": None, "aesthetics": None}
@@ -520,7 +564,7 @@ class Scorer:
             entry: dict[str, Any] = {"wer": rec["wer"], "style_train": rec["style_train"]}
             if vector is not None:
                 entry["vector"] = [float(x) for x in vector]
-            self.baseline.setdefault(probe, {})[str(seed)] = entry
+            self.baseline.setdefault(pid, {})[str(seed)] = entry
             if rec["flagged"]:
                 log.warning("memorization flag on the step-0 render %s (seed %d): the base model cannot have "
                             "memorized the training songs, so this is a false positive (kept in the data)", probe, seed)
@@ -544,7 +588,7 @@ class Scorer:
             if caption not in self._text_vectors:
                 self._text_vectors[caption] = np.asarray(clap.texts([caption]))[0]
             rec["prompt_match"] = float(clap_mod.prompt_match(windows, self._text_vectors[caption]))
-            base = ((self.baseline.get(rec["probe"]) or {}).get(str(rec["seed"])) or {}).get("vector")
+            base = ((self.baseline.get(rec["probe_id"]) or {}).get(str(rec["seed"])) or {}).get("vector")
             if rec["step"] != 0 and base is not None:
                 rec["from_start"] = float(np.dot(_unit(vector), _unit(np.asarray(base))))
             return vector
@@ -561,6 +605,7 @@ class Scorer:
         try:
             out = model.score(wave, sr, lyrics)
             rec["wer"] = None if out.get("wer") is None else float(out["wer"])  # None for instrumental text
+            rec["transcript"] = str(out.get("transcript") or "")[:400]  # what was heard, for the Monitor and the log
             return out.get("transcript")
         except Exception as e:
             self._fail("lyrics", "scoring", e)
@@ -581,7 +626,8 @@ class Scorer:
 
     # ---- the state file
     def state(self, settings: ProbeSettings | None = None) -> dict:
-        """What `probes_state.json` holds: the held-out list, seeds, neutral caption and the step-0 baseline."""
+        """What `probes_state.json` holds: the held-out list, seeds, neutral caption, the probes (name, id, caption,
+        lyrics, own song) and the step-0 baseline keyed by probe id."""
         s = settings or self.settings
         return {"version": STATE_VERSION, "held_out": list(self.held_out), "seeds": list(s.seeds),
-                "neutral": s.neutral, "baseline": self.baseline}
+                "neutral": s.neutral, "prompts": [dict(p) for p in self.prompts], "baseline": self.baseline}

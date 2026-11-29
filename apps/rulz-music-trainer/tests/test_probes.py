@@ -132,7 +132,9 @@ def test_probe_prompts_use_the_first_training_song_held_out_songs_and_custom_pro
     by = {p["name"]: p for p in prompts}
     assert by["in_style"]["caption"] == "TRAIN CAPTION" and by["in_style"]["lyrics"] == "train words"
     assert by["instrumental"]["caption"] == "TRAIN CAPTION" and by["instrumental"]["lyrics"] == "[Instrumental]"
-    assert by["neutral"] == {"name": "neutral", "caption": "plain caption", "lyrics": "[Instrumental]", "own": None}
+    assert by["neutral"] == {"name": "neutral", "id": "neutral", "caption": "plain caption",
+                             "lyrics": "[Instrumental]", "own": None}
+    assert by["held_out_1"]["id"] == "held_out:a.wav"  # the baseline is keyed by the song, not the number
     assert by["held_out_1"]["own"] == "a.wav" and by["held_out_1"]["lyrics"] == "held words"
     assert by["held_out_1"]["caption"] == "HELD CAPTION"
     assert by["custom_mine"]["lyrics"] == "my words"
@@ -211,9 +213,10 @@ def test_state_round_trip_and_resume_lookup(tmp_path):
     back = probes.read_state(path)
     assert back["held_out"] == ["a.wav"] and back["seeds"] == [1, 2]
     assert back["baseline"]["neutral"]["1"]["vector"] == [0.5, 0.5] and back["baseline"]["neutral"]["1"]["style_train"] == 0.25
-    assert probes.resume_state_path(out / "checkpoints" / "checkpoint-000010", tmp_path / "other") == path
-    assert probes.resume_state_path(tmp_path / "zzz" / "checkpoint-1", out) == path  # else this run's own
-    assert probes.resume_state_path(tmp_path / "zzz" / "checkpoint-1", tmp_path / "none") is None
+    ckpt = out / "checkpoints" / "checkpoint-000010"
+    assert probes.resume_state_path(ckpt) is None  # the output folder's own file does not count for a checkpoint
+    probes.write_state(probes.checkpoint_state_path(ckpt), state)
+    assert probes.resume_state_path(ckpt) == ckpt / "probes_state.json"
     path.write_text("{broken", encoding="utf-8")
     assert probes.read_state(path) is None
     path.write_text(json.dumps({"held_out": "no"}), encoding="utf-8")
@@ -578,7 +581,8 @@ def test_a_probe_run_leaves_out_the_held_out_song_renders_each_seed_and_scores(s
     row = next(r for r in status["scores"] if r["step"] == 4 and r["probe"] == "neutral" and r["seed"] == 42)
     assert row["path"] == "samples/step-000004/neutral_s42.wav" and row["from_start"] is not None
     assert set(row) == {"step", "probe", "seed", "path", "style_train", "style_held_out", "prompt_match", "from_start",
-                        "melody", "melody_track", "lyrics", "lyrics_track", "flagged", "wer", "aesthetics"}
+                        "melody", "melody_track", "lyrics", "lyrics_track", "flagged", "wer", "aesthetics", "transcript",
+                        "probe_id"}
     s0, s4 = status["probe_summary"][0], status["probe_summary"][-1]
     assert s0["step"] == 0 and s0["drift"] == 0.0 and s4["step"] == 4 and s4["drift"] > 0
     assert s4["wer_change"] == pytest.approx(-0.04) and s4["pq"] == pytest.approx(6.4)
@@ -709,7 +713,7 @@ def test_a_resume_that_would_train_on_a_held_out_song_is_refused(songs, fake_mod
 
 def test_a_resume_without_a_state_file_renders_a_baseline_with_the_lora_off_when_the_stage_can(songs, fake_models):
     checkpoint = _first_run(songs, fake_models)
-    (songs / "job" / "checkpoints" / "probes_state.json").unlink()
+    (checkpoint / "probes_state.json").unlink()
     stage = ProbeStage()
     _, _, status = _probe_run(songs, stage, steps=4, samples={"every": 0}, name="again",
                               extra={"resume_from": str(checkpoint)})
@@ -721,7 +725,7 @@ def test_a_resume_without_a_state_file_renders_a_baseline_with_the_lora_off_when
 
 def test_a_resume_without_a_state_file_and_no_lora_switch_leaves_drift_null(songs, fake_models, caplog):
     checkpoint = _first_run(songs, fake_models)
-    (songs / "job" / "checkpoints" / "probes_state.json").unlink()
+    (checkpoint / "probes_state.json").unlink()
 
     class NoSwitch(ProbeStage):
         adapters_off = None
@@ -735,3 +739,116 @@ def test_a_resume_without_a_state_file_and_no_lora_switch_leaves_drift_null(song
     assert last["drift"] is None and last["wer_change"] is None
     assert all(r["from_start"] is None for r in status["scores"])
     assert "no step-0 baseline" in caplog.text
+
+
+# ---- review fixes
+
+def test_each_checkpoint_carries_its_own_state_and_resume_reads_only_that_one(songs, fake_models):
+    checkpoint = _first_run(songs, fake_models)
+    inside = json.loads((checkpoint / "probes_state.json").read_text(encoding="utf-8"))
+    assert inside["held_out"] == ["s2.wav"] and inside["baseline"]["neutral"]["42"]["vector"]
+    assert [p["name"] for p in inside["prompts"]][:3] == ["in_style", "instrumental", "neutral"]
+    # another run replaced the output folder's own file: it must not matter to this checkpoint
+    probes.write_state(probes.state_path(songs / "job"), {"held_out": ["s0.wav"], "seeds": [5], "neutral": "x",
+                                                         "baseline": {}})
+    stage = ProbeStage()
+    _, _, status = _probe_run(songs, stage, steps=4, samples={"every": 0}, name="again",
+                              extra={"resume_from": str(checkpoint)})
+    assert [c["seed"] for c in stage.calls] == [42, 7] and status["held_out"] == ["s2.wav"]
+    assert status["probe_summary"][-1]["drift"] is not None
+    # the checkpoint written by the resumed run has the state too, baseline carried on
+    again = json.loads((songs / "again" / "checkpoints" / "checkpoint-000004" / "probes_state.json").read_text(
+        encoding="utf-8"))
+    assert again["baseline"] == inside["baseline"]
+
+
+def test_baseline_is_keyed_by_the_song_so_a_vanished_held_out_song_never_renumbers_onto_another(songs, fake_models):
+    stage = ProbeStage()
+    _probe_run(songs, stage, steps=2, samples={"every": 0}, probes_cfg={"held_out": ["s1.wav", "s2.wav"]})
+    checkpoint = songs / "job" / "checkpoints" / "checkpoint-000002"
+    state = json.loads((checkpoint / "probes_state.json").read_text(encoding="utf-8"))
+    assert set(state["baseline"]) >= {"held_out:s1.wav", "held_out:s2.wav", "neutral"}
+    for suffix in (".wav", ".caption.txt", ".lyrics.txt"):
+        (songs / "data" / f"s1{suffix}").unlink()  # held_out_1 (s1) disappears
+    stage2 = ProbeStage()
+    _, _, status = _probe_run(songs, stage2, steps=4, samples={"every": 0}, name="again",
+                              probes_cfg={"held_out": None}, extra={"resume_from": str(checkpoint)})
+    assert "held_out_2_s42" in stage2.calls[0]["names"] and "held_out_1_s42" not in stage2.calls[0]["names"]
+    row = next(r for r in status["scores"] if r["probe"] == "held_out_2" and r["seed"] == 42)
+    assert row["probe_id"] == "held_out:s2.wav" and row["from_start"] is not None  # its own baseline
+    assert row["style_held_out"] is not None
+    assert status["probe_summary"][-1]["wer_change"] is not None
+
+
+def test_a_resumed_run_reuses_the_probe_captions_of_the_baseline(songs, fake_models):
+    checkpoint = _first_run(songs, fake_models)
+    (songs / "data" / "s0.caption.txt").write_text("a different caption now", encoding="utf-8")
+    stage = ProbeStage()
+    _probe_run(songs, stage, steps=4, samples={"every": 0}, name="again", extra={"resume_from": str(checkpoint)})
+    assert stage.calls[0]["captions"][0] == "caption s0"  # not rebuilt from the edited sidecar
+
+
+def test_prompts_from_state_drops_probes_of_gone_songs_and_refuses_junk():
+    state = {"prompts": [{"name": "in_style", "id": "in_style", "caption": "c", "lyrics": "l", "own": None},
+                         {"name": "held_out_1", "id": "held_out:a.wav", "caption": "c", "lyrics": "l", "own": "a.wav"},
+                         {"name": "held_out_2", "id": "held_out:b.wav", "caption": "c", "lyrics": "l", "own": "b.wav"}]}
+    got = probes.prompts_from_state(state, ["b.wav"])
+    assert [p["name"] for p in got] == ["in_style", "held_out_2"] and got[1]["id"] == "held_out:b.wav"
+    assert probes.prompts_from_state({}, []) is None and probes.prompts_from_state({"prompts": [{"name": 1}]}, []) is None
+
+
+def test_instrumental_run_checks_stems_only_for_songs_it_encodes(tmp_path, monkeypatch, caplog):
+    from rulzmusic.prep import stems
+
+    data = tmp_path / "data"
+    for n in ("s0", "s1", "s2"):
+        audio = _song(data, n, caption=n)
+        if n != "s2":  # the held-out song has no stem
+            sp = stems.stem_path(data, audio, "instrumental")
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_bytes(b"stem")
+    monkeypatch.setattr(stems, "stems_current", lambda dataset, audio: Path(audio).stem != "s2")
+    cfg = cli.RunConfig.from_dict({"family": "fake", "dataset": str(data), "output_dir": str(tmp_path / "o"),
+                                   "model": {"audio_source": "instrumental"}, "samples": {},
+                                   "probes": {"held_out": ["s2.wav"]}})
+    family = types.SimpleNamespace(settings=types.SimpleNamespace(variant="v1"))
+    from test_cli import CliFakeStage
+
+    with caplog.at_level(logging.WARNING, logger="rulzmusic"):
+        items = cli.encode_dataset(cfg, family, CliFakeStage())
+    assert len(items) == 2 and "s2.wav" in caplog.text and "no reference" in caplog.text
+    plain = cli.RunConfig.from_dict({"family": "fake", "dataset": str(data), "output_dir": str(tmp_path / "o"),
+                                     "model": {"audio_source": "instrumental"}})
+    with pytest.raises(ValueError, match="no current instrumental stem"):
+        cli.encode_dataset(plain, family, CliFakeStage())  # without probes every song needs its stem, as in 0.3.0
+
+
+def test_one_unreadable_reference_song_is_skipped_not_the_whole_score(tmp_path, caplog):
+    fakes = Fakes()
+    scorer = fakes.scorer(tmp_path)
+    base = fakes.world.load_audio
+
+    def loader(path):
+        if Path(path).name == "s1.wav":
+            raise RuntimeError("corrupt song")
+        return base(path)
+
+    scorer._load_audio = loader
+    with caplog.at_level(logging.WARNING, logger="rulzmusic"):
+        out = scorer.score_set(0, [_render(0, "in_style", 1)])[0]
+    assert len(scorer.train_vectors) == 2 and set(scorer.held_vectors) == {"s2.wav"}  # s0 and s3 remain
+    assert sorted(scorer.tracks) == ["s0.wav", "s3.wav"] and "clap" not in scorer.broken
+    assert out["style_train"] is not None and out["melody"] is not None and "s1.wav skipped" in caplog.text
+    # nothing readable at all: the score is switched off (null), the others go on
+    fakes2 = Fakes()
+    scorer2 = fakes2.scorer(tmp_path / "two")
+
+    def unreadable(path):
+        if Path(path).parent.name.startswith("step-"):
+            return fakes2.world.load_audio(path)
+        raise RuntimeError("nothing readable")
+
+    scorer2._load_audio = unreadable
+    out2 = scorer2.score_set(0, [_render(0, "in_style", 1)])[0]
+    assert out2["style_train"] is None and out2["melody"] is None and out2["aesthetics"] is not None
+    assert {"clap", "memorization"} <= scorer2.broken

@@ -70,7 +70,7 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
             "splitLine": {"lineStyle": {"color": palette["border"]}}, "nameTextStyle": {"color": palette["muted"]}}
     line: list = []
     low: list = []
-    high: list = []
+    band: list = []  # the band's height (2 * spread), stacked on `low`, so the filled area runs low..high
     for row in summary or []:
         if not isinstance(row, dict) or row.get("drift") is None:
             continue
@@ -79,7 +79,8 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
         spread = float(row.get("drift_spread") or 0.0)
         line.append([step, drift])
         low.append([step, drift - spread])
-        high.append([step, drift + spread])
+        band.append([step, 2 * spread])
+    hidden = {"opacity": 0}
     return {
         "animation": False, "backgroundColor": "transparent", "textStyle": {"color": palette["muted"]},
         "grid": {"left": 52, "right": 16, "top": 12, "bottom": 28},
@@ -90,12 +91,10 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
         "series": [
             {"type": "line", "name": "Style drift", "showSymbol": True, "data": line,
              "lineStyle": {"width": 1.5, "color": palette["accent"]}, "itemStyle": {"color": palette["accent"]}},
-            {"type": "line", "name": "Spread low", "showSymbol": False, "data": low,
-             "lineStyle": {"width": 1, "type": "dashed", "color": palette["border"]},
-             "itemStyle": {"color": palette["border"]}},
-            {"type": "line", "name": "Spread high", "showSymbol": False, "data": high,
-             "lineStyle": {"width": 1, "type": "dashed", "color": palette["border"]},
-             "itemStyle": {"color": palette["border"]},
+            {"type": "line", "name": "Spread low", "showSymbol": False, "stack": "band", "data": low,
+             "lineStyle": hidden, "itemStyle": {"color": palette["border"]}},
+            {"type": "line", "name": "Spread band", "showSymbol": False, "stack": "band", "data": band,
+             "lineStyle": hidden, "itemStyle": {"color": palette["border"]},
              "areaStyle": {"color": palette["border"], "opacity": 0.35}},
         ],
     }

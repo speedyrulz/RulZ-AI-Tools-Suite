@@ -67,6 +67,36 @@ def wer(reference: str, hypothesis: str) -> float:
     return rate(edit_distance(ref, hyp), len(ref))
 
 
+MIN_WINDOW_WORDS = 20  # a 30 s sung render holds more words than this; a stray "the" must not match a 1-word stretch
+
+
+def window_wer(reference: str, hypothesis: str) -> float:
+    """Word error rate of `hypothesis` against the stretch of `reference` it matches best. A 30 s render sings only a
+    part of a song's lyrics, so the whole text would count every unsung word as missed (about 1.0 for any render).
+    The stretch is as long as the hypothesis, or a quarter longer (words the render skipped), at least MIN_WINDOW_WORDS
+    (or the whole reference when shorter), and starts anywhere in the reference. No words heard: 1.0."""
+    ref, hyp = normalise_words(reference), normalise_words(hypothesis)
+    if not ref:
+        return rate(len(hyp), 0)
+    if not hyp:
+        return 1.0
+    n = max(len(hyp), MIN_WINDOW_WORDS)
+    best = 1.0
+    for length in sorted({min(n, len(ref)), min(len(ref), n + (n + 3) // 4)}):
+        step = max(1, length // 8)
+        starts = list(range(0, len(ref) - length + 1, step)) or [0]
+        if starts[-1] != len(ref) - length and len(ref) >= length:
+            starts.append(len(ref) - length)
+        scores = {start: rate(edit_distance(ref[start:start + length], hyp), length) for start in starts}
+        coarse = min(scores, key=scores.get)
+        # the best coarse start is within `step` words of the best one: try each start around it
+        for start in range(max(0, coarse - step + 1), min(len(ref) - length, coarse + step - 1) + 1):
+            if start not in scores:
+                scores[start] = rate(edit_distance(ref[start:start + length], hyp), length)
+        best = min(best, min(scores.values()))
+    return best
+
+
 class LyricScorer:
     """Whisper large-v3 on the whole render (no vocal separation: it measured no better in 0.3.0)."""
 
@@ -90,7 +120,7 @@ class LyricScorer:
         transcriber = self._require()
         out = transcriber.transcribe(resample(np.asarray(wave, dtype=np.float32), sr, 16000))
         transcript = str(out.get("text") or "")
-        value = wer(expected_lyrics, transcript) if normalise_words(expected_lyrics) else None
+        value = window_wer(expected_lyrics, transcript) if normalise_words(expected_lyrics) else None
         return {"wer": value, "transcript": transcript}
 
     def to(self, device: str) -> None:

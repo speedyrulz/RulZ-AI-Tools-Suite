@@ -142,6 +142,42 @@ def test_read_and_write_held_out_round_trip_and_automatic_fallback(env, monkeypa
     assert dataset.read_held_out(ds) == ([], True)
 
 
+def test_rights_then_held_out_writes_keep_both_keys(tmp_path):
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    dataset.save_rights(ds, "licensed", "label deal")
+    dataset.write_held_out(ds, ["a.wav"])
+    dataset.save_lrclib(ds, True)
+    saved = json.loads((ds / dataset.RIGHTS_FILE).read_text(encoding="utf-8"))
+    assert saved["rights"] == {"source": "licensed", "note": "label deal"}
+    assert saved["held_out"] == ["a.wav"] and saved["lrclib"] is True
+
+
+def test_dataset_file_update_waits_for_the_dataset_lock(tmp_path):
+    import threading
+
+    from rulzmusic.prep.store import dataset_lock
+
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    holding = threading.Event()
+
+    def hold_lock_briefly() -> None:
+        with dataset_lock(ds):
+            holding.set()
+            time.sleep(0.3)
+
+    worker = threading.Thread(target=hold_lock_briefly)
+    worker.start()
+    assert holding.wait(5)
+    started = time.monotonic()
+    dataset.save_rights(ds, "own", "")  # must wait for the other thread's hold to end
+    waited = time.monotonic() - started
+    worker.join()
+    assert waited >= 0.2
+    assert dataset.read_rights(ds)["source"] == "own"
+
+
 # ---- 2. runconfig.py probes mapping and validation --------------------------------------------------------------
 
 def make_form(tmp_path: Path, **over):
@@ -322,8 +358,16 @@ def test_drift_chart_options_use_theme_palette_and_spread_band():
     assert dark["series"][0]["data"] == [[0, 0.0], [75, 0.045], [150, 0.062]]
     assert dark["series"][0]["lineStyle"]["color"] == theme.PALETTE["dark"]["accent"]
     assert dark["series"][1]["data"] == [[0, 0.0], [75, pytest.approx(0.030)], [150, pytest.approx(0.043)]]
-    assert dark["series"][2]["data"] == [[0, 0.0], [75, pytest.approx(0.060)], [150, pytest.approx(0.081)]]
-    assert dark["series"][2]["areaStyle"]["color"] == theme.PALETTE["dark"]["border"]
+    # the band: an invisible lower series plus a stacked height series whose area is filled
+    band = next(s for s in dark["series"] if s.get("areaStyle"))
+    assert band["areaStyle"]["color"] == theme.PALETTE["dark"]["border"]
+    assert band["stack"] == dark["series"][1]["stack"]
+    assert band["data"] == [[0, 0.0], [75, pytest.approx(0.030)], [150, pytest.approx(0.038)]]
+    # step 75: drift 0.045 +/- spread 0.015 -> the band runs from 0.030 (lower series) up to 0.060 (lower + height)
+    lower_75 = dark["series"][1]["data"][1][1]
+    height_75 = band["data"][1][1]
+    assert lower_75 == pytest.approx(0.030)
+    assert lower_75 + height_75 == pytest.approx(0.060)
 
 
 async def test_monitor_hides_scores_card_when_scores_missing(env):
@@ -379,13 +423,18 @@ async def test_monitor_shows_scores_table_flags_and_clicking_step_shows_renders(
         # Switching look updates the drift chart palette too.
         charts = list(user.find(kind=ui.echart).elements)
         assert len(charts) == 2
-        drift_echart = charts[1]
-        assert drift_echart.options["series"][2]["areaStyle"]["color"] == theme.PALETTE["dark"]["border"]
+        # the drift chart is the one with the spread band (three series); the two charts come in either order
+        drift_echart = next(c for c in charts if len(c.options.get("series", [])) >= 3)
+
+        def band_colour() -> str:
+            return next(s for s in drift_echart.options["series"] if s.get("areaStyle"))["areaStyle"]["color"]
+
+        assert band_colour() == theme.PALETTE["dark"]["border"]
         toggle_btn = next(el for el in user.find(kind=ui.button).elements
                           if el._props.get("icon") in ("light_mode", "dark_mode"))
         from nicegui.testing.user_interaction import UserInteraction
         UserInteraction(user, {toggle_btn}, "look").click()
-        assert drift_echart.options["series"][2]["areaStyle"]["color"] == theme.PALETTE["light"]["border"]
+        assert band_colour() == theme.PALETTE["light"]["border"]
 
 
 async def test_wizard_leaves_probes_on_and_encode_config_omits_probes(env):

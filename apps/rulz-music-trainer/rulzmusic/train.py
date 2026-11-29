@@ -307,25 +307,33 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     if not files:
         raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {dataset}")
     instrumental = _audio_source(cfg, stage, family) == "instrumental"
-    if instrumental:
-        from .prep.stems import stem_path, stems_current
-
-        missing = [audio.relative_to(dataset).as_posix() for audio in files if not stems_current(dataset, audio)]
-        if missing:
-            shown = ", ".join(missing[:5])
-            more = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
-            raise ValueError(
-                f"{len(missing)} of {len(files)} song(s) have no current instrumental stem ({shown}{more}): "
-                "run Prepare with Stems first"
-            )
+    held: set[str] = set()
     if cfg.probes is not None:
         from .probes import held_out_songs
 
         held = set(held_out if held_out is not None else held_out_songs(dataset, (cfg.probes or {}).get("held_out")))
-        files = [f for f in files if f.relative_to(dataset).as_posix() not in held]
-        if not files:
-            raise ValueError("no training song is left: every song is held out (change probes.held_out or the "
-                             "Held out ticks on the Dataset page)")
+    training = [f for f in files if f.relative_to(dataset).as_posix() not in held]
+    if not training:
+        raise ValueError("no training song is left: every song is held out (change probes.held_out or the "
+                         "Held out ticks on the Dataset page)")
+    if instrumental:
+        from .prep.stems import stem_path, stems_current
+
+        # only the songs that will be encoded need a stem; a held-out song without one just has no reference
+        missing = [audio.relative_to(dataset).as_posix() for audio in training if not stems_current(dataset, audio)]
+        if missing:
+            shown = ", ".join(missing[:5])
+            more = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+            raise ValueError(
+                f"{len(missing)} of {len(training)} song(s) have no current instrumental stem ({shown}{more}): "
+                "run Prepare with Stems first"
+            )
+        no_stem = [audio.relative_to(dataset).as_posix() for audio in files
+                   if audio not in training and not stems_current(dataset, audio)]
+        if no_stem:
+            log.warning("held-out song(s) without a current instrumental stem: %s; their scores have no reference",
+                        ", ".join(no_stem))
+    files = training
     variant = getattr(getattr(family, "settings", None), "variant", "") or ""
     cache_dir = Path(cfg.cache_dir) if cfg.cache_dir else dataset / ".rulz_cache" / f"{cfg.family}-{variant}"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -413,7 +421,8 @@ def _stopped_untrained(status: StatusWriter | None) -> dict:
 def _probe_setup(cfg: RunConfig) -> tuple[Any, list[str], dict | None]:
     """The probe settings, the held-out list and (for a resumed run) the state of the run it continues.
 
-    A resumed run keeps the held-out list, seeds and neutral caption of that run's `probes_state.json`. It is refused
+    A resumed run keeps the held-out list, seeds, neutral caption and probes of the `probes_state.json` inside the
+    checkpoint it continues (a checkpoint without one has no baseline). It is refused
     when the user named a held-out list (config or dataset file) that now leaves one of those songs in training."""
     from . import probes
 
@@ -421,7 +430,7 @@ def _probe_setup(cfg: RunConfig) -> tuple[Any, list[str], dict | None]:
     resolved = probes.held_out_songs(cfg.dataset, settings.held_out)
     state = None
     if cfg.resume_from is not None:
-        path = probes.resume_state_path(cfg.resume_from, cfg.output_dir)
+        path = probes.resume_state_path(cfg.resume_from)  # only the file inside the checkpoint being continued
         state = probes.read_state(path) if path is not None else None
     if state is None:
         return settings, resolved, None
@@ -451,7 +460,7 @@ def _training_device(nets: dict) -> str:
 
 
 def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: list[str], state: dict | None):
-    from .probes import Scorer, probe_prompts
+    from .probes import Scorer, probe_prompts, prompts_from_state
 
     source = _audio_source(cfg, stage, family)
     root = Path(cfg.dataset)
@@ -461,18 +470,21 @@ def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: 
     scorer = Scorer(root, settings, train_rels=train_rels, held_out=held_out, audio_source=source, device=device,
                     hf_cache_dir=(cfg.model or {}).get("hf_cache_dir"),
                     baseline=dict((state or {}).get("baseline") or {}))
-    scorer.prompts = probe_prompts(root, stage, settings, train_rels, held_out, source,
-                                   (cfg.samples or {}).get("prompts") or [])
+    # a resumed run reuses the probes (captions, lyrics, held-out songs) its baseline was measured with
+    scorer.prompts = prompts_from_state(state, held_out) or probe_prompts(
+        root, stage, settings, train_rels, held_out, source, (cfg.samples or {}).get("prompts") or [])
     return scorer
 
 
-def _save_probe_state(out: Path, scorer, settings) -> None:
+def _save_probe_state(out: Path, scorer, settings, checkpoint: str | Path | None = None) -> None:
+    """Write `probes_state.json`: inside `checkpoint` (what a resume reads), else next to the checkpoints."""
     from . import probes
 
+    path = probes.checkpoint_state_path(checkpoint) if checkpoint is not None else probes.state_path(out)
     try:
-        probes.write_state(probes.state_path(out), scorer.state(settings))
+        probes.write_state(path, scorer.state(settings))
     except OSError as e:  # a state that cannot be written must not stop the training
-        log.warning("could not write %s: %s", probes.state_path(out), e)
+        log.warning("could not write %s: %s", path, e)
 
 
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
@@ -543,7 +555,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
                     rel = rel_path(job_root, r["path"])
                     if status is not None:
                         status.add_sample({**r, "path": rel})
-                    collected.append({"probe": p["name"], "seed": seed, "path": r["path"], "path_out": rel,
+                    collected.append({"probe": p["name"], "id": p.get("id"), "seed": seed, "path": r["path"], "path_out": rel,
                                       "caption": p["caption"], "lyrics": p["lyrics"], "own": p["own"]})
                     if stop_seen():
                         break
@@ -645,10 +657,16 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
     if status is not None:
         status.set_state("training")
+    def on_checkpoint(path) -> None:
+        if scorer is not None:  # the state this checkpoint can be resumed with: held-out list, probes, baseline
+            _save_probe_state(out, scorer, probe_cfg, checkpoint=path)
+        if status is not None:
+            status.add_checkpoint(path)
+
     try:
         result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
                        should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
-                       every_steps=every_steps, on_checkpoint=None if status is None else status.add_checkpoint, on_resume=on_resume)
+                       every_steps=every_steps, on_checkpoint=on_checkpoint, on_resume=on_resume)
         stopped = result.stopped
         if samples is not None and not stopped and result.step not in rendered:
             with eval_mode(nets):

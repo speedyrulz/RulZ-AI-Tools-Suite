@@ -318,3 +318,15 @@ def test_vendored_audiobox_has_no_heavy_imports():
     for name in ("submitit", "torchaudio", "tqdm", "import PyTorchModelHubMixin", "huggingface_hub"):
         assert name not in text, name
     assert (root / "LICENSE").is_file() and (root / "NOTICE.md").is_file()
+
+
+def test_window_wer_scores_the_stretch_the_render_sang():
+    from rulzmusic.scores.lyrics import window_wer
+    song = "[Verse] " + " ".join(f"w{i}" for i in range(300))
+    sung = " ".join(f"w{i}" for i in range(100, 130))
+    assert window_wer(song, sung) == 0.0  # the whole text would give about 0.9 for a perfect 30-word render
+    assert window_wer(song, "w100") == pytest.approx(19 / 20)  # one stray word heard: not a match
+    assert window_wer(song, " ".join(f"w{i}" for i in range(100, 120) if i != 105)) == pytest.approx(1 / 20)
+    assert window_wer(song, "") == 1.0  # nothing heard
+    assert window_wer("", "") == 0.0 and window_wer("", "a") == 1.0
+    assert window_wer("a b c", "a b c d e f") == pytest.approx(1.0)  # longer than the lyrics: the whole text counts
