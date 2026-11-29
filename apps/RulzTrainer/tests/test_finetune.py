@@ -248,7 +248,7 @@ def test_a_released_optimizer_lets_its_window_go_without_gc(name):
     import gc
     import weakref
 
-    from rulztrainer.trainer import build_optimizer, optimizer_carry, release_optimizer
+    from rulztrainer.trainer import LearningRateReader, build_optimizer, optimizer_carry, release_optimizer
 
     cfg = TrainConfig(optimizer=name, learning_rate=1e-3, finetune=True, weight_decay=0.0)
     w = nn.Parameter(torch.randn(16, 16))
@@ -257,6 +257,8 @@ def test_a_released_optimizer_lets_its_window_go_without_gc(name):
         opt.zero_grad(set_to_none=True)
         (w ** 2).sum().backward()
         opt.step()
+    reader = LearningRateReader()  # the train loop's: it still names the last optimizer it read after a rotation
+    reader.read(opt, SimpleNamespace(get_last_lr=lambda: [1e-3]), 1)
     carry = optimizer_carry(opt)
     if hasattr(opt, "get_avg_learning_rate"):
         assert carry.get_avg_learning_rate() == pytest.approx(float(opt.get_avg_learning_rate()))
@@ -322,3 +324,24 @@ def test_replan_keeps_the_old_plan_when_a_layer_does_not_fit():
     old = FT.plan_windows(list(slots.values()), 400 * 20, 20)
     new, why = FT.replan_windows(slots, old, 20.0, 50 * 20)  # 50 weights per window: one layer (100) is too big
     assert new is None and why.startswith("a layer does not fit")
+
+
+def test_replan_on_a_measured_96gb_run():
+    """P-H3-Image's layout on a 96 GB card, keel3 (planned 25 bytes a weight, 8 windows): at the 19.6 measured, with
+    the last window gone from the card the plan drops to 6. With its fp32 weights still there (4 bytes a weight, what
+    3.22.1 to 4.12.0 left at a window change) it stayed at 8, which is why releasing them matters to the re-plan."""
+    comps = {"attn.qkv_proj": 5.78e9, "attn.out_proj": 1.93e9, "mlp.fc1": 7.70e9, "mlp.fc2": 3.85e9}
+    slots = {}
+    for comp, total in comps.items():
+        for b in range(50):
+            key, block = FT.component_key(f"blocks.{b}.{comp}")
+            slots[f"blocks.{b}.{comp}"] = FT.Slot(f"blocks.{b}.{comp}", key, block, int(total / 50), (1, 1), "nvfp4",
+                                                  None, torch.bfloat16, {})
+    old = FT.plan_windows(list(slots.values()), int(73.8 * 2**30), 25)
+    assert len(old) == 8
+    free, total = 79.8 * 2**30, 95.0 * 2**30
+    leftover = 4 * sum(slots[n].numel for n in old[0])
+    new, _ = FT.replan_windows(slots, old, 19.6, int(free - 0.08 * total))
+    assert len(new) == 6
+    assert FT.replan_windows(slots, old, 19.6, int(free - leftover - 0.08 * total))[0] is None
+
