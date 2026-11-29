@@ -111,7 +111,12 @@ def test_predict_in_bfloat16_returns_float32_and_trains():
     batch = stage.collate([stage.make_example(cached_item(9), Window(0, 9, 9), np.random.default_rng(0), False)])
     out = stage.predict(nets, batch, torch.randn(1, 9, 64), torch.tensor([0.5]))
     assert out.dtype == torch.float32 and out.shape == (1, 9, 64) and torch.isfinite(out).all()
-    out.square().mean().backward()
+    try:
+        out.square().mean().backward()
+    except RuntimeError as e:  # some CPUs' oneDNN has no bf16 backward ("avx2_vnni_2"); GPUs do
+        if "does not support bf16" in str(e):
+            pytest.skip(f"this CPU cannot run bfloat16 backward: {e}")
+        raise
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in trainable_parameters(nets).values())
 
 
