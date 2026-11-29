@@ -3394,6 +3394,12 @@ loaded with and the trunk never accumulates re-quantization error.
   gradient, bf16 copy; 18 with adamw). A component larger than a window is cut into block ranges. `finetune_window_gb`
   sets the window size by hand. The log lists the plan. Each window change logs the GPU memory in use with no window
   up ("window 3 of 4 (...) from step 174, 6.8 GiB in use on the GPU"): it should be about the same at every change.
+  With `finetune_window_gb` at 0 (auto) the plan is checked once, at the first window change: the trainer measures
+  what window 1 really took (its peak reserved memory less the memory held with no window up, per weight, plus 4
+  bytes for Keel's lookahead anchor when that was not yet there) and packs the other windows again into the memory
+  free at that moment less 8% of the card. The new plan is used when it has fewer windows, or when a planned window would not fit
+  the measured cost; otherwise the plan stays. The log shows the measured bytes per weight, the limit, and the old and
+  new window counts. A typed `finetune_window_gb` is never changed.
 - **Fixed in 3.22.1: windows piling up on the GPU.** Up to 3.22.0 a window's optimizer was still held while the next
   window came up, and Keel's (and Automagic 3's) gradient hooks tied it to its weights in a loop that only Python's
   occasional full garbage collection undid. Each window change could leave the last window's weights on the card:
