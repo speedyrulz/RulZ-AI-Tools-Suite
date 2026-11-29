@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import settings as settings_mod
-from .jobs import EncodeJob, JobManager
+from .jobs import EncodeJob, JobManager, PrepJob
 from .runconfig import form_defaults
 
 
@@ -64,7 +64,9 @@ def gpu_text(gpu: dict[str, Any] | None) -> str:
 class AppState:
     settings: settings_mod.Settings = field(default_factory=settings_mod.load)
     jobs: JobManager = field(default_factory=JobManager)
+    prep: PrepJob = field(default_factory=PrepJob)
     encoder: EncodeJob = field(default_factory=EncodeJob)
+    prep_form: dict[str, Any] = field(default_factory=dict)  # the Dataset page's Prepare card
     form: dict[str, Any] = field(default_factory=dict)
     dataset_dir: str = ""
     monitor_job: str = ""  # the run folder the Monitor shows ("" = the current or last job)
@@ -74,9 +76,15 @@ class AppState:
     gpu: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        self.link_jobs()
         self.dataset_dir = self.dataset_dir or self.settings.dataset_dir
         if not self.form:
             self.form = form_defaults(str(self.settings.effective_output_dir()), self.dataset_dir)
+
+    def link_jobs(self) -> None:
+        """Training and preparation share the GPU: each refuses to start while the other runs."""
+        self.jobs.siblings = [self.prep]
+        self.prep.siblings = [self.jobs]
 
     def save_settings(self) -> None:
         settings_mod.save(self.settings)

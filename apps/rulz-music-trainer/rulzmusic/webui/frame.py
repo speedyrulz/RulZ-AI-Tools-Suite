@@ -23,6 +23,8 @@ PAGES = (("Wizard", "auto_fix_high", "/wizard", "wizard"), ("Dataset", "library_
 STATUS = {
     "starting": ("Starting", "hourglass_top", "ok"), "downloading": ("Downloading", "download", "ok"),
     "encoding": ("Encoding", "graphic_eq", "ok"), "training": ("Training", "play_circle", "ok"),
+    "analysing": ("Analysing", "equalizer", "ok"), "transcribing": ("Transcribing", "lyrics", "ok"),
+    "captioning": ("Captioning", "subtitles", "ok"),
     "sampling": ("Sampling", "music_note", "ok"), "exporting": ("Exporting", "inventory_2", "ok"),
     "done": ("Done", "check_circle", "ok"), "stopped": ("Stopped", "stop_circle", "warn"),
     "interrupted": ("Interrupted", "warning", "warn"), "failed": ("Failed", "error", "danger"),

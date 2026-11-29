@@ -246,10 +246,15 @@ class JobManager:
         self.env = env
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
+        self.siblings: list[JobManager] = []  # the other kinds of job: only one GPU job runs at a time
+
+    kind = "training"  # how the other kind of job names this one in a refusal
+    record_name = JOB_FILE
+    log_name = LOG_FILE
 
     @property
     def record_path(self) -> Path:
-        return (self.folder or app_dir()) / JOB_FILE
+        return (self.folder or app_dir()) / self.record_name
 
     def record(self) -> dict | None:
         try:
@@ -315,27 +320,36 @@ class JobManager:
     def start(self, job_dir: str | Path, config_text: str) -> dict:
         """Write `config.yaml` in the run folder and start the trainer. Refuses while a job runs (in this or another
         WebUI) and when the folder is not empty: a crashed run's files must never be overwritten."""
+        return self._launch(job_dir, config_text, self.command)
+
+    def _launch(self, job_dir: str | Path, config_text: str | None,
+                build: Callable[[Path, Path], Sequence[str]]) -> dict:
         job_dir = Path(job_dir)
         error = job_name_error(job_dir.name)
         if error:
             raise JobError(error)
         with self._start_lock():
             if self.is_running():
-                raise JobError("A training job is already running. Wait for it to end or stop it first.")
+                raise JobError(f"A {self.kind} job is already running. Wait for it to end or stop it first.")
+            for other in self.siblings:
+                if other.is_running():
+                    raise JobError(f"A {other.kind} job is running. Wait for it to end or stop it first: "
+                                   "one job at a time uses the GPU.")
             if job_taken(job_dir.parent, job_dir.name):
                 raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
                                "Use another run name.")
             job_dir.mkdir(parents=True, exist_ok=True)
             config = job_dir / CONFIG_FILE
-            config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
-            with open(job_dir / LOG_FILE, "wb") as log:
-                proc = _popen(self.command(config, job_dir), self.cwd, log, self.env)
+            if config_text is not None:
+                config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
+            with open(job_dir / self.log_name, "wb") as log:
+                proc = _popen(build(config, job_dir), self.cwd, log, self.env)
             rec = {"pid": proc.pid, "job_dir": str(job_dir), "started": time.time(),
                    "create_time": _create_time(proc.pid)}
             with self._lock:
                 self._proc = proc
             self.record_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.record_path.with_name(JOB_FILE + ".tmp")
+            tmp = self.record_path.with_name(self.record_name + ".tmp")
             tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
             os.replace(tmp, self.record_path)
             return rec
@@ -381,3 +395,50 @@ class EncodeJob:
     def cancel(self) -> None:
         if self.is_running():
             self.proc.terminate()  # type: ignore[union-attr]
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Dataset preparation
+# ----------------------------------------------------------------------------------------------------------------
+
+PREP_RECORD_FILE = ".webui_prep_job.json"
+PREP_LOG_FILE = "prepare.log"
+PREP_DIR = "_prepare"
+PREP_ACTIVE_STATES = ("starting", "downloading", "analysing", "transcribing", "captioning")
+
+
+def prepare_command(dataset: str | Path, job_dir: str | Path, options: Sequence[str] = ()) -> list[str]:
+    return [sys.executable, "-m", "rulzmusic.prepare", str(dataset), "--job-dir", str(job_dir), *options]
+
+
+def prep_display_state(status: dict | None, running: bool) -> str:
+    """Like display_state, for the preparation states (analysing, transcribing, captioning)."""
+    if not status:
+        return "starting" if running else "none"
+    value = str(status.get("state") or "")
+    if value in PREP_ACTIVE_STATES and not running:
+        return "interrupted"
+    return value or "none"
+
+
+def prep_job_dir(output_root: str | Path, dataset: str | Path, stamp: str) -> Path:
+    """`<output root>/_prepare/<dataset name>-<UTC timestamp>`."""
+    name = safe_job_name(Path(str(dataset).rstrip("/\\")).name or "dataset")[:40].strip(".-_") or "dataset"
+    return Path(output_root) / PREP_DIR / f"{name}-{stamp}"
+
+
+class PrepJob(JobManager):
+    """`python -m rulzmusic.prepare <dataset> --job-dir <dir> ...`: its own job record next to the trainer's, the same
+    start lock, and a refusal while the trainer runs (and the reverse: see `JobManager.siblings`). Its run folder holds
+    `status.json`, `prepare.log` and STOP, nothing else. `command(dataset, job_dir, options)` builds the command line."""
+
+    kind = "dataset preparation"
+    record_name = PREP_RECORD_FILE
+    log_name = PREP_LOG_FILE
+
+    def __init__(self, folder: Path | None = None, command: Callable[..., Sequence[str]] = prepare_command,
+                 cwd: Path | None = None, env: dict | None = None) -> None:
+        super().__init__(folder=folder, command=command, cwd=cwd, env=env)
+
+    def start(self, job_dir: str | Path, dataset: str | Path, options: Sequence[str] = ()) -> dict:  # type: ignore[override]
+        return self._launch(job_dir, None, lambda _config, jd: self.command(dataset, jd, list(options)))

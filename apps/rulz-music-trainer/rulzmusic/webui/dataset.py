@@ -10,9 +10,10 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..train import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
+from . import prep
 from .audio import duration_seconds
 
 RIGHTS_FILE = ".rulz_dataset.json"
@@ -29,7 +30,9 @@ CACHE_MB_PER_SONG = 3.0  # text conditioning (an estimate)
 def song_row(audio: Path, root: Path) -> dict[str, Any]:
     """One row of the song table."""
     side = read_sidecars(audio)
+    record = prep.safe_load(root, audio)
     return {
+        "prep": record, "read": prep.needs_read(record), "suggested": prep.suggestions(record),
         "path": str(audio),
         "rel": audio.relative_to(root).as_posix(),
         "duration": duration_seconds(audio),
@@ -142,26 +145,99 @@ def read_rights(folder: str | Path) -> dict[str, str]:
     return {"source": source if source in RIGHTS_SOURCES else "unknown", "note": str(rights.get("note") or "")}
 
 
-def save_rights(folder: str | Path, source: str, note: str) -> Path:
-    """Write the rights into `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is
-    not a JSON object is refused (ValueError) rather than replaced: it may hold something the owner wants."""
-    if source not in RIGHTS_SOURCES:
-        raise ValueError(f"rights source must be one of {', '.join(RIGHTS_SOURCES)}")
+def _update_dataset_file(folder: str | Path, mutate: Callable[[dict], None], again: str) -> Path:
+    """Change `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is not a JSON object
+    is refused (ValueError) rather than replaced: it may hold something the owner wants."""
     path = Path(folder) / RIGHTS_FILE
     data: dict = {}
     if path.is_file():
         try:
             loaded = json.loads(_read_text(path) or "{}")
         except ValueError as e:
-            raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then save the rights again") from e
+            raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
         if not isinstance(loaded, dict):
-            raise ValueError(f"{path} is not a JSON object; fix or delete it, then save the rights again")
+            raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
         data = loaded
-    data["rights"] = {"source": source, "note": (note or "").strip()}
+    mutate(data)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
     os.replace(tmp, path)
     return path
+
+
+def save_rights(folder: str | Path, source: str, note: str) -> Path:
+    """Write the rights into `.rulz_dataset.json`, keeping any other keys the file has (see _update_dataset_file)."""
+    if source not in RIGHTS_SOURCES:
+        raise ValueError(f"rights source must be one of {', '.join(RIGHTS_SOURCES)}")
+    return _update_dataset_file(folder, lambda d: d.__setitem__("rights", {"source": source, "note": (note or "").strip()}),
+                                "save the rights again")
+
+
+def read_lrclib(folder: str | Path) -> bool:
+    """Whether this dataset opted in to lyrics lookups on lrclib.net (`"lrclib": true`; off when missing or unreadable)."""
+    try:
+        data = json.loads((Path(folder) / RIGHTS_FILE).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("lrclib") is True
+
+
+def save_lrclib(folder: str | Path, enabled: bool) -> Path:
+    """Write `"lrclib": true|false` into `.rulz_dataset.json`, keeping the other keys; a malformed file is refused."""
+    return _update_dataset_file(folder, lambda d: d.__setitem__("lrclib", bool(enabled)), "try again")
+
+
+def meta_path(audio: Path) -> Path:
+    return Path(str(audio.with_suffix("")) + ".json")
+
+
+def parse_bpm(text: Any) -> int | float | None:
+    """A BPM typed in the page: None for empty, else a number from 20 to 400 (ValueError otherwise)."""
+    raw = str(text if text is not None else "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError("BPM must be a number, like 120") from None
+    if not 20 <= value <= 400:
+        raise ValueError("BPM must be between 20 and 400")
+    return int(value) if value == int(value) else round(value, 2)
+
+
+def save_meta(audio: str | Path, root: str | Path, bpm: Any, keyscale: str) -> list[str]:
+    """Write BPM and key into `<name>.json`, keeping every other key; only keys whose value changed are touched. An
+    empty value removes the key. A JSON file that is not an object is refused. Returns the keys written."""
+    audio = Path(audio).resolve()
+    root = Path(root).resolve()
+    audio.relative_to(root)
+    if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
+        raise FileNotFoundError(str(audio))
+    wanted = {"bpm": parse_bpm(bpm), "keyscale": (keyscale or "").strip() or None}
+    path = meta_path(audio)
+    data: dict = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(_read_text(path) or "{}")
+        except ValueError as e:
+            raise ValueError(f"{path.name} is not valid JSON ({e}); fix or delete it first") from e
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{path.name} is not a JSON object; fix or delete it first")
+        data = loaded
+    changed = []
+    for key, value in wanted.items():
+        if value is None:
+            if data.get(key) not in (None, ""):
+                del data[key]
+                changed.append(key)
+        elif data.get(key) != value:
+            data[key] = value
+            changed.append(key)
+    if changed:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        os.replace(tmp, path)
+    return changed
 
 
 def folder_title(folder: str | Path) -> str:
