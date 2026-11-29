@@ -169,6 +169,36 @@ def plan_windows(slots: list[Slot], budget: int, bytes_per_param: int) -> list[l
     return windows
 
 
+REPLAN_HEADROOM = 0.92  # share of the card's memory a re-planned window may fill (8% left over)
+
+
+def replan_windows(slots: dict[str, Slot], windows: list[list[str]], measured_bpp: float,
+                   usable_bytes: int) -> tuple[list[list[str]] | None, str]:
+    """After window 1 has trained: the plan with the other slots packed again at the measured cost per weight.
+    `usable_bytes` is what a window may take (card memory x REPLAN_HEADROOM less what the run holds with no window up).
+    Window 1 stays as it is and first. Returns (new windows, why) when the new plan has fewer windows or an old one
+    would not fit the measured cost, else (None, why): the old plan stays, also when a layer alone does not fit."""
+    if len(windows) < 2:
+        return None, "there is only one window"
+    if measured_bpp <= 0 or usable_bytes <= 0:
+        return None, "the measured figures are not usable"
+    first = set(windows[0])
+    rest = [s for n, s in slots.items() if n not in first]
+    max_weights = int(usable_bytes // measured_bpp)
+    bpp = max(1, math.ceil(measured_bpp))  # plan_windows counts whole bytes: the same limit, max_weights per window
+    try:
+        packed = plan_windows(rest, max_weights * bpp, bpp)
+    except ValueError as e:
+        return None, f"a layer does not fit at the measured cost ({e})"
+    new = [list(windows[0])] + packed
+    too_big = [i + 2 for i, w in enumerate(windows[1:]) if sum(slots[n].numel for n in w) > max_weights]
+    if len(new) < len(windows):
+        return new, f"{len(windows)} windows become {len(new)}"
+    if too_big:
+        return new, f"old window(s) {', '.join(map(str, too_big))} would not fit the measured cost"
+    return None, "the new plan would not have fewer windows, and every old one fits"
+
+
 def describe_window(names: list[str]) -> str:
     """"layers.*.proj.q (42 blocks)" / "layers.*.proj.ffn_up_gate blocks 11-21" for a window's names."""
     comps: dict[str, list[int | None]] = {}
