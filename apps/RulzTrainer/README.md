@@ -1856,7 +1856,7 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   suffice (LoRA+ is not needed). `keel_gauge_eps` (0.01) is the solve's floor as a fraction of the larger Gram's
   mean diagonal: `lora_up` starts at zero, so the still-small factor is scaled by about the identity until it has
   grown. The solves run in `step()`, after gradient clipping; LoKr, OFT and a fine-tune have no pairs, so there Keel
-  is Automagic 4 (the log says so). Since 4.10.0 the pairs are done in batches, not one at a time: pairs of the same
+  is Automagic 4 (the log says so). Since 4.11.0 the pairs are done in batches, not one at a time: pairs of the same
   shape are stacked (at most 256 MB at once), their r x r matrices inverted together and applied with one batched
   matrix multiply, the cautious mask on the stack. Same results to rounding (5e-7 to 3e-6 relative). One pair at a
   time was thousands of small GPU launches per step: on an RTX 5090 with a rank-64 Krea 2 LoRA (1 MP, compiled) a
@@ -4905,7 +4905,7 @@ The gain is small on 16 GB cards: there is little spare memory, and with int8/nv
 is cheap next to its bf16 backward. On a 32 GB RTX 5090 (Krea 2 Raw int8_convrot, rank 32, 1 MP, compiled, `int8`
 backward) auto kept 13 of 28 blocks: 1.141 s per step against 1.298 s with every block checkpointed (-12%).
 
-**The count is checked before training (since 4.10.0).** The count comes from two measured points (one and three
+**The count is checked before training (since 4.11.0).** The count comes from two measured points (one and three
 blocks kept), so anything above three is an extrapolation. When it is above three, the trainer runs that count for
 real before the first step (two forward and backward passes back to back) and steps it down, by halving the distance
 to the highest count known to fit, for at most three rounds, if a pass runs out of memory, makes the allocator retry,
@@ -4950,7 +4950,7 @@ the steady steps; same loss within run-to-run noise):
 |---|---|---|
 | rank 32, adamw8bit, every block checkpointed | 1.298 s, 17.6 GB | 1.293 s, 16.7 GB (1.43 GB per step to RAM) |
 | rank 32, adamw8bit, auto kept blocks | 1.141 s (13 kept) | 1.101 s (16 kept, -3.5%) |
-| rank 64, Keel, auto kept blocks (4.10.0) | 1.200 s (12 kept) | 1.213 s (11 kept) |
+| rank 64, Keel, auto kept blocks (4.11.0) | 1.200 s (12 kept) | 1.213 s (11 kept) |
 
 So it costs no speed, and it pays where the memory it frees turns into kept blocks; with the rank-64 Keel config it
 does not. Not measured on 16 GB cards, where it could save swapping a block or two: compare with a run without it.
@@ -5131,7 +5131,7 @@ per operating system and Python version, so before the names carried them a Wind
 and compiled as long as cold. For vast.ai, upload a file a rental made.
 
 `RULZ_PROFILE_STEP=N` writes such a profile of step N (`profile_step_N.txt` in the job folder), and
-`scripts/bench.py` runs the short timing runs used here (it waits for idle GPUs). Since 4.10.0 the profile no longer
+`scripts/bench.py` runs the short timing runs used here (it waits for idle GPUs). Since 4.11.0 the profile no longer
 counts the optimizer's own range (`Optimizer.step#...`, which spans its kernels) as a kernel, which hid that much idle
 time, and files the fused `int8` backward kernel under matmul. Two things to know when reading bench timings: the first
 pass over the pictures is slower with cuDNN attention, which builds a plan for each new caption length (on an RTX 5090
