@@ -3,9 +3,9 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.3 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
-BPM and key that are missing, splits songs into vocal and instrumental stems, finds near-duplicate songs, renders sample songs while it trains, with a player for each, and exports a LoRA that
-loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
+Version 0.4 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
+BPM and key that are missing, splits songs into vocal and instrumental stems, finds near-duplicate songs, renders and
+scores probe songs while it trains, with a player for each, and exports a LoRA that loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
 | --- | --- |
@@ -124,6 +124,48 @@ an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your ow
 - **Loudness target (LUFS):** empty (off) leaves the songs as they are. A value such as -14 brings each song to that
   loudness before it is encoded, so loud and quiet recordings weigh the same; the files are not changed.
 
+## Probes and scores
+
+With **Probes and scores** on (the default), every sample step renders a fixed set of probe songs at several seeds
+(4 by default) and scores them while training waits:
+
+| Probe | What it is |
+| --- | --- |
+| in_style | The first training song's caption and lyrics |
+| instrumental | The same caption, no vocals |
+| neutral | A fixed caption unlike most datasets (editable): how far its renders drift toward your songs shows the LoRA learning their style |
+| held_out_N | A held-out song's own caption and lyrics |
+
+**Held-out songs** are left out of training so there is something new to compare with: one song in eight is picked
+automatically in a folder of 6 or more, and the **Held out** tick on the Dataset page changes the pick.
+
+Each render gets:
+
+- **Style** (CLAP): how close it sounds to the training songs and to the held-out songs; **drift** is the neutral
+  probe's change since step 0.
+- **Memorization check**: whether a 10 s stretch of its melody matches a training song (chroma, in any key), and
+  whether its sung words repeat a training song's lyrics. A flag names the song.
+- **Lyric accuracy**: Whisper's transcript compared with the probe's lyrics (word error rate, change since step 0).
+- **Aesthetics**: Meta's Audiobox Aesthetics (CC-BY-4.0), four 1-to-10 scores; the Monitor shows production quality.
+
+The Monitor's **Scores** card shows each step's numbers with their spread over seeds, a drift chart, and the renders
+of a step with players. There is **no automatic best checkpoint**: compare by ear. A step is worth keeping when drift
+rises clearly above its spread and nothing is flagged.
+
+What the scores can and cannot tell, measured on a rented RTX 5090:
+
+- Style similarity on the in-style and held-out probes moved less with training than between seeds (with a LoRA
+  trained on 3 songs, +0.01 against a seed spread of 0.05 to 0.08), so these numbers are shown, not used to choose.
+  The measurable effect was the neutral probe drifting toward the training songs (2 to 3 times its spread).
+- The memorization flag sits at 0.975: a re-encoded, transposed or plain copy of a song scored 0.982 or more, while the
+  base model's own renders reached 0.957 against training songs by chance. A copy sped up by 6% is not always found.
+- The base model's 30 s renders often have unclear vocals: Whisper then hears stray words, so the word error rate
+  starts near 1.0 and only its change says anything.
+- A probe set of 4 probes at 4 seeds with all four scores added about 55 s per sample step and peaked at 9.5 GB of
+  GPU memory (300 steps with 4 probe sets: about 5 minutes).
+
+The models download the first time: CLAP about 780 MB, Whisper large-v3 about 3 GB, Audiobox Aesthetics about 420 MB.
+
 ## Rights
 
 Train only on music you have the rights to use: your own work, music licensed to you for this, or public-domain
@@ -140,7 +182,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 
 `configs/acestep15-example.yaml` lists the settings.
 
-## Status of version 0.3
+## Status of version 0.4
 
 - One model, ACE-Step 1.5 (2B), base and sft; LoRA only.
 - Measured on a rented RTX 5090: the training step matches ACE-Step's own training code, a LoRA changes what the
@@ -149,7 +191,9 @@ python -m rulzmusic.train my-run.yaml --encode-only
 - Dataset preparation, stems and duplicate finding were run on the same card. The BPM and key were checked only for
   plausibility, not against reference values. The stems were checked only by how closely vocals plus instrumental add
   back up to the song, not by listening.
-- Sample scores and a checkpoint comparison page come in later versions.
+- Probes and scores were run on the same card, including a resumed run. The lyric overlap part of the memorization
+  check (30% of the sung 6-word runs) has not been measured.
+- A checkpoint comparison page with blind listening, and races between settings, come in 0.5.
 
 ## Run the tests
 
