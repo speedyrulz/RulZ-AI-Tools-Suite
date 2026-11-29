@@ -3400,6 +3400,11 @@ loaded with and the trunk never accumulates re-quantization error.
   free at that moment less 8% of the card. The new plan is used when it has fewer windows, or when a planned window would not fit
   the measured cost; otherwise the plan stays. The log shows the measured bytes per weight, the limit, and the old and
   new window counts. A typed `finetune_window_gb` is never changed.
+- **Fixed in 4.12.1: the last window staying on the GPU at a window change.** The train loop's learning-rate reader
+  still named the old window's optimizer until the new window's first step, so the old window's fp32 weights (4 bytes
+  per weight, 11.6 GiB for a 3.12B-weight window) sat beside the new window for that step, and the "in use on the
+  GPU" figure in the log moved with the last window's size. It also made 4.12.0's re-plan read too little free
+  memory, so that it would not have reduced the windows.
 - **Fixed in 3.22.1: windows piling up on the GPU.** Up to 3.22.0 a window's optimizer was still held while the next
   window came up, and Keel's (and Automagic 3's) gradient hooks tied it to its weights in a loop that only Python's
   occasional full garbage collection undid. Each window change could leave the last window's weights on the card:

@@ -225,7 +225,10 @@ def release_optimizer(opt) -> None:
     for g in opt.param_groups:
         for p in g["params"]:
             p.grad = None
-    opt.state.clear()
+        g["params"] = []  # whoever still names the old optimizer (the loop's LearningRateReader does, until its next
+    opt.state.clear()     # read) must not hold the old window's fp32 weights through the next window's first step
+    if hasattr(opt, "_param_group_index"):  # torch's own parameter -> group map (the Optimizers built on its base)
+        opt._param_group_index = {}
 
 
 def unload_model(model) -> None:
