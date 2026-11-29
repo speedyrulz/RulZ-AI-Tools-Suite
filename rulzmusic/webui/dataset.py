@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..train import AUDIO_EXTS, read_sidecars, scan_dataset
+from ..train import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
 from .audio import duration_seconds
 
 RIGHTS_FILE = ".rulz_dataset.json"
@@ -113,7 +113,9 @@ def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str
     written = []
     for path, text in zip(sidecar_paths(audio), (caption, lyrics)):
         new = normalize_text(text)
-        old = normalize_text(path.read_bytes().decode("utf-8-sig", errors="replace")) if path.is_file() else None
+        old = _read_text(path)  # the trainer's own reader: UTF-16 and cp1252 files compare as the trainer sees them
+        if old is not None:
+            old = normalize_text(old)
         if old is None and not new:
             continue
         if old == new:
@@ -141,16 +143,20 @@ def read_rights(folder: str | Path) -> dict[str, str]:
 
 
 def save_rights(folder: str | Path, source: str, note: str) -> Path:
-    """Write the rights into `.rulz_dataset.json`, keeping any other keys the file has."""
+    """Write the rights into `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is
+    not a JSON object is refused (ValueError) rather than replaced: it may hold something the owner wants."""
     if source not in RIGHTS_SOURCES:
         raise ValueError(f"rights source must be one of {', '.join(RIGHTS_SOURCES)}")
     path = Path(folder) / RIGHTS_FILE
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        if not isinstance(data, dict):
-            data = {}
-    except (OSError, ValueError):
-        data = {}
+    data: dict = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(_read_text(path) or "{}")
+        except ValueError as e:
+            raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then save the rights again") from e
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{path} is not a JSON object; fix or delete it, then save the rights again")
+        data = loaded
     data["rights"] = {"source": source, "note": (note or "").strip()}
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))

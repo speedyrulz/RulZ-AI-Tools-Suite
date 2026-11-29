@@ -122,14 +122,27 @@ def test_stop_on_a_checkpoint_step_saves_only_once(tmp_path):
     assert result.stopped
 
 
-def test_stop_requested_during_the_last_step_is_a_normal_finish(tmp_path):
+def test_stop_requested_during_the_last_step_ends_stopped(tmp_path):
     stage = fakes.FakeFlowStage()
     done = []
     result = train(stage, stage.make_items(), LoopConfig(steps=3, output_dir=str(tmp_path)),
                    on_step=lambda s, loss, lr: done.append(s), should_stop=lambda: len(done) >= 3)
-    assert result.step == 3 and result.stopped is False  # the run was over anyway
+    assert result.step == 3 and result.stopped is True  # asked after the last step too
+    assert [p.name for p in result.checkpoints] == ["checkpoint-000003"]  # the last step's checkpoint, once
+    one = train(fakes.FakeFlowStage(), stage.make_items(), LoopConfig(steps=1), should_stop=lambda: True)
+    assert one.step == 1 and one.stopped is True  # a one-step run honours STOP
     first = train(fakes.FakeFlowStage(), stage.make_items(), LoopConfig(steps=3), should_stop=lambda: True)
     assert first.step == 1 and first.stopped is True  # the first question comes after step 1
+
+
+def test_on_resume_gets_the_restored_step_only_when_resuming(tmp_path):
+    stage = fakes.FakeFlowStage()
+    seen = []
+    first = train(stage, stage.make_items(), LoopConfig(steps=3, output_dir=str(tmp_path)), on_resume=seen.append)
+    assert seen == []
+    again = train(stage, stage.make_items(), LoopConfig(steps=3), resume_from=first.checkpoints[-1],
+                  on_resume=seen.append)
+    assert seen == [3] and again.step == 3 and again.losses == []
 
 
 def test_stop_without_output_dir_still_stops():

@@ -1,4 +1,4 @@
-"""Entry point of the WebUI: `python webui.py [--host 127.0.0.1] [--port 7870] [--open]`."""
+"""Entry point of the WebUI: `python webui.py [--host 127.0.0.1] [--port 7880] [--open]`."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import APP_NAME, WEBUI_VERSION, settings, state
 
-DEFAULT_PORT = 7870
+DEFAULT_PORT = 7880
 PING_PATH = "/api/rulz-ping"
 
 

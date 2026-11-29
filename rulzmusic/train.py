@@ -258,9 +258,16 @@ def default_sample_prompts(cfg: RunConfig, stage) -> list[dict]:
             {"name": "instrumental", "caption": caption, "lyrics": "[Instrumental]"}]
 
 
-def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int], None] | None = None) -> list[dict]:
+class StopRequested(Exception):
+    """The run's STOP file appeared before the training began: nothing was trained."""
+
+
+def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int], None] | None = None,
+                   should_stop: Callable[[], bool] | None = None) -> list[dict]:
     """Encode every audio file into the cache folder (reusing valid entries) and return the cached items.
-    `progress(done, total)` is called before the first file and after each one."""
+    `progress(done, total)` is called before the first file and after each one. `should_stop()` is asked before each
+    file; when it returns True the encoders are released and StopRequested is raised (the entries written so far
+    stay in the cache)."""
     dataset = Path(cfg.dataset)
     files = scan_dataset(dataset)
     if not files:
@@ -284,6 +291,11 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     if progress is not None:
         progress(0, len(files))
     for i, audio in enumerate(files, 1):
+        if should_stop is not None and should_stop():
+            release = getattr(stage, "release_encoders", None)
+            if callable(release):
+                release()
+            raise StopRequested("stopped while encoding")
         target = cache_dir / _cache_name(audio, dataset)
         sidecars = read_sidecars(audio)
         key = _item_key(audio, sidecars, settings)
@@ -323,10 +335,20 @@ def run(cfg: RunConfig, encode_only: bool = False,
         status = StatusWriter(job_dir, Path(job_dir).name, 0)
     try:
         return _run(cfg, encode_only, family_factory, status)
+    except StopRequested:
+        return _stopped_untrained(status)
     except Exception as e:
         if status is not None and status.data["state"] != "failed":
             status.finish("failed", str(e) or type(e).__name__)
         raise
+
+
+def _stopped_untrained(status: StatusWriter | None) -> dict:
+    """End a run whose STOP came before any training step: state `stopped`, nothing saved or exported."""
+    log.info("stopped before any training step: no checkpoint saved and nothing exported")
+    if status is not None:
+        status.finish("stopped")
+    return {"checkpoints": [], "stopped": True, "final_loss": None}
 
 
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
@@ -338,14 +360,22 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     if status is not None:
         status.update(steps=loop_cfg.steps)
         status.set_state("downloading")  # family_factory resolves (and may download) the model files
+    def stop_seen() -> bool:
+        return status is not None and stop_requested(status.job_dir)
+
     family, stage = family_factory(cfg)
+    if stop_seen():
+        raise StopRequested("stopped while downloading")
     if status is not None:
         status.set_state("encoding")
-    items = encode_dataset(cfg, family, stage, progress=None if status is None else status.encode_progress)
+    items = encode_dataset(cfg, family, stage, progress=None if status is None else status.encode_progress,
+                           should_stop=stop_seen if status is not None else None)
     if encode_only:
         if status is not None:
             status.finish("done")
         return {"items": len(items)}
+    if stop_seen():
+        raise StopRequested("stopped after encoding")
     torch.manual_seed(loop_cfg.seed)  # seeds the LoRA initialisation the stage draws while loading
     nets = stage.load_trainable(cfg.model)
     out = Path(cfg.output_dir)
@@ -356,20 +386,28 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
     def render_set(step: int, back_to: str) -> None:
         """One sample set at `step` (the nets are already in eval mode under no_grad)."""
-        if step in rendered:
+        if step in rendered or stop_seen():
             return
         rendered.add(step)
         if status is not None:
             status.set_state("sampling")
         prompts = samples.prompts or default_sample_prompts(cfg, stage)
+        renders = None
         try:
-            for r in stage.render(nets, prompts, samples.seconds, samples.seed, samples.steps, samples.guidance,
-                                  job_root / "samples", step):
+            renders = stage.render(nets, prompts, samples.seconds, samples.seed, samples.steps, samples.guidance,
+                                   job_root / "samples", step)
+            for r in renders:
                 written_samples.append(r["path"])
                 if status is not None:
                     status.add_sample({**r, "path": rel_path(job_root, r["path"])})
+                if stop_seen():  # the remaining prompts are skipped
+                    break
         except Exception:  # a failed sample must not end a long run: the log has the reason
             log.warning("sample render at step %d failed:\n%s", step, traceback.format_exc())
+        finally:
+            close = getattr(renders, "close", None)
+            if callable(close):
+                close()  # a generator left half way runs its clean-up (devices, caches)
         if status is not None:
             status.set_state(back_to)
 
@@ -389,14 +427,24 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if status is not None:
             status.step(step, loss, lr)
 
+    if stop_seen():  # during the step-0 sample set, or while the model loaded
+        raise StopRequested("stopped before training")
+
+    def on_resume(step: int) -> None:
+        if status is not None:  # a resumed run shows its restored step, not 0
+            status.update(force=True, step=step, steps=loop_cfg.steps)
+
     if status is not None:
         status.set_state("training")
     result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
                    should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
-                   every_steps=every_steps, on_checkpoint=None if status is None else status.add_checkpoint)
-    if samples is not None and not result.stopped and result.step not in rendered:
+                   every_steps=every_steps, on_checkpoint=None if status is None else status.add_checkpoint, on_resume=on_resume)
+    stopped = result.stopped
+    if samples is not None and not stopped and result.step not in rendered:
         with eval_mode(nets):
             render_set(result.step, "training")  # the state moves on to exporting just below
+    if stop_seen():  # a STOP on the last step, in the final sample set or before the export ends the run as stopped
+        stopped = True
 
     if status is not None:
         status.set_state("exporting")
@@ -413,12 +461,12 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         written["peft_folder"] = str(folder)
         exports["peft_folder"] = rel_path(job_root, folder)
     written["final_loss"] = result.losses[-1] if result.losses else None
-    written["stopped"] = result.stopped
+    written["stopped"] = stopped
     if samples is not None:
         written["samples"] = written_samples
     if status is not None:
         status.update(force=True, exports=exports)
-        status.finish("stopped" if result.stopped else "done")
+        status.finish("stopped" if stopped else "done")
     return written
 
 

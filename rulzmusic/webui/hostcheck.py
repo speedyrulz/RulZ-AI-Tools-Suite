@@ -31,7 +31,7 @@ def is_loopback_bind(host: str) -> bool:
 
 
 def host_name(header: str) -> str:
-    """The name part of a Host header: ``localhost:7870`` -> ``localhost``, ``[::1]:8765`` -> ``::1``."""
+    """The name part of a Host header: ``localhost:7880`` -> ``localhost``, ``[::1]:8765`` -> ``::1``."""
     header = (header or '').strip().lower()
     if header.startswith('['):
         end = header.find(']')
