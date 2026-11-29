@@ -167,5 +167,7 @@ def save_rights(folder: str | Path, source: str, note: str) -> Path:
 def folder_title(folder: str | Path) -> str:
     """A run name suggestion from a dataset folder's name."""
     name = Path(str(folder).rstrip("/\\")).name
+    if re.fullmatch(r"[A-Za-z]:", name):  # a bare drive ("D:/"), whichever system reads the path
+        name = ""
     name = re.sub(r"\s+", "-", name.strip())
     return re.sub(r"[^A-Za-z0-9._-]", "", name).strip(".-_")[:64] or "my-style"

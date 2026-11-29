@@ -124,7 +124,7 @@ async def test_dataset_page_lists_songs_and_edits_only_on_save(env):
         await user.open("/dataset")
         await user.should_see("song.wav", retries=50)
         await user.should_see("warm pad")
-        assert [p.name for p in env["ds"].iterdir()] == ["song.caption.txt", "song.wav"]
+        assert sorted(p.name for p in env["ds"].iterdir()) == ["song.caption.txt", "song.wav"]
 
 
 async def test_train_page_starts_the_trainer_and_refuses_a_used_name(env):
