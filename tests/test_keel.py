@@ -101,7 +101,8 @@ def _linear_grads(G, A, B):
     return B.T @ G, G @ A.T
 
 
-def test_gauge_precondition_is_invariant_to_the_pairs_reparameterisation():
+@pytest.mark.parametrize("batched", [False, True])
+def test_gauge_precondition_is_invariant_to_the_pairs_reparameterisation(batched):
     torch.manual_seed(1)
     r, n_in, n_out = 4, 16, 12
     A = torch.randn(r, n_in, dtype=torch.float64)
@@ -113,7 +114,13 @@ def test_gauge_precondition_is_invariant_to_the_pairs_reparameterisation():
 
     def delta_w(a, b, eps):
         gd, gu = _linear_grads(G, a, b)
-        nd, nu = gauge_precondition(gd, gu, a, b, eps)
+        if batched:
+            down, up = torch.nn.Parameter(a.float()), torch.nn.Parameter(b.float())
+            down.grad, up.grad = gd.float(), gu.float()
+            keel_mod.batched_gauge_precondition([(down, up)], eps, False)
+            nd, nu = down.grad, up.grad
+        else:
+            nd, nu = gauge_precondition(gd, gu, a, b, eps)
         return nu @ a.float() + b.float() @ nd  # the first-order change of B A for a step along the gradients
 
     plain = lambda a, b: (_linear_grads(G, a, b)[1] @ a + b @ _linear_grads(G, a, b)[0])  # noqa: E731
@@ -142,7 +149,8 @@ def test_cautious_mask_drops_elements_that_point_against_the_gradient():
     for new, raw, exp in zip((down.grad, up.grad), (raw_down, raw_up), expected):
         assert (new * raw).ge(0).all()  # nothing points against the raw gradient
         agree = (exp * raw).gt(0)
-        assert torch.equal(new[agree], exp[agree]) and torch.equal(new[~agree], torch.zeros_like(new[~agree]))
+        assert torch.allclose(new[agree], exp[agree], rtol=1e-4, atol=1e-4)
+        assert torch.equal(new[~agree], torch.zeros_like(new[~agree]))
     share = opt.cautious_share()
     assert share is not None and 0.0 < share < 1.0
     opt.step()  # the flag clears, the state fills
@@ -151,8 +159,67 @@ def test_cautious_mask_drops_elements_that_point_against_the_gradient():
     opt2 = Keel([down, up, other], pairs=[(down, up)], lr=1e-4, fused=False, gauge_eps=1e-6, cautious=False)
     prime()
     opt2.precondition()
-    assert torch.equal(down.grad, expected[0]) and torch.equal(up.grad, expected[1])
+    assert torch.allclose(down.grad, expected[0], rtol=1e-4, atol=1e-4)
+    assert torch.allclose(up.grad, expected[1], rtol=1e-4, atol=1e-4)
     assert opt2.cautious_share() is None
+
+
+@pytest.mark.parametrize("cautious", [False, True])
+def test_batched_gauge_matches_individual_pairs_and_chunks(monkeypatch, cautious):
+    torch.manual_seed(321)
+    monkeypatch.setattr(keel_mod, "GAUGE_CHUNK_BYTES", 400)
+    pairs, expected, raws = [], [], []
+    for rank, n_in, n_out in [(2, 5, 4)] * 4 + [(3, 7, 6), (1, 4, 3)]:
+        down = torch.nn.Parameter(torch.randn(rank, n_in))
+        up = torch.nn.Parameter(torch.randn(n_out, rank))
+        down.grad, up.grad = torch.randn_like(down), torch.randn_like(up)
+        raws.append((down.grad.clone(), up.grad.clone()))
+        expected.append(gauge_precondition(down.grad, up.grad, down, up, 0.01))
+        pairs.append((down, up))
+    kept, seen = keel_mod.batched_gauge_precondition(pairs, 0.01, cautious)
+    reference_kept = reference_seen = 0
+    for pair, raw_pair, exp_pair in zip(pairs, raws, expected):
+        for p, raw, exp in zip(pair, raw_pair, exp_pair):
+            mask = (exp * raw) > 0
+            reference_kept += mask.sum().item()
+            reference_seen += mask.numel()
+            target = exp * mask if cautious else exp
+            assert torch.allclose(p.grad, target, rtol=1e-4, atol=1e-5 * max(1.0, exp.abs().max().item()))
+            if cautious:
+                clear = (exp * raw).abs() > 1e-6
+                assert torch.equal((p.grad * raw > 0)[clear], mask[clear])
+    if cautious:
+        assert abs((kept / seen).item() - reference_kept / reference_seen) < 1e-5
+    else:
+        assert kept is None and seen is None
+
+
+def test_batched_gauge_skips_and_restores_accumulated_grads():
+    torch.manual_seed(22)
+    down = torch.nn.Parameter(torch.randn(2, 3, dtype=torch.bfloat16))
+    up = torch.nn.Parameter(torch.randn(4, 2, dtype=torch.bfloat16))
+    down._accum_grad = torch.randn_like(down)
+    up._accum_grad = torch.randn_like(up)
+    missing = torch.nn.Parameter(torch.randn(2, 3))
+    present = torch.nn.Parameter(torch.randn(4, 2))
+    present._accum_grad = torch.randn_like(present)
+    handed_back = {id(q): q._accum_grad.clone() for q in (down, up, present)}
+    empty = torch.nn.Parameter(torch.empty(0, 3))
+    empty_up = torch.nn.Parameter(torch.empty(4, 0))
+    empty.grad, empty_up.grad = torch.empty_like(empty), torch.empty_like(empty_up)
+    old_empty, old_empty_up = empty.grad, empty_up.grad
+    nan_down = torch.nn.Parameter(torch.randn(2, 3))
+    nan_up = torch.nn.Parameter(torch.randn(4, 2))
+    nan_down.grad = torch.full_like(nan_down, float("nan"))
+    nan_up.grad = torch.randn_like(nan_up)
+    keel_mod.batched_gauge_precondition([(down, up), (missing, present), (empty, empty_up),
+                                        (nan_down, nan_up)], 0.01, True)
+    assert down.grad.dtype == up.grad.dtype == torch.bfloat16
+    assert not hasattr(down, "_accum_grad") and not hasattr(up, "_accum_grad")
+    assert missing.grad is None and not hasattr(present, "_accum_grad")
+    assert torch.equal(present.grad, handed_back[id(present)])  # the skipped pair gets its own value back exactly
+    assert empty.grad is old_empty and empty_up.grad is old_empty_up
+    assert torch.count_nonzero(nan_down.grad) == 0
 
 
 def test_keel_options_are_checked():

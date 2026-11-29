@@ -820,10 +820,10 @@ class TrainConfig:
     multi_gpu: str = "off"  # off | data_parallel (model copy per GPU, faster) | model_split (blocks across GPUs, memory only)
     devices: str = "cuda:0,cuda:1"  # GPUs for multi_gpu; the first is the primary
     block_swap: int = 0  # DiT blocks whose frozen weights stay in RAM and stream to the GPU as they run (blockswap.py)
-    # torch.compile with block swap (experimental, untested): each block's forward is compiled and the swap hooks run
-    # outside it, as OneTrainer does with its offloading. Off: block swap turns compile off.
+    # torch.compile with block swap (experimental, measured on a 5090): each block's forward is compiled, the swap
+    # hooks run outside it, as OneTrainer does with its offloading. Off: block swap turns compile off.
     block_swap_compile: bool = False
-    # checkpointed blocks' saved inputs wait in pinned RAM until the backward (experimental, untested; actoffload.py):
+    # checkpointed blocks' saved inputs wait in pinned RAM until the backward (experimental; actoffload.py, README):
     # frees about tokens x hidden x 2 bytes per checkpointed block for more kept blocks or less block swap
     activation_offload: bool = False
     # checkpointed blocks keep their attention kernel's outputs (selective activation checkpointing), so the backward's
