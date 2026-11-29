@@ -6,9 +6,10 @@ to the rest of this repository. All rights reserved by speedyrulz.
 This applies to these files and to any other depiction of the RulZ name or
 logo:
 
-- `assets/logo.png`
-- `assets/logo_dark.png`
 - `assets/icon.png`
+- `assets/icon.ico`
+- `rulzmusic/webui/static/logo-dark.png`
+- `rulzmusic/webui/static/logo-light.png`
 
 They are included only so the app can display its own branding. You may not
 use them, or anything derived from them, in other projects or to identify

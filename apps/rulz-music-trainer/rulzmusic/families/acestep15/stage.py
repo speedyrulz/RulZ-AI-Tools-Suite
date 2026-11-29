@@ -317,6 +317,11 @@ class AceStepAcousticStage(Stage):
             item.get("duration", 0) if duration is None else duration,
             item.get("custom_tag", ""), item.get("tag_position", self.settings.tag_position))
 
+    def sample_caption(self, item: dict) -> str:
+        """The caption a sample render uses for a dataset item: as training sees it, with the custom tag applied."""
+        return custom_caption(item.get("caption", ""), item.get("custom_tag", ""),
+                              item.get("tag_position", self.settings.tag_position))
+
     def build_cache(self, item: dict) -> dict[str, Any]:
         """Encode one item: {"audio_path" or "waveform" [C, S] at 48 kHz, "caption", "lyrics", "bpm", "keyscale",
         "timesignature", "duration", "custom_tag"}. Returns the cached tensors and "song_length" in frames."""
@@ -545,3 +550,93 @@ class AceStepAcousticStage(Stage):
                 raise ValueError("fmt 'peft_folder' needs a path")
             return ace_export.save_peft_folder(injected, path, **meta)
         raise ValueError(f"unknown export format {fmt!r}; use 'ace_peft' or 'peft_folder'")
+
+    # ---- sample renders
+    RENDER_MODULES = ("encoder", "tokenizer", "detokenizer")  # what generate_audio touches besides the decoder
+
+    def _reloadable(self) -> bool:
+        """True when the encoders can be loaded again from `files` (so a render may free them)."""
+        return self.files is not None
+
+    def render(self, nets: dict[str, torch.nn.Module], prompts: list[dict], seconds: float, seed: int, steps: int,
+               guidance: float, out_dir: str | Path, step: int) -> list[dict]:
+        """Render each prompt with the LoRA as it is now (injected modules stay active, nothing is merged), with the
+        official `generate_audio`, and write 48 kHz stereo WAVs to `out_dir/step-NNNNNN/<name>.wav`.
+
+        `prompts` are dicts with `name`, `caption` and `lyrics`. `steps` and `guidance` apply to base and sft; turbo
+        uses its own sampler settings. During training only the decoder and `null_condition_emb` are on the device:
+        the condition encoder and the audio tokenizer / detokenizer that `generate_audio` also runs are moved there for
+        the render and back after, and the text encoder and VAE are freed after each render set. The caller puts the
+        nets in eval mode (`rulzmusic.core.loop.eval_mode`). Returns [{"step", "name", "path", "seconds"}].
+        """
+        import re
+
+        import soundfile as sf
+
+        model = nets["dit"]
+        s = self.settings
+        dtype = model.null_condition_emb.dtype
+        device = model.null_condition_emb.device
+        length = max(1, int(round(float(seconds) * LATENT_RATE)))
+        folder = Path(out_dir) / f"step-{step:06d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        moved: dict[str, torch.device] = {}
+        results: list[dict] = []
+        try:
+            with torch.no_grad():
+                tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
+                encoded = []
+                for prompt in prompts:
+                    th, tm = self._encode_text(tokenizer, text_encoder,
+                                               self.text_prompt({"caption": prompt.get("caption", "")}, int(seconds)),
+                                               device, dtype)
+                    lh, lm = self._encode_lyrics(tokenizer, text_encoder, prompt.get("lyrics") or "[Instrumental]",
+                                                 device, dtype)
+                    encoded.append((th, tm, lh, lm))
+                del tokenizer, text_encoder
+                if self._reloadable():
+                    self.release_encoders()  # the text encoder is not needed again until the next render set
+                for name in self.RENDER_MODULES:
+                    module = getattr(model, name, None)
+                    if module is None:
+                        continue
+                    params = next(module.parameters(), None)
+                    moved[name] = params.device if params is not None else torch.device("cpu")
+                    module.to(device)
+                silence = self.silence_latent().to(device, dtype)
+                if silence.shape[1] < length:
+                    silence = silence.repeat(1, -(-length // silence.shape[1]), 1)
+                extra: dict[str, Any] = {}
+                if s.variant != "turbo":
+                    extra = dict(infer_steps=int(steps), diffusion_guidance_sale=float(guidance), shift=1.0,
+                                 use_progress_bar=False)
+                used: set[str] = set()
+                for prompt, (th, tm, lh, lm) in zip(prompts, encoded):
+                    out = model.generate_audio(
+                        text_hidden_states=th, text_attention_mask=tm, lyric_hidden_states=lh,
+                        lyric_attention_mask=lm,
+                        refer_audio_acoustic_hidden_states_packed=torch.zeros(1, 1, LATENT_CHANNELS, device=device,
+                                                                              dtype=dtype),
+                        refer_audio_order_mask=torch.zeros(1, device=device, dtype=torch.long),
+                        src_latents=silence[:, :length],
+                        chunk_masks=torch.ones(1, length, LATENT_CHANNELS, device=device, dtype=dtype),
+                        is_covers=torch.zeros(1, device=device, dtype=dtype), silence_latent=silence, seed=int(seed),
+                        **extra)
+                    latents = out["target_latents"].float()
+                    wave = self.get_codec().decode(latents)[0]
+                    base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
+                    name, n = base, 2
+                    while name in used:  # two prompts never share a file
+                        name, n = f"{base}_{n}", n + 1
+                    used.add(name)
+                    path = folder / f"{name}.wav"
+                    sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
+                    results.append({"step": int(step), "name": name, "path": str(path),
+                                    "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)})
+                    del out, latents, wave
+        finally:
+            for name, original in moved.items():
+                getattr(model, name).to(original)
+            if self._reloadable():
+                self.release_encoders()  # the text encoder and VAE are freed after each render set
+        return results

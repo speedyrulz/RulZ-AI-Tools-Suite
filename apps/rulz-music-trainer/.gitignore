@@ -8,3 +8,5 @@ datasets/
 .cache/
 venv/
 .rulz_cache/
+.webui_settings.json
+.webui_job.json

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -33,6 +34,28 @@ class TrainResult:
     step: int  # steps completed, counting those restored from a checkpoint
     losses: list[float] = field(default_factory=list)  # one per step run in this call
     checkpoints: list[Path] = field(default_factory=list)
+    stopped: bool = False  # True when `should_stop` ended the run before its last step
+
+
+@contextmanager
+def eval_mode(nets: dict[str, torch.nn.Module]):
+    """The nets in eval mode under no_grad, for a sample render in the middle of training. Each net returns to the
+    mode it had, and the global (and CUDA) random number generators to their state, so a render never changes how
+    the training continues (a checkpoint holds that state)."""
+    modes = {k: net.training for k, net in nets.items()}
+    cpu_state = torch.get_rng_state()
+    cuda_state = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    for net in nets.values():
+        net.eval()
+    try:
+        with torch.no_grad():
+            yield
+    finally:
+        for k, net in nets.items():
+            net.train(modes[k])
+        torch.set_rng_state(cpu_state)
+        if cuda_state is not None:
+            torch.cuda.set_rng_state_all(cuda_state)
 
 
 def default_optimizer(params: list[torch.nn.Parameter], lr: float) -> torch.optim.Optimizer:
@@ -148,12 +171,21 @@ def load_checkpoint(path: Path, params: dict[str, torch.nn.Parameter], optimizer
 
 def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str, torch.nn.Module] | None = None,
           optimizer_factory: OptimizerFactory | None = None, on_step: StepCallback | None = None,
-          resume_from: str | Path | None = None, stop_after: int | None = None) -> TrainResult:
+          resume_from: str | Path | None = None, stop_after: int | None = None,
+          should_stop: Callable[[], bool] | None = None,
+          every_steps: Sequence[tuple[int, Callable[[int], None]]] = (),
+          on_checkpoint: Callable[[Path], None] | None = None) -> TrainResult:
     """Train the stage's trainable roots on cached `items` for `cfg.steps` optimizer steps.
 
     `nets` defaults to `stage.load_trainable(cfg)`. `on_step(step, loss, lr)` is called after each step
     (step is 1-based). `stop_after` ends the run early at that step; the LR schedule still spans
     `cfg.steps`, and a checkpoint is written there when `output_dir` is set. With `resume_from` the run continues from that checkpoint folder up to `cfg.steps`.
+
+    `should_stop()` is asked after each optimizer step (after the callbacks below); when it returns True the run ends
+    there, a final checkpoint is saved (when `output_dir` is set and none was just written) and
+    `result.stopped` is True. `every_steps` is a list of `(n, fn)`: `fn(step)` runs after every n-th step
+    (including the last one), with the nets in eval mode under no_grad (see `eval_mode`); training then goes on in
+    train mode. `on_checkpoint(path)` is called after each checkpoint is written.
     """
     if stage.objective not in ("flow", "tokens"):
         raise ValueError(f"unknown objective {stage.objective!r}")
@@ -220,7 +252,23 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         result.losses.append(total)
         if on_step is not None:
             on_step(done, total, lr)
+        saved = False
         if out_dir is not None and ((cfg.save_every and done % cfg.save_every == 0) or done == end):
             result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
                                                       optimizer, gen, data_rng))
+            saved = True
+            if on_checkpoint is not None:
+                on_checkpoint(result.checkpoints[-1])
+        for every, fn in every_steps:
+            if every > 0 and done % every == 0:
+                with eval_mode(nets):
+                    fn(done)
+        if done < end and should_stop is not None and should_stop():
+            if out_dir is not None and not saved:
+                result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
+                                                          optimizer, gen, data_rng))
+                if on_checkpoint is not None:
+                    on_checkpoint(result.checkpoints[-1])
+            result.stopped = True
+            break
     return result

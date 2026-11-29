@@ -84,6 +84,20 @@
       "wiki": { "pages": ["Home.md", "Settings-and-Launcher-Updates.md"] }
     },
     {
+      "id": "music-trainer",
+      "name": "RulZ Music Trainer",
+      "paths": ["apps/rulz-music-trainer/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/rulz-music-trainer/pyproject.toml", "regex": "^version\\s*=\\s*\"([^\"]+)\"" },
+          { "path": "apps/rulz-music-trainer/rulzmusic/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["Music-Trainer*.md"] }
+    },
+    {
       "id": "rulz-trainer",
       "name": "RulZ AI Trainer",
       "paths": ["apps/RulzTrainer/**"],
