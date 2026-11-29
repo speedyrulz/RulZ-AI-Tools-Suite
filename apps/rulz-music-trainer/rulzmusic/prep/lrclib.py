@@ -52,6 +52,16 @@ def _get(url, params, headers, timeout):
     return response.json()
 
 
+def _within(candidate, duration, tolerance) -> bool:
+    """True when the candidate has a duration and it is within `tolerance` seconds of the file's (a candidate without
+    one is never accepted)."""
+    try:
+        length = float(candidate.get("duration") or 0)
+    except (TypeError, ValueError):
+        return False
+    return length > 0 and abs(length - duration) <= tolerance
+
+
 def fetch(artist, title, duration, timeout=15.0, tolerance=3.0):
     headers = {"User-Agent": f"RulZ-Music-Trainer/{__version__}"}
     def pack(c):
@@ -64,19 +74,19 @@ def fetch(artist, title, duration, timeout=15.0, tolerance=3.0):
                            "duration": int(round(duration))}, headers, timeout)
             except Exception:
                 hit = None
-            if hit and hit.get("plainLyrics"):
+            if hit and hit.get("plainLyrics") and _within(hit, duration, tolerance):
                 return pack(hit)
         params = {"track_name": title}
         if artist:
             params["artist_name"] = artist
+        if not duration:
+            return None  # without the file's length a search hit cannot be told from another recording
         candidates = [c for c in _get("https://lrclib.net/api/search", params, headers, timeout)
-                      if c.get("plainLyrics")]
+                      if c.get("plainLyrics") and _within(c, duration, tolerance)]
         if not candidates:
             return None
-        if duration:
-            candidates.sort(key=lambda c: abs(float(c.get("duration") or 0) - duration))
-            return pack(candidates[0]) if abs(float(candidates[0].get("duration") or 0) - duration) <= tolerance else None
-        return pack(candidates[0]) if artist else None
+        candidates.sort(key=lambda c: abs(float(c["duration"]) - duration))
+        return pack(candidates[0])
     except Exception as exc:
         LOG.warning("LRCLIB lookup failed: %s", exc)
         return None
@@ -85,7 +95,7 @@ def fetch(artist, title, duration, timeout=15.0, tolerance=3.0):
 def match_score(lyrics: str, transcript: str) -> float:
     """Fraction of distinct transcript words (or CJK characters) that occur in the lyrics."""
     def tokens(text):
-        text = text.lower()
+        text = re.sub(r"\[[^\]\n]*\]", " ", text).lower()  # section tags: [Verse 1], [Chorus - Piano]
         words = set(re.findall(r"[a-z0-9']{3,}", text))
         cjk = set(re.findall(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
         return words | cjk

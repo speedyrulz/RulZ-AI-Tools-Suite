@@ -1,5 +1,6 @@
 # Adapted from ComfyUI-YuE2-Trainer yue2_trainer/sidecars.py (Apache-2.0, same author)
 from __future__ import annotations
+import gc
 import logging
 import re
 from typing import Optional
@@ -14,6 +15,7 @@ class WhisperTranscriber:
     """Whisper through the model API directly (no ASR pipeline, no torchcodec dependency)."""
 
     CHUNK = 30 * 16000
+    MIN_WINDOW = 16000  # a last window shorter than 1 s is dropped: silence padding would be transcribed as words
 
     def __init__(self, model: str = DEFAULT_WHISPER, device: str = "cuda", dtype=None):
         from transformers import WhisperForConditionalGeneration, WhisperProcessor
@@ -21,11 +23,13 @@ class WhisperTranscriber:
         self.dtype = dtype or (torch.float16 if self.device.type == "cuda" else torch.float32)
         LOG.info("loading %s", model)
         self.processor = WhisperProcessor.from_pretrained(model)
-        self.model = WhisperForConditionalGeneration.from_pretrained(model, torch_dtype=self.dtype)
+        self.model = WhisperForConditionalGeneration.from_pretrained(model, dtype=self.dtype)
         self.model.to(self.device).eval()
 
     def close(self):
         self.model = None
+        self.processor = None
+        gc.collect()  # the weights must be unreachable before the cache is emptied, or the memory stays reserved
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -85,6 +89,7 @@ class WhisperTranscriber:
                    batch_size: int = 8) -> list[tuple[float, float, str]]:
         language = language or self.detect_language(wave16k)
         pieces = [wave16k[i:i + self.CHUNK] for i in range(0, len(wave16k), self.CHUNK)]
+        pieces = [pc for pc in pieces if len(pc) >= self.MIN_WINDOW]
         segments = []
         for b in range(0, len(pieces), batch_size):
             batch = pieces[b:b + batch_size]
