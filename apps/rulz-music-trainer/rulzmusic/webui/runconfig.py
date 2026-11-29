@@ -23,6 +23,17 @@ from .jobs import job_name_error
 VARIANTS = ("base", "sft", "turbo")
 TRAIN_VARIANTS = ("base", "sft")
 AUDIO_SOURCES = {"mix": "Full songs", "instrumental": "Instrumental stems"}
+PROBE_SCORES = ("clap", "memorization", "lyrics", "aesthetics")
+SCORE_LABELS = {
+    "clap": "CLAP style",
+    "memorization": "Memorization",
+    "lyrics": "Lyric accuracy (WER)",
+    "aesthetics": "Audiobox aesthetics",
+}
+PROBE_DEVICES = ("auto", "cpu")
+DEFAULT_PROBE_SEEDS = (42, 7, 1234, 99)
+SEED_POOL = (42, 7, 1234, 99, 2024, 314, 777, 101, 512, 888, 1337, 9001, 17, 63, 256, 4096)
+DEFAULT_NEUTRAL_CAPTION = "acoustic folk song with a solo singer and guitar"
 PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # A "24 GB" card reports 23.99 GiB (an RTX 4090: 24564 MiB), so the threshold sits a little below 24.
 SMALL_GPU_GB = 23.5
@@ -39,6 +50,8 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
         "samples_every": 75, "samples_at_start": True, "samples_seconds": 30.0, "samples_steps": 50,
         "samples_guidance": 7.0, "samples_seed": 42,
         "prompts": [],
+        "probes_enabled": True, "probes_seeds": 4, "probes_neutral": DEFAULT_NEUTRAL_CAPTION,
+        "probes_scores": list(PROBE_SCORES), "probes_device": "auto", "probes_held_out": None,
     }
     return form
 
@@ -57,7 +70,7 @@ def recommend(gpu_gb: float | None, songs: int, variant: str = "base") -> dict[s
         "rank": 8, "alpha": 16.0, "lr": 1e-4, "lr_scheduler": "cosine",
         "max_seconds": 30.0 if gpu_gb is None or gpu_gb < SMALL_GPU_GB else 240.0,
         "steps": steps, "warmup_steps": round(steps * 0.05), "grad_accum": 4, "caption_dropout": 0.1,
-        "save_every": quarter, "samples_every": quarter,
+        "save_every": quarter, "samples_every": quarter, "probes_enabled": True,
     }
 
 
@@ -104,6 +117,53 @@ def prompts_of(form: dict) -> list[dict[str, str]]:
              "lyrics": str(p.get("lyrics") or "")} for p in (form.get("prompts") or [])]
 
 
+def _parse_seed_item(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("probes.seeds must be a non-empty list of different whole numbers")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("probes.seeds must be a non-empty list of different whole numbers") from None
+    if number != int(number):
+        raise ValueError("probes.seeds must be a non-empty list of different whole numbers")
+    return int(number)
+
+
+def seeds_of(form: dict) -> list[int]:
+    """Turn `probes_seeds` (a seed count like 4, or a list / comma-separated string of seeds) into a seed list."""
+    raw = form["probes_seeds"] if "probes_seeds" in form else 4
+    if isinstance(raw, (list, tuple)):
+        seeds = [_parse_seed_item(x) for x in raw]
+        if not seeds or len(set(seeds)) != len(seeds):
+            raise ValueError("probes.seeds must be a non-empty list of different whole numbers")
+        return seeds
+    if isinstance(raw, str) and ("," in raw or len(raw.split()) > 1):
+        parts = [p.strip() for p in (raw.split(",") if "," in raw else raw.split()) if p.strip()]
+        seeds = [_parse_seed_item(p) for p in parts]
+        if not seeds or len(set(seeds)) != len(seeds):
+            raise ValueError("probes.seeds must be a non-empty list of different whole numbers")
+        return seeds
+    if isinstance(raw, bool):
+        raise ValueError("probes seeds must be a whole number")
+    count = _int({"probes_seeds": raw}, "probes_seeds")
+    if count < 1:
+        raise ValueError("probes seeds must be at least 1")
+    seeds = list(SEED_POOL[:count])
+    candidate = 1000
+    while len(seeds) < count:
+        if candidate not in seeds:
+            seeds.append(candidate)
+        candidate += 1
+    return seeds
+
+
+def scores_of(form: dict) -> list[str]:
+    raw = form["probes_scores"] if "probes_scores" in form else list(PROBE_SCORES)
+    if raw is None or isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple, set)):
+        raise ValueError("probes.scores must be a list of score names")
+    return [str(s) for s in raw]
+
+
 def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
     """The nested config dict for the trainer. Raises ValueError when a number field does not hold a number."""
     audio_source = str(form["audio_source"]) if "audio_source" in form and form["audio_source"] is not None else "mix"
@@ -127,10 +187,23 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         "guidance": _float(form, "samples_guidance"), "seed": _int(form, "samples_seed"),
         "prompts": prompts_of(form),
     }
-    return {
+    out: dict[str, Any] = {
         "family": "acestep15", "dataset": str(form.get("dataset") or ""), "output_dir": str(job_dir_of(form)),
         "name": str(form.get("name") or ""), "model": model, "train": train, "samples": samples,
     }
+    if bool(form.get("probes_enabled", True)):
+        neutral = str(form["probes_neutral"]).strip() if "probes_neutral" in form and form["probes_neutral"] is not None \
+            else ("" if "probes_neutral" in form else DEFAULT_NEUTRAL_CAPTION)
+        device = str(form["probes_device"]) if "probes_device" in form and form["probes_device"] is not None \
+            else ("" if "probes_device" in form else "auto")
+        out["probes"] = {
+            "seeds": seeds_of(form),
+            "held_out": form.get("probes_held_out"),
+            "neutral": neutral,
+            "scores": scores_of(form),
+            "device": device,
+        }
+    return out
 
 
 def to_yaml(cfg: dict) -> str:
@@ -146,9 +219,14 @@ def validate_config(cfg: dict) -> list[str]:
     checks of the blocks this checkout's RunConfig may not know yet."""
     errors: list[str] = []
     known = run_config_fields()
-    extra = {k: cfg[k] for k in ("samples", "rights") if k in cfg and k not in known}
+    extra = {k: cfg[k] for k in ("samples", "rights", "probes") if k in cfg and k not in known}
     try:
         RunConfig.from_dict({k: v for k, v in cfg.items() if k not in extra})
+    except ImportError:
+        try:
+            RunConfig.from_dict({k: v for k, v in cfg.items() if k not in extra and k != "probes"})
+        except (ValueError, TypeError) as e:
+            errors.append(str(e))
     except (ValueError, TypeError) as e:
         errors.append(str(e))
     model = cfg.get("model") or {}
@@ -174,6 +252,42 @@ def validate_config(cfg: dict) -> list[str]:
     except (ValueError, TypeError) as e:
         errors.append(str(e))
     errors += _samples_errors(cfg.get("samples"))
+    for err in _probes_errors(cfg.get("probes"), cfg.get("samples")):
+        if err not in errors:
+            errors.append(err)
+    return errors
+
+
+def _probes_errors(probes: Any, samples: Any) -> list[str]:
+    if probes is None:
+        return []
+    if not isinstance(probes, dict):
+        return ["probes must be a mapping"]
+    errors: list[str] = []
+    if samples is None:
+        errors.append("probes need the samples section (they use its cadence, seconds, steps and guidance)")
+    unknown_keys = sorted(set(probes) - {"seeds", "held_out", "neutral", "scores", "device"})
+    if unknown_keys:
+        errors.append(f"unknown probes keys: {', '.join(unknown_keys)}")
+    seeds = probes.get("seeds")
+    if (not isinstance(seeds, list) or not seeds or len(set(seeds)) != len(seeds)
+            or not all(isinstance(s, int) and not isinstance(s, bool) for s in seeds)):
+        errors.append("probes.seeds must be a non-empty list of different whole numbers")
+    held_out = probes.get("held_out")
+    if held_out is not None and (not isinstance(held_out, list) or not all(isinstance(p, str) for p in held_out)):
+        errors.append("probes.held_out must be null or a list of song paths")
+    neutral = probes.get("neutral")
+    if not isinstance(neutral, str) or not neutral.strip():
+        errors.append("probes.neutral must be a caption")
+    scores = probes.get("scores")
+    if not isinstance(scores, list) or not all(isinstance(s, str) for s in scores):
+        errors.append("probes.scores must be a list of score names")
+    else:
+        unknown = sorted(set(scores) - set(PROBE_SCORES))
+        if unknown:
+            errors.append(f"unknown probes.scores: {', '.join(unknown)} (expected {', '.join(PROBE_SCORES)})")
+    if probes.get("device", "auto") not in PROBE_DEVICES:
+        errors.append("probes.device must be auto or cpu")
     return errors
 
 
@@ -227,5 +341,6 @@ def validate(form: dict, hf_cache_dir: str = "", check_folders: bool = True) -> 
     return errors, cfg
 
 
-__all__ = ["AUDIO_SOURCES", "SCHEDULERS", "VARIANTS", "TRAIN_VARIANTS", "form_defaults", "recommend", "to_config",
-           "to_yaml", "validate", "validate_config", "job_dir_of", "prompts_of"]
+__all__ = ["AUDIO_SOURCES", "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "PROBE_DEVICES", "PROBE_SCORES",
+           "SCHEDULERS", "SCORE_LABELS", "VARIANTS", "TRAIN_VARIANTS", "form_defaults", "recommend", "scores_of",
+           "seeds_of", "to_config", "to_yaml", "validate", "validate_config", "job_dir_of", "prompts_of"]

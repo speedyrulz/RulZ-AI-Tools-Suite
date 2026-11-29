@@ -26,3 +26,20 @@ train:
   caption_dropout: 0.1
   save_every: 250
   seed: 0
+
+samples:                          # sample renders during training (needed for probes)
+  every: 250
+  at_start: true                  # with probes the step-0 baseline is always rendered
+  seconds: 30
+  steps: 50
+  guidance: 7.0
+  prompts: []                     # your own prompts as {name, caption, lyrics}; they are probed and scored too
+
+probes:                           # leave this section out for plain sample sets (no held-out songs, no scores)
+  seeds: [42, 7, 1234, 99]        # each probe at each seed; the spread is shown next to every summary number
+  held_out: null                  # null: .rulz_dataset.json "held_out", else the automatic pick (1 song in 8,
+                                  # folders of 6+ songs); or a list of song paths relative to the dataset
+  neutral: "acoustic folk song with a solo singer and guitar"   # a fixed caption with no dataset words: its drift
+                                  # toward the training songs is the measurable sign of the LoRA learning the style
+  scores: [clap, memorization, lyrics, aesthetics]
+  device: auto                    # auto (the training device) or cpu

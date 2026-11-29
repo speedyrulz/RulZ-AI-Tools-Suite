@@ -26,7 +26,7 @@ STATUS = {
     "analysing": ("Analysing", "equalizer", "ok"), "transcribing": ("Transcribing", "lyrics", "ok"),
     "captioning": ("Captioning", "subtitles", "ok"), "separating": ("Separating", "call_split", "ok"),
     "comparing": ("Comparing", "compare_arrows", "ok"),
-    "sampling": ("Sampling", "music_note", "ok"), "exporting": ("Exporting", "inventory_2", "ok"),
+    "sampling": ("Sampling", "music_note", "ok"), "scoring": ("Scoring", "analytics", "ok"), "exporting": ("Exporting", "inventory_2", "ok"),
     "done": ("Done", "check_circle", "ok"), "stopped": ("Stopped", "stop_circle", "warn"),
     "interrupted": ("Interrupted", "warning", "warn"), "failed": ("Failed", "error", "danger"),
     "none": ("No run", "radio_button_unchecked", "info"),

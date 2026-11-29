@@ -36,7 +36,7 @@ CONFIG_FILE = "config.yaml"
 LOG_FILE = "train.log"
 STATUS_FILE = "status.json"
 STOP_FILE = "STOP"
-ACTIVE_STATES = ("starting", "downloading", "encoding", "training", "sampling", "exporting")
+ACTIVE_STATES = ("starting", "downloading", "encoding", "training", "sampling", "scoring", "exporting")
 FINAL_STATES = ("done", "stopped", "failed")
 JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 

@@ -8,7 +8,8 @@ from nicegui import ui
 from . import dataset, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
-from .runconfig import AUDIO_SOURCES, SCHEDULERS, TRAIN_VARIANTS, job_dir_of, run_config_fields, to_yaml, validate
+from .runconfig import (AUDIO_SOURCES, DEFAULT_NEUTRAL_CAPTION, PROBE_DEVICES, PROBE_SCORES, SCHEDULERS, SCORE_LABELS,
+                        TRAIN_VARIANTS, job_dir_of, run_config_fields, to_yaml, validate)
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title
 
@@ -16,6 +17,9 @@ from .widgets import bound_fields, card, folder_input, page_title
 def build() -> None:
     st = state.get()
     form = st.form
+    for key, value in (("probes_enabled", True), ("probes_seeds", 4), ("probes_neutral", DEFAULT_NEUTRAL_CAPTION),
+                       ("probes_scores", list(PROBE_SCORES)), ("probes_device", "auto")):
+        form.setdefault(key, value)
     with frame("train"):
         page_title("Train", "Check the settings, then start. The trainer runs as its own process: closing this page does not stop it.")
         banner = ui.column().classes("w-full gap-1")
@@ -124,6 +128,40 @@ def build() -> None:
 
             prompt_list()
             button("Add prompt", icon="add", on_click=add_prompt)
+
+        with card("Probes and scores", "analytics",
+                  "Renders fixed probes at each sample step and scores style drift, held-out similarity, lyric WER, "
+                  "aesthetics and memorization."):
+            probes_sw = switch("Enable probes and scores", "probes_enabled")
+            with ui.column().classes("w-full gap-3"):
+                with ui.row().classes("w-full gap-3 items-start no-wrap"):
+                    with ui.column().classes("w-40"):
+                        seeds_num = number("Seeds", "probes_seeds", minimum=1, integer=True,
+                                           hint="Each probe is rendered at this many seeds")
+                    with ui.column().classes("flex-1"):
+                        neutral_text = text("Neutral caption", "probes_neutral",
+                                            "A fixed caption with no dataset words, to measure style drift")
+                    with ui.column().classes("w-44"):
+                        device_sel = select("Score device", "probes_device", list(PROBE_DEVICES),
+                                            "auto uses the training device, then offloads to CPU")
+                with ui.row().classes("w-full items-center gap-4"):
+                    ui.label("Scores").classes("text-sm rulz-muted")
+                    score_boxes = {}
+                    for score_key, score_label in SCORE_LABELS.items():
+                        chk = ui.checkbox(score_label, value=score_key in (form.get("probes_scores") or []))
+                        score_boxes[score_key] = chk
+                        chk.on_value_change(lambda _: update_scores())
+
+            def update_scores() -> None:
+                form["probes_scores"] = [k for k, box in score_boxes.items() if box.value]
+                refresh()
+
+            def sync_probes_enabled(enabled: bool) -> None:
+                for ctrl in (seeds_num, neutral_text, device_sel, *score_boxes.values()):
+                    ctrl.set_enabled(enabled)
+
+            sync_probes_enabled(bool(form.get("probes_enabled", True)))
+            probes_sw.on_value_change(lambda e: sync_probes_enabled(bool(e.value)))
 
         with ui.expansion("Config (read-only)", icon="code").props("dense").classes("rulz-card w-full rz-box"):
             yaml_view = ui.code("", language="yaml").classes("w-full")

@@ -123,6 +123,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"fold {fold}: highest excerpt-vs-other-song {sorted(result['crop_negatives'])[-3:]}")
         for name, scores in result["positives"].items():
             print(f"fold {fold}: {name} lowest {min(scores):.4f}")
+    # every fold's scores together: false pairs (negatives) and missed copies (positives) at a range of thresholds
+    negatives, positives = [], []
+    for ref_songs, test_songs in (halves, halves[::-1]):
+        result = evaluate(embeddings, reference_of([embeddings[(s, "orig")] for s in ref_songs]), test_songs)
+        negatives += result["negatives"] + result["crop_negatives"]
+        positives += [x for scores in result["positives"].values() for x in scores]
+    for threshold in (0.80, 0.82, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89, 0.90, 0.92):
+        print(f"threshold {threshold:.2f}: false pairs {sum(x >= threshold for x in negatives)}/{len(negatives)}, "
+              f"missed copies {sum(x < threshold for x in positives)}/{len(positives)}")
     if args.write_reference:
         ref = reference_of([embeddings[(s, "orig")] for s in songs])
         Path(args.write_reference).write_text(json.dumps({"model": CLAP_REPO, "songs": len(songs),
