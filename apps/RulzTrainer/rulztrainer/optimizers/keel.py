@@ -157,6 +157,7 @@ from .automagic4 import Automagic4
 log = logging.getLogger("rulztrainer")
 
 GAUGE_FLOOR = 1e-12  # absolute floor of delta (both Grams zero: nothing to divide by, and nothing to scale)
+GAUGE_CHUNK_BYTES = 256 * 1024 * 1024  # fp32 factors, gradients and results held during a gauge chunk
 LOG_EVERY = 250  # steps between the periodic log lines (cautious share, band statistics, consensus gate)
 BAND_MIN_OBS = 8  # a band is normalised on its own statistics after this many steps that saw it
 BAND_WINDOW = 10  # the band statistics: a running mean until this many observations, an EMA of that window after
@@ -193,6 +194,69 @@ def gauge_precondition(g_down: torch.Tensor, g_up: torch.Tensor, down: torch.Ten
     new_up = torch.linalg.solve_ex(m_up + delta * eye, gu.T, check_errors=False)[0].T  # g_up M^-1, M symmetric
     new_down = torch.linalg.solve_ex(m_down + delta * eye, gd, check_errors=False)[0]
     return new_down, new_up
+
+
+def batched_gauge_precondition(pairs, eps, cautious):
+    """Precondition compatible pairs together, limiting the large fp32 stacks to a chunk at a time."""
+    groups = {}
+    for down, up in pairs:
+        for p in (down, up):
+            acc = getattr(p, "_accum_grad", None)
+            if acc is not None:
+                p.grad = acc
+                del p._accum_grad
+        if down.grad is None or up.grad is None or down.numel() == 0 or up.numel() == 0:
+            continue
+        key = (down.device, down.shape, up.shape, down.grad.dtype, up.grad.dtype)
+        groups.setdefault(key, []).append((down, up))
+
+    counts = {}
+    for group in groups.values():
+        down, up = group[0]
+        chunk_size = max(1, GAUGE_CHUNK_BYTES // (3 * 4 * (down.numel() + up.numel())))
+        for start in range(0, len(group), chunk_size):
+            chunk = group[start:start + chunk_size]
+            a = torch.stack([d.detach().float() for d, _ in chunk])
+            b = torch.stack([u.detach().float() for _, u in chunk])
+            gd = torch.stack([d.grad.float() for d, _ in chunk])
+            gu = torch.stack([u.grad.float() for _, u in chunk])
+            m_up = torch.bmm(a, a.transpose(1, 2))
+            m_down = torch.bmm(b.transpose(1, 2), b)
+            delta = torch.maximum(m_up.diagonal(dim1=1, dim2=2).mean(dim=1),
+                                  m_down.diagonal(dim1=1, dim2=2).mean(dim=1))[:, None, None] * eps + GAUGE_FLOOR
+            eye = torch.eye(a.shape[1], device=a.device, dtype=torch.float32)
+            inv_up = torch.linalg.inv_ex(m_up + delta * eye, check_errors=False)[0]
+            inv_down = torch.linalg.inv_ex(m_down + delta * eye, check_errors=False)[0]
+            new_down = torch.bmm(inv_down, gd)
+            new_up = torch.bmm(gu, inv_up)
+            masks = []
+            for new, raw in ((new_down, gd), (new_up, gu)):
+                new.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
+                if cautious:
+                    mask = new.mul(raw).gt(0.0)
+                    new.mul_(mask)
+                    masks.append(mask.reshape(-1))
+            if cautious:
+                mask = torch.cat(masks)
+                k = mask.sum(dtype=torch.float64)
+                if a.device in counts:
+                    counts[a.device][0].add_(k)
+                    counts[a.device][1] += mask.numel()
+                else:
+                    counts[a.device] = [k, mask.numel()]
+            for i, (down, up) in enumerate(chunk):
+                down.grad = new_down[i].to(down.grad.dtype)
+                up.grad = new_up[i].to(up.grad.dtype)
+
+    kept = seen = None
+    for device, (k, n) in counts.items():
+        count = torch.tensor(float(n), dtype=torch.float64, device=device)
+        if kept is None:
+            kept, seen = k, count
+        else:
+            kept.add_(k.to(kept.device))
+            seen.add_(count.to(seen.device))
+    return kept, seen
 
 
 def consensus_gate(agree: torch.Tensor, votes: int, consensus: float, power: float) -> torch.Tensor:
@@ -898,32 +962,7 @@ class _KeelMixin:
         if getattr(self, "_preconditioned", False) or not self.gauge or not self.pairs:
             return
         self._preconditioned = True
-        kept = seen = None
-        for down, up in self.pairs:
-            for p in (down, up):  # a sum the hook still holds: hand it back first
-                acc = getattr(p, "_accum_grad", None)
-                if acc is not None:
-                    p.grad = acc
-                    del p._accum_grad
-            gd, gu = down.grad, up.grad
-            if gd is None or gu is None or down.numel() == 0 or up.numel() == 0:
-                continue  # no gradient this step, or a race switched the wrapper to LoKr (empty LoRA tensors)
-            new_down, new_up = gauge_precondition(gd, gu, down, up, self.gauge_eps)
-            for new, raw in ((new_down, gd), (new_up, gu)):
-                new.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
-                if self.cautious:
-                    mask = new.mul(raw).gt(0.0)
-                    new.mul_(mask)
-                    k = mask.sum(dtype=torch.float64)
-                    n = torch.tensor(float(mask.numel()), dtype=torch.float64, device=k.device)
-                    if kept is None:
-                        kept, seen = k, n
-                    else:
-                        kept.add_(k if k.device == kept.device else k.to(kept.device))
-                        seen.add_(n if n.device == seen.device else n.to(seen.device))
-            down.grad = new_down if gd.dtype == torch.float32 else new_down.to(gd.dtype)
-            up.grad = new_up if gu.dtype == torch.float32 else new_up.to(gu.dtype)
-        self._kept, self._seen = kept, seen
+        self._kept, self._seen = batched_gauge_precondition(self.pairs, self.gauge_eps, self.cautious)
 
     def cautious_share(self) -> Optional[float]:
         """The share of the preconditioned elements the cautious mask kept on the last step (None: no pair had a
