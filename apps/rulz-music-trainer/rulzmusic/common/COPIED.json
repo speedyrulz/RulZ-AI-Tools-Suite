@@ -16,9 +16,9 @@
   {
     "file": "rulzmusic/common/checkpointing.py",
     "source": "apps/RulzTrainer/rulztrainer/checkpointing.py",
-    "source_version": "4.9.0",
+    "source_version": "4.10.0",
     "status": "same",
-    "source_sha256": "c39fdd7a1bda301751133feaeada84b0328fe35841737dd13644082206676f0a"
+    "source_sha256": "75f4aff4243e9ed26ca2ee061b55a4a0d25e590c3c15cbaeaabf285c6d185dfb"
   },
   {
     "file": "rulzmusic/common/oom_recovery.py",
