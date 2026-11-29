@@ -1,4 +1,4 @@
-# Copied from rulztrainer 4.9.0 apps/RulzTrainer/rulztrainer/checkpointing.py
+# Copied from rulztrainer 4.10.0 apps/RulzTrainer/rulztrainer/checkpointing.py
 """Selective gradient checkpointing: blocks that fit in spare GPU memory keep their activations.
 
 With gradient checkpointing every DiT block's forward runs twice per step (once in the forward, once recomputed in the
@@ -140,3 +140,96 @@ def memory_margin(total: float, identity_loss: bool = False) -> float:
     """Memory left unused below the card's total: max(1.5 GB, 8%), plus 1.5 GB more while the identity loss runs (its
     VAE decode with gradients happens inside the step, after the calibration's measurement)."""
     return max(1.5 * GB, 0.08 * total) + (1.5 * GB if identity_loss else 0.0)
+
+
+# ------------------------------------------------------------------ verifying the calibrated count
+# The calibration predicts how many blocks fit from two measured points (1 and 3 kept). With activation_offload the
+# allocated slope between them reads too low (the side-stream copies of the saved inputs are still in flight), so the
+# prediction can be far too high. Before training starts, the predicted count is run for real (two passes back to
+# back) and stepped down until it fits. The logic below is pure, so it is tested without a GPU.
+VERIFY_ROUNDS = 3  # at most this many verify rounds (each is two forward+backward passes)
+MEASURED_KEPT = 3  # the calibration measured 1 and this many kept blocks: counts up to here are known to fit
+
+
+def verify_margin(total: float, identity_loss: bool = False) -> float:
+    """Memory that must stay free during verification: max(0.5 GB, 2%), plus 1.5 GB while the identity loss runs. It is
+    smaller than memory_margin on purpose: verification only ever lowers the count, it never raises it."""
+    return max(0.5 * GB, 0.02 * total) + (1.5 * GB if identity_loss else 0.0)
+
+
+def verify_passes(oom: bool, retries: int, peak_reserved: float, capacity: float, identity_loss: bool = False) -> bool:
+    """One GPU passes a verify round with no out-of-memory error, no allocator retries (the allocator freed its cache
+    and tried again: slow) and a reserved peak that leaves the verify margin free below `capacity`. The capacity is
+    the one the budget used (min(free + reserved, total) at the start of the round), not the card's raw total: memory
+    another program holds is not ours to use."""
+    return not oom and retries <= 0 and peak_reserved <= capacity - verify_margin(capacity, identity_loss)
+
+
+def verify_outcomes(searching: Iterable[str], stats: dict, oom: bool, identity_loss: bool = False
+                    ) -> dict[str, bool | None]:
+    """Pass (True), fail (False) or undetermined (None) for every GPU in `searching` after one verify round.
+    `stats[d]` = (max reserved, allocator retries, capacity, increase in the allocator's out-of-memory count).
+    Without an out-of-memory error each GPU is judged by verify_passes. With one, the GPUs whose own out-of-memory
+    count rose failed; when none did, every searching GPU fails (the error is not known to be anyone's). Any other GPU
+    is undetermined: the joint step was aborted, so nothing is proven for it, whatever its reserved peak."""
+    searching = list(searching)
+    if not oom:
+        return {d: verify_passes(False, stats[d][1], stats[d][0], stats[d][2], identity_loss) for d in searching}
+    hit = {d for d in searching if stats[d][3] > 0}
+    if not hit:
+        return {d: False for d in searching}
+    return {d: (False if d in hit else None) for d in searching}
+
+
+class VerifySearch:
+    """One GPU's search for the highest kept count that fits: `lo` is a count known to fit (measured). The first
+    candidate is the prediction itself; after a failure the next one is halfway between the
+    highest passing count and the lowest failing one, so always at least one block below the last failure and never
+    above the prediction."""
+
+    def __init__(self, predicted: int, lo: int):
+        self.lo = max(0, min(lo, predicted))
+        self.fail: int | None = None  # the lowest count that failed
+        self.candidate = predicted
+        self.done = predicted <= self.lo
+
+    def record(self, passed: bool | None) -> None:
+        """Note how the candidate fared; None (undetermined) changes nothing: the same count is tried again."""
+        if self.done or passed is None:
+            return
+        if passed:
+            self.lo = self.candidate
+            if self.fail is None:  # the prediction itself held
+                self.done = True
+                return
+        else:
+            self.fail = self.candidate
+        mid = (self.lo + self.fail) // 2
+        if mid <= self.lo:  # the failing count is the one just above the passing one
+            self.done = True
+        else:
+            self.candidate = mid
+
+    @property
+    def result(self) -> int:
+        """The highest count that passed (the measured one when none did); never above the prediction."""
+        return self.lo
+
+
+def verify_kept_counts(predicted: dict[str, int], measured: dict[str, int], run_round, max_rounds: int = VERIFY_ROUNDS
+                       ) -> dict[str, int]:
+    """Verify the predicted kept counts per GPU. `measured[d]` is the count known to fit (min(3, blocks)); only GPUs
+    with a prediction above it are searched. `run_round(counts, searching)` runs one verify round with those per-GPU
+    counts and returns {d: passed} for the searching GPUs (True, False, or None for undetermined, which
+    is tried again at the same count); GPUs whose search is over keep their settled count in later rounds
+    (with model_split only the GPU that failed steps down). Returns the final count per GPU."""
+    searches = {d: VerifySearch(k, measured.get(d, 0)) for d, k in predicted.items()}
+    for _ in range(max_rounds):
+        active = [d for d, s in searches.items() if not s.done]
+        if not active:
+            break
+        counts = {d: (s.candidate if not s.done else s.result) for d, s in searches.items()}
+        passed = run_round(counts, active)
+        for d in active:
+            searches[d].record(passed.get(d, False))
+    return {d: s.result for d, s in searches.items()}
