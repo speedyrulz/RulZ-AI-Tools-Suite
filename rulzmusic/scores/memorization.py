@@ -8,10 +8,16 @@ import numpy as np
 
 CHROMA_HOP_SECONDS = 0.25
 MELODY_WINDOW_SECONDS = 10.0
-# Placeholders until measured with tools/eval_memorization.py.
-MELODY_THRESHOLD = 0.9
+# Measured 2026-11-29 with tools/eval_memorization.py on JamendoLyrics' 20 English songs: a 30 s excerpt of a song
+# scored at least 0.999 against it, re-encoded at 96 kbps 0.989, 2 semitones higher 0.982, 6% faster 0.936 to 0.981;
+# excerpts against the 19 other songs scored at most 0.954 (380 pairs). At 0.955 nothing different is flagged and every
+# plain, re-encoded or transposed copy is; half of the faster copies are missed (the windows drift out of line).
+# Renders match by chance more closely than real songs do: on a real run (RTX 5090, 8 training songs) the base model's
+# own step-0 renders reached 0.954 against the training songs, and a step-100 render 0.957. The threshold sits between
+# that and the lowest copy (0.982).
+MELODY_THRESHOLD = 0.975
 LYRIC_NGRAM = 6
-LYRIC_THRESHOLD = 0.3
+LYRIC_THRESHOLD = 0.3  # not measured: a render whose transcript shares 30% of its 6-word runs with one training song
 
 
 def chroma(wave: np.ndarray, sr: int) -> np.ndarray:

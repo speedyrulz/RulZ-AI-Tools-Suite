@@ -86,7 +86,7 @@ class WhisperTranscriber:
 
     @torch.no_grad()
     def transcribe(self, wave16k: np.ndarray, language: Optional[str] = None,
-                   batch_size: int = 8) -> list[tuple[float, float, str]]:
+                   batch_size: int = 8) -> dict:
         language = language or self.detect_language(wave16k)
         pieces = [wave16k[i:i + self.CHUNK] for i in range(0, len(wave16k), self.CHUNK)]
         pieces = [pc for pc in pieces if len(pc) >= self.MIN_WINDOW]

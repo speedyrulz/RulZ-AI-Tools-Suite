@@ -156,17 +156,18 @@ def _update_dataset_file(folder: str | Path, mutate: Callable[[dict], None], aga
     """Change `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is not a JSON object
     is refused (ValueError) rather than replaced: it may hold something the owner wants."""
     path = Path(folder) / RIGHTS_FILE
-    data: dict = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(_read_text(path) or "{}")
-        except ValueError as e:
-            raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
-        if not isinstance(loaded, dict):
-            raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
-        data = loaded
-    mutate(data)
-    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
+    with dataset_lock(folder):  # the read-modify-write must not interleave with another key's write (lost update)
+        data: dict = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(_read_text(path) or "{}")
+            except ValueError as e:
+                raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
+            data = loaded
+        mutate(data)
+        atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
     return path
 
 
