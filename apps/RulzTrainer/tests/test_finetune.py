@@ -274,3 +274,51 @@ def test_a_released_optimizer_lets_its_window_go_without_gc(name):
     nxt = build_optimizer(cfg, [{"params": [nn.Parameter(torch.zeros(4))], "lr": 1e-3, "name": "finetune"}])
     if hasattr(nxt, "inherit_reference"):
         nxt.inherit_reference(carry)  # the carry stands in for the old optimizer
+
+
+def _replan_slots(n=8, numel=100):
+    return {f"layers.{i}.q": FT.Slot(f"layers.{i}.q", "layers.*.q", i, numel, (10, 10), "bf16", None, torch.bfloat16)
+            for i in range(n)}
+
+
+def _flat(windows):
+    return [n for w in windows for n in w]
+
+
+def test_replan_fewer_windows_when_measured_is_lower():
+    slots = _replan_slots()  # 800 weights; planned at 25 bytes: 2 blocks (200 weights) per window = 4 windows
+    old = FT.plan_windows(list(slots.values()), 200 * 25, 25)
+    assert len(old) == 4
+    new, why = FT.replan_windows(slots, old, 20.0, 400 * 20)  # measured 20 bytes: 400 weights fit
+    assert new is not None and "4 windows become" in why
+    assert new[0] == old[0]  # window 1 stays, and first
+    assert len(new) == 3 and [len(w) for w in new] == [2, 4, 2]
+    assert sorted(_flat(new)) == sorted(slots) and len(_flat(new)) == len(slots)  # every slot exactly once
+
+
+def test_replan_shrinks_when_measured_is_higher():
+    slots = _replan_slots()
+    old = FT.plan_windows(list(slots.values()), 400 * 20, 20)  # 400 weights: 2 windows of 4 blocks
+    assert len(old) == 2
+    new, why = FT.replan_windows(slots, old, 40.0, 250 * 40)  # measured 40 bytes: only 250 weights fit
+    assert new is not None and "would not fit" in why
+    assert new[0] == old[0] and all(sum(slots[n].numel for n in w) <= 250 for w in new[1:])
+    assert sorted(_flat(new)) == sorted(slots)
+
+
+def test_replan_keeps_the_old_plan_when_it_would_not_help():
+    slots = _replan_slots()
+    old = FT.plan_windows(list(slots.values()), 400 * 20, 20)
+    new, why = FT.replan_windows(slots, old, 20.0, 400 * 20)  # the same cost: the same plan
+    assert new is None and "fewer" in why
+    new, _ = FT.replan_windows(slots, old, 25.0, 400 * 25)  # a little lower still gives two windows
+    assert new is None
+    assert FT.replan_windows(slots, [list(slots)], 10.0, 10**9)[0] is None  # one window: nothing to do
+    assert FT.replan_windows(slots, old, 0.0, 10**6)[0] is None and FT.replan_windows(slots, old, 20.0, 0)[0] is None
+
+
+def test_replan_keeps_the_old_plan_when_a_layer_does_not_fit():
+    slots = _replan_slots()
+    old = FT.plan_windows(list(slots.values()), 400 * 20, 20)
+    new, why = FT.replan_windows(slots, old, 20.0, 50 * 20)  # 50 weights per window: one layer (100) is too big
+    assert new is None and why.startswith("a layer does not fit")

@@ -1778,6 +1778,8 @@ class Trainer(RaceParallelMixin):
         if self.dp is not None:
             self.dp.train(True)
         self._setup_checkpointing(items, backprop)
+        if self.ft is not None:
+            self._ft_mark_peak(optimizer)
         self.status.update(stage="training", step=step)
         start = time.time()
         start_step = step
@@ -2456,6 +2458,8 @@ class Trainer(RaceParallelMixin):
             log.info("Fine-tune continues from %s: %d layers' deltas", cfg.finetune_resume, n)
         dev = self.devices[0]
         free = torch.cuda.mem_get_info(torch.device(dev))[0] if str(dev).startswith("cuda") else 64 * 2**30
+        # what the run holds before any window is up: the lower bound of _ft_replan's baseline (allocated <= reserved)
+        self.ft_base_setup = torch.cuda.memory_allocated(torch.device(dev)) if str(dev).startswith("cuda") else 0
         max_mp = max((side_to_mp(s) for s in cfg.training_sides()), default=1.0)
         reserve = cfg.finetune_reserve_gb or ft_mod.default_reserve_gb(max_mp)
         budget = ft_mod.plan_budget(free, reserve, cfg.finetune_window_gb)
@@ -2485,7 +2489,68 @@ class Trainer(RaceParallelMixin):
         if cfg.learning_rate > 5e-5 and cfg.optimizer.lower() not in AUTOMAGIC:
             log.warning("Learning rate %g is high for a fine-tune (Fizgig measured 1e-5 on Krea 2; 1e-4 overcooks): "
                         "the weights themselves move, not an adapter", cfg.learning_rate)
+        # auto windows are measured on window 1 and the rest planned again (_ft_replan); a typed size is left alone
+        self.ft_replan_pending = bool(not cfg.finetune_window_gb and str(dev).startswith("cuda") and len(windows) > 1)
+        self.ft_bpp_estimate = bpp
+        self.ft_peak_marked = False
+        self.ft_anchor_at_mark = False
         return self._finetune_window(cfg, 0, 0)
+
+    def _ft_mark_peak(self, optimizer) -> None:
+        """Start of window 1's measured stretch: the peak counter reset (the checkpoint calibration and the baseline
+        probe reset or fill it with passes that never stepped the optimizer), and whether Keel's lookahead anchor
+        already exists (then every step of the stretch carries it)."""
+        if not getattr(self, "ft_replan_pending", False):
+            return
+        dev = torch.device(self.devices[0])
+        torch.cuda.synchronize(dev)
+        torch.cuda.reset_peak_memory_stats(dev)
+        self.ft_peak_marked = True
+        self.ft_anchor_at_mark = getattr(optimizer, "anchor_score", None) is not None
+
+    def _ft_replan(self, cfg, peak: int) -> None:
+        """At window 1 -> 2 of cycle 1 (window 1 written back, no window up): the cost per weight window 1 really had,
+        and the other windows packed again at it. `peak`: torch's peak reserved bytes read before window 1 was
+        written back; reserved bytes on both sides. Keeps the old plan, and says why, when the figures cannot be
+        trusted."""
+        from . import finetune as ft_mod
+
+        ft = self.ft
+        self.ft_replan_pending = False  # once
+        dev = torch.device(self.devices[0])
+        held = torch.cuda.memory_reserved(dev)  # the trunk and the run with no window up (cache emptied: free_cuda)
+        # what window 1 cost is measured from the lower of that and the setup's figure: something a side job kept on
+        # the GPU during window 1 (after its peak) must not make the window look cheaper than it was
+        base = min(held, getattr(self, "ft_base_setup", held) or held)
+        free, total = torch.cuda.mem_get_info(dev)
+        n0 = ft.window_params(0)
+        est = self.ft_bpp_estimate
+        if not self.ft_peak_marked or peak <= base or n0 <= 0:
+            log.info("Fine-tune: window 1's memory was not measured (peak %.1f GiB, %.1f GiB held with no window up); "
+                     "the %d windows stay as planned", peak / 2**30, held / 2**30, len(ft.windows))
+            return
+        bpp = (peak - base) / n0
+        lazy = ""
+        if cfg.optimizer.lower() in KEEL and cfg.keel_lookahead and not self.ft_anchor_at_mark:
+            bpp += 4  # the fp32 anchor copy comes at the first probe that sets one: a later window may hold it
+            lazy = ", +4 for Keel's lookahead anchor (not there for all of window 1)"
+        # what is free now (other processes on the card included), less the headroom share of the whole card
+        usable = int(free - total * (1 - ft_mod.REPLAN_HEADROOM))
+        new, why = ft_mod.replan_windows(ft.slots, ft.windows, bpp, usable)
+        head = (f"Fine-tune: window 1 measured {bpp:.1f} bytes per weight{lazy} (planned {est}; peak {peak / 2**30:.1f} "
+                f"GiB, {held / 2**30:.1f} GiB held with no window up), limit {max(usable, 0) / 2**30:.1f} GiB = "
+                f"{max(usable, 0) // bpp / 1e9:.2f}B weights per window ({free / 2**30:.1f} GiB free less "
+                f"{1 - ft_mod.REPLAN_HEADROOM:.0%} of {total / 2**30:.1f} GiB)")
+        if new is None:
+            (log.warning if why.startswith("a layer") else log.info)("%s: %s; %d window(s) stay as planned", head, why,
+                                                                      len(ft.windows))
+            return
+        old_n = len(ft.windows)
+        ft.windows = new
+        log.info("%s: %s; %d -> %d windows, a cycle %d steps (was %d)", head, why, old_n, len(new),
+                 self.ft_rotate_steps * len(new), self.ft_rotate_steps * old_n)
+        for i, names in enumerate(new):
+            log.info("  window %d: %s (%.2fB weights)", i + 1, ft_mod.describe_window(names), ft.window_params(i) / 1e9)
 
     def _finetune_window(self, cfg, i: int, step: int, prev=None):
         params = self.ft.activate(i)
@@ -2506,8 +2571,13 @@ class Trainer(RaceParallelMixin):
 
     def _finetune_rotate(self, cfg, step: int, prev=None):
         ft = self.ft
-        ft.deactivate()
+        first_rotation = getattr(self, "ft_replan_pending", False) and ft.active == 0 and ft.cycles == 0
+        # reserved, not allocated: the allocator's cached blocks count toward an out-of-memory too (read before the
+        peak = torch.cuda.max_memory_reserved(torch.device(self.devices[0])) if first_rotation else 0
+        ft.deactivate()  # write-back's own temporaries)
         free_cuda()
+        if first_rotation:
+            self._ft_replan(cfg, peak)  # before the next window is picked: the plan may have fewer windows
         self.ft_rotated_at = step
         nxt = (self.ft_window + 1) % len(ft.windows)
         if nxt == 0:
