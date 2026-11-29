@@ -76,6 +76,8 @@ TRAINER_CHOICE = "trainer-dumbbell"
 
 APPS = {
     "rulz-trainer": TRAINER_OPTIONS[TRAINER_CHOICE],
+    "music-trainer": ("RulZ Music Trainer", "audio-lines", [
+        p("M2 10v3", W), p("M6 6v11", W), p("M10 3v18", R), p("M14 8v7", W), p("M18 5v13", W), p("M22 10v3", W)], (0, 0)),
     "image-organizer": ("RulZ Image Organizer", "scan-face", SCAN + [
         p("M8 14s1.5 2 4 2 4-2 4-2", W), p("M9 9h.01", W), p("M15 9h.01", W)], (0, 0)),
     "image-tournament": ("RulZ Image Tournament", "trophy", [
@@ -247,6 +249,8 @@ DENSITY = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}  
 # (app id, path under apps/, kind, size or frame list); kind: png | ico | favicon (no badge) | round | fg
 INSTALL = [
     ("rulz-trainer", "RulzTrainer/assets/icon.png", "png", 256),
+    ("music-trainer", "rulz-music-trainer/assets/icon.png", "png", 256),
+    ("music-trainer", "rulz-music-trainer/assets/icon.ico", "ico", ICO_SIZES),
     ("image-organizer", "RulZ-Image-Organizer/assets/icon.png", "png", 256),
     ("image-organizer", "RulZ-Image-Organizer/assets/icon.ico", "ico", ICO9),
     ("image-tournament", "RulZ-Image-Tournament/assets/app.png", "png", 256),

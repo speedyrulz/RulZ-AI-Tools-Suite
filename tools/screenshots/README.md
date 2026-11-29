@@ -306,3 +306,29 @@ fed with made-up text. The main window and the Preferences dialog are grabbed wi
 in the dark theme and `04-settings-light.png`, `05-log-light.png` and `06-preferences-light.png` in the light
 theme, to `--out` (the catalog set) and, if given, `--readme` (the same files for the app's `docs` folder). Look
 at every image, then copy the ones you keep into `catalog/comfyui-launcher/screenshots/` with `finalize.py`.
+
+## rulz-music-trainer (NiceGUI)
+
+```bat
+python -B capture_music_trainer.py --work R:\music-trainer --out R:\out\music-trainer --port 7891
+```
+
+Any Python with numpy, soundfile, PyYAML, torch (the app imports it; no CUDA context is made), nicegui and Playwright
+will do, with Chrome installed (Playwright's `chrome` channel, headless, 1600x960 at scale 1). `--work` must be a new
+folder. The script makes all the demo content there: eight short songs synthesized with numpy (chords, bass, noise-burst
+drums, vinyl crackle; 24 to 60 s, 48 kHz stereo WAV) in `datasets\neon-lofi` with invented captions, lyrics, a few
+`.json` files with bpm and key, and a rights file; and a finished 1200-step run in `output\neon-lofi` (a valid
+`config.yaml` made with the app's own `runconfig`, a `status.json` in the contract's format with a loss curve drawn from
+random numbers, five sets of two sample WAVs that move from a plain render to the dataset's sound, placeholder
+checkpoints and exports, and a `train.log` in the trainer's own line format). `RULZMUSIC_APP_DIR` points the WebUI at
+`--work\app`, where the harness writes the settings file, so the real app folder's settings are never read or written
+(the light look the last shot switches to is saved there). The WebUI starts on `--port` (7891, so a tunnel on 7880
+can stay), is driven with Playwright and is stopped with `taskkill /T` at the end.
+
+It writes `01-monitor.png` (the finished run: loss chart and the first sample players), `02-dataset.png` (first song
+expanded: waveform, caption, lyrics), `03-wizard.png` (dataset filled in), `04-train.png` (the Train page after
+Create run) and `05-monitor-light.png`. The Wizard's GPU line is the real card, read with `nvidia-smi`; no training,
+encoding or sampling job is started, so no GPU work happens. The Train page's run name reads `neon-lofi-2` and its
+steps come from the Wizard's own recommendation, because the demo run already holds the name `neon-lofi`. The README
+set is the same five files in `apps/rulz-music-trainer/docs/screenshots/`; the gallery is
+`catalog/music-trainer/screenshots/` (via `finalize.py`).

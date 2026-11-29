@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rulzmusic"
+version = "0.1.0"
+description = "RulZ Music Trainer: LoRA trainer for music and audio models."
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.9", "safetensors>=0.6", "huggingface_hub>=0.30", "pyyaml>=6", "numpy", "soundfile",
+  "av>=12", "transformers>=5.3,<5.20", "einops>=0.8", "vector_quantize_pytorch>=1.20", "tqdm",
+  "diffusers>=0.34", "nicegui>=3", "psutil",
+]
+
+[tool.setuptools.packages.find]
+include = ["rulzmusic*"]

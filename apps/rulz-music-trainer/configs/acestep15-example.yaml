@@ -1,0 +1,26 @@
+# ACE-Step 1.5 acoustic LoRA. Run: python -m rulzmusic.train configs/acestep15-example.yaml
+family: acestep15
+dataset: D:/music/my-style        # audio files with ACE-Step sidecars: song.mp3, song.lyrics.txt, song.caption.txt, song.json
+cache_dir: null                   # default: <dataset>/.rulz_cache/acestep15-<variant>
+output_dir: D:/runs/my-style
+name: my-style
+
+model:
+  variant: base                   # base or sft to train; turbo only for samples (8 steps)
+  rank: 8                         # ACE-Step's own defaults: rank 8, alpha 16, q/k/v/o of the decoder
+  alpha: 16
+  max_seconds: 30                 # crop length per training example
+  gradient_checkpointing: true
+  # dit_dir / vae_dir / text_encoder_dir: local folders; leave out to download from Hugging Face
+
+train:
+  steps: 1000
+  lr: 1.0e-4
+  lr_scheduler: cosine
+  warmup_steps: 100
+  batch_size: 1                   # must stay 1 for ACE-Step 1.5; use grad_accum for a larger batch
+  grad_accum: 4
+  timestep_mode: reference        # the model's own distribution (not the turbo table)
+  caption_dropout: 0.1
+  save_every: 250
+  seed: 0

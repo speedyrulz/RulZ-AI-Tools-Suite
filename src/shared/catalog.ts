@@ -70,6 +70,32 @@ export const CATALOG: CatalogApp[] = [
     ]
   },
   {
+    id: 'music-trainer',
+    name: 'RulZ Music Trainer',
+    tagline: 'LoRA trainer for local music models, with a guided WebUI',
+    description: 'Train ACE-Step 1.5 (2B, MIT weights) LoRAs from songs with lyrics and captions, render samples with WebUI players, and export LoRAs for ComfyUI. Stable Audio 3, MiniMax-Music3, HeartMuLa and YuE2 are planned.',
+    category: 'AI Training',
+    repo: SUITE_REPO,
+    path: 'apps/rulz-music-trainer',
+    tagPrefix: 'music-trainer-v',
+    branch: 'app/music-trainer',
+    install: { kind: 'source', setup: [{ label: 'Installing the Python environment and CUDA PyTorch', run: ['install.bat'] }] },
+    launch: { target: 'run_webui.bat' },
+    requirements: [
+      { id: 'python', note: 'Python 3.10 to 3.12' },
+      { id: 'nvidia', note: 'NVIDIA CUDA GPU; 16 GB of VRAM is enough for ACE-Step 1.5 2B' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
+    folderName: 'RulzMusicTrainer',
+    notes: [
+      'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
+      'The first run downloads ACE-Step 1.5 (about 11 GB) into the Hugging Face cache.',
+      'Launch opens a console and the WebUI in your browser. Closing the console stops it.',
+      'Train only on music you have the rights to: your own, licensed, or public domain.'
+    ],
+    highlights: ['ACE-Step 1.5 LoRAs', 'Players for every sample', 'ComfyUI-ready exports', 'Runs on a 16 GB GPU']
+  },
+  {
     id: 'trainer-optimizer',
     name: 'RulZ AI Trainer Optimizer',
     tagline: 'Character LoRA starting settings, run analysis and an AI opinion',

@@ -1,0 +1,173 @@
+"""Dataset folder helpers for the WebUI: the song table, sidecar editing, the rights file, the cache size estimate.
+
+Sidecars are read by `rulzmusic.train.read_sidecars`; the files written here are the ones it reads (see the contract):
+`<name>.caption.txt` and `<name>.lyrics.txt`, UTF-8 without a byte order mark, LF line endings, next to the audio.
+Nothing is written unless a caller asks for it (the Dataset page's Save button).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from ..train import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
+from .audio import duration_seconds
+
+RIGHTS_FILE = ".rulz_dataset.json"
+RIGHTS_SOURCES = {
+    "own": "Own work",
+    "licensed": "Licensed",
+    "public-domain": "Public domain",
+    "other": "Other",
+}
+CACHE_MB_PER_MINUTE = 1.6  # latents (an estimate)
+CACHE_MB_PER_SONG = 3.0  # text conditioning (an estimate)
+
+
+def song_row(audio: Path, root: Path) -> dict[str, Any]:
+    """One row of the song table."""
+    side = read_sidecars(audio)
+    return {
+        "path": str(audio),
+        "rel": audio.relative_to(root).as_posix(),
+        "duration": duration_seconds(audio),
+        "caption": side.get("caption", ""),
+        "lyrics": side.get("lyrics", ""),
+        "has_caption": bool(side.get("caption")),
+        "has_lyrics": bool(str(side.get("lyrics", "")).strip()),
+        "bpm": side.get("bpm", ""),
+        "keyscale": side.get("keyscale", ""),
+    }
+
+
+def load_songs(folder: str | Path) -> list[dict[str, Any]]:
+    """Every song of the folder (hidden files and folders skipped by scan_dataset) as a table row."""
+    root = Path(folder)
+    return [song_row(p, root) for p in scan_dataset(root)]
+
+
+def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    seconds = sum(float(r.get("duration") or 0.0) for r in rows)
+    return {
+        "songs": len(rows),
+        "seconds": seconds,
+        "minutes": seconds / 60.0,
+        "with_lyrics": sum(1 for r in rows if r.get("has_lyrics")),
+        "with_captions": sum(1 for r in rows if r.get("has_caption")),
+    }
+
+
+def estimate_cache_bytes(minutes: float, songs: int) -> int:
+    """About 1.6 MB per minute of audio (latents) plus 3 MB per song (text conditioning). An estimate."""
+    return int((max(minutes, 0.0) * CACHE_MB_PER_MINUTE + max(songs, 0) * CACHE_MB_PER_SONG) * 1024 * 1024)
+
+
+def human_bytes(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(n) < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024.0
+    return f"{n:.1f} GB"  # pragma: no cover
+
+
+def fmt_clock(seconds: float) -> str:
+    seconds = max(0, int(round(seconds or 0)))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Sidecars
+# ----------------------------------------------------------------------------------------------------------------
+
+def sidecar_paths(audio: Path) -> tuple[Path, Path]:
+    """`<name>.caption.txt` and `<name>.lyrics.txt`, named the way read_sidecars finds them."""
+    base = str(audio.with_suffix(""))
+    return Path(base + ".caption.txt"), Path(base + ".lyrics.txt")
+
+
+def normalize_text(text: str) -> str:
+    """LF line endings, no trailing blank lines (read_sidecars strips them on reading anyway)."""
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n").rstrip()
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """UTF-8, no byte order mark, LF: written as bytes because `write_text` turns LF into CRLF on Windows."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(normalize_text(text).encode("utf-8") + (b"\n" if normalize_text(text) else b""))
+    os.replace(tmp, path)
+
+
+def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str) -> list[Path]:
+    """Write the caption and lyrics files of one song, only the ones whose text changed, and only inside `root`.
+    A missing file is not created for an empty text. Returns the paths written.
+
+    Limit of the trainer's reader: an empty caption file is ignored and the JSON sidecar's caption is used instead,
+    so clearing a caption that also sits in `<name>.json` does not stick. An empty lyrics file does win."""
+    audio = Path(audio).resolve()
+    root = Path(root).resolve()
+    audio.relative_to(root)  # ValueError for a file outside the dataset folder
+    if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
+        raise FileNotFoundError(str(audio))
+    written = []
+    for path, text in zip(sidecar_paths(audio), (caption, lyrics)):
+        new = normalize_text(text)
+        old = _read_text(path)  # the trainer's own reader: UTF-16 and cp1252 files compare as the trainer sees them
+        if old is not None:
+            old = normalize_text(old)
+        if old is None and not new:
+            continue
+        if old == new:
+            continue
+        _write_text_atomic(path, new)
+        written.append(path)
+    return written
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Rights
+# ----------------------------------------------------------------------------------------------------------------
+
+def read_rights(folder: str | Path) -> dict[str, str]:
+    """`{"source", "note"}` from `<dataset>/.rulz_dataset.json`; source "unknown" when it is not there."""
+    try:
+        data = json.loads((Path(folder) / RIGHTS_FILE).read_text(encoding="utf-8-sig"))
+        rights = data.get("rights") if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        rights = None
+    if not isinstance(rights, dict):
+        return {"source": "unknown", "note": ""}
+    source = rights.get("source")
+    return {"source": source if source in RIGHTS_SOURCES else "unknown", "note": str(rights.get("note") or "")}
+
+
+def save_rights(folder: str | Path, source: str, note: str) -> Path:
+    """Write the rights into `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is
+    not a JSON object is refused (ValueError) rather than replaced: it may hold something the owner wants."""
+    if source not in RIGHTS_SOURCES:
+        raise ValueError(f"rights source must be one of {', '.join(RIGHTS_SOURCES)}")
+    path = Path(folder) / RIGHTS_FILE
+    data: dict = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(_read_text(path) or "{}")
+        except ValueError as e:
+            raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then save the rights again") from e
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{path} is not a JSON object; fix or delete it, then save the rights again")
+        data = loaded
+    data["rights"] = {"source": source, "note": (note or "").strip()}
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
+    os.replace(tmp, path)
+    return path
+
+
+def folder_title(folder: str | Path) -> str:
+    """A run name suggestion from a dataset folder's name."""
+    name = Path(str(folder).rstrip("/\\")).name
+    if re.fullmatch(r"[A-Za-z]:", name):  # a bare drive ("D:/"), whichever system reads the path
+        name = ""
+    name = re.sub(r"\s+", "-", name.strip())
+    return re.sub(r"[^A-Za-z0-9._-]", "", name).strip(".-_")[:64] or "my-style"

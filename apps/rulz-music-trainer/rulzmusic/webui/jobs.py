@@ -1,0 +1,383 @@
+"""Start, watch and stop the trainer process. No NiceGUI in here, so it can be tested on its own.
+
+The contract (_research/m2-contract.md): a run lives in `<output root>/<job>/` with `config.yaml` (written here),
+`train.log` (the trainer's stdout and stderr), `status.json` (written by the trainer, atomically) and `STOP` (written
+here). The running job is recorded as `{"pid", "job_dir", "started", "create_time"}` in `<app folder>/.webui_job.json`,
+so a restarted WebUI finds it again.
+
+Never `os.kill(pid, 0)` on Windows: there it terminates the process. A child this manager started is checked with
+`Popen.poll()`; a process found again after a restart with psutil (create time compared with the recorded one, so a
+reused process id is not mistaken for the trainer).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Callable, Sequence
+
+from .settings import app_dir, package_root
+
+try:  # a requirement of the app; the fallbacks below keep the module importable without it
+    import psutil
+except ImportError:  # pragma: no cover
+    psutil = None  # type: ignore[assignment]
+
+JOB_FILE = ".webui_job.json"
+LOCK_FILE = ".webui_job.lock"
+LOCK_GRACE = 30.0  # seconds a lock file without a readable process id is trusted (its writer is between two calls)
+CONFIG_FILE = "config.yaml"
+LOG_FILE = "train.log"
+STATUS_FILE = "status.json"
+STOP_FILE = "STOP"
+ACTIVE_STATES = ("starting", "downloading", "encoding", "training", "sampling", "exporting")
+FINAL_STATES = ("done", "stopped", "failed")
+JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class JobError(Exception):
+    """A job cannot be started (one is already running, the folder is taken, the name is not usable)."""
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Names and files
+# ----------------------------------------------------------------------------------------------------------------
+
+def safe_job_name(raw: str) -> str:
+    """A filesystem-safe job name from free text: spaces become "-", other odd characters go."""
+    name = re.sub(r"\s+", "-", (raw or "").strip())
+    name = re.sub(r"[^A-Za-z0-9._-]", "", name).strip(".-_")[:64].strip(".-_")
+    return name or "run"
+
+
+def job_name_error(name: str) -> str | None:
+    if not JOB_NAME_RE.match(name or ""):
+        return "A run name uses letters, digits, dot, dash and underscore only (up to 64), and starts with a letter or digit."
+    return None
+
+
+def job_taken(output_root: str | Path, name: str) -> bool:
+    """Whether `<output root>/<name>` is already in use: anything in it (a finished run, or what a crashed one left:
+    config, log, checkpoints, exports) or a file of that name. An empty or missing folder is free."""
+    path = Path(output_root) / name
+    if path.is_dir():
+        try:
+            return any(path.iterdir())
+        except OSError:
+            return True
+    return path.exists()
+
+
+def suggest_free_name(output_root: str | Path, name: str) -> str:
+    """`name` itself if it is free, else `name-2`, `name-3`, ..."""
+    if not job_taken(output_root, name):
+        return name
+    base = re.sub(r"-\d+$", "", name)
+    n = 2
+    while job_taken(output_root, f"{base}-{n}"):
+        n += 1
+    return f"{base}-{n}"
+
+
+def read_status(job_dir: str | Path) -> dict | None:
+    """The run's status.json, or None when it is missing, half-written or not a JSON object."""
+    try:
+        data = json.loads((Path(job_dir) / STATUS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def request_stop(job_dir: str | Path) -> Path:
+    """Ask the trainer to save a checkpoint, export and end: an empty STOP file in the run folder."""
+    path = Path(job_dir) / STOP_FILE
+    path.write_bytes(b"")
+    return path
+
+
+def display_state(status: dict | None, running: bool) -> str:
+    """The state to show: the status file's, except that an active state with no process behind it is "interrupted"."""
+    if not status:
+        return "starting" if running else "none"
+    state = str(status.get("state") or "")
+    if state in ACTIVE_STATES and not running:
+        return "interrupted"
+    return state or "none"
+
+
+def list_runs(output_root: str | Path) -> list[dict]:
+    """The run folders under `output_root` that have a status.json, newest first."""
+    root = Path(output_root)
+    runs = []
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return []
+    for d in entries:
+        if not d.is_dir() or d.name.startswith("."):
+            continue
+        status = read_status(d)
+        if status is None:
+            continue
+        try:
+            mtime = (d / STATUS_FILE).stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        runs.append({
+            "name": d.name, "path": str(d), "state": str(status.get("state") or ""),
+            "step": status.get("step") or 0, "steps": status.get("steps") or 0,
+            "updated": status.get("updated") or mtime, "started": status.get("started") or 0.0,
+        })
+    runs.sort(key=lambda r: r["updated"], reverse=True)
+    return runs
+
+
+def run_folder_target(job_dir: str | Path, path: str | Path) -> Path | None:
+    """The folder to show for `path`, only when it lies inside the run folder: a file gives its parent folder, and
+    anything outside the run folder (a `..` path, a link out, an absolute path planted in status.json), or that does
+    not exist, gives None."""
+    try:
+        root = Path(job_dir).resolve()
+        target = Path(path).resolve()
+        target.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    if target.is_file():
+        target = target.parent
+    return target if target.is_dir() else None
+
+
+def tail_lines(path: str | Path, lines: int = 200, max_bytes: int = 262144) -> str:
+    """The last `lines` lines of a text file (decoded leniently), reading only its end."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except OSError:
+        return ""
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(text.rstrip("\n").split("\n")[-lines:])
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Processes
+# ----------------------------------------------------------------------------------------------------------------
+
+def trainer_command(config: str | Path, job_dir: str | Path) -> list[str]:
+    return [sys.executable, "-m", "rulzmusic.train", str(config), "--job-dir", str(job_dir)]
+
+
+def encode_command(config: str | Path) -> list[str]:
+    return [sys.executable, "-m", "rulzmusic.train", str(config), "--encode-only"]
+
+
+def process_alive(pid: int, create_time: float | None = None) -> bool:
+    """Whether process `pid` exists and, when `create_time` is given, is the process created at that time."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if psutil is not None:
+        try:
+            proc = psutil.Process(pid)
+            if proc.status() == psutil.STATUS_ZOMBIE:
+                return False
+            if create_time is not None and abs(proc.create_time() - create_time) > 2.0:
+                return False
+            return proc.is_running()
+        except psutil.NoSuchProcess:
+            return False
+        except psutil.AccessDenied:
+            return True
+    if sys.platform == "win32":  # pragma: no cover - psutil is a requirement
+        import ctypes
+
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:  # pragma: no cover
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:  # pragma: no cover
+        return False
+    except PermissionError:  # pragma: no cover
+        return True
+
+
+def _create_time(pid: int) -> float | None:
+    if psutil is None:
+        return None
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.Error:
+        return None
+
+
+def _popen(cmd: Sequence[str], cwd: Path, log, extra_env: dict | None = None) -> subprocess.Popen:
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1", **(extra_env or {})}
+    kwargs: dict = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # Ctrl+C in the WebUI's console spares the run
+    return subprocess.Popen(list(cmd), cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                            env=env, **kwargs)
+
+
+class JobManager:
+    """One training job at a time per install. `command` builds the trainer's command line (the tests give it a
+    fake trainer); `cwd` is the folder that holds the `rulzmusic` package."""
+
+    def __init__(self, folder: Path | None = None, command: Callable[[Path, Path], Sequence[str]] = trainer_command,
+                 cwd: Path | None = None, env: dict | None = None) -> None:
+        self.folder = folder
+        self.command = command
+        self.cwd = cwd or package_root()
+        self.env = env
+        self._proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def record_path(self) -> Path:
+        return (self.folder or app_dir()) / JOB_FILE
+
+    def record(self) -> dict | None:
+        try:
+            data = json.loads(self.record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) and data.get("job_dir") else None
+
+    def current_job_dir(self) -> Path | None:
+        """The job the record names, running or not (the Monitor shows the last job)."""
+        rec = self.record()
+        return Path(rec["job_dir"]) if rec else None
+
+    def is_running(self) -> bool:
+        with self._lock:
+            if self._proc is not None:
+                if self._proc.poll() is None:
+                    return True
+                self._proc = None
+                return False
+        rec = self.record()
+        return bool(rec) and process_alive(rec.get("pid"), rec.get("create_time"))
+
+    @contextmanager
+    def _start_lock(self):
+        """An exclusive lock file next to the job record, held while a job is checked for and started, so two WebUIs
+        cannot both start a trainer. It holds the process id; a lock whose process is gone is taken over."""
+        path = self.record_path.with_name(LOCK_FILE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for attempt in range(2):
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                if attempt == 0 and self._lock_is_stale(path):
+                    try:
+                        path.unlink()
+                    except FileNotFoundError:
+                        pass
+                    continue
+                raise JobError("Another WebUI is starting a training job right now. Try again in a moment.")
+            break
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+            os.close(fd)
+            yield
+        finally:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _lock_is_stale(path: Path) -> bool:
+        try:
+            pid = int(path.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            try:
+                return time.time() - path.stat().st_mtime > LOCK_GRACE
+            except OSError:
+                return True
+        return not process_alive(pid)
+
+    def start(self, job_dir: str | Path, config_text: str) -> dict:
+        """Write `config.yaml` in the run folder and start the trainer. Refuses while a job runs (in this or another
+        WebUI) and when the folder is not empty: a crashed run's files must never be overwritten."""
+        job_dir = Path(job_dir)
+        error = job_name_error(job_dir.name)
+        if error:
+            raise JobError(error)
+        with self._start_lock():
+            if self.is_running():
+                raise JobError("A training job is already running. Wait for it to end or stop it first.")
+            if job_taken(job_dir.parent, job_dir.name):
+                raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
+                               "Use another run name.")
+            job_dir.mkdir(parents=True, exist_ok=True)
+            config = job_dir / CONFIG_FILE
+            config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
+            with open(job_dir / LOG_FILE, "wb") as log:
+                proc = _popen(self.command(config, job_dir), self.cwd, log, self.env)
+            rec = {"pid": proc.pid, "job_dir": str(job_dir), "started": time.time(),
+                   "create_time": _create_time(proc.pid)}
+            with self._lock:
+                self._proc = proc
+            self.record_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.record_path.with_name(JOB_FILE + ".tmp")
+            tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
+            os.replace(tmp, self.record_path)
+            return rec
+
+    def request_stop(self) -> bool:
+        """Write STOP into the running job's folder. False when no job runs."""
+        job_dir = self.current_job_dir()
+        if job_dir is None or not self.is_running():
+            return False
+        request_stop(job_dir)
+        return True
+
+
+class EncodeJob:
+    """The Dataset page's "Encode": `python -m rulzmusic.train <config> --encode-only` with its log in a file."""
+
+    def __init__(self, command: Callable[[Path], Sequence[str]] = encode_command, cwd: Path | None = None,
+                 env: dict | None = None) -> None:
+        self.command = command
+        self.cwd = cwd or package_root()
+        self.env = env
+        self.proc: subprocess.Popen | None = None
+        self.log_path: Path | None = None
+
+    def start(self, config: Path, log_path: Path) -> None:
+        if self.is_running():
+            raise JobError("An encode is already running.")
+        self.log_path = log_path
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "wb") as log:
+            self.proc = _popen(self.command(config), self.cwd, log, self.env)
+
+    def is_running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    @property
+    def returncode(self) -> int | None:
+        return None if self.proc is None else self.proc.poll()
+
+    def tail(self, lines: int = 200) -> str:
+        return tail_lines(self.log_path, lines) if self.log_path else ""
+
+    def cancel(self) -> None:
+        if self.is_running():
+            self.proc.terminate()  # type: ignore[union-attr]
