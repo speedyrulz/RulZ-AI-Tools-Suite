@@ -3,9 +3,9 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.1 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs with captions and lyrics, it
-renders sample songs while it trains, with a player for each, and it exports a LoRA that loads in ComfyUI. More models
-(Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
+Version 0.2 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
+BPM and key that are missing, renders sample songs while it trains, with a player for each, and exports a LoRA that
+loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
 | --- | --- |
@@ -36,8 +36,9 @@ start it.
 
 1. **Wizard:** choose your song folder. It counts the songs and their lyrics and captions, reads your GPU, and fills
    in the Train page with starting settings for a style LoRA.
-2. **Dataset:** open a song to hear it, read and correct its caption and lyrics (**Save** writes them next to the
-   song; nothing changes until you press it), and say where the music comes from under **Rights**.
+2. **Dataset:** press **Prepare missing only** to have the lyrics, captions, BPM and key written for the songs that
+   lack them (see below). Open a song to hear it, read and correct its caption and lyrics (**Save** writes them next
+   to the song; nothing changes until you press it), and say where the music comes from under **Rights**.
 3. **Train:** check the settings and press **Start training**.
 4. **Monitor:** follow the loss, listen to the samples as they come in, and press **Stop** to end early (it saves a
    checkpoint and exports the LoRA first).
@@ -58,6 +59,33 @@ ACE-Step's sidecar files next to it:
 
 Files and folders whose names start with a dot are skipped. The trainer keeps its encoded copy of the songs in
 `.rulz_cache` inside the folder, and encodes a song again when the song or its sidecars change.
+
+## Preparing a dataset
+
+The **Prepare** card on the Dataset page (or `python -m rulzmusic.prepare <folder>`) fills in, for every song:
+
+| Field | Where it comes from |
+| --- | --- |
+| Lyrics, with section tags | ACE-Step's transcriber (`ACE-Step/acestep-transcriber`, MIT) by default, or Whisper large-v3 (Apache-2.0). With the lrclib switch on, published lyrics from lrclib.net are used when they match the transcript. |
+| Language | The transcriber |
+| Caption | ACE-Step's captioner (`ACE-Step/acestep-captioner`, MIT) |
+| BPM | Beat This (MIT), a beat tracker; librosa's when Beat This cannot load |
+| Key | The song's chroma compared with key profiles |
+| Duration | The file |
+
+- **Your text is never replaced.** A field is written only when the song has no sidecar or JSON key for it. Where you
+  already have one, the prepared text waits next to yours on the Dataset page with **Accept** and **Dismiss**.
+- Text from a model is marked **Read through** until you save the song or press **Looks right**: transcripts make
+  mistakes, most often in fast or quiet vocals.
+- lrclib is off by default, because it sends each song's artist and title to that public service.
+- The models download the first time: the transcriber and the captioner about 22 GB each, Whisper about 3 GB. They load
+  one at a time; below 24 GB of GPU memory they load in 4 bit (about 10 GB in use).
+- Preparation and training are GPU jobs: the WebUI runs one at a time.
+
+Which transcriber is the default was measured on the 20 English songs of the JamendoLyrics benchmark (used for the
+measurement only): ACE-Step's transcriber missed 26.3% of the words (word error rate), Whisper large-v3 28.4%. ACE-Step's
+also writes the section tags and the language itself; Whisper is about four times faster (5 s against 19 s a song on
+an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your own with reference lyrics.
 
 ## Settings worth knowing
 
@@ -88,14 +116,16 @@ python -m rulzmusic.train my-run.yaml --encode-only
 
 `configs/acestep15-example.yaml` lists the settings.
 
-## Status of version 0.1
+## Status of version 0.2
 
 - One model, ACE-Step 1.5 (2B), base and sft; LoRA only.
 - Measured on a rented RTX 5090: the training step matches ACE-Step's own training code, a LoRA changes what the
   model generates, and the exported file loads in ComfyUI with every key matched. Training on a 16 GB card has not
   been measured yet.
-- Dataset preparation (lyrics transcription, captions, stems), sample scores and a checkpoint comparison page come in
-  later versions.
+- Dataset preparation was run on the same card from the WebUI, in bf16 and in 4 bit. The BPM and key were checked
+  only for plausibility, not against reference values.
+- Stems, loudness-matched copies, duplicate finding, sample scores and a checkpoint comparison page come in later
+  versions.
 
 ## Run the tests
 

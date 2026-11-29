@@ -34,6 +34,14 @@ MAX_WINDOW_SECONDS = 240.0
 BOUNDARY_SEARCH_SECONDS = 10.0  # the transcriber's windows are cut at the quietest point within this of a boundary
 TRANSCRIBE_MAX_NEW_TOKENS = 2048  # a four-minute song is some 400 words (about 800 tokens; CJK and loops more)
 CAPTION_MAX_NEW_TOKENS = 512
+# A greedy answer that used up the token limit ran into a decoder loop ("doo do do do ..." to the end). Measured on
+# JamendoLyrics' 20 English songs, 3 looped: in one the loop began in the intro and the song lost every word, in the
+# other two it began near the end and collapsing it left good lyrics. Such a window is asked once more with this
+# n-gram block, and the retry is kept only when it ends on its own and the first answer (loops collapsed) has fewer
+# than RETRY_KEEP_RATIO of its words, i.e. the loop ate most of the song. The block on every song, or keeping every
+# retry, made other songs worse (the model dodges the block by varying the loop: "Aaa han", "Aaa gan", ...).
+RETRY_NO_REPEAT_NGRAM = 12
+RETRY_KEEP_RATIO = 1 / 3
 INSTRUMENTAL = "[Instrumental]"
 PRECISIONS = ("bf16", "nf4")
 
@@ -124,6 +132,11 @@ def _strip_chatter(lines: list[str]) -> list[str]:
 def has_words(lyrics: str) -> bool:
     """True when the text holds anything but section tags and whitespace."""
     return bool(re.search(r"\w", _TAG.sub(" ", lyrics or "")))
+
+
+def word_count(lyrics: str) -> int:
+    """Words in the text, section tags not counted."""
+    return sum(1 for token in _TAG.sub(" ", lyrics or "").split() if re.search(r"\w", token))
 
 
 def _collapse_loops(text: str) -> str:
@@ -272,8 +285,9 @@ class _OmniModel:
         except Exception:  # freeing is best effort
             pass
 
-    def _ask(self, wave16k: np.ndarray, prompt: str, max_new_tokens: int) -> str:
-        """One greedy answer to `prompt` about `wave16k` (mono at the processor's rate, within the length limit)."""
+    def _ask(self, wave16k: np.ndarray, prompt: str, max_new_tokens: int, **generate_kwargs) -> str:
+        """One greedy answer to `prompt` about `wave16k` (mono at the processor's rate, within the length limit).
+        `self.hit_limit` tells afterwards whether the answer used up `max_new_tokens`."""
         if self.model is None or self.processor is None:
             raise RuntimeError("the model was closed")
         import torch
@@ -287,8 +301,9 @@ class _OmniModel:
         if "input_features" in inputs:
             inputs["input_features"] = inputs["input_features"].to(self.model.dtype)
         with torch.no_grad():
-            out = self.model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
+            out = self.model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False, **generate_kwargs)
         generated = out[:, inputs["input_ids"].shape[1]:]
+        self.hit_limit = generated.shape[1] >= max_new_tokens
         return self.processor.batch_decode(generated, skip_special_tokens=True)[0]
 
 
@@ -296,6 +311,7 @@ class AceStepTranscriber(_OmniModel):
     """ACE-Step's transcriber: lyrics with section tags and the language."""
 
     repo = TRANSCRIBER_REPO
+    hit_limit = False
     name = "acestep"
 
     def transcribe(self, wave: np.ndarray, sr: int = SAMPLE_RATE) -> dict[str, Any]:
@@ -308,6 +324,16 @@ class AceStepTranscriber(_OmniModel):
         answers, parsed = [], []
         for start, end in windows:
             answer = self._ask(w[start:end], TRANSCRIBE_PROMPT, TRANSCRIBE_MAX_NEW_TOKENS)
+            if self.hit_limit:
+                retry = self._ask(w[start:end], TRANSCRIBE_PROMPT, TRANSCRIBE_MAX_NEW_TOKENS,
+                                  no_repeat_ngram_size=RETRY_NO_REPEAT_NGRAM)
+                first_words = word_count(parse_transcript(answer)["lyrics"])
+                retry_words = word_count(parse_transcript(retry)["lyrics"])
+                kept = not self.hit_limit and first_words < RETRY_KEEP_RATIO * retry_words
+                log.info("transcript ran into a loop (%d words left): asked again without repeats (%d words, %s)",
+                         first_words, retry_words, "kept" if kept else "first answer kept")
+                if kept:
+                    answer = retry
             answers.append(answer)
             parsed.append(parse_transcript(answer, collapse=False))
         return join_transcripts(answers, parsed)

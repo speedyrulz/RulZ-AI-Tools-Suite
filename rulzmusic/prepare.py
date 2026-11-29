@@ -761,6 +761,26 @@ def run(dataset: str | Path, options: PrepOptions | None = None, status: StatusW
     return summary
 
 
+def quiet_libraries() -> None:
+    """A job's log is a file the WebUI shows: no progress bars (a model or checkpoint download writes thousands of
+    them into one line), no per-request HTTP lines and no transformers load report (the Omni checkpoints carry talker
+    and token2wav weights the thinker does not use, listed key by key as UNEXPECTED)."""
+    os.environ["TQDM_DISABLE"] = "1"  # tqdm >= 4.66 reads TQDM_<argument>; torch.hub and beat_this use it
+    os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        from huggingface_hub.utils import disable_progress_bars
+        disable_progress_bars()
+    except Exception:
+        pass
+    try:
+        import transformers
+        transformers.logging.set_verbosity_error()
+        transformers.logging.disable_progress_bar()
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m rulzmusic.prepare", description=(__doc__ or "").splitlines()[0])
     parser.add_argument("dataset", help="dataset folder")
@@ -782,6 +802,7 @@ def main(argv: list[str] | None = None) -> int:
     status: StatusWriter | None = None
     try:
         if args.job_dir:
+            quiet_libraries()
             status = StatusWriter(args.job_dir, Path(args.job_dir).name, 0)
         options = PrepOptions(lyrics=args.lyrics, captions=args.captions, analysis=args.analysis,
                               only=tuple(args.only), redo=args.redo, precision=args.precision, device=args.device,

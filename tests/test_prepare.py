@@ -724,3 +724,17 @@ def test_load_audio_reads_wav_files(tmp_path):
     assert sr == 8000 and wave.shape == (800,) and np.allclose(wave, 0.5, atol=1e-3)
     with pytest.raises(RuntimeError, match="cannot read"):
         prepare.load_audio(tmp_path / "missing.wav")
+
+
+def test_job_logs_are_kept_free_of_progress_bars(monkeypatch):
+    import logging
+    monkeypatch.delenv("TQDM_DISABLE", raising=False)
+    monkeypatch.delenv("HF_HUB_DISABLE_PROGRESS_BARS", raising=False)
+    httpx_level = logging.getLogger("httpx").level
+    try:
+        prepare.quiet_libraries()
+        import os
+        assert os.environ["TQDM_DISABLE"] == "1" and os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
+        assert logging.getLogger("httpx").level == logging.WARNING
+    finally:
+        logging.getLogger("httpx").setLevel(httpx_level)
