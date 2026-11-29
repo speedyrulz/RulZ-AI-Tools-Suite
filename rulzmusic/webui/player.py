@@ -1,0 +1,42 @@
+"""The audio player element (see player.js) and the route that serves audio files to it."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from nicegui import app, run, ui
+from starlette.responses import FileResponse, Response
+
+from . import audio
+
+
+class Player(ui.element, component="player.js"):
+    """Waveform, play / pause, seek by click, time readout and download. `url` is a route URL of audio.ROOTS."""
+
+    def __init__(self, url: str, peaks: list, duration: float, filename: str) -> None:
+        super().__init__()
+        self._props["url"] = url
+        self._props["peaks"] = peaks
+        self._props["duration"] = duration
+        self._props["filename"] = filename
+
+
+async def audio_player(folder: str | Path, file: str | Path) -> Player | ui.label:
+    """A player for `file` (inside `folder`, which is registered with the audio route). A file that cannot be read
+    gives a short message instead of a waveform. Call inside a `with` block of the parent."""
+    try:
+        data = await run.io_bound(audio.compute_peaks, file)
+    except ValueError as e:
+        return ui.label(str(e)).classes("rz-err text-sm")
+    return Player(audio.ROOTS.url(folder, file), data["peaks"], data["duration"], Path(file).name)
+
+
+def register_routes() -> None:
+    """`GET /music-audio/<root key>/<relative path>`: audio files inside a registered root, with Range support
+    (the browser needs it to seek)."""
+
+    @app.get(f"{audio.AUDIO_ROUTE}/{{key}}/{{rel:path}}")
+    def serve_audio(key: str, rel: str):
+        target = audio.ROOTS.resolve(key, rel)
+        if target is None:
+            return Response("Not found", status_code=404, media_type="text/plain")
+        return FileResponse(target, headers={"Cache-Control": "no-store"})

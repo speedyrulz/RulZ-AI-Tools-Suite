@@ -133,6 +133,9 @@ def save_peft_folder(injected: dict[str, LoRALinear], folder: str | Path, varian
     folder.mkdir(parents=True, exist_ok=True)
     repo, subfolder = BASE_REPOS[variant]
     info = {"base_model": repo, "base_model_subfolder": subfolder, "variant": variant, "trainer": TRAINER_NAME}
+    for key in ("rights_source", "rights_note"):  # the dataset's rights travel with the adapter
+        if key in extra:
+            info[key] = str(extra[key])
     save_safetensors(ace_peft_state_dict(injected, _dtype(dtype)), folder / "adapter_model.safetensors",
                      metadata={"format": "pt", **{f"rulzmusic_{k}": v for k, v in info.items()}})
     config = peft_adapter_config(injected, variant)

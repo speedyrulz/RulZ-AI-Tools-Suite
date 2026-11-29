@@ -89,3 +89,103 @@ def test_grad_clipping_and_frozen_params_are_respected():
     before = frozen.weight.detach().clone()
     train(stage, stage.make_items(), LoopConfig(steps=5, lr=1e-2, max_grad_norm=0.1), nets=nets)
     assert torch.equal(frozen.weight, before)
+
+
+# ---- stop hook, periodic hook, checkpoint hook
+
+def test_without_hooks_nothing_changes(tmp_path):
+    stage = fakes.FakeFlowStage()
+    result = train(stage, stage.make_items(), LoopConfig(steps=4, output_dir=str(tmp_path)))
+    assert result.step == 4 and result.stopped is False and len(result.losses) == 4
+
+
+def test_should_stop_ends_early_with_a_final_checkpoint(tmp_path):
+    stage = fakes.FakeFlowStage()
+    cfg = LoopConfig(steps=20, lr=1e-3, save_every=100, output_dir=str(tmp_path))
+    seen, saved = [], []
+    result = train(stage, stage.make_items(), cfg, on_step=lambda s, loss, lr: seen.append(s),
+                   should_stop=lambda: len(seen) >= 3, on_checkpoint=saved.append)
+    assert result.stopped is True and result.step == 3 and len(result.losses) == 3
+    assert [p.name for p in result.checkpoints] == ["checkpoint-000003"] and saved == result.checkpoints
+    assert (tmp_path / "checkpoint-000003" / "state.json").is_file()
+    again = train(stage, stage.make_items(), LoopConfig(steps=5, lr=1e-3), resume_from=result.checkpoints[0])
+    assert again.step == 5 and len(again.losses) == 2  # the stopped run can be continued
+
+
+def test_stop_on_a_checkpoint_step_saves_only_once(tmp_path):
+    stage = fakes.FakeFlowStage()
+    cfg = LoopConfig(steps=20, save_every=2, output_dir=str(tmp_path))
+    done = []
+    result = train(stage, stage.make_items(), cfg, on_step=lambda s, loss, lr: done.append(s),
+                   should_stop=lambda: len(done) >= 4)
+    assert [p.name for p in result.checkpoints] == ["checkpoint-000002", "checkpoint-000004"]
+    assert result.stopped
+
+
+def test_stop_requested_during_the_last_step_is_a_normal_finish(tmp_path):
+    stage = fakes.FakeFlowStage()
+    done = []
+    result = train(stage, stage.make_items(), LoopConfig(steps=3, output_dir=str(tmp_path)),
+                   on_step=lambda s, loss, lr: done.append(s), should_stop=lambda: len(done) >= 3)
+    assert result.step == 3 and result.stopped is False  # the run was over anyway
+    first = train(fakes.FakeFlowStage(), stage.make_items(), LoopConfig(steps=3), should_stop=lambda: True)
+    assert first.step == 1 and first.stopped is True  # the first question comes after step 1
+
+
+def test_stop_without_output_dir_still_stops():
+    stage = fakes.FakeFlowStage()
+    result = train(stage, stage.make_items(), LoopConfig(steps=10), should_stop=lambda: True)
+    assert result.step == 1 and result.stopped and result.checkpoints == []
+
+
+def test_every_steps_runs_in_eval_mode_without_grad_and_training_resumes():
+    stage = fakes.FakeFlowStage()
+    nets = stage.load_trainable(LoopConfig())
+    calls, train_flags = [], []
+
+    def hook(step):
+        calls.append((step, nets["net"].training, torch.is_grad_enabled()))
+
+    def on_step(step, loss, lr):
+        train_flags.append(nets["net"].training)
+
+    train(stage, stage.make_items(), LoopConfig(steps=9, lr=1e-3), nets=nets, on_step=on_step,
+          every_steps=[(4, hook), (3, lambda s: calls.append((f"three-{s}", None, None)))])
+    assert [c[0] for c in calls if isinstance(c[0], int)] == [4, 8]
+    assert all(c[1] is False and c[2] is False for c in calls if isinstance(c[0], int))
+    assert [c[0] for c in calls if not isinstance(c[0], int)] == ["three-3", "three-6", "three-9"]
+    assert all(train_flags) and nets["net"].training  # every step trained in train mode, including after a hook
+
+
+def test_a_hook_cannot_change_the_training_random_state():
+    def run(with_hook):
+        stage = fakes.FakeFlowStage()
+        nets = stage.load_trainable(LoopConfig())
+        hooks = [(2, lambda s: torch.randn(100))] if with_hook else []
+        train(stage, stage.make_items(), LoopConfig(steps=6, lr=1e-2, caption_dropout=0.3), nets=nets,
+              every_steps=hooks)
+        return torch.get_rng_state()
+
+    torch.manual_seed(0)
+    plain = run(False)
+    torch.manual_seed(0)
+    assert torch.equal(plain, run(True))
+
+
+def test_the_hook_runs_on_the_last_step_and_a_zero_interval_is_ignored():
+    stage = fakes.FakeFlowStage()
+    steps = []
+    train(stage, stage.make_items(), LoopConfig(steps=8), every_steps=[(4, steps.append), (0, steps.append)])
+    assert steps == [4, 8]
+
+
+def test_the_net_keeps_its_mode_when_a_hook_fails():
+    stage = fakes.FakeFlowStage()
+    nets = stage.load_trainable(LoopConfig())
+
+    def bad(step):
+        raise RuntimeError("render failed")
+
+    with pytest.raises(RuntimeError):
+        train(stage, stage.make_items(), LoopConfig(steps=4), nets=nets, every_steps=[(2, bad)])
+    assert nets["net"].training

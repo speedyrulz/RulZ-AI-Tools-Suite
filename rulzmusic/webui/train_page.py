@@ -1,0 +1,171 @@
+"""Train: every setting of the run as a form, validated by the trainer's own config classes, then Start training."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from nicegui import ui
+
+from . import dataset, state
+from .frame import confirm, frame, notify_error
+from .jobs import JobError, job_taken, suggest_free_name
+from .runconfig import SCHEDULERS, TRAIN_VARIANTS, job_dir_of, run_config_fields, to_yaml, validate
+from .theme import button
+from .widgets import bound_fields, card, folder_input, page_title
+
+
+def build() -> None:
+    st = state.get()
+    form = st.form
+    with frame("train"):
+        page_title("Train", "Check the settings, then start. The trainer runs as its own process: closing this page does not stop it.")
+        banner = ui.column().classes("w-full gap-1")
+        if "samples" not in run_config_fields():
+            with ui.row().classes("rz-banner info items-center gap-2 no-wrap w-full"):
+                ui.icon("info")
+                ui.label("This trainer build does not read the samples block of the config yet, so a run would stop at "
+                         "once with an unknown-key error. It works as soon as the trainer side adds it.").classes("text-sm")
+
+        def refresh() -> None:
+            errors, cfg = validate(form, st.settings.hf_cache_dir)
+            banner.clear()
+            with banner:
+                if errors:
+                    with ui.column().classes("rz-banner gap-1 w-full").style(
+                            "background: var(--rz-danger-bg); border: 1px solid var(--rz-danger-border)"):
+                        for message in errors:
+                            with ui.row().classes("items-center gap-2 no-wrap rz-err"):
+                                ui.icon("error").classes("text-base")
+                                ui.label(message).classes("text-sm")
+            start.set_enabled(not errors and not st.jobs.is_running())
+            yaml_view.set_content(to_yaml(cfg) if cfg else "# fix the fields above to see the config")
+            rights = dataset.read_rights(form["dataset"]) if form.get("dataset") and Path(str(form["dataset"])).is_dir() \
+                else {"source": "unknown", "note": ""}
+            if rights["source"] == "unknown":
+                rights_line.set_text("Rights for this dataset are not set (Dataset page): exports will say unknown.")
+            else:
+                rights_line.set_text(f"Rights: {dataset.RIGHTS_SOURCES[rights['source']]}. The trainer reads them from the dataset folder.")
+
+        text, number, select, switch = bound_fields(form, lambda: refresh())
+
+        with card("Run", "folder_special"):
+            name_input = text("Name", "name", "Run folder and file name of the exported LoRA")
+            ds = folder_input("Dataset folder", str(form.get("dataset") or ""), title="Choose the dataset folder")
+            ds.on_value_change(lambda e: (form.__setitem__("dataset", e.value), refresh()))
+            out = folder_input("Output folder", str(form.get("output_root") or ""), title="Choose the output folder",
+                               hint="The run goes into a folder with its name inside this one")
+            out.on_value_change(lambda e: (form.__setitem__("output_root", e.value), refresh()))
+            rights_line = ui.label("").classes("rz-hint")
+
+        with ui.element("div").classes("grid grid-cols-1 md:grid-cols-2 gap-4 w-full"):
+            with card("Model", "view_in_ar"):
+                select("Variant", "variant", list(TRAIN_VARIANTS), "base is the one to train")
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    number("Rank", "rank", minimum=1, integer=True)
+                    number("Alpha", "alpha", minimum=0.01)
+                number("Crop length (seconds)", "max_seconds", minimum=1, hint="30 s crops are twice as fast per step; whole songs need 240")
+                switch("Gradient checkpointing", "gradient_checkpointing")
+
+            with card("Optimisation", "tune"):
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    number("Steps", "steps", minimum=1, integer=True)
+                    number("Learning rate", "lr", minimum=0, fmt="%g")
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    select("Scheduler", "lr_scheduler", list(SCHEDULERS))
+                    number("Warm-up steps", "warmup_steps", minimum=0, integer=True)
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    number("Gradient accumulation", "grad_accum", minimum=1, integer=True)
+                    number("Caption dropout", "caption_dropout", minimum=0, maximum=1)
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    number("Seed", "seed", integer=True)
+                    number("Save every (steps)", "save_every", minimum=0, integer=True, hint="0 saves only at the end")
+
+        with card("Samples", "music_note", "Short renders during training, to hear what the LoRA learns."):
+            with ui.row().classes("w-full gap-3 items-start"):
+                with ui.column().classes("w-40"):
+                    number("Every (steps)", "samples_every", minimum=0, integer=True, hint="0: only at the end")
+                with ui.column().classes("w-32"):
+                    number("Seconds", "samples_seconds", minimum=1)
+                with ui.column().classes("w-32"):
+                    number("Sampler steps", "samples_steps", minimum=1, integer=True)
+                with ui.column().classes("w-32"):
+                    number("Guidance", "samples_guidance", minimum=0)
+                with ui.column().classes("w-32"):
+                    number("Seed", "samples_seed", integer=True)
+            switch("Render a set at the start (the untrained base model)", "samples_at_start")
+            ui.label("Prompts: with none, the trainer renders in_style (the first song's caption and lyrics) and "
+                     "instrumental (the same caption, lyrics [Instrumental]).").classes("rz-hint")
+
+            @ui.refreshable
+            def prompt_list() -> None:
+                for index, p in enumerate(form["prompts"]):
+                    with ui.row().classes("w-full items-start no-wrap gap-2"):
+                        for key, label, width in (("name", "Name", "w-36"), ("caption", "Caption", "flex-1"),
+                                                  ("lyrics", "Lyrics", "flex-1")):
+                            el = ui.textarea(label, value=p.get(key, "")) if key == "lyrics" else ui.input(label, value=p.get(key, ""))
+                            el.props("outlined dense" + (" autogrow" if key == "lyrics" else "")).classes(width)
+                            el.on_value_change(lambda e, p=p, k=key: (p.__setitem__(k, e.value), refresh()))
+                        ui.button(icon="delete", on_click=lambda i=index: remove_prompt(i), color=None) \
+                            .props("flat round dense").classes("rz-icon-btn").tooltip("Remove this prompt")
+
+            def add_prompt() -> None:
+                form["prompts"].append({"name": f"prompt-{len(form['prompts']) + 1}", "caption": "", "lyrics": ""})
+                prompt_list.refresh()
+                refresh()
+
+            def remove_prompt(index: int) -> None:
+                form["prompts"].pop(index)
+                prompt_list.refresh()
+                refresh()
+
+            prompt_list()
+            button("Add prompt", icon="add", on_click=add_prompt)
+
+        with ui.expansion("Config (read-only)", icon="code").props("dense").classes("rulz-card w-full rz-box"):
+            yaml_view = ui.code("", language="yaml").classes("w-full")
+
+        with ui.row().classes("w-full items-center gap-3"):
+            start = button("Start training", icon="play_arrow", kind="primary", large=True)
+            running_note = ui.label("").classes("text-sm rz-warn")
+
+        async def start_training() -> None:
+            errors, cfg = validate(form, st.settings.hf_cache_dir)
+            if errors or cfg is None:
+                notify_error("Fix the settings first.")
+                return
+            if st.jobs.is_running():
+                notify_error("A training job is already running. Stop it or wait for it to end.")
+                return
+            if job_taken(form["output_root"], form["name"]):
+                new = suggest_free_name(form["output_root"], form["name"])
+                if not await confirm("Name already used", f"{form['name']} already holds a run. Use {new} instead?",
+                                     ok_label=f"Use {new}"):
+                    return
+                form["name"] = new
+                name_input.set_value(new)
+                errors, cfg = validate(form, st.settings.hf_cache_dir)
+                if errors or cfg is None:
+                    notify_error("Fix the settings first.")
+                    return
+            job_dir = job_dir_of(form)
+            try:
+                st.jobs.start(job_dir, to_yaml(cfg))
+            except JobError as e:
+                notify_error(e)
+                return
+            except OSError as e:
+                notify_error(f"Could not start the trainer: {e}")
+                return
+            st.monitor_job = str(job_dir)
+            ui.navigate.to("/monitor")
+
+        def watch_running() -> None:
+            running = st.jobs.is_running()
+            running_note.set_text("A training job is running: stop it on the Monitor page before starting another."
+                                  if running else "")
+            if running:
+                start.disable()
+
+        start.on_click(start_training)
+        refresh()
+        watch_running()
+        ui.timer(2.0, watch_running)
