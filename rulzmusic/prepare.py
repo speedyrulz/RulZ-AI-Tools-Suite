@@ -925,15 +925,21 @@ class PrepJob:
                 self._release(model)
         else:
             self._state("comparing", 0)
-        embeddings = {}
+        embeddings, songs, unchecked = {}, {}, []
         for song in everything:
+            rel = song.relative_to(self.dataset).as_posix()
+            stat = song.stat()  # before the cache read: a song changed after it is compared again next time
             vector = dup.cached_embedding(self.dataset, song)
-            if vector is not None:
-                embeddings[song.relative_to(self.dataset).as_posix()] = vector
+            if vector is None:
+                unchecked.append(rel)  # could not be compared: the report says it is incomplete
+            else:
+                embeddings[rel] = vector
+                songs[rel] = [stat.st_size, stat.st_mtime_ns]
         pairs = dup.find_pairs(embeddings, dup.DUPLICATE_THRESHOLD)
-        dup.save_report(self.dataset, pairs, dup.DUPLICATE_THRESHOLD)
+        dup.save_report(self.dataset, pairs, dup.DUPLICATE_THRESHOLD, songs=songs, unchecked=unchecked)
         self.duplicate_pairs = len(pairs)
-        log.info("duplicates: %d possible pair(s) among %d songs", len(pairs), len(embeddings))
+        log.info("duplicates: %d possible pair(s) among %d songs (%d could not be compared)", len(pairs),
+                 len(embeddings), len(unchecked))
 
 
 def _default_device() -> str:

@@ -8,8 +8,10 @@ How a pair is scored (measured with tools/eval_duplicates.py, see DUPLICATE_THRE
   with a cut start can still be matched window by window.
 - Before comparing, a fixed reference vector (the mean window embedding of a set of songs, clap_reference.json) is
   subtracted. Raw CLAP puts all music in one narrow cone: different pop songs scored up to 0.998 against each other.
-- The score is the larger of two cosines: whole song (mean of the centred windows) and window by window (each window
-  of the shorter song against its best match in the other, averaged).
+- The score is the aligned window cosine: the shorter song slides along the longer one a window at a time, and the
+  best mean cosine of windows side by side counts. A copy lines up in order; a short song matching scattered windows
+  of an unrelated one does not (free best-match per window flagged 4 of 180 such 30 s excerpts). For songs of
+  similar length (SIMILAR_LENGTH) the whole-song cosine (mean of the centred windows) counts too, when higher.
 """
 from __future__ import annotations
 
@@ -34,10 +36,11 @@ HOP_SECONDS = 5
 MAX_WINDOWS = 72  # six minutes at a 5 s hop; longer songs get this many windows, evenly spread
 LOUDNESS_LUFS = -14.0
 METHOD = "clap-windows-v1"  # cached embeddings of another method are made again
+SIMILAR_LENGTH = 0.8  # window counts at least this close: the whole-song cosine also counts
 # Measured 2026-11-29 on JamendoLyrics' 20 English songs with tools/eval_duplicates.py (CPU), the reference taken from
-# one half and tested on the other, both ways round: at 0.85 no pair of different songs was flagged (0 of 90) and 79 of
-# 80 altered copies were (an MP3 at 96 kbps, the first 3 s cut, 6 dB quieter, a 30 s crop); the one missed was a cut
-# copy at 0.78. Different songs reached 0.83.
+# one half and tested on the other, both ways round: at 0.85 no pair of different songs was flagged, whole songs or a
+# 30 s excerpt against another song (0 of 270; the highest excerpt reached 0.81), and 79 of 80 altered copies were (an
+# MP3 at 96 kbps, the first 3 s cut, 6 dB quieter, a 30 s excerpt); the one missed was a cut copy at 0.78.
 DUPLICATE_THRESHOLD = 0.85
 REPORT_NAME = "duplicates.json"
 REFERENCE_FILE = Path(__file__).with_name("clap_reference.json")
@@ -82,13 +85,17 @@ def _centred(windows: np.ndarray, ref: np.ndarray) -> np.ndarray:
 
 
 def score(a: np.ndarray, b: np.ndarray, ref: np.ndarray | None = None) -> float:
-    """How alike two songs are: the larger of the whole-song and the window-by-window cosine of the centred windows."""
+    """How alike two songs are (the same either way round): the best aligned window cosine of the centred windows,
+    and for songs of similar length also the whole-song cosine."""
     ref = reference() if ref is None else _unit(ref)
     ca, cb = _centred(a, ref), _centred(b, ref)
-    whole = float(_unit(ca.mean(axis=0)) @ _unit(cb.mean(axis=0)))
     short, long = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
-    windows = float((short @ long.T).max(axis=1).mean())
-    return max(whole, windows)
+    sim = short @ long.T  # [n, m], n <= m
+    n, m = sim.shape
+    value = max(float(np.trace(sim, offset=k)) / n for k in range(m - n + 1))
+    if n >= SIMILAR_LENGTH * m:
+        value = max(value, float(_unit(ca.mean(axis=0)) @ _unit(cb.mean(axis=0))))
+    return value
 
 
 class ClapEmbedder:
@@ -203,14 +210,28 @@ def find_pairs(embeddings: dict[str, np.ndarray], threshold: float, ref: np.ndar
     return sorted(pairs, key=lambda p: (-p["score"], p["a"], p["b"]))
 
 
+def file_identity(dataset, rel: str) -> list[int] | None:
+    """[size, mtime_ns] of a song of the dataset, None when it is gone or outside the dataset."""
+    root = Path(dataset).resolve()
+    path = (root / rel).resolve()
+    try:
+        if not path.is_relative_to(root):
+            return None
+        st = path.stat()
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
 def load_report(dataset) -> dict:
     report = _read(Path(dataset) / STORE_DIR / REPORT_NAME, {})
     if not isinstance(report, dict):
         report = {}
-    report = {"model": report.get("model", CLAP_REPO), "threshold": report.get("threshold", DUPLICATE_THRESHOLD),
-              "pairs": report.get("pairs", []), "dismissed": report.get("dismissed", []),
-              "updated": report.get("updated"), "_dataset": str(Path(dataset).resolve())}
-    return report
+    return {"model": report.get("model", CLAP_REPO), "method": report.get("method"),
+            "threshold": report.get("threshold", DUPLICATE_THRESHOLD), "pairs": report.get("pairs", []),
+            "songs": report.get("songs", {}), "unchecked": report.get("unchecked", []),
+            "dismissed": report.get("dismissed", []), "updated": report.get("updated"),
+            "_dataset": str(Path(dataset).resolve())}
 
 
 def _save_report(dataset, report: dict) -> dict:
@@ -219,30 +240,59 @@ def _save_report(dataset, report: dict) -> dict:
     return report
 
 
-def save_report(dataset, pairs, threshold, model=CLAP_REPO) -> dict:
+def save_report(dataset, pairs, threshold, model=CLAP_REPO, songs: dict[str, list[int]] | None = None,
+                unchecked: list[str] | None = None) -> dict:
+    """Write the report. `songs` maps each compared song to its [size, mtime_ns] (report_current checks it);
+    `unchecked` lists the songs that could not be compared, so the page can say the report is incomplete."""
     with dataset_lock(dataset):
         report = load_report(dataset)
-        report.update(model=model, threshold=threshold, pairs=pairs)
+        report.update(model=model, method=METHOD, threshold=threshold, pairs=pairs, songs=dict(songs or {}),
+                      unchecked=sorted(unchecked or []))
         return _save_report(dataset, report)
 
 
+def report_current(dataset, rels: list[str]) -> bool:
+    """True when the report was made by this model and method over exactly these songs, as their files are now."""
+    report = load_report(dataset)
+    if not report.get("updated") or report.get("model") != CLAP_REPO or report.get("method") != METHOD:
+        return False
+    songs = report.get("songs", {})
+    if set(songs) | set(report.get("unchecked", [])) != set(rels) or report.get("unchecked"):
+        return False  # songs added or removed, or some could not be compared: run it again
+    return all(list(songs[r]) == file_identity(dataset, r) for r in rels)
+
+
+def _dismissal(entry) -> tuple[tuple[str, str], dict | None]:
+    """A dismissal as (pair, identities): identities are the songs' [size, mtime_ns] when dismissed (None: a report
+    from before they were kept)."""
+    if isinstance(entry, dict):
+        return tuple(sorted((entry["a"], entry["b"]))), entry.get("files")
+    return tuple(sorted(entry)), None
+
+
 def dismiss_pair(dataset, a: str, b: str) -> dict:
+    """Hide a pair until either song's file changes."""
     with dataset_lock(dataset):
         report = load_report(dataset)
-        pair = sorted((a, b))
-        if pair not in report["dismissed"]:
-            report["dismissed"].append(pair)
+        pair = tuple(sorted((a, b)))
+        kept = [e for e in report["dismissed"] if _dismissal(e)[0] != pair]
+        kept.append({"a": pair[0], "b": pair[1],
+                     "files": {pair[0]: file_identity(dataset, pair[0]), pair[1]: file_identity(dataset, pair[1])}})
+        report["dismissed"] = kept
         return _save_report(dataset, report)
 
 
 def visible_pairs(report: dict) -> list[dict]:
-    """The report's pairs that were not dismissed and whose songs both still exist inside the dataset."""
-    root = Path(report["_dataset"]).resolve()
-    dismissed = {tuple(sorted(pair)) for pair in report.get("dismissed", [])}
-
-    def exists(name):
-        path = (root / name).resolve()
-        return path.is_relative_to(root) and path.is_file()
-
-    return [p for p in report.get("pairs", []) if tuple(sorted((p["a"], p["b"]))) not in dismissed
-            and exists(p["a"]) and exists(p["b"])]
+    """The report's pairs whose songs both still exist inside the dataset and that were not dismissed (a dismissal
+    stops counting once either song's file changed)."""
+    root = report["_dataset"]
+    hidden = set()
+    for entry in report.get("dismissed", []):
+        try:
+            pair, files = _dismissal(entry)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if files is None or all(files.get(n) is not None and list(files[n]) == file_identity(root, n) for n in pair):
+            hidden.add(pair)
+    return [p for p in report.get("pairs", []) if tuple(sorted((p["a"], p["b"]))) not in hidden
+            and file_identity(root, p["a"]) is not None and file_identity(root, p["b"]) is not None]

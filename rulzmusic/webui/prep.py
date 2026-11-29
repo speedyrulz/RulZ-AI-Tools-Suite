@@ -91,6 +91,17 @@ def duplicate_pairs(dataset: str | Path) -> tuple[bool, list[dict]]:
         return False, []
 
 
+def duplicates_unchecked(dataset: str | Path) -> list[str]:
+    """The songs the last duplicate check could not compare (the report is incomplete without them)."""
+    mod = _module("duplicates")
+    if mod is None:
+        return []
+    try:
+        return list(mod.load_report(Path(dataset)).get("unchecked") or [])
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def dismiss_duplicate(dataset: str | Path, a: str, b: str) -> None:
     mod = _module("duplicates")
     if mod is None:
@@ -218,8 +229,14 @@ def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset:
             except Exception:  # noqa: BLE001
                 missing = False
         count += 1 if missing else 0
-    if dup is not None and rows and count == 0 and not duplicate_pairs(dataset)[0]:
-        return 1
+    if dup is not None and rows and count == 0:
+        try:
+            rels = [Path(r["path"]).resolve().relative_to(Path(dataset).resolve()).as_posix() for r in rows]
+            current = dup.report_current(Path(dataset), rels)
+        except Exception:  # noqa: BLE001
+            current = True
+        if not current:  # songs added, removed or changed since the report, or some could not be compared
+            return 1
     return count
 
 
