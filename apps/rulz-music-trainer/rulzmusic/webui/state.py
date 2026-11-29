@@ -83,10 +83,11 @@ class AppState:
             self.form = form_defaults(str(self.settings.effective_output_dir()), self.dataset_dir)
 
     def link_jobs(self) -> None:
-        """Training, preparation and races share the GPU: each refuses to start while another runs."""
-        self.jobs.siblings = [self.prep, self.race]
-        self.prep.siblings = [self.jobs, self.race]
-        self.race.siblings = [self.jobs, self.prep]
+        """Training, preparation, races and encodes share the GPU: each refuses to start while another runs."""
+        self.jobs.siblings = [self.prep, self.race, self.encoder]
+        self.prep.siblings = [self.jobs, self.race, self.encoder]
+        self.race.siblings = [self.jobs, self.prep, self.encoder]
+        self.encoder.siblings = [self.jobs, self.prep, self.race]
 
     def save_settings(self) -> None:
         settings_mod.save(self.settings)

@@ -35,6 +35,8 @@ TRAINER_ENV = "RULZ_RACE_TRAINER"
 RUN_STATES = ("pending", "running", "done", "stopped", "failed")
 TIMESTEP_MODES = ("reference", "logit_normal", "uniform")
 MIN_VALUES, MAX_VALUES = 2, 4
+TERMINATE_WAIT = 10.0  # seconds a child gets to end after terminate(), then kill()
+KILL_WAIT = 5.0
 
 RACE_SETTINGS: dict[str, dict[str, str]] = {
     "rank": {"label": "LoRA rank", "type": "int",
@@ -236,6 +238,32 @@ def _command_builder(command: Callable[[Path, Path], Sequence[str]] | None) -> C
     return lambda config, job_dir: trainer_command(config, job_dir)
 
 
+def _wait_gone(proc: Any, seconds: float) -> bool:
+    end = time.time() + seconds
+    while proc.poll() is None:
+        if time.time() >= end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _end_child(proc: Any) -> bool:
+    """Terminate a child trainer (kill it when it does not end); True when it is gone."""
+    if proc is None or proc.poll() is not None:
+        return True
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    if _wait_gone(proc, TERMINATE_WAIT):
+        return True
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    return _wait_gone(proc, KILL_WAIT)
+
+
 def run_race(folder: str | Path, command: Callable[[Path, Path], Sequence[str]] | None = None,
              poll: float = 0.2, cwd: Path | None = None) -> str:
     """Run the pending runs of the race in `folder` one after another and return the race's final state."""
@@ -260,6 +288,7 @@ def run_race(folder: str | Path, command: Callable[[Path, Path], Sequence[str]] 
     def done_count() -> int:
         return sum(1 for r in runs if r["state"] in ("done", "failed", "stopped"))
 
+    proc: Any = None
     race["state"] = "running"
     save()
     try:
@@ -306,12 +335,19 @@ def run_race(folder: str | Path, command: Callable[[Path, Path], Sequence[str]] 
             status.set_state("training", step=done_count(), current=run["name"])
     except Exception as e:  # noqa: BLE001 - the race must end with a state, whatever went wrong
         log.exception("race runner failed")
-        for run in runs:
-            if run["state"] == "running":
-                run["state"] = "failed"
-        race["state"] = "failed"
-        save()
-        status.finish("failed", str(e))
+        gone = _end_child(proc)  # never leave a trainer running behind a race that says it is over
+        if gone:
+            for run in runs:
+                if run["state"] == "running":
+                    run.update(state="failed", pid=None, create_time=None)
+            race["state"] = "failed"
+        # else the row keeps "running" and its pid, so RaceJob.is_running() stays true while the trainer lives
+        try:
+            save()
+            if gone:
+                status.finish("failed", str(e))
+        except Exception:  # noqa: BLE001 - the disk that broke the runner may still be broken
+            log.exception("could not record the failure")
         return "failed"
 
     if stopped:

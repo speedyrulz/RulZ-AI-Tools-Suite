@@ -462,39 +462,58 @@ async def build() -> None:
                     if not rows:
                         ui.label("No blind votes yet.").classes("rz-hint").mark("no-votes")
                         return
+                    first_keepable = True
                     for (name, step), t in rows:
                         info = view["runs"].get(name)
-                        with ui.row().classes("rz-step-card items-center gap-4 no-wrap").mark(f"tally-{name}-{step}"):
-                            ui.label(run_label(name, step)).classes("rulz-mono text-sm rz-num flex-1")
-                            ui.label(f"Wins {t['wins']}  Losses {t['losses']}  Ties {t['ties']}") \
-                                .classes("text-sm rz-num")
-                            if info is not None and checkpoint_dir(info, step) is not None:
-                                note = ui.label("").classes("text-xs rz-num")
-                                btn = button("Keep this one", icon="inventory_2", kind="primary") \
-                                    .mark(f"keep-{name}-{step}")
-                                btn.on_click(lambda _=None, n=name, s=step, b=btn, o=note: keep(n, s, b, o))
-                                note.mark(f"keep-note-{name}-{step}")
+                        keepable = info is not None and checkpoint_dir(info, step) is not None
+                        with ui.column().classes("rz-step-card gap-1 w-full").mark(f"tally-{name}-{step}"):
+                            with ui.row().classes("w-full items-center gap-4 no-wrap"):
+                                ui.label(run_label(name, step)).classes("rulz-mono text-sm rz-num flex-1 min-w-0")
+                                ui.label(f"Wins {t['wins']}  Losses {t['losses']}  Ties {t['ties']}") \
+                                    .classes("text-sm rz-num")
+                                if keepable:
+                                    # one primary button per view: the top-ranked keepable row's
+                                    btn = button("Keep this one", icon="inventory_2",
+                                                 kind="primary" if first_keepable else "secondary") \
+                                        .mark(f"keep-{name}-{step}")
+                                    first_keepable = False
+                            if keepable:
+                                note_row = ui.row().classes("w-full items-start gap-2 no-wrap")
+                                note_row.set_visibility(False)
+                                with note_row:
+                                    note_icon = ui.icon("info").classes("text-base")
+                                    note = ui.label("").classes("text-xs rz-num flex-1 min-w-0") \
+                                        .style("word-break: break-word; overflow-wrap: anywhere") \
+                                        .mark(f"keep-note-{name}-{step}")
+                                btn.on_click(lambda _=None, n=name, s=step, b=btn, r=(note_row, note_icon, note):
+                                             keep(n, s, b, r))
 
-        async def keep(name: str, step: int, btn: ui.button, note: ui.label) -> None:
+        async def keep(name: str, step: int, btn: ui.button, parts: tuple) -> None:
+            note_row, note_icon, note = parts
+
+            def say(text: str, tone: str, icon: str) -> None:
+                """The result on its own full-width line under the row: a word and an icon in the tone's colour."""
+                note.set_text(text)
+                for el in (note, note_icon):
+                    el.classes(remove="rz-err rz-ok rulz-muted", add=tone)
+                note_icon.props(f'name="{icon}"')
+                note_row.set_visibility(True)
+
             info = view["runs"].get(name)
             if info is None:
                 return
             running = running_run_dir()
             if running is not None and running.resolve() == info["path"].resolve():
-                note.set_text("This run is still training: wait for it to finish, or stop it first.")
-                note.classes(replace="text-xs rz-err")
+                say("This run is still training: wait for it to finish, or stop it first.", "rz-err", "error")
                 return
             btn.disable()
-            note.set_text("Exporting...")
-            note.classes(replace="text-xs rulz-muted")
+            say("Exporting...", "rulz-muted", "hourglass_top")
             try:
                 result = await run.io_bound(run_export, info["path"], step)
-                note.set_text(f"Exported: {result.get('lora')} and {result.get('peft_folder')}")
-                note.classes(replace="text-xs rz-ok")
+                say(f"Exported: {result.get('lora')} and {result.get('peft_folder')}", "rz-ok", "check_circle")
             except Exception as e:  # noqa: BLE001
                 log.warning("export of %s step %s failed: %s", name, step, e)
-                note.set_text(f"Export failed: {e}")
-                note.classes(replace="text-xs rz-err")
+                say(f"Export failed: {e}", "rz-err", "error")
             finally:
                 btn.enable()
 

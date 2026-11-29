@@ -1,5 +1,6 @@
 """Checkpoint export and probe checkpoint timing on CPU."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -61,3 +62,37 @@ def test_save_steps_before_callback(tmp_path):
                                                                       "state.json").is_file())))])
     assert seen == [(1, True), (2, True), (3, True)]
     assert [p.name for p in result.checkpoints] == ["checkpoint-000001", "checkpoint-000002", "checkpoint-000003"]
+
+
+def test_a_failed_replace_keeps_the_earlier_kept_pair(tmp_path, monkeypatch):
+    from rulzmusic import export_checkpoint as ec
+    single, folder = tmp_path / "x-chosen.safetensors", tmp_path / "x-chosen_peft"
+    single.write_bytes(b"old single")
+    folder.mkdir()
+    (folder / "adapter.bin").write_bytes(b"old folder")
+
+    def write_single(path):
+        path.write_bytes(b"new single")
+
+    def write_folder(path):
+        path.mkdir()
+        (path / "adapter.bin").write_bytes(b"new folder")
+
+    real_replace = ec.os.replace
+
+    def failing_replace(src, dst):
+        if Path(dst) == single and Path(src).name.startswith(".x-chosen.safetensors.new-"):
+            raise PermissionError("locked")  # the single file is locked, after the folder was already replaced
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(ec.os, "replace", failing_replace)
+    with pytest.raises(PermissionError):
+        ec._write_both(tmp_path, single, folder, write_single, write_folder)
+    assert single.read_bytes() == b"old single"
+    assert (folder / "adapter.bin").read_bytes() == b"old folder"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x-chosen.safetensors", "x-chosen_peft"]  # no leftovers
+
+    monkeypatch.setattr(ec.os, "replace", real_replace)
+    ec._write_both(tmp_path, single, folder, write_single, write_folder)
+    assert single.read_bytes() == b"new single" and (folder / "adapter.bin").read_bytes() == b"new folder"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x-chosen.safetensors", "x-chosen_peft"]

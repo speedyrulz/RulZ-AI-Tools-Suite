@@ -10,7 +10,7 @@ export default {
       <q-btn v-for="(label, i) in labels" :key="i" dense unelevated no-caps :label="label" :aria-pressed="heard === i"
              :color="heard === i ? 'primary' : undefined" :aria-label="'Listen to ' + label" @click="hear(i)" />
       <audio v-for="(url, i) in urls" :key="'a' + i" :ref="'audio' + i" :src="url" preload="auto"
-             @loadedmetadata="onMeta" @ended="onEnded"></audio>
+             @loadedmetadata="onMeta" @ended="onEnded(i)"></audio>
     </div>`,
   props: { urls: Array, labels: Array, gains: Array, voting: Boolean },
   data() {
@@ -53,27 +53,31 @@ export default {
       this.total = Math.max(...lengths);
     },
     toggle() {
+      if (this.playing) this.pause();
+      else this.play();
+    },
+    play() {
       const [a, b] = this.players();
       if (!a || !b) return;
-      if (a.paused) {
-        b.currentTime = a.currentTime;
-        Promise.all([a.play(), b.play()]).catch(() => {});
-        this.playing = true;
-        // keep the second one on the first one's clock
-        this.tick = setInterval(() => {
-          this.current = a.currentTime;
-          if (Math.abs(b.currentTime - a.currentTime) > 0.12) b.currentTime = a.currentTime;
-        }, 100);
-      } else {
-        this.pause();
-      }
+      b.currentTime = a.currentTime;
+      this.playing = true;
+      clearInterval(this.tick);
+      // the heard one is the clock; the other follows it
+      this.tick = setInterval(() => {
+        const [master, other] = this.heard === 0 ? [a, b] : [b, a];
+        this.current = master.currentTime;
+        if (!other.ended && Math.abs(other.currentTime - master.currentTime) > 0.12) other.currentTime = master.currentTime;
+      }, 100);
+      Promise.all([a.play(), b.play()]).catch(() => this.pause());
     },
     pause() {
       clearInterval(this.tick);
       this.players().forEach((a) => a && a.pause());
       this.playing = false;
     },
-    onEnded() {
+    onEnded(i) {
+      // a shorter clip ending must not cut off the one being heard: stop when the heard one ends
+      if (i !== this.heard) return;
       this.pause();
       this.seekTo(0);
     },

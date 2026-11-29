@@ -402,10 +402,17 @@ class EncodeJob:
         self.env = env
         self.proc: subprocess.Popen | None = None
         self.log_path: Path | None = None
+        self.siblings: list = []  # the other kinds of job: only one GPU job runs at a time
+
+    kind = "encode"
 
     def start(self, config: Path, log_path: Path) -> None:
         if self.is_running():
             raise JobError("An encode is already running.")
+        for other in self.siblings:
+            if other.is_running():
+                raise JobError(f"A {other.kind} job is running. Wait for it to end or stop it first: "
+                               "one job at a time uses the GPU.")
         self.log_path = log_path
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "wb") as log:
