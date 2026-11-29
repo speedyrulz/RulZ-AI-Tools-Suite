@@ -16,12 +16,13 @@ from typing import Any
 import yaml
 
 from ..core.config import SCHEDULERS, LoopConfig
-from ..families.acestep15.stage import AceStepSettings
+from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
 from ..train import FILE_KEYS, RunConfig, check_loop_for_family
 from .jobs import job_name_error
 
-VARIANTS = ("base", "sft", "turbo")
-TRAIN_VARIANTS = ("base", "sft")
+TRAIN_VARIANT_LABELS = {v: (f"XL {v[3:]}" if v.startswith("xl-") else v) for v in TRAIN_VARIANTS}
+ADAPTER_LABELS = {"lora": "LoRA", "lokr": "LoKr"}
+BASE_PRECISION_LABELS = {p: p for p in BASE_PRECISIONS}
 AUDIO_SOURCES = {"mix": "Full songs", "instrumental": "Instrumental stems"}
 PROBE_SCORES = ("clap", "memorization", "lyrics", "aesthetics")
 SCORE_LABELS = {
@@ -43,7 +44,8 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
     """Every field of the Train page with the values of the wizard's recommendation for a small dataset."""
     form: dict[str, Any] = {
         "name": "my-style", "dataset": dataset, "output_root": output_root,
-        "variant": "base", "rank": 8, "alpha": 16.0, "max_seconds": 30.0, "gradient_checkpointing": True,
+        "variant": "base", "adapter": "lora", "dora": False, "lokr_factor": 8, "base_precision": "bf16",
+        "rank": 8, "alpha": 16.0, "max_seconds": 30.0, "gradient_checkpointing": True,
         "audio_source": "mix", "loudness_lufs": None,
         "steps": 300, "lr": 1e-4, "lr_scheduler": "cosine", "warmup_steps": 15, "grad_accum": 4,
         "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference",
@@ -62,14 +64,18 @@ def recommend(gpu_gb: float | None, songs: int, variant: str = "base") -> dict[s
 
     Rank 8, alpha 16, lr 1e-4, cosine, warm-up 5 % of the steps, grad_accum 4, caption dropout 0.1, save and sample
     every steps / 4. Crop length: 30 s below 24 GB (twice as fast per step; measured on a 5090: 30 s crops need about
-    6.5 GB including encoding, whole songs of 3-4 minutes about 5 GB), whole songs (240 s) from 24 GB up.
-    Steps: 100 per song, at least 300 and at most 3000."""
+    6.5 GB including encoding, whole songs of 3-4 minutes about 5 GB), whole songs (240 s) from 24 GB up. For an XL
+    variant below 24 GB, base_precision is int8. Steps: 100 per song, at least 300 and at most 3000."""
+    chosen = variant if variant in TRAIN_VARIANTS else "base"
+    small_gpu = gpu_gb is None or gpu_gb < SMALL_GPU_GB
     steps = max(300, min(3000, 100 * max(int(songs), 0)))
     quarter = max(1, steps // 4)
     return {
-        "variant": variant if variant in TRAIN_VARIANTS else "base",
+        "variant": chosen,
+        "adapter": "lora", "dora": False, "lokr_factor": 8,
+        "base_precision": "int8" if chosen.startswith("xl-") and small_gpu else "bf16",
         "rank": 8, "alpha": 16.0, "lr": 1e-4, "lr_scheduler": "cosine",
-        "max_seconds": 30.0 if gpu_gb is None or gpu_gb < SMALL_GPU_GB else 240.0,
+        "max_seconds": 30.0 if small_gpu else 240.0,
         "steps": steps, "warmup_steps": round(steps * 0.05), "grad_accum": 4, "caption_dropout": 0.1,
         "save_every": quarter, "samples_every": quarter, "probes_enabled": True,
     }
@@ -81,6 +87,8 @@ def recommend(gpu_gb: float | None, songs: int, variant: str = "base") -> dict[s
 
 def _int(form: dict, key: str) -> int:
     value = form.get(key)
+    if isinstance(value, bool):
+        raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -91,8 +99,11 @@ def _int(form: dict, key: str) -> int:
 
 
 def _float(form: dict, key: str) -> float:
+    value = form.get(key)
+    if isinstance(value, bool):
+        raise ValueError(f"{key.replace('_', ' ')} must be a number")
     try:
-        return float(form.get(key))
+        return float(value)
     except (TypeError, ValueError):
         raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
 
@@ -168,8 +179,18 @@ def scores_of(form: dict) -> list[str]:
 def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
     """The nested config dict for the trainer. Raises ValueError when a number field does not hold a number."""
     audio_source = str(form["audio_source"]) if "audio_source" in form and form["audio_source"] is not None else "mix"
+    variant = str(form["variant"]) if "variant" in form and form["variant"] is not None else "base"
+    adapter = str(form["adapter"]) if "adapter" in form and form["adapter"] is not None else "lora"
+    base_precision = (str(form["base_precision"])
+                      if "base_precision" in form and form["base_precision"] is not None else "bf16")
+    raw_dora = form.get("dora", False)
+    if raw_dora not in (None, True, False):
+        raise ValueError(f"dora must be true or false, not {raw_dora!r}")
+    lokr_form = form if "lokr_factor" in form else {**form, "lokr_factor": 8}
     model: dict[str, Any] = {
-        "variant": str(form.get("variant") or "base"), "rank": _int(form, "rank"), "alpha": _float(form, "alpha"),
+        "variant": variant or "base", "adapter": adapter, "dora": bool(raw_dora),
+        "lokr_factor": _int(lokr_form, "lokr_factor"), "base_precision": base_precision,
+        "rank": _int(form, "rank"), "alpha": _float(form, "alpha"),
         "max_seconds": _float(form, "max_seconds"), "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
         "audio_source": audio_source, "loudness_lufs": _optional_float(form, "loudness_lufs"),
     }
@@ -236,7 +257,13 @@ def validate_config(cfg: dict) -> list[str]:
         unknown = sorted(set(model) - fields - set(FILE_KEYS))
         if unknown:
             raise ValueError(f"unknown model keys: {', '.join(unknown)}")
-        AceStepSettings(**{k: v for k, v in model.items() if k in fields})
+        if "dora" in model and not isinstance(model["dora"], bool):
+            raise ValueError(f"dora must be true or false, not {model['dora']!r}")
+        settings = AceStepSettings(**{k: v for k, v in model.items() if k in fields})
+        if settings.variant not in TRAIN_VARIANTS:
+            raise ValueError(
+                f"variant must be one of {', '.join(TRAIN_VARIANTS)}, not {settings.variant!r}"
+            )
     except (ValueError, TypeError) as e:
         errors.append(str(e))
     try:
@@ -342,6 +369,8 @@ def validate(form: dict, hf_cache_dir: str = "", check_folders: bool = True) -> 
     return errors, cfg
 
 
-__all__ = ["AUDIO_SOURCES", "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "PROBE_DEVICES", "PROBE_SCORES",
-           "SCHEDULERS", "SCORE_LABELS", "VARIANTS", "TRAIN_VARIANTS", "form_defaults", "recommend", "scores_of",
+__all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS", "BASE_PRECISION_LABELS",
+           "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "PROBE_DEVICES", "PROBE_SCORES",
+           "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB", "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS",
+           "form_defaults", "recommend", "scores_of",
            "seeds_of", "to_config", "to_yaml", "validate", "validate_config", "job_dir_of", "prompts_of"]

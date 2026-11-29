@@ -9,12 +9,16 @@ from typing import Any
 import torch
 
 from ...core.stage import Family
-from .stage import (LATENT_CHANNELS, LATENT_RATE, SAMPLE_RATE, AceStepAcousticStage, AceStepFiles, AceStepSettings,
-                    resolve_device, torch_dtype)
+from .stage import (LATENT_CHANNELS, LATENT_RATE, SAMPLE_RATE, VARIANTS, AceStepAcousticStage, AceStepFiles,
+                    AceStepSettings, resolve_device, torch_dtype)
 
 MAIN_REPO = "ACE-Step/Ace-Step1.5"
-DIT_REPOS = {"base": "ACE-Step/acestep-v15-base", "sft": "ACE-Step/acestep-v15-sft"}  # turbo lives in MAIN_REPO
-DIT_FOLDERS = {"base": "", "sft": "", "turbo": "acestep-v15-turbo"}
+# The 2B turbo model is a folder of MAIN_REPO (DIT_FOLDERS["turbo"]); every other variant has a repo of its own. The XL
+# repos hold the weights in four float32 shards (about 20 GB) next to config.json and silence_latent.pt.
+DIT_REPOS = {"base": "ACE-Step/acestep-v15-base", "sft": "ACE-Step/acestep-v15-sft",
+             "xl-base": "ACE-Step/acestep-v15-xl-base", "xl-sft": "ACE-Step/acestep-v15-xl-sft",
+             "xl-turbo": "ACE-Step/acestep-v15-xl-turbo"}
+DIT_FOLDERS = {"base": "", "sft": "", "turbo": "acestep-v15-turbo", "xl-base": "", "xl-sft": "", "xl-turbo": ""}
 DIT_PATTERNS = ("config.json", "model.safetensors", "model-*.safetensors", "model.safetensors.index.json",
                 "silence_latent.pt")
 VAE_FOLDER = "vae"
@@ -110,13 +114,14 @@ class AceStepCodec:
 
 
 class AceStep15Family(Family):
-    """ACE-Step 1.5 (2B): flow-matching DiT over 64-channel latents; the acoustic stage trains a LoRA on its decoder."""
+    """ACE-Step 1.5 (2B and XL): flow-matching DiT over 64-channel latents; the acoustic stage trains an adapter on its
+    decoder. Widths and layer counts are never assumed here: they come from each variant's config.json."""
 
     name = "acestep15"
     label = "ACE-Step 1.5"
     license_note = "Model weights MIT; model code Apache-2.0 (vendored from the official Hugging Face repositories)."
     gated = False
-    variants = ("base", "sft", "turbo")
+    variants = VARIANTS
 
     def __init__(self, settings: AceStepSettings | None = None, files: AceStepFiles | None = None) -> None:
         self.settings = settings or AceStepSettings()

@@ -696,10 +696,13 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     written["lora"] = str(single)
     exports = {"lora": rel_path(job_root, single)}
     if cfg.family == "acestep15":
-        folder = out / f"{cfg.name}_peft"
-        stage.export(fmt="peft_folder", path=folder, **meta)
-        written["peft_folder"] = str(folder)
-        exports["peft_folder"] = rel_path(job_root, folder)
+        if stage.supports_peft_folder():
+            folder = out / f"{cfg.name}_peft"
+            stage.export(fmt="peft_folder", path=folder, **meta)
+            written["peft_folder"] = str(folder)
+            exports["peft_folder"] = rel_path(job_root, folder)
+        else:  # LoKr and DoRA: PEFT cannot hold them; the single file loads in ComfyUI
+            log.info("no PEFT folder: only plain LoRA can be one (LoKr and DoRA are in %s)", single.name)
     written["final_loss"] = result.losses[-1] if result.losses else None
     written["stopped"] = stopped
     if samples is not None:

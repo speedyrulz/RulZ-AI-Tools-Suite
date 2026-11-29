@@ -75,7 +75,7 @@ def test_registry():
     family = get_family("acestep15")
     assert isinstance(family, AceStep15Family)
     assert family.name == "acestep15" and family.label == "ACE-Step 1.5"
-    assert family.variants == ("base", "sft", "turbo")
+    assert family.variants == ace_stage.VARIANTS == ("base", "sft", "turbo", "xl-base", "xl-sft", "xl-turbo")
     stage = family.stages["acoustic"]
     assert (stage.objective, stage.frame_rate, stage.crop_multiple, stage.max_seconds) == ("flow", 25.0, 1, 30.0)
     with pytest.raises(ValueError):

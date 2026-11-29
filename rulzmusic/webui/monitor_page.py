@@ -546,9 +546,15 @@ def build() -> None:
                             await audio_player(job_dir, wav)
 
         def sync_files(job_dir: Path, status: dict) -> None:
-            cps = [str(c) for c in (status.get("checkpoints") or [])]
-            exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
-            key = (tuple(cps), tuple(sorted((str(k), str(v)) for k, v in exports.items())))
+            cps = [str(c) for c in (status.get("checkpoints") or []) if c]
+            raw_exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
+            candidates = {str(k): str(v).strip() for k, v in raw_exports.items()
+                          if isinstance(v, str) and v.strip()}
+            if any((job_dir / rel).exists() for rel in candidates.values()):
+                exports = {k: rel for k, rel in candidates.items() if (job_dir / rel).exists()}
+            else:
+                exports = candidates
+            key = (tuple(cps), tuple(sorted(exports.items())))
             if key == view["cp_key"]:
                 return
             view["cp_key"] = key
@@ -563,8 +569,6 @@ def build() -> None:
                         button("Open folder", icon="folder_open",
                                on_click=lambda r=rel: open_path(job_dir, job_dir / r)).props("dense")
                 for kind, rel in exports.items():
-                    if not rel:
-                        continue
                     target = job_dir / str(rel)
                     with ui.row().classes("w-full items-center gap-2 no-wrap"):
                         ui.icon("inventory_2").classes("rz-ic-muted")

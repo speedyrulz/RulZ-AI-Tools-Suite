@@ -26,6 +26,8 @@ from typing import Any, Callable, Sequence
 
 import yaml
 
+from .families.acestep15.stage import ADAPTERS
+
 log = logging.getLogger("rulzmusic")
 
 RACE_FILE = "race.json"
@@ -48,14 +50,43 @@ RACE_SETTINGS: dict[str, dict[str, str]] = {
     "timestep_mode": {"label": "Timestep mode", "type": "text",
                       "note": "One of reference, logit_normal, uniform."},
     "steps": {"label": "Steps", "type": "int", "note": "Each run trains for its own number of steps."},
+    "adapter": {"label": "Adapter (LoRA or LoKr)", "type": "adapter",
+                "note": "LoRA or LoKr; a LoKr usually needs another learning rate: give one with @, e.g. lokr@1e-3."},
 }
 
 
 # ---------------------------------------------------------------------------------------------------- values
 
-def _parse_one(setting: str, raw: str) -> Any:
+def _parse_one(setting: str, raw: Any) -> Any:
     kind = RACE_SETTINGS[setting]["type"]
     label = RACE_SETTINGS[setting]["label"].lower()
+    if kind == "adapter":
+        if isinstance(raw, dict):
+            unknown = set(raw) - {"adapter", "lr"}
+            if unknown:
+                raise ValueError(f"Unknown adapter race keys: {', '.join(sorted(unknown))}.")
+            adapter = str(raw.get("adapter") or "").strip().lower()
+            lr_raw = raw.get("lr")
+            if adapter not in ADAPTERS:
+                raise ValueError(f"{raw!r} is not an adapter: use {', '.join(ADAPTERS)}.")
+            if lr_raw is None:
+                return {"adapter": adapter, "lr": None}
+            if isinstance(lr_raw, bool):
+                raise ValueError(f"{lr_raw!r} is not a number (learning rate).")
+            return {"adapter": adapter, "lr": _parse_one("lr", str(lr_raw))}
+        text_raw = str(raw).strip()
+        if "@" in text_raw:
+            adapter_part, lr_part = text_raw.split("@", 1)
+            adapter = adapter_part.strip().lower()
+            if adapter not in ADAPTERS:
+                raise ValueError(f"{raw!r} is not an adapter: use {', '.join(ADAPTERS)}.")
+            if not lr_part.strip():
+                raise ValueError(f"{raw!r} needs a learning rate after '@', e.g. lokr@1e-3.")
+            return {"adapter": adapter, "lr": _parse_one("lr", lr_part.strip())}
+        adapter = text_raw.lower()
+        if adapter not in ADAPTERS:
+            raise ValueError(f"{raw!r} is not an adapter: use {', '.join(ADAPTERS)}.")
+        return {"adapter": adapter, "lr": None}
     if kind == "text":
         value = raw.strip().lower()
         if value not in TIMESTEP_MODES:
@@ -114,12 +145,21 @@ def apply_setting(config: dict, setting: str, value: Any) -> dict:
         train["timestep_mode"] = str(value)
     elif setting == "steps":
         train["steps"] = int(value)
+    elif setting == "adapter":
+        item = _parse_one("adapter", value)
+        model["adapter"] = str(item["adapter"])
+        if item.get("lr") is not None:
+            train["lr"] = float(item["lr"])
     else:
         raise ValueError(f"Unknown race setting {setting!r}.")
     return cfg
 
 
 def _value_text(value: Any) -> str:
+    if isinstance(value, dict):
+        adapter = str(value.get("adapter") or "")
+        lr = value.get("lr")
+        return f"{adapter}-{_value_text(lr)}" if lr is not None else adapter
     text = value if isinstance(value, str) else format(value, "g")
     return text.replace(".", "p").replace("+", "")
 
@@ -189,7 +229,7 @@ def make_race(output_root: str | Path, name: str, setting: str, values: Sequence
         raise ValueError(f"Unknown race setting {setting!r}: use one of {', '.join(RACE_SETTINGS)}.")
     parsed: list = []
     for v in values:
-        value = _parse_one(setting, str(v))
+        value = _parse_one(setting, v if isinstance(v, dict) else str(v))
         if value in parsed:
             raise ValueError(f"The value {v!r} is listed twice.")
         parsed.append(value)

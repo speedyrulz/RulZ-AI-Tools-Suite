@@ -1,9 +1,17 @@
-"""Export of an ACE-Step 1.5 LoRA: one `.safetensors` for ComfyUI and a PEFT adapter folder for ACE-Step's own UI.
+"""Export of an ACE-Step 1.5 adapter: one `.safetensors` for ComfyUI, and for plain LoRA also a PEFT adapter folder
+for ACE-Step's own UI.
 
-Both carry the keys `base_model.model.<module>.lora_A.weight` [r, in] and `.lora_B.weight` [out, r], where `<module>`
-is the module's name inside `model.decoder` (for example `layers.0.self_attn.q_proj`). Alpha / rank is folded into
-lora_B, so the files are read at scale 1 and hold no alpha key. ComfyUI maps `base_model.model.<k>` onto
+LoRA: the keys `base_model.model.<module>.lora_A.weight` [r, in] and `.lora_B.weight` [out, r], where `<module>` is the
+module's name inside `model.decoder` (for example `layers.0.self_attn.q_proj`). Alpha / rank is folded into lora_B, so
+the files are read at scale 1 and hold no alpha key. ComfyUI maps `base_model.model.<k>` onto
 `diffusion_model.decoder.<k>.weight`.
+
+LoKr: `lycoris_<module with "." as "_">.lokr_w1`, `.lokr_w2` and `.alpha` (1: the factors are full matrices), the
+LyCORIS keys ComfyUI's ACEStep15 key map reads.
+
+DoRA (on LoRA or LoKr) adds `<same stem>.dora_scale` [1, in] in fp32: the magnitude on the input axis, which is how
+ComfyUI's weight_decompose reads a [1, in] scale. Only plain LoRA can be a PEFT folder: PEFT has no LoKr and cannot
+read DoRA's input axis. The single file is the one that loads in ComfyUI in all four combinations.
 """
 from __future__ import annotations
 
@@ -23,64 +31,113 @@ BASE_MODELS = {
     "base": "ACE-Step/acestep-v15-base",
     "sft": "ACE-Step/acestep-v15-sft",
     "turbo": "ACE-Step/Ace-Step1.5 (acestep-v15-turbo)",
+    "xl-base": "ACE-Step/acestep-v15-xl-base",
+    "xl-sft": "ACE-Step/acestep-v15-xl-sft",
+    "xl-turbo": "ACE-Step/acestep-v15-xl-turbo",
 }
 BASE_REPOS = {  # valid Hugging Face repo ids, and the folder inside the repo that holds the DiT ("" = the repo root)
     "base": ("ACE-Step/acestep-v15-base", ""),
     "sft": ("ACE-Step/acestep-v15-sft", ""),
     "turbo": ("ACE-Step/Ace-Step1.5", "acestep-v15-turbo"),
+    "xl-base": ("ACE-Step/acestep-v15-xl-base", ""),
+    "xl-sft": ("ACE-Step/acestep-v15-xl-sft", ""),
+    "xl-turbo": ("ACE-Step/acestep-v15-xl-turbo", ""),
 }
 ADAPTER_INFO_NAME = "rulzmusic_adapter.json"
 INFERENCE = {  # shift and steps a LoRA should be used with, per variant
     "turbo": {"shift": 3.0, "steps": 8},
     "base": {"shift": 1.0, "steps": 50},
     "sft": {"shift": 1.0, "steps": 50},
+    "xl-turbo": {"shift": 3.0, "steps": 8},
+    "xl-base": {"shift": 1.0, "steps": 50},
+    "xl-sft": {"shift": 1.0, "steps": 50},
 }
+LYCORIS_PREFIX = "lycoris_"
+STATE_SUFFIXES = (".lora_A.weight", ".lora_B.weight", ".lokr_w1", ".lokr_w2", ".alpha", ".dora_scale")
 LORA_INIT = "lora_A kaiming_uniform(a=sqrt(5)), lora_B zeros (PEFT convention)"
+LOKR_INIT = "lokr_w1 kaiming_uniform(a=sqrt(5)), lokr_w2 zeros (delta 0 at step 0)"
+
+
+def _live(injected: dict[str, LoRALinear]) -> dict[str, LoRALinear]:
+    live = {n: m for n, m in injected.items() if getattr(m, "trainable", True)}
+    if not live:
+        raise ValueError("no trainable adapter modules to export")
+    bad = sorted(n for n, m in live.items() if m.kind not in ("lora", "lokr"))
+    if bad:
+        raise ValueError(f"only LoRA and LoKr (with or without DoRA) export as ace_peft, not OFT: {bad[:3]}")
+    return live
+
+
+def is_plain_lora(injected: dict[str, LoRALinear]) -> bool:
+    """True when every live module is a LoRA without DoRA: the only adapter a PEFT folder can hold."""
+    live = {n: m for n, m in injected.items() if getattr(m, "trainable", True)}
+    return bool(live) and all(m.kind == "lora" and not getattr(m, "dora", False) for m in live.values())
 
 
 def _check_plain_lora(injected: dict[str, LoRALinear]) -> dict[str, LoRALinear]:
-    live = {n: m for n, m in injected.items() if getattr(m, "trainable", True)}
-    if not live:
-        raise ValueError("no trainable LoRA modules to export")
+    live = _live(injected)
     bad = sorted(n for n, m in live.items() if m.kind != "lora" or getattr(m, "dora", False))
     if bad:
-        raise ValueError(f"only plain LoRA exports as ace_peft / PEFT, not LoKr, OFT or DoRA: {bad[:3]}")
+        raise ValueError(f"only plain LoRA exports as a PEFT folder, not LoKr or DoRA: {bad[:3]}")
     return live
 
 
 def ace_peft_state_dict(injected: dict[str, LoRALinear], dtype: torch.dtype = torch.float32
                         ) -> dict[str, torch.Tensor]:
-    """{base_model.model.<module>.lora_A.weight / lora_B.weight}: lora_B already times alpha / rank."""
-    live = _check_plain_lora(injected)
+    """The single-file state dict. LoRA: {base_model.model.<module>.lora_A.weight / lora_B.weight}, lora_B already
+    times alpha / rank. LoKr: {lycoris_<module>.lokr_w1 / lokr_w2 / alpha}. With DoRA also `.dora_scale` [1, in] (fp32)
+    under the same stem."""
+    live = _live(injected)
     state = export_state_dict(live, dtype, "peft")
-    return {ACE_PREFIX + key[len(PEFT_PREFIX):]: value for key, value in state.items()}
+    out: dict[str, torch.Tensor] = {}
+    for key, value in state.items():
+        stem = key[len(PEFT_PREFIX):]
+        suffix = next(s for s in STATE_SUFFIXES if stem.endswith(s))
+        module = stem[:-len(suffix)]
+        if live[module].kind == "lokr":
+            out[f"{LYCORIS_PREFIX}{module.replace('.', '_')}{suffix}"] = value
+        else:
+            out[ACE_PREFIX + stem] = value
+    return out
 
 
 def ace_peft_metadata(injected: dict[str, LoRALinear], variant: str = "base", stage: str = "acoustic",
                       **extra: Any) -> dict[str, str]:
-    """Metadata strings of the single file: base model, variant, stage, rank, original alpha, folding, trainer, and the
-    shift and steps to sample with. `extra` entries (trigger, rights, ...) are stored as `rulzmusic_<name>`."""
-    live = _check_plain_lora(injected)
-    ranks = sorted({m.rank for m in live.values()})
-    alphas = sorted({float(m.alpha) for m in live.values()})
+    """Metadata strings of the single file: base model, variant, stage, adapter (lora or lokr), DoRA, the LoRA's rank,
+    original alpha and folding or the LoKr factor, trainer, and the shift and steps to sample with. `extra` entries
+    (trigger, rights, ...) are stored as `rulzmusic_<name>`."""
+    live = _live(injected)
+    kind = next(iter(live.values())).kind
     inference = INFERENCE[variant]
     meta = {
         "format": "pt",
         "rulzmusic_base_model": BASE_MODELS[variant],
         "rulzmusic_variant": variant,
         "rulzmusic_stage": stage,
-        "rulzmusic_rank": str(ranks[0] if len(ranks) == 1 else max(ranks)),
-        "rulzmusic_alpha": str(alphas[0] if len(alphas) == 1 else max(alphas)),
-        "rulzmusic_alpha_folded": "alpha / rank is folded into lora_B; read at scale 1 (alpha = rank)",
-        "rulzmusic_lora_init": LORA_INIT,
+        "rulzmusic_adapter": kind,
+        "rulzmusic_dora": "true" if any(getattr(m, "dora", False) for m in live.values()) else "false",
         "rulzmusic_trainer": TRAINER_NAME,
         "rulzmusic_trainer_version": __version__,
         "rulzmusic_inference_shift": str(inference["shift"]),
         "rulzmusic_inference_steps": str(inference["steps"]),
     }
-    if len(ranks) > 1 or len(alphas) > 1:
-        meta["rulzmusic_alpha_by_module"] = json.dumps({n: float(m.alpha) for n, m in live.items()}, sort_keys=True)
-        meta["rulzmusic_rank_by_module"] = json.dumps({n: m.rank for n, m in live.items()}, sort_keys=True)
+    if kind == "lokr":
+        meta["rulzmusic_lokr_factor"] = str(max(m.factor for m in live.values()))
+        meta["rulzmusic_lokr_init"] = LOKR_INIT
+        meta["rulzmusic_lokr_alpha"] = "alpha key 1: full-matrix factors, read at scale 1"
+    else:
+        ranks = sorted({m.rank for m in live.values()})
+        alphas = sorted({float(m.alpha) for m in live.values()})
+        meta["rulzmusic_rank"] = str(ranks[0] if len(ranks) == 1 else max(ranks))
+        meta["rulzmusic_alpha"] = str(alphas[0] if len(alphas) == 1 else max(alphas))
+        meta["rulzmusic_alpha_folded"] = "alpha / rank is folded into lora_B; read at scale 1 (alpha = rank)"
+        meta["rulzmusic_lora_init"] = LORA_INIT
+        if len(ranks) > 1 or len(alphas) > 1:
+            meta["rulzmusic_alpha_by_module"] = json.dumps({n: float(m.alpha) for n, m in live.items()},
+                                                           sort_keys=True)
+            meta["rulzmusic_rank_by_module"] = json.dumps({n: m.rank for n, m in live.items()}, sort_keys=True)
+    if meta["rulzmusic_dora"] == "true":
+        meta["rulzmusic_dora_axis"] = "input axis: <stem>.dora_scale [1, in], ComfyUI's weight_decompose"
     for key, value in extra.items():
         meta[f"rulzmusic_{key}"] = value if isinstance(value, str) else json.dumps(value)
     return meta
@@ -129,6 +186,7 @@ def save_peft_folder(injected: dict[str, LoRALinear], folder: str | Path, varian
     """Write `adapter_model.safetensors` (same keys as the single file), `adapter_config.json` and
     `rulzmusic_adapter.json` (the base repo, the folder inside it, the variant; the same facts are in the weights'
     header as `rulzmusic_*` entries)."""
+    _check_plain_lora(injected)  # before anything is written: LoKr and DoRA leave no empty folder behind
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     repo, subfolder = BASE_REPOS[variant]
