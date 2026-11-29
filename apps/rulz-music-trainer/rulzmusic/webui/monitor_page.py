@@ -1,17 +1,22 @@
 """Monitor: the live view of a run from its status.json (read every second), and the list of earlier runs."""
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from pathlib import Path
 
-from nicegui import background_tasks, ui
+from nicegui import background_tasks, run, ui
 
 from . import state
 from .frame import StatusBadge, confirm, frame, notify_ok, open_folder
-from .jobs import ACTIVE_STATES, LOG_FILE, display_state, list_runs, read_status, request_stop, tail_lines
+from .jobs import (ACTIVE_STATES, LOG_FILE, display_state, list_runs, read_status, request_stop, run_folder_target,
+                   tail_lines)
 from .player import audio_player
 from .theme import button
 from .widgets import card, page_title
+
+
+RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
 
 
 def fmt_eta(seconds) -> str:
@@ -55,7 +60,8 @@ def fmt_when(ts) -> str:
 def build() -> None:
     st = state.get()
     view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
-                  "runs_key": None, "log": None, "samples_busy": False}
+                  "runs_key": None, "log": None, "samples_busy": False, "runs": None, "runs_at": float("-inf"),
+                  "runs_busy": False}
 
     def selected() -> Path | None:
         if st.monitor_job:
@@ -63,7 +69,7 @@ def build() -> None:
         current = st.jobs.current_job_dir()
         if current is not None:
             return current
-        runs = list_runs(st.output_root())  # no job of this install: the newest run folder
+        runs = view["runs"]  # no job of this install: the newest run folder (from the last scan)
         return Path(runs[0]["path"]) if runs else None
 
     with frame("monitor") as look:
@@ -183,7 +189,8 @@ def build() -> None:
                     with ui.row().classes("w-full items-center gap-2 no-wrap"):
                         ui.icon("save").classes("rz-ic-muted")
                         ui.label(rel).classes("rulz-mono text-sm flex-1")
-                        button("Open folder", icon="folder_open", on_click=lambda r=rel: open_path(job_dir / r)).props("dense")
+                        button("Open folder", icon="folder_open",
+                               on_click=lambda r=rel: open_path(job_dir, job_dir / r)).props("dense")
                 for kind, rel in exports.items():
                     if not rel:
                         continue
@@ -193,14 +200,35 @@ def build() -> None:
                         ui.label(f"{'LoRA' if kind == 'lora' else 'PEFT folder' if kind == 'peft_folder' else kind}: {rel}") \
                             .classes("rulz-mono text-sm flex-1")
                         button("Open folder", icon="folder_open",
-                               on_click=lambda t=target: open_path(t if t.is_dir() else t.parent)).props("dense")
+                               on_click=lambda t=target: open_path(job_dir, t)).props("dense")
 
-        def open_path(path: Path) -> None:
-            if not open_folder(path):
+        def open_path(job_dir: Path, path: Path) -> None:
+            """Open a folder of the run in the file manager. The paths in status.json come from the run folder, which
+            anyone can have planted: only a folder inside the run folder is opened (a file opens its folder)."""
+            target = run_folder_target(job_dir, path)
+            if target is None or not open_folder(target):
                 ui.notify("Could not open the folder.")
 
+        async def scan_runs(root: Path) -> None:
+            try:
+                view["runs"] = await run.io_bound(list_runs, root)
+            except Exception:  # noqa: BLE001 - the next scan tries again
+                pass
+            finally:
+                view["runs_busy"] = False
+                view["runs_at"] = time.monotonic()
+            try:
+                tick()  # show the result now rather than at the next second
+            except Exception:  # noqa: BLE001 - the client may be gone
+                pass
+
         def sync_runs() -> None:
-            runs = list_runs(st.output_root())
+            if not view["runs_busy"] and time.monotonic() - view["runs_at"] >= RUNS_SCAN_SECONDS:
+                view["runs_busy"] = True
+                background_tasks.create(scan_runs(st.output_root()), name="monitor-runs")
+            runs = view["runs"]
+            if runs is None:  # the first scan has not come back yet
+                return
             key = tuple((r["name"], r["state"], r["step"]) for r in runs) + (str(view["dir"]),)
             if key == view["runs_key"]:
                 return
@@ -312,7 +340,7 @@ def build() -> None:
             chart.update()
 
         back_btn.on_click(back_to_current)
-        open_btn.on_click(lambda: open_path(view["dir"]) if view["dir"] else None)
+        open_btn.on_click(lambda: open_path(view["dir"], view["dir"]) if view["dir"] else None)
         stop_btn.on_click(stop)
         tick()
         ui.timer(1.0, tick)

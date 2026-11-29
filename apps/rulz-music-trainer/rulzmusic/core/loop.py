@@ -34,7 +34,7 @@ class TrainResult:
     step: int  # steps completed, counting those restored from a checkpoint
     losses: list[float] = field(default_factory=list)  # one per step run in this call
     checkpoints: list[Path] = field(default_factory=list)
-    stopped: bool = False  # True when `should_stop` ended the run before its last step
+    stopped: bool = False  # True when `should_stop` ended the run (also when it was asked after the last step)
 
 
 @contextmanager
@@ -174,18 +174,20 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
           resume_from: str | Path | None = None, stop_after: int | None = None,
           should_stop: Callable[[], bool] | None = None,
           every_steps: Sequence[tuple[int, Callable[[int], None]]] = (),
-          on_checkpoint: Callable[[Path], None] | None = None) -> TrainResult:
+          on_checkpoint: Callable[[Path], None] | None = None,
+          on_resume: Callable[[int], None] | None = None) -> TrainResult:
     """Train the stage's trainable roots on cached `items` for `cfg.steps` optimizer steps.
 
     `nets` defaults to `stage.load_trainable(cfg)`. `on_step(step, loss, lr)` is called after each step
     (step is 1-based). `stop_after` ends the run early at that step; the LR schedule still spans
     `cfg.steps`, and a checkpoint is written there when `output_dir` is set. With `resume_from` the run continues from that checkpoint folder up to `cfg.steps`.
 
-    `should_stop()` is asked after each optimizer step (after the callbacks below); when it returns True the run ends
-    there, a final checkpoint is saved (when `output_dir` is set and none was just written) and
+    `should_stop()` is asked after each optimizer step, the last one too (after the callbacks below); when it returns
+    True the run ends there (`result.stopped` is True even on the last step), a final checkpoint is saved (when `output_dir` is set and none was just written) and
     `result.stopped` is True. `every_steps` is a list of `(n, fn)`: `fn(step)` runs after every n-th step
     (including the last one), with the nets in eval mode under no_grad (see `eval_mode`); training then goes on in
-    train mode. `on_checkpoint(path)` is called after each checkpoint is written.
+    train mode. `on_checkpoint(path)` is called after each checkpoint is written. `on_resume(step)` is called once
+    with the restored step when `resume_from` is given, before the first new step.
     """
     if stage.objective not in ("flow", "tokens"):
         raise ValueError(f"unknown objective {stage.objective!r}")
@@ -207,6 +209,8 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     start = 0
     if resume_from is not None:
         start = load_checkpoint(Path(resume_from), params, optimizer, gen, data_rng)
+        if on_resume is not None:
+            on_resume(start)
 
     out_dir = Path(cfg.output_dir) if cfg.output_dir else None
     result = TrainResult(step=start)
@@ -263,7 +267,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
             if every > 0 and done % every == 0:
                 with eval_mode(nets):
                     fn(done)
-        if done < end and should_stop is not None and should_stop():
+        if should_stop is not None and should_stop():
             if out_dir is not None and not saved:
                 result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
                                                           optimizer, gen, data_rng))

@@ -91,7 +91,7 @@ PROMPTS = [{"name": "in_style", "caption": "lofi rain", "lyrics": "[Verse]\nla l
 def test_render_calls_generate_audio_like_the_reference_script(tmp_path):
     stage, tokenizer = fake_stage("base")
     model = FakeGenModel()
-    out = stage.render({"dit": model}, PROMPTS, T_SECONDS, seed=42, steps=12, guidance=5.5, out_dir=tmp_path / "samples",
+    out = stage.render_all({"dit": model}, PROMPTS, T_SECONDS, seed=42, steps=12, guidance=5.5, out_dir=tmp_path / "samples",
                        step=7)
     assert len(model.calls) == 2
     first = model.calls[0]
@@ -130,7 +130,7 @@ def test_render_calls_generate_audio_like_the_reference_script(tmp_path):
 def test_turbo_uses_its_own_sampler_settings(tmp_path):
     stage, _ = fake_stage("turbo")
     model = FakeGenModel()
-    stage.render({"dit": model}, PROMPTS[:1], T_SECONDS, 3, steps=50, guidance=7.0, out_dir=tmp_path, step=0)
+    stage.render_all({"dit": model}, PROMPTS[:1], T_SECONDS, 3, steps=50, guidance=7.0, out_dir=tmp_path, step=0)
     call = model.calls[0]
     assert call["seed"] == 3
     for key in ("infer_steps", "diffusion_guidance_sale", "shift", "use_progress_bar"):
@@ -140,7 +140,7 @@ def test_turbo_uses_its_own_sampler_settings(tmp_path):
 def test_render_moves_the_condition_modules_to_the_device_and_back(tmp_path):
     stage, _ = fake_stage("base")
     model = FakeGenModel()
-    stage.render({"dit": model}, PROMPTS, T_SECONDS, 1, 2, 1.0, tmp_path, 0)
+    stage.render_all({"dit": model}, PROMPTS, T_SECONDS, 1, 2, 1.0, tmp_path, 0)
     # while generate_audio ran, encoder, tokenizer and detokenizer were on the render device (cpu here)
     assert all(c["_devices"] == {"encoder": "cpu", "tokenizer": "cpu", "detokenizer": "cpu"} for c in model.calls)
     # moved there once for the whole set, and back to where they were ("meta" stands for "off the GPU")
@@ -157,18 +157,18 @@ def test_modules_return_even_when_generation_fails(tmp_path):
 
     model.generate_audio = boom
     with pytest.raises(RuntimeError, match="out of memory"):
-        stage.render({"dit": model}, PROMPTS, T_SECONDS, 1, 2, 1.0, tmp_path, 0)
+        stage.render_all({"dit": model}, PROMPTS, T_SECONDS, 1, 2, 1.0, tmp_path, 0)
     assert all(str(m.dev) == "meta" for m in (model.encoder, model.tokenizer, model.detokenizer))
 
 
 def test_encoders_are_freed_after_a_render_set_when_they_can_be_reloaded(tmp_path):
     stage, _ = fake_stage("base", files=True)
-    stage.render({"dit": FakeGenModel()}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
+    stage.render_all({"dit": FakeGenModel()}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
     assert stage._text_encoder is None and stage._tokenizer is None
     assert stage.codec.released == 2  # once before the diffusion, once after the VAE decode
     # without files nothing could be loaded again, so what the caller passed in stays
     kept, _ = fake_stage("base", files=False)
-    kept.render({"dit": FakeGenModel()}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
+    kept.render_all({"dit": FakeGenModel()}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
     assert kept._text_encoder is not None and kept.codec.released == 0
 
 
@@ -176,7 +176,7 @@ def test_file_names_are_safe_and_never_collide(tmp_path):
     stage, _ = fake_stage("base")
     prompts = [{"name": "a/b: c", "caption": "x", "lyrics": ""}, {"name": "a/b: c", "caption": "y", "lyrics": ""},
                {"name": "", "caption": "z", "lyrics": ""}]
-    out = stage.render({"dit": FakeGenModel()}, prompts, T_SECONDS, 1, 2, 1.0, tmp_path, 12)
+    out = stage.render_all({"dit": FakeGenModel()}, prompts, T_SECONDS, 1, 2, 1.0, tmp_path, 12)
     assert [r["name"] for r in out] == ["a_b_c", "a_b_c_2", "prompt"]
     assert sorted(p.name for p in (tmp_path / "step-000012").iterdir()) == ["a_b_c.wav", "a_b_c_2.wav", "prompt.wav"]
 
@@ -184,7 +184,7 @@ def test_file_names_are_safe_and_never_collide(tmp_path):
 def test_a_short_silence_latent_is_repeated_to_the_length(tmp_path):
     stage, _ = fake_stage("base", silence_frames=6)
     model = FakeGenModel()
-    stage.render({"dit": model}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
+    stage.render_all({"dit": model}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
     assert model.calls[0]["src_latents"].shape == (1, FRAMES, 64)
 
 
@@ -218,7 +218,7 @@ def test_real_tiny_model_renders_with_the_lora_active_and_not_merged(tmp_path):
     args = dict(prompts=PROMPTS[:1], seconds=T_SECONDS, seed=11, steps=2, guidance=3.0, step=0)
 
     def render(folder):
-        return stage.render(nets, out_dir=tmp_path / folder, **args)
+        return stage.render_all(nets, out_dir=tmp_path / folder, **args)
 
     out = render("a")
     assert Path(out[0]["path"]).is_file()
@@ -384,3 +384,18 @@ def test_rights_are_written_into_both_exports(tmp_path):
     assert info["rights_source"] == "licensed" and info["rights_note"] == "CC BY 4.0"
     with safe_open(str(tmp_path / "x_peft" / "adapter_model.safetensors"), framework="pt") as f:
         assert f.metadata()["rulzmusic_rights_source"] == "licensed"
+
+
+def test_render_yields_one_prompt_at_a_time_and_closing_restores_the_modules(tmp_path):
+    """A caller that stops after the first prompt (a STOP file) gets one file and one generate_audio call, and closing
+    the generator still moves the condition modules back to where they were."""
+    model = FakeGenModel()
+    stage, _ = fake_stage()
+    gen = stage.render({"dit": model}, PROMPTS, T_SECONDS, 1, 2, 1.0, tmp_path, 0)
+    first = next(gen)
+    assert {m.label: str(m.dev) for m in (model.encoder, model.tokenizer, model.detokenizer)} == {
+        "encoder": "cpu", "tokenizer": "cpu", "detokenizer": "cpu"}  # on the render device while it runs
+    gen.close()
+    assert len(model.calls) == 1
+    assert sorted(p.name for p in (tmp_path / "step-000000").glob("*.wav")) == [Path(first["path"]).name]
+    assert all(str(m.dev) == "meta" for m in (model.encoder, model.tokenizer, model.detokenizer))

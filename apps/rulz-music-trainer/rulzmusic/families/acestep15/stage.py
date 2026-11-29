@@ -559,7 +559,18 @@ class AceStepAcousticStage(Stage):
         return self.files is not None
 
     def render(self, nets: dict[str, torch.nn.Module], prompts: list[dict], seconds: float, seed: int, steps: int,
-               guidance: float, out_dir: str | Path, step: int) -> list[dict]:
+               guidance: float, out_dir: str | Path, step: int):
+        """Render each prompt, one at a time: a generator of {"step", "name", "path", "seconds"}, one per prompt as its
+        file is written, so a caller can stop between prompts (closing the generator runs the clean-up below). Use
+        `render_all` for the whole list. See `_render` for the rest."""
+        return self._render(nets, prompts, seconds, seed, steps, guidance, out_dir, step)
+
+    def render_all(self, *args, **kwargs) -> list[dict]:
+        """Every prompt of `render`, as a list."""
+        return list(self._render(*args, **kwargs))
+
+    def _render(self, nets: dict[str, torch.nn.Module], prompts: list[dict], seconds: float, seed: int, steps: int,
+                guidance: float, out_dir: str | Path, step: int):
         """Render each prompt with the LoRA as it is now (injected modules stay active, nothing is merged), with the
         official `generate_audio`, and write 48 kHz stereo WAVs to `out_dir/step-NNNNNN/<name>.wav`.
 
@@ -581,7 +592,6 @@ class AceStepAcousticStage(Stage):
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
         moved: dict[str, torch.device] = {}
-        results: list[dict] = []
         try:
             with torch.no_grad():
                 tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
@@ -631,12 +641,11 @@ class AceStepAcousticStage(Stage):
                     used.add(name)
                     path = folder / f"{name}.wav"
                     sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
-                    results.append({"step": int(step), "name": name, "path": str(path),
-                                    "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)})
+                    seconds_out = round(wave.shape[-1] / SAMPLE_RATE, 2)
                     del out, latents, wave
+                    yield {"step": int(step), "name": name, "path": str(path), "seconds": seconds_out}
         finally:
             for name, original in moved.items():
                 getattr(model, name).to(original)
             if self._reloadable():
                 self.release_encoders()  # the text encoder and VAE are freed after each render set
-        return results

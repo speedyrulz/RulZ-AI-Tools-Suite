@@ -69,7 +69,7 @@ class AppState:
     dataset_dir: str = ""
     monitor_job: str = ""  # the run folder the Monitor shows ("" = the current or last job)
     host: str = "127.0.0.1"
-    port: int = 7870
+    port: int = 7880
     gpu_loaded: bool = False
     gpu: dict[str, Any] | None = None
 

@@ -1,4 +1,4 @@
-"""Start the RulZ Music Trainer WebUI: python webui.py [--host 127.0.0.1] [--port 7870] [--open]"""
+"""Start the RulZ Music Trainer WebUI: python webui.py [--host 127.0.0.1] [--port 7880] [--open]"""
 import sys
 from pathlib import Path
 

@@ -50,9 +50,10 @@ class StatusBadge:
 
 
 def open_folder(path: str | Path) -> bool:
-    """Show a folder in the system file manager (os.startfile on Windows, xdg-open elsewhere)."""
+    """Show a folder in the system file manager (os.startfile on Windows, xdg-open elsewhere). Only ever a directory:
+    opening a file would run it."""
     path = Path(path)
-    if not path.exists():
+    if not path.is_dir():
         return False
     try:
         if sys.platform == "win32":

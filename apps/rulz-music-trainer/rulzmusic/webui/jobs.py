@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -29,6 +30,8 @@ except ImportError:  # pragma: no cover
     psutil = None  # type: ignore[assignment]
 
 JOB_FILE = ".webui_job.json"
+LOCK_FILE = ".webui_job.lock"
+LOCK_GRACE = 30.0  # seconds a lock file without a readable process id is trusted (its writer is between two calls)
 CONFIG_FILE = "config.yaml"
 LOG_FILE = "train.log"
 STATUS_FILE = "status.json"
@@ -60,8 +63,15 @@ def job_name_error(name: str) -> str | None:
 
 
 def job_taken(output_root: str | Path, name: str) -> bool:
-    """Whether `<output root>/<name>` already holds a run (a status.json)."""
-    return (Path(output_root) / name / STATUS_FILE).exists()
+    """Whether `<output root>/<name>` is already in use: anything in it (a finished run, or what a crashed one left:
+    config, log, checkpoints, exports) or a file of that name. An empty or missing folder is free."""
+    path = Path(output_root) / name
+    if path.is_dir():
+        try:
+            return any(path.iterdir())
+        except OSError:
+            return True
+    return path.exists()
 
 
 def suggest_free_name(output_root: str | Path, name: str) -> str:
@@ -126,6 +136,21 @@ def list_runs(output_root: str | Path) -> list[dict]:
         })
     runs.sort(key=lambda r: r["updated"], reverse=True)
     return runs
+
+
+def run_folder_target(job_dir: str | Path, path: str | Path) -> Path | None:
+    """The folder to show for `path`, only when it lies inside the run folder: a file gives its parent folder, and
+    anything outside the run folder (a `..` path, a link out, an absolute path planted in status.json), or that does
+    not exist, gives None."""
+    try:
+        root = Path(job_dir).resolve()
+        target = Path(path).resolve()
+        target.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    if target.is_file():
+        target = target.parent
+    return target if target.is_dir() else None
 
 
 def tail_lines(path: str | Path, lines: int = 200, max_bytes: int = 262144) -> str:
@@ -248,33 +273,72 @@ class JobManager:
         rec = self.record()
         return bool(rec) and process_alive(rec.get("pid"), rec.get("create_time"))
 
+    @contextmanager
+    def _start_lock(self):
+        """An exclusive lock file next to the job record, held while a job is checked for and started, so two WebUIs
+        cannot both start a trainer. It holds the process id; a lock whose process is gone is taken over."""
+        path = self.record_path.with_name(LOCK_FILE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for attempt in range(2):
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                if attempt == 0 and self._lock_is_stale(path):
+                    try:
+                        path.unlink()
+                    except FileNotFoundError:
+                        pass
+                    continue
+                raise JobError("Another WebUI is starting a training job right now. Try again in a moment.")
+            break
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+            os.close(fd)
+            yield
+        finally:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _lock_is_stale(path: Path) -> bool:
+        try:
+            pid = int(path.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            try:
+                return time.time() - path.stat().st_mtime > LOCK_GRACE
+            except OSError:
+                return True
+        return not process_alive(pid)
+
     def start(self, job_dir: str | Path, config_text: str) -> dict:
-        """Write `config.yaml` in the run folder and start the trainer. Refuses while a job runs and when the
-        folder already holds a run (status.json)."""
+        """Write `config.yaml` in the run folder and start the trainer. Refuses while a job runs (in this or another
+        WebUI) and when the folder is not empty: a crashed run's files must never be overwritten."""
         job_dir = Path(job_dir)
-        if self.is_running():
-            raise JobError("A training job is already running. Wait for it to end or stop it first.")
         error = job_name_error(job_dir.name)
         if error:
             raise JobError(error)
-        if (job_dir / STATUS_FILE).exists():
-            raise JobError(f"The run folder {job_dir} already holds a run (status.json). Use another run name.")
-        job_dir.mkdir(parents=True, exist_ok=True)
-        stop = job_dir / STOP_FILE
-        if stop.exists():  # a STOP left over from a run that never wrote a status would end this one at once
-            stop.unlink()
-        config = job_dir / CONFIG_FILE
-        config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
-        with open(job_dir / LOG_FILE, "wb") as log:
-            proc = _popen(self.command(config, job_dir), self.cwd, log, self.env)
-        rec = {"pid": proc.pid, "job_dir": str(job_dir), "started": time.time(), "create_time": _create_time(proc.pid)}
-        with self._lock:
-            self._proc = proc
-        self.record_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.record_path.with_name(JOB_FILE + ".tmp")
-        tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
-        os.replace(tmp, self.record_path)
-        return rec
+        with self._start_lock():
+            if self.is_running():
+                raise JobError("A training job is already running. Wait for it to end or stop it first.")
+            if job_taken(job_dir.parent, job_dir.name):
+                raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
+                               "Use another run name.")
+            job_dir.mkdir(parents=True, exist_ok=True)
+            config = job_dir / CONFIG_FILE
+            config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
+            with open(job_dir / LOG_FILE, "wb") as log:
+                proc = _popen(self.command(config, job_dir), self.cwd, log, self.env)
+            rec = {"pid": proc.pid, "job_dir": str(job_dir), "started": time.time(),
+                   "create_time": _create_time(proc.pid)}
+            with self._lock:
+                self._proc = proc
+            self.record_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.record_path.with_name(JOB_FILE + ".tmp")
+            tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
+            os.replace(tmp, self.record_path)
+            return rec
 
     def request_stop(self) -> bool:
         """Write STOP into the running job's folder. False when no job runs."""

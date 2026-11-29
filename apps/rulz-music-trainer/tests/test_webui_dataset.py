@@ -100,6 +100,10 @@ def test_rights_round_trip_keeps_other_keys(ds):
         dataset.save_rights(ds, "stolen", "")
     (ds / dataset.RIGHTS_FILE).write_text("{broken")
     assert dataset.read_rights(ds)["source"] == "unknown"
+    with pytest.raises(ValueError, match="not valid JSON"):  # refused, never replaced
+        dataset.save_rights(ds, "own", "")
+    assert (ds / dataset.RIGHTS_FILE).read_text() == "{broken"
+    (ds / dataset.RIGHTS_FILE).unlink()
     dataset.save_rights(ds, "own", "")
     assert dataset.read_rights(ds)["source"] == "own"
 

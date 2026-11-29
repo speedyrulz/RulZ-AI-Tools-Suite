@@ -237,25 +237,33 @@ def test_a_stop_file_written_mid_run_saves_exports_and_ends_stopped(tmp_path, st
     assert state_log == ["downloading", "encoding", "training", "exporting", "stopped"]
 
 
-def test_a_stop_file_present_from_the_start_ends_after_one_step(tmp_path):
+def test_a_stop_file_present_from_the_start_trains_and_exports_nothing(tmp_path):
     _song(tmp_path / "data", "s0", caption="a")
     (tmp_path / "job").mkdir()
     (tmp_path / "job" / "STOP").write_bytes(b"")
-    cli.run(_job_cfg(tmp_path, steps=30), family_factory=_factory(CliFakeStage()), job_dir=tmp_path / "job")
+    stage = CliFakeStage()
+    written = cli.run(_job_cfg(tmp_path, steps=30), family_factory=_factory(stage), job_dir=tmp_path / "job")
     status = _status(tmp_path)
-    assert status["state"] == "stopped" and status["step"] == 1
+    assert status["state"] == "stopped" and status["step"] == 0 and written["stopped"] is True
+    assert stage.nets is None and not list((tmp_path / "job").glob("*.safetensors"))
 
 
 def test_a_stopped_run_skips_the_end_samples(tmp_path):
     from test_samples import RenderingStage
 
     _song(tmp_path / "data", "s0", caption="a")
-    (tmp_path / "job").mkdir()
-    (tmp_path / "job" / "STOP").write_bytes(b"")
-    stage = RenderingStage()
+
+    class StopsItself(RenderingStage):
+        def make_example(self, cached, window, rng, drop_cond):
+            if len(self.examples_seen) == 5:  # inside step 3 (two examples a step)
+                (tmp_path / "job" / "STOP").write_bytes(b"")
+            return super().make_example(cached, window, rng, drop_cond)
+
+    stage = StopsItself()
     cli.run(_job_cfg(tmp_path, steps=30, samples={"every": 100}), family_factory=_factory(stage),
             job_dir=tmp_path / "job")
     assert [r[0] for r in stage.renders] == [0]
+    assert _status(tmp_path)["state"] == "stopped" and _status(tmp_path)["step"] == 3
 
 
 def test_an_error_while_loading_sets_failed_with_the_message_and_is_raised(tmp_path, state_log):
