@@ -8,7 +8,7 @@ from pathlib import Path
 from nicegui import background_tasks, run, ui
 
 from . import state
-from .frame import StatusBadge, confirm, frame, notify_ok, open_folder
+from .frame import STATUS, StatusBadge, confirm, frame, notify_ok, open_folder
 from .jobs import (ACTIVE_STATES, LOG_FILE, display_state, list_runs, read_status, request_stop, run_folder_target,
                    tail_lines)
 from .player import audio_player
@@ -19,6 +19,53 @@ from .widgets import card, page_title
 RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
+RACE_RUN_STATUS = {
+    "pending": ("Pending", "schedule", "info"),
+    "running": ("Running", "play_circle", "ok"),
+    "done": ("Done", "check_circle", "ok"),
+    "stopped": ("Stopped", "stop_circle", "warn"),
+    "failed": ("Failed", "error", "danger"),
+}
+
+
+def _load_race():
+    import importlib
+
+    return importlib.import_module("rulzmusic.race")
+
+
+def _read_race(folder: Path | None) -> dict | None:
+    if folder is None:
+        return None
+    try:
+        race_mod = _load_race()
+        if hasattr(race_mod, "read_race"):
+            data = race_mod.read_race(Path(folder))
+            if isinstance(data, dict) and isinstance(data.get("runs"), list):
+                return data
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import json
+
+        data = json.loads((Path(folder) / "race.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) and isinstance(data.get("runs"), list) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _race_setting_label(setting: str) -> str:
+    try:
+        settings = getattr(_load_race(), "RACE_SETTINGS", None)
+        if isinstance(settings, dict):
+            info = settings.get(setting)
+            if isinstance(info, dict) and info.get("label"):
+                return str(info["label"])
+    except Exception:  # noqa: BLE001
+        pass
+    labels = {"rank": "Rank", "lr": "Learning rate", "max_seconds": "Crop length (seconds)",
+              "timestep_mode": "Timestep mode", "steps": "Steps"}
+    return labels.get(setting, setting)
 
 
 def fmt_eta(seconds) -> str:
@@ -111,12 +158,19 @@ def build() -> None:
     st = state.get()
     view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
                   "runs_key": None, "log": None, "samples_busy": False, "runs": None, "runs_at": float("-inf"),
-                  "runs_busy": False, "scores_key": None, "scores_list": [], "probe_summary": [], "score_step": None}
+                  "runs_busy": False, "scores_key": None, "scores_list": [], "probe_summary": [], "score_step": None,
+                  "race_key": None}
+
+    def current_active_run() -> tuple[Path | None, bool]:
+        if hasattr(state, "active_run"):
+            folder, running = state.active_run(st)
+            return (Path(folder) if folder is not None else None), bool(running)
+        return st.jobs.current_job_dir(), st.jobs.is_running()
 
     def selected() -> Path | None:
         if st.monitor_job:
             return Path(st.monitor_job)
-        current = st.jobs.current_job_dir()
+        current, _ = current_active_run()
         if current is not None:
             return current
         runs = view["runs"]  # no job of this install: the newest run folder (from the last scan)
@@ -148,6 +202,12 @@ def build() -> None:
                 ui.icon("error").classes("rz-err")
                 error_label = ui.label("").classes("text-sm rz-err")
             error_box.set_visibility(False)
+
+            race_card = ui.column().classes("w-full").mark("race-card")
+            with race_card:
+                with card("Race", "flag"):
+                    race_box = ui.column().classes("w-full gap-2")
+            race_card.set_visibility(False)
 
             with card("Progress", "timeline"):
                 step_label = ui.label("").classes("text-sm rz-num")
@@ -350,8 +410,110 @@ def build() -> None:
                                             ui.label("Clear").classes("rulz-muted")
 
         def is_current(job_dir: Path | None) -> bool:
-            cur = st.jobs.current_job_dir()
-            return bool(job_dir and cur and Path(job_dir).resolve() == Path(cur).resolve() and st.jobs.is_running())
+            cur, running = current_active_run()
+            return bool(job_dir and cur and Path(job_dir).resolve() == Path(cur).resolve() and running)
+
+        def _run_matches(run_entry: dict, target: Path) -> bool:
+            r_dir = run_entry.get("job_dir")
+            if r_dir:
+                try:
+                    if Path(str(r_dir)).resolve() == Path(target).resolve():
+                        return True
+                except OSError:
+                    pass
+            return bool(run_entry.get("name") and str(run_entry.get("name")) == target.name)
+
+        def current_race(job_dir: Path | None) -> tuple[Path | None, dict | None]:
+            race_mgr = getattr(st, "race", None)
+            race_dir: Path | None = None
+            if race_mgr is not None:
+                if callable(getattr(race_mgr, "current_job_dir", None)):
+                    d = race_mgr.current_job_dir()
+                    race_dir = Path(d) if d is not None else None
+                elif getattr(race_mgr, "race_dir", None) is not None:
+                    race_dir = Path(race_mgr.race_dir)
+                elif getattr(race_mgr, "job_dir", None) is not None:
+                    race_dir = Path(race_mgr.job_dir)
+            if race_dir is not None:
+                info = _read_race(race_dir)
+                if info is not None:
+                    race_running = bool(race_mgr is not None and callable(getattr(race_mgr, "is_running", None))
+                                        and race_mgr.is_running())
+                    runs = [r for r in (info.get("runs") or []) if isinstance(r, dict)]
+                    if (race_running or job_dir is None or Path(job_dir).resolve() == Path(race_dir).resolve()
+                            or any(_run_matches(r, job_dir) for r in runs)):
+                        return race_dir, info
+            if job_dir is not None:
+                direct = _read_race(job_dir)
+                if direct is not None:
+                    return job_dir, direct
+                try:
+                    siblings = sorted(job_dir.parent.iterdir())
+                except OSError:
+                    siblings = []
+                for d in siblings:
+                    if not d.is_dir() or d.name.startswith("."):
+                        continue
+                    info = _read_race(d)
+                    if info is not None:
+                        runs = [r for r in (info.get("runs") or []) if isinstance(r, dict)]
+                        if any(_run_matches(r, job_dir) for r in runs):
+                            return d, info
+            return None, None
+
+        def sync_race(job_dir: Path | None) -> dict | None:
+            _, info = current_race(job_dir)
+            if info is None:
+                race_card.set_visibility(False)
+                view["race_key"] = None
+                return None
+            race_card.set_visibility(True)
+            runs = [r for r in (info.get("runs") or []) if isinstance(r, dict)]
+            setting = str(info.get("setting") or "")
+            current_name = ""
+            for r in runs:
+                if r.get("state") == "running":
+                    current_name = str(r.get("name") or "")
+                    break
+            if not current_name and job_dir is not None:
+                for r in runs:
+                    if _run_matches(r, job_dir):
+                        current_name = str(r.get("name") or "")
+                        break
+            key = (info.get("name"), setting, info.get("state"), current_name, str(job_dir),
+                   tuple((r.get("name"), r.get("value"), r.get("state"), r.get("job_dir")) for r in runs))
+            if key == view.get("race_key"):
+                return info
+            view["race_key"] = key
+            setting_label = _race_setting_label(setting)
+            race_box.clear()
+            with race_box:
+                with ui.row().classes("w-full items-center gap-3"):
+                    ui.label(f"Setting: {setting_label}").classes("text-sm").mark("race-setting-label")
+                    if setting and setting.lower() != setting_label.lower():
+                        ui.label(setting).classes("rulz-mono text-xs rulz-muted")
+                    if current_name:
+                        ui.space()
+                        ui.label(f"Current run: {current_name}").classes("text-sm rulz-mono").mark("race-current-run")
+                for r in runs:
+                    r_name = str(r.get("name") or "")
+                    r_val = r.get("value")
+                    r_state = str(r.get("state") or "pending")
+                    word, icon, tone = RACE_RUN_STATUS.get(r_state, STATUS.get(r_state, STATUS["none"]))
+                    is_cur = bool(current_name and r_name == current_name)
+                    with ui.row().classes("w-full items-center gap-3 no-wrap").mark(f"race-run-{r_name}"):
+                        ui.label(r_name).classes("rulz-mono text-sm w-56 ellipsis")
+                        ui.label(str(r_val if r_val is not None else "")).classes("rz-num rulz-mono text-sm w-24")
+                        with ui.row().classes(f"rz-status {tone} items-center gap-1 no-wrap"):
+                            ui.icon(icon).classes("text-base")
+                            ui.label(word)
+                        if is_cur:
+                            with ui.row().classes("rz-status ok items-center gap-1 no-wrap"):
+                                ui.icon("arrow_forward").classes("text-base")
+                                ui.label("Current")
+                with ui.row().classes("w-full items-center pt-1"):
+                    ui.link("Compare the runs", "/compare").classes("rz-link text-sm").mark("compare-runs-link")
+            return info
 
         async def sync_samples(job_dir: Path, status: dict) -> None:
             samples = [s for s in (status.get("samples") or []) if isinstance(s, dict)]
@@ -463,33 +625,48 @@ def build() -> None:
             st.monitor_job = ""
             tick()
 
-        async def stop() -> None:
-            job_dir = view["dir"]
-            if job_dir is None or not is_current(job_dir):
-                return
+        async def _confirm_stop_run(job_dir: Path) -> None:
             if await confirm("Stop this run?", "The trainer saves a checkpoint and exports the LoRA first, then ends. "
                              "That can take a minute.", ok_label="Stop and save"):
                 request_stop(job_dir)
                 notify_ok("Stop requested: the trainer saves a checkpoint and exports first.")
+
+        def stop():
+            job_dir = view["dir"]
+            race_mgr = getattr(st, "race", None)
+            _, race_info = current_race(job_dir)
+            race_running = bool(race_mgr is not None and callable(getattr(race_mgr, "is_running", None))
+                                and race_mgr.is_running())
+            if race_mgr is not None and (race_running or (race_info is not None and is_current(job_dir))):
+                race_mgr.request_stop()
+                notify_ok("Stop requested: the current run saves and ends, and the rest of the race is stopped.")
+                return None
+            if job_dir is None or not is_current(job_dir):
+                return None
+            return _confirm_stop_run(job_dir)
 
         # ------------------------------------------------------------------------------------------------------
         def tick() -> None:
             job_dir = selected()
             if job_dir != view["dir"]:
                 reset_view(job_dir)
-            has = job_dir is not None
+            race_info = sync_race(job_dir)
+            has = job_dir is not None or race_info is not None
             empty.set_visibility(not has)
             live.set_visibility(has)
-            open_btn.set_visibility(has)
-            current_dir = st.jobs.current_job_dir()
+            open_btn.set_visibility(job_dir is not None)
+            current_dir, _ = current_active_run()
             back_btn.set_visibility(bool(st.monitor_job and current_dir and Path(st.monitor_job) != Path(current_dir)))
-            if has:
+            race_mgr = getattr(st, "race", None)
+            race_running = bool(race_info is not None and race_mgr is not None
+                                and callable(getattr(race_mgr, "is_running", None)) and race_mgr.is_running())
+            if job_dir is not None:
                 job_name.set_text(job_dir.name)
                 status = read_status(job_dir)
                 running = is_current(job_dir)
                 name = display_state(status, running)
                 badge.set(name)
-                stop_btn.set_visibility(running and name in ACTIVE_STATES)
+                stop_btn.set_visibility((running and name in ACTIVE_STATES) or (race_running and not st.monitor_job))
                 if status:
                     update_progress(status, name)
                     sync_chart(status)
@@ -508,7 +685,7 @@ def build() -> None:
                     if ui.context.client.has_socket_connection:
                         ui.run_javascript(f"const e = getHtmlElement({log_box.id}); if (e) e.scrollTop = e.scrollHeight;")
             else:
-                stop_btn.set_visibility(False)
+                stop_btn.set_visibility(race_running and not st.monitor_job)
             sync_runs()
 
         async def run_samples(job_dir: Path, status: dict) -> None:

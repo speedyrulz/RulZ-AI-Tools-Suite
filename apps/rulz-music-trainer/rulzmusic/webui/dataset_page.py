@@ -142,6 +142,8 @@ def build() -> None:
                 return "A dataset preparation job is running. Wait for it to end or stop it."
             if st.jobs.is_running():
                 return "A training job is running. Wait for it to end or stop it on the Monitor page."
+            if st.race.is_running():
+                return "A race is running. Wait for it to end or stop it on the Monitor page."
             if st.encoder.is_running():
                 return "An encode is running. Wait for it to end or cancel it."
             return ""

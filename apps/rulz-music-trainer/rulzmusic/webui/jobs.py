@@ -38,6 +38,7 @@ STATUS_FILE = "status.json"
 STOP_FILE = "STOP"
 ACTIVE_STATES = ("starting", "downloading", "encoding", "training", "sampling", "scoring", "exporting")
 FINAL_STATES = ("done", "stopped", "failed")
+RACE_FILE = "race.json"
 JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -120,7 +121,7 @@ def list_runs(output_root: str | Path) -> list[dict]:
     except OSError:
         return []
     for d in entries:
-        if not d.is_dir() or d.name.startswith("."):
+        if not d.is_dir() or d.name.startswith(".") or (d / RACE_FILE).exists():  # a race folder is not a run
             continue
         status = read_status(d)
         if status is None:
@@ -136,6 +137,34 @@ def list_runs(output_root: str | Path) -> list[dict]:
         })
     runs.sort(key=lambda r: r["updated"], reverse=True)
     return runs
+
+
+def list_races(output_root: str | Path) -> list[dict]:
+    """The race folders under `output_root` (those holding a race.json), newest first. Each is `{"name", "path",
+    "state", "setting", "values", "runs", "updated"}` where `runs` is the race.json list."""
+    from .. import race as race_mod
+
+    root = Path(output_root)
+    races = []
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return []
+    for d in entries:
+        if not d.is_dir() or d.name.startswith("."):
+            continue
+        data = race_mod.read_race(d)
+        if data is None:
+            continue
+        try:
+            updated = (d / RACE_FILE).stat().st_mtime
+        except OSError:
+            updated = 0.0
+        races.append({"name": d.name, "path": str(d), "state": str(data.get("state") or ""),
+                      "setting": data.get("setting"), "values": data.get("values") or [],
+                      "runs": data.get("runs") or [], "updated": updated})
+    races.sort(key=lambda r: r["updated"], reverse=True)
+    return races
 
 
 def run_folder_target(job_dir: str | Path, path: str | Path) -> Path | None:
@@ -323,7 +352,7 @@ class JobManager:
         return self._launch(job_dir, config_text, self.command)
 
     def _launch(self, job_dir: str | Path, config_text: str | None,
-                build: Callable[[Path, Path], Sequence[str]]) -> dict:
+                build: Callable[[Path, Path], Sequence[str]], check_taken: bool = True) -> dict:
         job_dir = Path(job_dir)
         error = job_name_error(job_dir.name)
         if error:
@@ -335,7 +364,7 @@ class JobManager:
                 if other.is_running():
                     raise JobError(f"A {other.kind} job is running. Wait for it to end or stop it first: "
                                    "one job at a time uses the GPU.")
-            if job_taken(job_dir.parent, job_dir.name):
+            if check_taken and job_taken(job_dir.parent, job_dir.name):
                 raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
                                "Use another run name.")
             job_dir.mkdir(parents=True, exist_ok=True)
@@ -373,10 +402,17 @@ class EncodeJob:
         self.env = env
         self.proc: subprocess.Popen | None = None
         self.log_path: Path | None = None
+        self.siblings: list = []  # the other kinds of job: only one GPU job runs at a time
+
+    kind = "encode"
 
     def start(self, config: Path, log_path: Path) -> None:
         if self.is_running():
             raise JobError("An encode is already running.")
+        for other in self.siblings:
+            if other.is_running():
+                raise JobError(f"A {other.kind} job is running. Wait for it to end or stop it first: "
+                               "one job at a time uses the GPU.")
         self.log_path = log_path
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "wb") as log:
@@ -442,3 +478,84 @@ class PrepJob(JobManager):
 
     def start(self, job_dir: str | Path, dataset: str | Path, options: Sequence[str] = ()) -> dict:  # type: ignore[override]
         return self._launch(job_dir, None, lambda _config, jd: self.command(dataset, jd, list(options)))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Races
+# ----------------------------------------------------------------------------------------------------------------
+
+RACE_RECORD_FILE = ".webui_race_job.json"
+RACE_LOG_FILE = "race.log"
+
+
+def race_command(race_dir: str | Path) -> list[str]:
+    return [sys.executable, "-m", "rulzmusic.race", str(race_dir)]
+
+
+class RaceJob(JobManager):
+    """`python -m rulzmusic.race <race folder>`: the runner that trains the race's runs one after another. Its own job
+    record next to the trainer's and the same start lock. `command(race_dir)` builds the runner's command line.
+
+    The job counts as running while the runner process lives **or** a child trainer that `race.json` names lives, so
+    a dead runner with a live trainer still blocks a second GPU job."""
+
+    kind = "race"
+    record_name = RACE_RECORD_FILE
+    log_name = RACE_LOG_FILE
+
+    def __init__(self, folder: Path | None = None, command: Callable[[Path], Sequence[str]] = race_command,
+                 cwd: Path | None = None, env: dict | None = None) -> None:
+        super().__init__(folder=folder, command=command, cwd=cwd, env=env)
+
+    def start(self, race_dir: str | Path) -> dict:  # type: ignore[override]
+        """Start the runner for a race folder that already holds `race.json` (see `rulzmusic.race.make_race`)."""
+        from .. import race as race_mod
+
+        race_dir = Path(race_dir)
+        if race_mod.read_race(race_dir) is None:
+            raise JobError(f"{race_dir} holds no race.json: make the race first.")
+        if not self.is_running() and not any(o.is_running() for o in self.siblings):
+            try:
+                (race_dir / STOP_FILE).unlink()  # a STOP left by an earlier stop must not end this race at once
+            except OSError:
+                pass
+        return self._launch(race_dir, None, lambda _config, rd: self.command(rd), check_taken=False)
+
+    def _runner_alive(self) -> bool:
+        return super().is_running()
+
+    def _children(self) -> list[dict]:
+        """The runs race.json says are running whose process is alive."""
+        from .. import race as race_mod
+
+        race_dir = self.current_job_dir()
+        data = race_mod.read_race(race_dir) if race_dir else None
+        return [r for r in (data or {}).get("runs", [])
+                if r.get("state") == "running" and process_alive(r.get("pid"), r.get("create_time"))]
+
+    def is_running(self) -> bool:
+        return self._runner_alive() or bool(self._children())
+
+    def current_run_dir(self) -> Path | None:
+        """The race's run that is training now, else the last run that ended (the Monitor shows it), else None."""
+        from .. import race as race_mod
+
+        race_dir = self.current_job_dir()
+        data = race_mod.read_race(race_dir) if race_dir else None
+        runs = (data or {}).get("runs", [])
+        for r in runs:
+            if r.get("state") == "running":
+                return Path(r["job_dir"])
+        ended = [r for r in runs if r.get("state") in ("done", "stopped", "failed")]
+        return Path(ended[-1]["job_dir"]) if ended else None
+
+    def request_stop(self) -> bool:
+        """Write STOP into the race folder, and into the current run's folder too when the runner is gone."""
+        race_dir = self.current_job_dir()
+        if race_dir is None or not self.is_running():
+            return False
+        request_stop(race_dir)
+        if not self._runner_alive():
+            for r in self._children():
+                request_stop(r["job_dir"])
+        return True
