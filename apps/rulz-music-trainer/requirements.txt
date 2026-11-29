@@ -1,0 +1,16 @@
+torch>=2.9
+safetensors>=0.6
+huggingface_hub>=0.30
+pyyaml>=6
+numpy
+# audio file reading and writing
+soundfile
+# audio and video decoding
+av>=12
+transformers>=5.3,<5.20
+# ACE-Step 1.5 model code (vendored) needs these; transformers below 5.20 (its config uses validators removed there)
+einops>=0.8
+vector_quantize_pytorch>=1.20
+tqdm
+# ACE-Step's VAE (AutoencoderOobleck)
+diffusers>=0.34

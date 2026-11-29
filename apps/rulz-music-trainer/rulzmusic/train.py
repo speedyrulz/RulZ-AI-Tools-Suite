@@ -1,0 +1,235 @@
+"""Command line: encode a dataset folder into the cache, train a LoRA, export it.
+
+    python -m rulzmusic.train config.yaml            encode (if needed), train, export
+    python -m rulzmusic.train config.yaml --encode-only
+
+The config (YAML):
+
+    family: acestep15
+    dataset: D:/music/my-style            # audio files with ACE-Step sidecars (see read_sidecars)
+    cache_dir: null                       # default <dataset>/.rulz_cache/<family>-<variant>
+    output_dir: D:/runs/my-style          # checkpoints and exported LoRAs
+    name: my-style                        # exported file names
+    model: {variant: base, rank: 8, alpha: 16, max_seconds: 30, dit_dir: null, ...}
+    train: {steps: 1000, lr: 1e-4, timestep_mode: reference, caption_dropout: 0.1, ...}
+
+Hidden files and folders (a name starting with ".") never train, as in RulZ AI Trainer.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import io
+import json
+import logging
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+import torch
+import yaml
+
+from .core.cache import CacheManifest, atomic_write_bytes, is_valid, read_manifest, write_manifest
+from .core.config import LoopConfig
+from .core.loop import train
+
+log = logging.getLogger("rulzmusic")
+
+AUDIO_EXTS = (".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus")
+META_KEYS = ("caption", "bpm", "keyscale", "timesignature", "language", "custom_tag", "duration")
+
+
+def scan_dataset(folder: str | Path) -> list[Path]:
+    """Audio files under `folder`, recursively, sorted; hidden files and folders are skipped."""
+    root = Path(folder)
+    if not root.is_dir():
+        raise FileNotFoundError(f"dataset folder {root} does not exist")
+    found = []
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
+            found.append(p)
+    return found
+
+
+def _read_text(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()  # Windows line endings in lyrics files
+
+
+def read_sidecars(audio: Path) -> dict[str, Any]:
+    """ACE-Step's sidecar files next to an audio file: `<name>.json` (caption, bpm, keyscale, timesignature,
+    language, custom_tag), `<name>.caption.txt` and `<name>.lyrics.txt` (or `<name>.lyrics`, SimpleTuner's name).
+    A caption or lyrics file wins over the same field in the JSON."""
+    item: dict[str, Any] = {"audio_path": str(audio)}
+    base = audio.with_suffix("")
+    meta_file = base.with_suffix(".json")
+    if meta_file.is_file():
+        meta = json.loads(_read_text(meta_file) or "{}")
+        item.update({k: meta[k] for k in META_KEYS if meta.get(k) not in (None, "")})
+        if meta.get("lyrics"):
+            item["lyrics"] = meta["lyrics"]
+    caption = _read_text(Path(str(base) + ".caption.txt"))
+    if caption:
+        item["caption"] = caption
+    lyrics = _read_text(Path(str(base) + ".lyrics.txt"))
+    if lyrics is None:
+        lyrics = _read_text(Path(str(base) + ".lyrics"))
+    if lyrics is not None:
+        item["lyrics"] = lyrics
+    item.setdefault("caption", "")
+    item.setdefault("lyrics", "")
+    return item
+
+
+@dataclasses.dataclass
+class RunConfig:
+    family: str
+    dataset: str
+    output_dir: str
+    name: str = "lora"
+    cache_dir: str | None = None
+    model: dict = dataclasses.field(default_factory=dict)
+    train: dict = dataclasses.field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RunConfig":
+        known = {f.name for f in dataclasses.fields(cls)}
+        unknown = sorted(set(d) - known)
+        if unknown:
+            raise ValueError(f"unknown config keys: {', '.join(unknown)}")
+        missing = [k for k in ("family", "dataset", "output_dir") if not d.get(k)]
+        if missing:
+            raise ValueError(f"missing config keys: {', '.join(missing)}")
+        return cls(**d)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> "RunConfig":
+        return cls.from_dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
+
+
+FILE_KEYS = ("dit_dir", "vae_dir", "text_encoder_dir", "hf_cache_dir")
+
+
+def build_family(cfg: RunConfig):
+    """The family and its trainable stage for a run (only ACE-Step 1.5 so far)."""
+    if cfg.family != "acestep15":
+        raise ValueError(f"unknown family {cfg.family!r}; this version trains acestep15 only")
+    from .families import get_family
+    from .families.acestep15.stage import AceStepSettings
+
+    known = {f.name for f in dataclasses.fields(AceStepSettings)}
+    unknown = sorted(set(cfg.model) - known - set(FILE_KEYS))
+    if unknown:
+        raise ValueError(f"unknown model keys: {', '.join(unknown)}")
+    settings = AceStepSettings(**{k: (tuple(v) if k == "targets" else v) for k, v in cfg.model.items() if k in known})
+    family = get_family("acestep15", settings=settings)
+    family.configure(cfg.model)
+    return family, family.stages["acoustic"]
+
+
+def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
+    """ACE-Step 1.5's decoder drops its attention masks (the official code sets them to None), so padded frames would
+    be attended to: until that is handled, one item per micro-batch (use grad_accum for a larger batch)."""
+    if family_name == "acestep15" and loop.batch_size != 1:
+        raise ValueError("acestep15 trains with batch_size 1 (its decoder ignores attention masks, so padded clips "
+                         "would leak into each other); raise grad_accum instead")
+
+
+def _cache_name(audio: Path, dataset: Path) -> str:
+    rel = audio.relative_to(dataset).with_suffix("")
+    return "__".join(rel.parts) + ".pt"
+
+
+def encode_dataset(cfg: RunConfig, family, stage) -> list[dict]:
+    """Encode every audio file into the cache folder (reusing valid entries) and return the cached items."""
+    dataset = Path(cfg.dataset)
+    files = scan_dataset(dataset)
+    if not files:
+        raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {dataset}")
+    variant = getattr(getattr(family, "settings", None), "variant", "") or ""
+    cache_dir = Path(cfg.cache_dir) if cfg.cache_dir else dataset / ".rulz_cache" / f"{cfg.family}-{variant}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    expected = CacheManifest(family=cfg.family, variant=variant, stage="acoustic",
+                             fields={f.name: f.producer for f in stage.cache_fields()})
+    ok, reasons = is_valid(read_manifest(cache_dir), expected)
+    if not ok:
+        stale = list(cache_dir.glob("*.pt"))
+        if stale:
+            log.info("cache in %s is out of date (%s): encoding again", cache_dir, "; ".join(reasons))
+        for p in stale:
+            p.unlink()
+        write_manifest(cache_dir, expected)
+    items = []
+    for i, audio in enumerate(files, 1):
+        target = cache_dir / _cache_name(audio, dataset)
+        if target.is_file() and target.stat().st_mtime >= audio.stat().st_mtime:
+            items.append(torch.load(target, map_location="cpu", weights_only=True))
+            continue
+        log.info("encoding %d/%d: %s", i, len(files), audio.name)
+        cached = stage.build_cache(read_sidecars(audio))
+        buf = io.BytesIO()
+        torch.save(cached, buf)
+        atomic_write_bytes(target, buf.getvalue())
+        items.append(cached)
+    release = getattr(stage, "release_encoders", None)
+    if callable(release):
+        release()
+    return items
+
+
+def run(cfg: RunConfig, encode_only: bool = False,
+        family_factory: Callable[[RunConfig], tuple[Any, Any]] = build_family) -> dict:
+    """Encode, train and export. Returns the paths written and the final loss."""
+    loop_cfg = LoopConfig.from_dict({**cfg.train, "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
+    check_loop_for_family(cfg.family, loop_cfg)
+    family, stage = family_factory(cfg)
+    items = encode_dataset(cfg, family, stage)
+    if encode_only:
+        return {"items": len(items)}
+    nets = stage.load_trainable(cfg.model)
+    result = train(stage, items, loop_cfg, nets=nets,
+                   on_step=lambda step, loss, lr: log.info("step %d/%d  loss %.4f  lr %.3g", step, loop_cfg.steps,
+                                                           loss, lr))
+    out = Path(cfg.output_dir)
+    written: dict[str, Any] = {"checkpoints": [str(p) for p in result.checkpoints]}
+    meta = {"trainer": "RulZ Music Trainer", "steps": result.step}
+    single = out / f"{cfg.name}.safetensors"
+    stage.export(fmt="ace_peft", path=single, **meta)
+    written["lora"] = str(single)
+    if cfg.family == "acestep15":
+        folder = out / f"{cfg.name}_peft"
+        stage.export(fmt="peft_folder", path=folder, **meta)
+        written["peft_folder"] = str(folder)
+    written["final_loss"] = result.losses[-1] if result.losses else None
+    return written
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m rulzmusic.train", description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("config", help="run config (YAML)")
+    parser.add_argument("--encode-only", action="store_true", help="fill the cache and stop")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    try:
+        written = run(RunConfig.from_yaml(args.config), encode_only=args.encode_only)
+    except (ValueError, FileNotFoundError) as e:
+        log.error("%s", e)
+        return 1
+    log.info("done: %s", json.dumps(written, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
