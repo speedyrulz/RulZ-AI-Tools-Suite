@@ -298,7 +298,7 @@ async def test_train_page_model_card_adapters_xl_int8_hints_and_race(env):
         alpha_el = next(iter(user.find(marker="alpha").elements))
         assert rank_el.visible and alpha_el.visible
         await user.should_not_see("LoKr factor")
-        await user.should_not_see("LoKr often needs a different learning rate than LoRA")
+        await user.should_not_see("LoKr: start around 1e-3")
 
         # Variant select includes XL base and XL sft.
         variant_sel = next(iter(user.find(marker="variant").elements))
@@ -317,7 +317,7 @@ async def test_train_page_model_card_adapters_xl_int8_hints_and_race(env):
         factor_el = next(iter(user.find(marker="lokr-factor").elements))
         lr_hint_el = next(iter(user.find(marker="lr-lokr-hint").elements))
         assert factor_el.visible and lr_hint_el.visible and "rz-faint" in lr_hint_el.classes
-        await user.should_see("LoKr often needs a different learning rate than LoRA")
+        await user.should_see("LoKr: start around 1e-3")
 
         factor_el.set_value(16)
         dora_chk = next(iter(user.find(marker="dora").elements))

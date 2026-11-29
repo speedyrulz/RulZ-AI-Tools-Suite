@@ -3,7 +3,7 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.5 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
+Version 0.6 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA: you give it a folder of songs, it writes the lyrics, captions,
 BPM and key that are missing, splits songs into vocal and instrumental stems, finds near-duplicate songs, renders and
 scores probe songs while it trains, lets you compare checkpoints by ear (blind if you like) and race settings against
 each other, and exports a LoRA that loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
@@ -119,7 +119,18 @@ an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your ow
 - **Timesteps** follow the model's own training distribution, not the 8-step table of the turbo model.
 - **Samples:** a set of renders at the start (the model before training), every N steps and at the end. With no
   prompts of your own, it renders the first song's caption and lyrics, and the same caption as an instrumental.
-- **Variant:** train on **base** (recommended) or **sft**. The turbo model is for fast generation, not for training.
+- **Variant:** train on **base** (recommended) or **sft**, of the 2B model or of **XL** (about 5B parameters, a 20 GB
+  download). The turbo models are for fast generation, not for training.
+- **Adapter:** **LoRA** (rank 8, alpha 16 by default) or **LoKr** (LyCORIS Kronecker factors; **LoKr factor** 8).
+  **DoRA** adds a learned magnitude to either. All of them load in ComfyUI (checked against ComfyUI's own loader on
+  tiny weights, for all four combinations); the PEFT folder for ACE-Step's own tools is written for plain LoRA only.
+  A LoKr wants a higher learning rate than a LoRA: measured on 2B over 100 steps, 1e-4 barely changed the output,
+  1e-3 changed it clearly, 1e-2 drifted away from the training songs. Start around 1e-3, or race a few rates
+  (`lokr@1e-3`).
+- **Base weights:** **bf16**, or **int8**, which stores the decoder's weights in about half the memory (quantized on
+  the CPU when the model loads, so the full-size copy never reaches the GPU). XL with int8 trained, with probes and
+  all four scores, inside a 15 GB limit on a rented RTX 5090 (8.5 GB at its peak); the wizard suggests int8 for XL on
+  cards under 24 GB.
 - **Train on:** **Full songs**, or **Instrumental stems** for an instrumental LoRA (run Prepare with Stems first; the
   lyrics are then `[Instrumental]`). A caption that describes vocals is worth editing for an instrumental LoRA.
 - **Loudness target (LUFS):** empty (off) leaves the songs as they are. A value such as -14 brings each song to that
@@ -209,12 +220,13 @@ python -m rulzmusic.train my-run.yaml --encode-only
 
 `configs/acestep15-example.yaml` lists the settings.
 
-## Status of version 0.5
+## Status of version 0.6
 
-- One model, ACE-Step 1.5 (2B), base and sft; LoRA only.
+- One model family, ACE-Step 1.5: 2B and XL, base and sft; LoRA, LoKr and DoRA.
 - Measured on a rented RTX 5090: the training step matches ACE-Step's own training code, a LoRA changes what the
-  model generates, and the exported file loads in ComfyUI with every key matched. Training on a 16 GB card has not
-  been measured yet.
+  model generates, and the exported file loads in ComfyUI with every key matched. XL's model code matches the official
+  code exactly (in float32) with all 829 weights loaded. XL with int8 trained inside a 15 GB limit; a real 16 GB card
+  has not been used.
 - Dataset preparation, stems and duplicate finding were run on the same card. The BPM and key were checked only for
   plausibility, not against reference values. The stems were checked only by how closely vocals plus instrumental add
   back up to the song, not by listening.
