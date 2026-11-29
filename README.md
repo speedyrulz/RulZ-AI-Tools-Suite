@@ -3,8 +3,8 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.2 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
-BPM and key that are missing, renders sample songs while it trains, with a player for each, and exports a LoRA that
+Version 0.3 trains **ACE-Step 1.5** (2B, MIT weights): you give it a folder of songs, it writes the lyrics, captions,
+BPM and key that are missing, splits songs into vocal and instrumental stems, finds near-duplicate songs, renders sample songs while it trains, with a player for each, and exports a LoRA that
 loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
@@ -82,6 +82,26 @@ The **Prepare** card on the Dataset page (or `python -m rulzmusic.prepare <folde
   one at a time; below 24 GB of GPU memory they load in 4 bit (about 10 GB in use).
 - Preparation and training are GPU jobs: the WebUI runs one at a time.
 
+### Stems, duplicates and loudness
+
+Three more options on the Prepare card, all off by default:
+
+- **Stems (vocals and instrumental):** HTDemucs (Meta's Demucs v4, MIT; the fine-tuned four-model version) writes a
+  vocal and an instrumental stem of each song into `.rulz_stems` inside the folder. It downloads about 340 MB the first
+  time. On an RTX 5090 it took about 7 s per song and under 1 GB of GPU memory. The Dataset page shows a player for
+  each stem of an opened song, and training can use the instrumental stems (see **Train on** below).
+- **Lyrics from the vocal stem:** the transcriber reads the vocal stem instead of the whole song. On the benchmark
+  below it did not help (ACE-Step 26.1% of words wrong against 26.3% from the mix, with more letters wrong), so it is
+  off by default.
+- **Find duplicates:** compares every song with every other one using CLAP (LAION's music model, Apache-2.0, about
+  780 MB) and lists the pairs that sound almost the same under **Possible duplicates**, each with two players and a
+  **Not the same song** button. Nothing is deleted. A song is compared at the same loudness, in 10 s windows, so a
+  re-encoded copy, a quieter copy or an excerpt of a song is found. On the 20 benchmark songs it flagged no pair of
+  different songs (whole songs or 30 s excerpts, 270 comparisons) and found 79 of 80 altered copies.
+
+"Prepare missing only" also runs these when they are ticked and something is missing (a song without stems, a song
+not yet compared, or a song added or changed since the last comparison).
+
 Which transcriber is the default was measured on the 20 English songs of the JamendoLyrics benchmark (used for the
 measurement only): ACE-Step's transcriber missed 26.3% of the words (word error rate), Whisper large-v3 28.4%. ACE-Step's
 also writes the section tags and the language itself; Whisper is about four times faster (5 s against 19 s a song on
@@ -99,6 +119,10 @@ an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your ow
 - **Samples:** a set of renders at the start (the model before training), every N steps and at the end. With no
   prompts of your own, it renders the first song's caption and lyrics, and the same caption as an instrumental.
 - **Variant:** train on **base** (recommended) or **sft**. The turbo model is for fast generation, not for training.
+- **Train on:** **Full songs**, or **Instrumental stems** for an instrumental LoRA (run Prepare with Stems first; the
+  lyrics are then `[Instrumental]`). A caption that describes vocals is worth editing for an instrumental LoRA.
+- **Loudness target (LUFS):** empty (off) leaves the songs as they are. A value such as -14 brings each song to that
+  loudness before it is encoded, so loud and quiet recordings weigh the same; the files are not changed.
 
 ## Rights
 
@@ -116,16 +140,16 @@ python -m rulzmusic.train my-run.yaml --encode-only
 
 `configs/acestep15-example.yaml` lists the settings.
 
-## Status of version 0.2
+## Status of version 0.3
 
 - One model, ACE-Step 1.5 (2B), base and sft; LoRA only.
 - Measured on a rented RTX 5090: the training step matches ACE-Step's own training code, a LoRA changes what the
   model generates, and the exported file loads in ComfyUI with every key matched. Training on a 16 GB card has not
   been measured yet.
-- Dataset preparation was run on the same card from the WebUI, in bf16 and in 4 bit. The BPM and key were checked
-  only for plausibility, not against reference values.
-- Stems, loudness-matched copies, duplicate finding, sample scores and a checkpoint comparison page come in later
-  versions.
+- Dataset preparation, stems and duplicate finding were run on the same card. The BPM and key were checked only for
+  plausibility, not against reference values. The stems were checked only by how closely vocals plus instrumental add
+  back up to the song, not by listening.
+- Sample scores and a checkpoint comparison page come in later versions.
 
 ## Run the tests
 
