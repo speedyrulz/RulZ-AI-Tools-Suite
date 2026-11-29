@@ -28,6 +28,7 @@ from . import profiling
 from . import race as race_mod
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
 from . import weightnoise
+from .trainclock import Clock
 from .ema import LoraEMA
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
@@ -890,6 +891,9 @@ class Trainer(RaceParallelMixin):
         self.hull_unarmed: set[int] = set()  # id() of the configurations warned that a batch came without parts
         self.race_id_loss = None  # the identity loss shared by the configurations that use it
         self.race_parallel = False  # race_parallel: one configuration per GPU at the same time (race_parallel.py)
+        self.clock: Clock | None = None  # the training clock of the run (trainclock.py); None in a race
+        self.race_clocks: dict[str, Clock] = {}  # a race: each configuration's clock, by name (not in v.state)
+        self.resumed_clock = None  # the clock dict of a resumed training state (None: the state had none)
         self.look_outliers: set[str] = set()  # look_warmup: the look filter's outlier images (_look_outlier_images)
         self.isolation = None  # LoRA Isolation's subjects (isolation.py) when it is on
         self.dop_values: list[float] = []  # DOP losses since the last log line
@@ -1568,8 +1572,9 @@ class Trainer(RaceParallelMixin):
             for m, _, _ in self.replicas:
                 m.activation_offload = ActivationOffload()
                 self.act_offload.append(m.activation_offload)
-            log.warning("activation_offload is experimental and untested: checkpointed blocks' inputs wait in pinned "
-                        "RAM until the backward. Check the step time and peak VRAM against a run without it")
+            log.warning("activation_offload is experimental (measured on an RTX 5090 only): checkpointed blocks' "
+                        "inputs wait in pinned RAM until the backward. Check the step time and peak VRAM against a run "
+                        "without it")
         if cfg.checkpoint_save_attention and self.arch.supports_kept_blocks:
             for m, _, _ in self.replicas:
                 m.save_attention = True
@@ -1665,9 +1670,9 @@ class Trainer(RaceParallelMixin):
             do_compile, why = False, ("block swap streams the blocks' weights in and out (block_swap_compile: true "
                                       "compiles with it, experimental)")
         elif self.block_swap is not None and do_compile:
-            log.warning("block_swap_compile is experimental and untested: each block's forward is compiled, the swap "
-                        "hooks run outside it. Check the compile report for recompiles and the step time against a "
-                        "run without it")
+            log.warning("block_swap_compile is experimental (measured on an RTX 5090 only): each block's forward is "
+                        "compiled, the swap hooks run outside it. Check the compile report for recompiles and the step "
+                        "time against a run without it")
         if do_compile and any(effective_optimizer(c)[0] in KEEL and c.keel_face_gain > 0 for c in
                               ([r[1] for r in self.race_rows] if self.race_rows is not None else [cfg])):
             do_compile, why = False, "Keel's face-token gain hooks the LoRA layers' outputs (keel_face_gain)"
@@ -1781,6 +1786,7 @@ class Trainer(RaceParallelMixin):
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
         self.recent_step_times = step_times  # (sweep_split sizes a sweep from them)
+        self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
         peak_ram = profiling.PeakRam().start()
@@ -2170,6 +2176,7 @@ class Trainer(RaceParallelMixin):
             if snap is not None:
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
+            self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
@@ -2258,7 +2265,7 @@ class Trainer(RaceParallelMixin):
                                losses=losses[-2000:], step_times=[round(t, 3) for t in step_times[-2000:]],
                                grad_norm=grad_norm, grad_norms=round_norms(grad_norms[-2000:]),
                                grad_clip=cfg.clip_norm, peak_mem=peak, peak_ram=peak_ram.peak_gb(),
-                               **self._second_gpu_status(), **id_extra)
+                               **self._second_gpu_status(), **self._clock_status(), **id_extra)
             if self.loss_watch is not None and self.loss_watch.epoch_complete():
                 summary = self.loss_watch.end_epoch(step)
                 log.info("Loss watch epoch %d: %s (median residual %.3f, %d/%d active)", summary["epoch"],
@@ -2385,6 +2392,10 @@ class Trainer(RaceParallelMixin):
                  "the page cache need more)", peak_ram.peak_gb())
         if cfg.reward_steps > 0 and not self.stop_file.exists():
             path = self._reward_stage(model, injected, step) or path
+        if self.race is not None:  # a race's last probe may hand over after the loop's last status: the one that
+            # trains on is the status's, with its own clock, step and losses together (the Time charts pair them)
+            self.status.update(**self._clock_status(), race_step=step, losses=losses[-2000:],
+                               grad_norms=round_norms(grad_norms[-2000:]), id_losses=id_losses[-2000:])
         self.status.update(stage="finished", done=True)
         self._save_history("finished" if step >= cfg.steps else "stopped")
         self._record_memory()
@@ -2662,6 +2673,7 @@ class Trainer(RaceParallelMixin):
                 "controller": controller.resume_state() if controller is not None else None,
                 "id_aligner": align_state, "id_align_opt": align_opt_state, "align_layer": align_layer,
                 "id_loss": id_loss_state,
+                "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
             }, tmp)
         log.info("Saved training state %s", state_dir)
         self.status.data["states"].append(str(state_dir))
@@ -2854,7 +2866,39 @@ class Trainer(RaceParallelMixin):
         self.resumed_id_loss = st.get("id_loss")
         self.resumed_dp_counts = st.get("dp_counts")
         self.resumed_controller = st.get("controller")
+        self.resumed_clock = st.get("clock")  # None in states saved before clocks existed
         return int(st["step"])
+
+    def _clock_begin(self, step: int, start_step: int) -> None:
+        """The training loop starts (at `step`): the run's clock, restored from the resume state (a state without one:
+        a partial clock from the resumed step) or fresh. A race's clocks are made per configuration as each starts."""
+        if self.race is not None:
+            return
+        if self.clock is None:  # (a fine-tune's window rotation never comes back here: one clock for the loop)
+            clock = Clock.from_dict(self.resumed_clock) if self.resumed_clock is not None else None
+            if clock is None and start_step > 0:
+                clock = Clock(start_step, partial=True)
+            self.clock = clock or Clock(start_step)
+        self.clock.begin_session()
+
+    def _clock_tick(self, step: int, step_seconds: float, loop_wall_seconds: float) -> None:
+        """One optimizer step done: tick the clock of what trained it (a race: that configuration, by its own step)."""
+        if self.race is not None:
+            active = self.race.active
+            clock = self.race_clocks.get(active.name) if active is not None else None
+        else:
+            clock = self.clock
+        if clock is not None:
+            clock.tick(step, step_seconds, loop_wall_seconds)
+
+    def _clock_status(self) -> dict:
+        """The clock fields of a status update: the run's `clock`; in a race `clock_racers` by configuration name and
+        `clock_of`, the configuration that trains now (after the race: the one that trains on), and no `clock`."""
+        if self.race is not None:
+            active = self.race.active
+            return {"clock": None, "clock_racers": {n: c.to_dict() for n, c in self.race_clocks.items()},
+                    "clock_of": active.name if active is not None else None}
+        return {"clock": self.clock.to_dict()} if self.clock is not None else {}
 
     def _rescale_resumed_alpha_lr(self, optimizer, scheduler, saved_config: dict) -> None:
         """A state saved with lr_alpha_scale's factor different from now (the toggle switched, or a state from before
@@ -2972,22 +3016,68 @@ class Trainer(RaceParallelMixin):
             devices = list(dict.fromkeys(assignment))
             per_dev = {d: [i for i in candidates if assignment[i] == d] for d in devices}
 
-            def measure(n_kept: int) -> dict[str, tuple[int, int]]:
-                """Keep the last n_kept candidate blocks of every GPU; (peak reserved, peak allocated) per GPU."""
-                ckpt.set_kept_blocks(m, [i for c in per_dev.values() for i in ckpt.kept_indices(c, n_kept)])
-                free_cuda()  # an empty cache, so the reserved peak shows this pattern's fragmentation too
-                for d in devices:
-                    torch.cuda.synchronize(d)
-                    torch.cuda.reset_peak_memory_stats(d)
+            def step_once() -> None:
                 noisy = ((1 - 0.5) * latents + 0.5 * noise).to(dev, torch.bfloat16)
                 pred = m(noisy, sigma.to(dev) * 1000.0, embeds.to(dev), mask.to(dev)).float()
                 pred.pow(2).mean().backward()
                 del pred
+
+            def clear_grads() -> None:
+                """Every gradient of this model copy (a fine-tune's own weights too), as a real step starts without."""
+                for p in list(m.parameters()) + list(lora_mod.lora_parameters(inj)):
+                    p.grad = None
+
+            def keep_counts(n_kept) -> None:
+                """Keep the last n_kept candidate blocks of every GPU (n_kept: one number, or one per GPU)."""
+                per = n_kept if isinstance(n_kept, dict) else dict.fromkeys(devices, n_kept)
+                ckpt.set_kept_blocks(m, [i for d, c in per_dev.items() for i in ckpt.kept_indices(c, per.get(d, 0))])
+
+            def measure(n_kept) -> dict[str, tuple[int, int]]:
+                """Keep the last n_kept candidate blocks of every GPU (n_kept: one number, or a dict GPU -> number);
+                (peak reserved, peak allocated) per GPU."""
+                keep_counts(n_kept)
+                free_cuda()  # an empty cache, so the reserved peak shows this pattern's fragmentation too
                 for d in devices:
                     torch.cuda.synchronize(d)
-                for p in lora_mod.lora_parameters(inj):
-                    p.grad = None
+                    torch.cuda.reset_peak_memory_stats(d)
+                step_once()
+                for d in devices:
+                    torch.cuda.synchronize(d)
+                clear_grads()
                 return {d: (torch.cuda.max_memory_reserved(d), torch.cuda.max_memory_allocated(d)) for d in devices}
+
+            def verify_round(counts: dict, searching: list) -> dict[str, bool]:
+                """Two forward+backward passes back to back at these per-GPU counts (no emptied cache between them, so
+                the side-stream copies of activation_offload show their timing). Per searching GPU: passed or not
+                (verify_outcomes). An out-of-memory error is caught here, not by the caller's catch-all."""
+                keep_counts(counts)
+                for d in devices:
+                    torch.cuda.synchronize(d)
+                free_cuda()
+                caps = {}  # what the budget counted on: our own cache plus what is free, never above the card
+                for d in devices:
+                    free, total = torch.cuda.mem_get_info(d)
+                    caps[d] = min(free + torch.cuda.memory_reserved(d), total)
+                    torch.cuda.reset_peak_memory_stats(d)
+                counters0 = {d: torch.cuda.memory_stats(d) for d in devices}
+                oom = False
+                try:
+                    step_once()
+                    clear_grads()  # a real step starts without gradients
+                    step_once()
+                except torch.OutOfMemoryError:
+                    oom = True
+                for d in devices:  # (activation_offload's side-stream copies may still run after an error)
+                    torch.cuda.synchronize(d)
+                if oom and self.block_swap is not None:
+                    self.block_swap.reset()  # prefetched copies of the aborted step are stale
+                after = {d: torch.cuda.memory_stats(d) for d in devices}
+                stats = {d: (torch.cuda.max_memory_reserved(d),
+                             after[d].get("num_alloc_retries", 0) - counters0[d].get("num_alloc_retries", 0), caps[d],
+                             after[d].get("num_ooms", 0) - counters0[d].get("num_ooms", 0)) for d in devices}
+                clear_grads()  # after the except block, so its traceback no longer holds the failed step's tensors
+                free_cuda()
+                return ckpt.verify_outcomes(searching, stats, oom, identity_loss=self.id_loss is not None)
 
             if self.compiled:
                 measure(0)  # compile first: the peaks below are then the compiled blocks' own, not compilation's
@@ -2996,7 +3086,7 @@ class Trainer(RaceParallelMixin):
                     # kept block runs the block's own compiled graph, which would otherwise compile inside measure(1)
                     measure(1)
             one, three = measure(1), measure(3)
-            keep, notes = [], []
+            predicted, per_gpu = {}, {}  # per GPU: the predicted count, and the figures it came from
             for d in devices:
                 n = len(per_dev[d])
                 if not n:
@@ -3008,12 +3098,27 @@ class Trainer(RaceParallelMixin):
                 free, total = torch.cuda.mem_get_info(d)
                 budget = min(free + torch.cuda.memory_reserved(d), total) - ckpt.memory_margin(
                     total, identity_loss=self.id_loss is not None)
-                k = ckpt.choose_kept_blocks(n, peak_one, per_block, budget)
+                predicted[d] = ckpt.choose_kept_blocks(n, peak_one, per_block, budget)
+                per_gpu[d] = (n, peak_one, per_block, budget, total)
+            # Above the measured counts the prediction is an extrapolation, and activation_offload makes the slope
+            # read too low (its copies are still in flight): run the prediction for real and step it down if needed.
+            final = dict(predicted)
+            if any(k > ckpt.MEASURED_KEPT for k in predicted.values()):
+                known = {d: min(ckpt.MEASURED_KEPT, v[0]) for d, v in per_gpu.items()}
+                final = ckpt.verify_kept_counts(predicted, known, verify_round)
+                for d in devices:  # a failed round's peak must not become the run's peak (status.json peak_mem)
+                    torch.cuda.reset_peak_memory_stats(d)
+            keep, notes = [], []
+            for d, (n, peak_one, per_block, budget, total) in per_gpu.items():
+                k = final[d]
                 keep += ckpt.kept_indices(per_dev[d], k)
                 peak_k = peak_one + max(0, k - 1) * per_block
                 self._note_calibration(figures, d, k, n, peak_one, per_block, budget, total, one[d][1])
+                # (measured.py reads the figures by their wording: the verified note goes after the closing bracket)
+                verified = f" verified: {predicted[d]} -> {k}" if k != predicted[d] else ""
                 notes.append(f"{d}: {k} of {n} ({per_block / ckpt.GB:.2f} GB per extra block, peak "
-                             f"{peak_k / ckpt.GB:.1f} of {total / ckpt.GB:.0f} GB, budget {budget / ckpt.GB:.1f})")
+                             f"{peak_k / ckpt.GB:.1f} of {total / ckpt.GB:.0f} GB, budget {budget / ckpt.GB:.1f})"
+                             + verified)
             self.kept[id(m)] = sorted(keep)
             ckpt.set_kept_blocks(m, keep)
             log.info("Checkpointing: %d of %d blocks keep their activations, measured at %d tokens (%s)", len(keep),
@@ -3216,6 +3321,7 @@ class Trainer(RaceParallelMixin):
             st["optimizer"].bind_ema(st["ema"])
         st["rng"], st["gen"] = random.Random(cfg.seed), torch.Generator("cpu").manual_seed(cfg.seed)
         st["step"], st["losses"], st["grad_norms"], st["id_losses"] = 0, [], [], []
+        self.race_clocks.setdefault(v.name, Clock(0, shared=bool(self.race_parallel)))  # (on the trainer: _race_drop clears v.state)
         st["ts_strata"] = make_strata(cfg)
         st["curriculum_w"], st["ts_logit_shift"] = None, 0.0
         self.all_items, self.curriculum_w, self.ts_logit_shift, self.loss_watch = st["items"], None, 0.0, None

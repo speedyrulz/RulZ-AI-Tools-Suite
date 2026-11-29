@@ -34,6 +34,12 @@ log = logging.getLogger("rulztrainer")
 SPLIT_MIN_GAIN = 0.05  # a split must be this much faster than the first GPU alone to be used
 
 
+def clock_status(clocks: dict, lead) -> dict:
+    """The clock fields of a status update: every lane's clock by name (`shared`: lockstep wall time) and `clock_of`,
+    the first lane while racing, the winner after (a lone lane). No top-level `clock` in a race."""
+    return {"clock": None, "clock_racers": {n: c.to_dict() for n, c in clocks.items()}, "clock_of": lead.name}
+
+
 def forward_backward(job):
     """Forward + backward of one batch of one configuration on one model copy (the trainer's `work`, with the
     configuration's settings in the job). Returns (loss value, per-image multipliers, None)."""
@@ -338,6 +344,9 @@ class RaceParallelMixin:
             st["step"] += 1
             st["losses"].append(by_lane[v.idx])
             st["grad_norms"].append(grad_norm)
+            clock = getattr(self, "race_clocks", {}).get(v.name)  # its own clock, ticked with the lockstep step's wall time
+            if clock is not None:
+                clock.tick(st["step"], wall, time.time() - self.rp_t0)
         self.rp_done += len(lanes)
         self.rp_times.append(wall)
         self._rp_log(lanes, by_lane, current_lr)
@@ -365,7 +374,8 @@ class RaceParallelMixin:
                                    eta=eta, lr=lr_now, losses=losses[-2000:], grad_norm=st["grad_norms"][-1],
                                    grad_norms=round_norms(st["grad_norms"][-2000:]), grad_clip=v.cfg.clip_norm,
                                    step_times=[round(t, 3) for t in self.rp_times[-2000:]], race=self._race_status(),
-                                   race_step=st["step"])
+                                   race_step=st["step"],
+                                   **clock_status(getattr(self, "race_clocks", {}), v))
 
     # ------------------------------------------------------------ events of a lane after a step
     def _rp_events(self, v) -> bool:

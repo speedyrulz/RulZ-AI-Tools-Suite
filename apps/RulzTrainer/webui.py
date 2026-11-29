@@ -35,7 +35,7 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, apply_preset, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, facesim, history, lookfilter, loratest, machine,
-                         oom_recovery, promptcheck, storage)
+                         oom_recovery, promptcheck, storage, trainclock)
 from rulztrainer.train_queue import TrainQueue
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer.dataset import skipped as dataset_skipped
@@ -1413,22 +1413,35 @@ def _probe_points(probes: list[dict], key: str, fallback: str | None = None) -> 
 PROBE_DEFAULT_SERIES = ["face", "body", "combined", "face (probe)", "body (probe)"]
 
 
-def probe_chart_series(probes: list[dict], names: list[str],
-                       shown=("combined", "face", "body")) -> tuple[list[dict], list[str]]:
+def probe_chart_series(probes: list[dict], names: list[str], shown=("combined", "face", "body"),
+                       src: dict | None = None, left: dict | None = None) -> tuple[list[dict], list[str]]:
     """(series, legend) of the Monitor's likeness chart. One run: the smoothed face, body and combined lines plus each
     probe's face and body dots. A race: the smoothed lines of every configuration, named after it ("lora16 face"),
     one colour per configuration and one line style per score (combined thick, face solid, body dashed), only the
-    scores in `shown`; the winner's probes after the race are "winner"."""
+    scores in `shown`; the winner's probes after the race are "winner". src (a status with its clock fields) draws it
+    in Time mode: the points are [seconds, score, step] by the run's clock, a race configuration's by its own, the
+    winner's by the survivor's (pick_clock); a line without a usable clock has no points (named in `left`)."""
+    def at(pts: list, group: str | None, label: str) -> list:
+        if src is None:
+            return pts
+        moved = trainclock.remap(pts, pick_clock(src, group))
+        if pts and not moved:
+            leave_no_clock(left, src, group, label)
+        return moved
+
     if not names:
-        series = [_line("face", "#FF3B30", data=_probe_points(probes, "face_norm_ema", "face_ema")),
-                  _line("body", "#F4F4F5", data=_probe_points(probes, "body_norm_ema", "body_ema")),
-                  _line("combined", "#F59E0B", lineStyle={"width": 3}, data=_probe_points(probes, "combined_ema")),
+        series = [_line("face", "#FF3B30", data=at(_probe_points(probes, "face_norm_ema", "face_ema"), None, "this run")),
+                  _line("body", "#F4F4F5", data=at(_probe_points(probes, "body_norm_ema", "body_ema"), None, "this run")),
+                  _line("combined", "#F59E0B", lineStyle={"width": 3},
+                        data=at(_probe_points(probes, "combined_ema"), None, "this run")),
                   {"name": "face (probe)", "type": "scatter", "symbolSize": 5,
-                   "data": _probe_points(probes, "face_norm", "face"), "itemStyle": {"color": "#FB7185"}},
+                   "data": at(_probe_points(probes, "face_norm", "face"), None, "this run"),
+                   "itemStyle": {"color": "#FB7185"}},
                   {"name": "body (probe)", "type": "scatter", "symbolSize": 5,
-                   "data": _probe_points(probes, "body_norm", "body"), "itemStyle": {"color": "#A1A1AA"}}]
+                   "data": at(_probe_points(probes, "body_norm", "body"), None, "this run"),
+                   "itemStyle": {"color": "#A1A1AA"}}]
         legend = list(PROBE_DEFAULT_SERIES)
-        gold = _probe_points(probes, "gold_norm_ema", "gold_ema")
+        gold = at(_probe_points(probes, "gold_norm_ema", "gold_ema"), None, "this run")
         if gold:  # the held-out gold face (face_gold): drawn next to ArcFace's, so a gap between them shows
             name = f"face ({_gold_name(probes[-1])})"
             series.append(_line(name, "#22D3EE", lineStyle={"type": "dashed"}, data=gold))
@@ -1447,7 +1460,7 @@ def probe_chart_series(probes: list[dict], names: list[str],
             if score not in shown:
                 continue
             series.append(_line(f"{label} {score}", color, lineStyle=dict(style),
-                                data=_probe_points(by[name], key, fallback)))
+                                data=at(_probe_points(by[name], key, fallback), name or "winner", label)))
             legend.append(f"{label} {score}")
     return series, legend
 
@@ -1535,14 +1548,22 @@ def fill_race_select(select, configs, painting: dict) -> None:
             painting["on"] = False
 
 
-def race_sweep_gap_series(configs, job_dir=None):
-    """Compare each racer's subject gap on its own step axis."""
+def race_sweep_gap_series(configs, job_dir=None, src: dict | None = None, left: dict | None = None):
+    """Compare each racer's subject gap on its own step axis; with src (a status with its clock fields) on its own
+    clock's seconds instead (pick_clock by the configuration's name; one without a usable clock is named in
+    `left`)."""
     series, legend = [], []
     for i, config in enumerate(configs):
         history = sweep_history(config, job_dir)
         pts = [[int(r["step"]), round(100 * (r["train"]["subject"] - r["held"]["subject"]), 1)]
                for r in history if (r.get("train") or {}).get("subject") is not None
                and (r.get("held") or {}).get("subject") is not None]
+        if pts and src is not None:
+            group = str(config.get("config") or "")
+            moved = trainclock.remap(pts, pick_clock(src, group))
+            if not moved:
+                leave_no_clock(left, src, group, race_config_label(config))
+            pts = moved
         if pts:
             name = race_config_label(config)
             color = "#A1A1AA" if config.get("dropped") else CHART_COLORS[i % len(CHART_COLORS)]
@@ -3903,7 +3924,7 @@ def chart_options(x: dict, y, series: list, legend: list[str]) -> dict:
     """ECharts options in the dark theme: transparent background, muted axes, the brand palette first. The legend
     wraps onto more rows instead of paging and the step axis is named under it (fit_chart makes room for the
     legend's rows; ECharts 6 keeps the axis labels inside the chart)."""
-    if x.get("name") == "step":
+    if x.get("name") in ("step", "time"):
         x = {**x, "nameLocation": "middle", "nameGap": 26}
     return {"backgroundColor": "transparent", "color": CHART_COLORS, "textStyle": {"color": "#D4D4D8"},
             "xAxis": x, "yAxis": y, "series": series,
@@ -3912,6 +3933,210 @@ def chart_options(x: dict, y, series: list, legend: list[str]) -> dict:
             "tooltip": {"trigger": "axis", "confine": True, "backgroundColor": "#18181B", "borderColor": "#3F3F46",
                         "textStyle": {"color": "#F4F4F5"}},
             "grid": {"left": 52, "right": 24, "top": 40, "bottom": 44}}
+
+
+# ---------------------------------------------------------------- the Steps / Time switch (4.10.0)
+# Charts are always built against the step, as before; in Time mode the series are remapped at draw time with the
+# run's training clock (rulztrainer.trainclock: seconds of optimizer steps by step) and the chart's axis and tooltip
+# are swapped in place (apply_x_mode).
+
+X_MODE_KEY = "rulz.xaxis"  # this browser's choice, in localStorage
+X_MODE_TIP = ("Draw the charts against training time (the optimizer steps' own seconds: probes, samples and saves "
+              "left out) instead of steps")
+NO_CLOCK_NOTE = "No training time recorded (runs from before 4.10.0, or resumed from an older state): "
+# a line's name as text in a tooltip's HTML (run labels and race names can come from a downloaded status.json)
+_ESC_JS = "const esc = (x) => String(x).replace(/[&<>\"']/g, (c) => '&#' + c.charCodeAt(0) + ';'); "
+# seconds -> "45s", "12m", "12m 30s", "1h 05m" (the helper the three formatters below start with)
+_TIME_TEXT_JS = ("const tt = (v) => { const s = Math.round(v); if (s < 60) return s + 's'; "
+                 "if (s < 3600) { const m = Math.floor(s / 60), r = s % 60; return m + 'm' + (r ? ' ' + r + 's' : ''); } "
+                 "const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); "
+                 "return h + 'h ' + String(m).padStart(2, '0') + 'm'; }; ")
+TIME_AXIS_LABEL = "(v) => { " + _TIME_TEXT_JS + "return tt(v); }"
+# the tooltip of a Time chart: "1h 05m · step 12,400" over one row per line (a line whose point is at another step says
+# which); points are [seconds, value, step]
+_TIME_TIP_HEAD_JS = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; " + _TIME_TEXT_JS + _ESC_JS +
+                     "const st = (p) => Array.isArray(p.value) && p.value.length > 2 ? p.value[2] : null; "
+                     "const fs = (n) => Math.round(n).toLocaleString('en-US'); const s0 = st(ps[0]); "
+                     "const t0 = Array.isArray(ps[0].value) ? ps[0].value[0] : ps[0].axisValue; "
+                     "let s = tt(t0) + (s0 == null ? '' : ' \\u00b7 step ' + fs(s0)); "
+                     "for (const p of ps) { const v = Array.isArray(p.value) ? p.value[1] : p.value; "
+                     "const sp = st(p); const at = (sp != null && s0 != null && sp !== s0) ? ' (step ' + fs(sp) + ')' : ''; ")
+TIME_TOOLTIP = (_TIME_TIP_HEAD_JS + "s += '<br>' + p.marker + esc(p.seriesName) + ' <b>' + "
+                "(v == null ? '-' : Number(Number(v).toPrecision(5))) + '</b>' + at; } return s; }")
+HISTORY_TIME_TOOLTIP = (_TIME_TIP_HEAD_JS + "s += '<br>' + p.marker + esc(p.seriesId) + ' <b>' + "
+                        "(v == null ? '-' : Number(v).toFixed(1) + '%') + '</b>' + at; } return s; }")
+
+
+def apply_x_mode(chart, mode: str, history: bool = False, ids: bool = False) -> None:
+    """Put a chart's x axis and tooltip in the mode's form, in place (so a light look's colours stay). history: the
+    chart has HISTORY_TOOLTIP in Steps mode (a Previous Runs chart); ids: its lines are told apart by id in Time mode
+    (HISTORY_TIME_TOOLTIP) although Steps mode keeps its own tooltip. Does nothing when it is in that form already.
+    The ECharts update merges, so a formatter is switched off by setting it to null, never by removing the key."""
+    time = mode == "time"
+    x = chart.options["xAxis"]
+    if x.get("name") != ("time" if time else "step"):
+        x["name"] = "time" if time else "step"
+    label = x["axisLabel"]
+    want = TIME_AXIS_LABEL if time else "null"
+    if label.get(":formatter", "null") != want:
+        label[":formatter"] = want
+    tip = chart.options["tooltip"]
+    want = (HISTORY_TIME_TOOLTIP if history or ids else TIME_TOOLTIP) if time else \
+        (HISTORY_TOOLTIP if history else "null")
+    if tip.get(":formatter", "null") != want:
+        tip[":formatter"] = want
+
+
+def pick_clock(src: dict, group: str | None = None) -> dict | None:
+    """The usable clock a chart line of a status or a history record is drawn with, else None. A race (clock_racers):
+    the configuration `group` names, and for the run's own lines (group None) and the "winner" group the one training
+    now / after the race (clock_of); otherwise the run's `clock` (a plain run has no named groups)."""
+    clock = _raw_clock(src, group)
+    return clock if trainclock.usable(clock) else None
+
+
+def _raw_clock(src: dict, group: str | None = None):
+    """The clock object pick_clock looks at (usable or not)."""
+    racers = src.get("clock_racers")
+    if isinstance(racers, dict) and racers:
+        name = src.get("clock_of") if group in (None, "winner") else group
+        return racers.get(name) if isinstance(name, str) else None
+    return src.get("clock") if group in (None, "winner") else None
+
+
+def clock_pending(src: dict, group: str | None = None) -> bool:
+    """Whether the clock of a line is only not there yet: it has valid rows and is not partial but has fewer than two
+    (a run at step 0 or 1). That is not a missing clock: nothing is drawn and nothing is noted."""
+    clock = _raw_clock(src, group)
+    rows = trainclock._rows(clock)
+    return rows is not None and len(rows) < 2 and not clock.get("partial")
+
+
+def leave_no_clock(left: dict | None, src: dict, group: str | None, label: str) -> None:
+    """_leave(left, "no_clock", label), unless the clock is merely pending (clock_pending)."""
+    if not clock_pending(src, group):
+        _leave(left, "no_clock", label)
+
+
+def race_kind(src: dict) -> str:
+    """"" for a plain run, else "relay" (race_follow), "parallel" (race_parallel, or a shared clock) or "turns" (the
+    configurations take turns). src: a history record, a Fleet run or {"config", "clock_racers"}."""
+    cfg = src.get("config") or {}
+    racers = src.get("clock_racers")
+    if not (cfg.get("race") or (isinstance(racers, dict) and racers)):
+        return ""
+    if cfg.get("race_follow"):
+        return "relay"
+    if cfg.get("race_parallel") or any(isinstance(c, dict) and c.get("shared") for c in (racers or {}).values()):
+        return "parallel"
+    return "turns"
+
+
+def _leave(left: dict | None, kind: str, label: str) -> None:
+    """Note that a chart line group was left out in Time mode: kind "no_clock", "race_identity", "race_unsplit",
+    "race_sweeps" or "race_numbering"."""
+    if left is not None and label not in left.setdefault(kind, []):
+        left[kind].append(label)
+
+
+def remap_flat(points: list, clock, others: list) -> list:
+    """A flat reference line ([[x0, y], [x1, y]], the clip limit, "your references") in Time mode: both ends through the
+    clock, else (an end outside its rows) spanning the x range of the `others` (the lines already remapped)."""
+    ends = trainclock.remap(points, clock)
+    if len(ends) == 2:
+        return ends
+    xs = [p[0] for d in others for p in d]
+    if len(points) < 2 or not xs:
+        return []
+    return [[min(xs), points[0][1], None], [max(xs), points[0][1], None]]
+
+
+def remap_series(series: list[dict], clock, flat=()) -> list[dict]:
+    """ECharts line series against the step as copies against training seconds ([seconds, value, step] points): the
+    points with no time are left out, and a mark point (the sweep's best pin) moves with its point. flat: names of
+    reference lines (two points; see remap_flat)."""
+    out, datas = [], []
+    for sr in series:
+        new = dict(sr)
+        if sr.get("name") not in flat:
+            new["data"] = trainclock.remap(sr.get("data") or [], clock)
+            datas.append(new["data"])
+            mp = sr.get("markPoint")
+            if mp:
+                items = []
+                for item in mp.get("data") or []:
+                    moved = trainclock.remap([item["coord"]], clock) if item.get("coord") else []
+                    if moved:
+                        items.append({**item, "coord": moved[0][:2]})
+                if items:
+                    new["markPoint"] = {**mp, "data": items}
+                else:
+                    new.pop("markPoint")
+        out.append(new)
+    for new, sr in zip(out, series):
+        if sr.get("name") in flat:
+            new["data"] = remap_flat(sr.get("data") or [], clock, datas)
+    return out
+
+
+def time_notes(lefts: list[dict], runs: list[dict]) -> str:
+    """The notes under a Time chart (one per line): the runs or lines left out, and what a race's time means.
+    lefts: the `left` dicts _leave filled; runs: the runs shown (history records, Fleet runs, or one status's
+    {"config", "clock_racers", "label"})."""
+    def merged(kind: str) -> list[str]:
+        return list(dict.fromkeys(x for left in lefts for x in left.get(kind, [])))
+
+    lines = []
+    if merged("no_clock"):
+        lines.append(NO_CLOCK_NOTE + ", ".join(merged("no_clock")))
+    if merged("race_identity"):
+        lines.append("Identity similarity of a race is left out in Time mode (its samples do not say which "
+                     "configuration made them): " + ", ".join(merged("race_identity")))
+    if merged("race_unsplit"):
+        lines.append("Probes of a race that are not split by configuration are left out in Time mode: "
+                     + ", ".join(merged("race_unsplit")))
+    if merged("race_numbering"):
+        lines.append("Loss and gradient norm of this race are left out in Time mode (the status does not say which "
+                     "step of the configuration training now they end at).")
+    if merged("race_sweeps"):
+        lines.append("Region sweeps of a race are left out in Time mode (their rows carry no configuration name): "
+                     + ", ".join(merged("race_sweeps")))
+    names = lambda kind: [history_label(r) for r in runs if race_kind(r) == kind and r.get("clock_racers")]  # noqa: E731
+    if names("relay"):
+        lines.append(f"Relay race ({', '.join(names('relay'))}): each configuration's time counts only its own turns, "
+                     "but the training behind its score also includes the turns of the leader it continued from.")
+    if names("parallel"):
+        lines.append(f"Parallel race ({', '.join(names('parallel'))}): every configuration's time is the shared "
+                     "step's time, so it cannot be compared with the time of a race whose configurations take turns.")
+    return "\n".join(lines)
+
+
+class XModeSwitch:
+    """The Steps / Time switch of a page: `.value` is "step" or "time"; `on_change()` runs after a change. The choice
+    is kept in this browser's localStorage (X_MODE_KEY) and read back once the page is connected, so the three pages
+    share it at their next load (a page already open keeps its own until then)."""
+
+    def __init__(self, on_change):
+        self.value = "step"
+        self._on_change = on_change
+        with ui.row().classes("items-center gap-2"):
+            ui.label("Charts by").classes("rz-hint")
+            self.toggle = ui.toggle({"step": "Steps", "time": "Time"}, value="step", on_change=self._changed) \
+                .props("dense no-caps").tooltip(X_MODE_TIP)
+        ui.timer(0.05, self._restore, once=True)
+
+    def _changed(self, e) -> None:
+        self.value = e.value
+        ui.run_javascript(f"try {{ localStorage.setItem('{X_MODE_KEY}', {json.dumps(self.value)}) }} catch (e) {{}}")
+        self._on_change()
+
+    async def _restore(self) -> None:
+        try:
+            name = await ui.run_javascript(f"localStorage.getItem('{X_MODE_KEY}')", timeout=3)
+        except Exception:  # noqa: BLE001  (storage blocked, slow client)
+            return
+        if name in ("step", "time") and name != self.value:
+            self.toggle.value = name  # runs _changed
 
 
 FLEET_CARD_PLOT = 330  # px of plot in the narrowest instance card (.rz-fleet-grid's 400 px less padding and axes)
@@ -3950,6 +4175,27 @@ def fit_chart(chart) -> None:
         chart.style(replace=f"height: {base + extra}px" if extra else "")
 
 
+TIME_TICKS = (5, 10, 15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 14400, 21600, 43200, 86400)
+
+
+def fit_time_axis(chart, most: int = 6) -> None:
+    """A Time chart's x axis ticks at whole time units (1m, 5m, 15m, 1h...: at most `most` of them) instead of
+    ECharts' round numbers of seconds ("16m 40s"); a Steps chart's interval goes back to automatic."""
+    x = chart.options.get("xAxis")
+    if not isinstance(x, dict):
+        return
+    if x.get("name") != "time":
+        if x.get("interval") is not None:
+            x["interval"] = None  # (the update merges: null, not a removed key)
+        return
+    xs = [p[0] for sr in chart.options.get("series") or [] for p in sr.get("data") or []
+          if isinstance(p, (list, tuple)) and p and isinstance(p[0], (int, float))]
+    span = (max(xs) - min(xs)) if xs else 0
+    want = next((t for t in TIME_TICKS if span / t <= most), TIME_TICKS[-1]) if span > 0 else None
+    if x.get("interval") != want:
+        x["interval"] = want
+
+
 class RzChart(ui.echart):
     """An ECharts chart that fits its legend and margins to the browser's width on every update."""
 
@@ -3958,6 +4204,7 @@ class RzChart(ui.echart):
             self._rz_fitting = True  # the options are observed: changing them calls update() again
             try:
                 fit_chart(self)
+                fit_time_axis(self)
             finally:
                 self._rz_fitting = False
         super().update()
@@ -9235,10 +9482,10 @@ HISTORY_COLUMNS = [
 ]
 # the tooltip of a Previous Runs chart: its lines share their run's name (one legend entry per run), so it names each
 # line by its id, "<run> · <metric>"
-HISTORY_TOOLTIP = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; "
+HISTORY_TOOLTIP = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; " + _ESC_JS +
                    "let s = 'Step ' + Math.round(ps[0].axisValue).toLocaleString('en-US'); "
                    "for (const p of ps) { const v = Array.isArray(p.value) ? p.value[1] : p.value; "
-                   "s += '<br>' + p.marker + p.seriesId + ' <b>' + (v == null ? '-' : Number(v).toFixed(1) + '%') "
+                   "s += '<br>' + p.marker + esc(p.seriesId) + ' <b>' + (v == null ? '-' : Number(v).toFixed(1) + '%') "
                    "+ '</b>'; } return s; }")
 
 
@@ -9296,10 +9543,15 @@ def rescaled_runs(runs: list[dict], scale: dict | None) -> tuple[list[dict], lis
     return out, own
 
 
-def history_series(runs: list[dict], part: str, metrics: list[str]) -> list[dict]:
+def history_series(runs: list[dict], part: str, metrics: list[str], mode: str = "step",
+                   left: dict | None = None) -> list[dict]:
     """ECharts line series overlaying the chosen runs: one colour per run, one line style per metric (face solid,
     body dashed, combined thick). part is "identity" (the sample images' means) or "probes". A run's lines share its
-    name, so the legend has one entry per run (a click hides all of them); each line's id is "<run> · <metric>"."""
+    name, so the legend has one entry per run (a click hides all of them); each line's id is "<run> · <metric>".
+    mode "time": the points are [seconds, value, step] by each group's own clock (pick_clock: a race configuration's,
+    the winner group's the survivor's); a group without a usable clock, and the identity chart of a race, are left
+    out and named in `left` (_leave)."""
+    time = mode == "time"
     styles = {"face": {}, "body": {"type": "dashed"}, "combined": {"width": 3}}
     out = []
     n_color = 0
@@ -9307,15 +9559,31 @@ def history_series(runs: list[dict], part: str, metrics: list[str]) -> list[dict
         data = r.get(part) or {}
         racers = data.get("racers") if part == "probes" else None
         # a race: each configuration's own lines in its own colour ("<run> lora16"), else the run's
-        groups = [(f"{history_label(r)} {name}", d) for name, d in racers.items()] if racers else \
-            [(history_label(r), data)]
-        for label, d in groups:
+        groups = [(f"{history_label(r)} {name}", d, name) for name, d in racers.items()] if racers else \
+            [(history_label(r), data, None)]
+        if time and part == "identity" and r.get("clock_racers"):
+            if any(data.get(m) for m in metrics):
+                _leave(left, "race_identity", history_label(r))
+            n_color += len(groups)
+            continue
+        for label, d, group in groups:
             color = HISTORY_COLORS[n_color % len(HISTORY_COLORS)]
             n_color += 1
+            clock = pick_clock(r, group) if time else None
+            if time and group is None and r.get("clock_racers") and part == "probes":
+                # a race whose probes were never split by configuration (a Fleet run): which clock draws which probe?
+                if any(d.get(m) for m in metrics):
+                    _leave(left, "race_unsplit", label)
+                continue
             for metric in metrics:
                 pts = d.get(metric) or []
                 if not pts:
                     continue
+                if time:
+                    pts = trainclock.remap(pts, clock)
+                    if not pts:
+                        leave_no_clock(left, r, group, label)
+                        continue
                 out.append({"name": label, "id": f"{label} · {metric}", "type": "line", "data": pts,
                             "showSymbol": part == "identity", "symbolSize": 6, "itemStyle": {"color": color},
                             "lineStyle": {"color": color, "width": 2, **styles[metric]}})
@@ -9440,19 +9708,33 @@ def history_run_colors(runs: list[dict]) -> dict[str, str]:
     return out
 
 
-def history_sweep_lines(runs: list[dict], region: str, shown=("train", "held")) -> list[dict]:
+def history_sweep_lines(runs: list[dict], region: str, shown=("train", "held"), mode: str = "step",
+                        left: dict | None = None) -> list[dict]:
     """ECharts line series of one region's sweeps over the runs: the share of its starting error that is gone, in
     percent, per step; one colour per run, the held-out pictures dashed. A run's lines share its name (one legend
-    entry per run), each line's id is "<run> · training" or "<run> · held-out"."""
+    entry per run), each line's id is "<run> · training" or "<run> · held-out". mode "time": [seconds, share, step]
+    points by the run's clock (a run without one is left out, named in `left`); a race's sweeps are left out (the
+    rows do not say which configuration they are)."""
     colors = history_run_colors(runs)
     out = []
     for r in runs:
         label = history_label(r)
+        clock = None
+        if mode == "time":
+            if r.get("clock_racers"):
+                if any((e.get(k) or {}).get(region) is not None for e in r.get("sweeps") or [] for k in shown):
+                    _leave(left, "race_sweeps", label)
+                continue
+            clock = pick_clock(r)
         for key, _, word, style in SWEEP_SETS:
             if key not in shown:
                 continue
             pts = [[int(e["step"]), round(100 * e[key][region], 1)] for e in r.get("sweeps") or []
                    if (e.get(key) or {}).get(region) is not None]
+            if pts and mode == "time":
+                pts = trainclock.remap(pts, clock)
+                if not pts:
+                    leave_no_clock(left, r, None, label)
             if pts:
                 color = colors[r["id"]]
                 out.append({"name": label, "id": f"{label} · {word}", "type": "line", "data": pts,
@@ -11379,7 +11661,7 @@ def build_history_tab(charts: list, f: Form | None = None):
     """Previous Runs: the saved likeness history of every run (output/_history), any number of them ticked to overlay
     their charts."""
     state = {"runs": [], "view": [], "own": [], "sig": None, "picks": [], "captions": [], "shown": None,
-             "fleet_sig": None, "maps_cache": {}, "maps_pics": {}, "maps_shown": None}
+             "fleet_sig": None, "maps_cache": {}, "maps_pics": {}, "maps_shown": None, "left": {}}
 
     def selected_runs() -> list[dict]:
         ids = {row["id"] for row in table.selected}
@@ -11405,16 +11687,26 @@ def build_history_tab(charts: list, f: Form | None = None):
                            if own and scale_on.value else "")
         draw()
 
+    def refresh_time_note(picked: list[dict]) -> None:
+        """Under the switch, in Time mode: the runs and lines the charts left out, and what a race's time means."""
+        note = time_notes(list(state["left"].values()), picked) if x_mode.value == "time" else ""
+        time_note.text = note
+        time_note.visible = bool(note)
+
     def draw():
         picked = selected_runs()
+        mode = x_mode.value
         for part, chart, boxes, empty in (("identity", id_chart, id_metrics, id_empty),
                                            ("probes", probe_chart_h, probe_metrics, probe_empty)):
-            series = history_series(picked, part, [m for m, box in boxes.items() if box.value])
+            left = state["left"][part] = {}
+            series = history_series(picked, part, [m for m, box in boxes.items() if box.value], mode, left)
+            apply_x_mode(chart, mode, history=True)
             chart.options["series"] = series
             chart.options["legend"]["data"] = list(dict.fromkeys(sr["name"] for sr in series))
             chart.update()
             empty.text = ("Tick one or more runs above to draw them here." if not picked else
-                          "" if series else "The ticked runs have no scores of this kind.")
+                          "" if series else "None of the ticked runs has a line to draw by time (see the note above)."
+                          if left else "The ticked runs have no scores of this kind.")
         compare.text = f"{len(picked)} run(s) overlaid" if picked else ""
         refresh_files()
         draw_sweeps()
@@ -11424,12 +11716,17 @@ def build_history_tab(charts: list, f: Form | None = None):
     def draw_sweeps(*_):
         picked = selected_runs()
         shown = [spec[0] for spec, box in zip(SWEEP_SETS, sweep_sets) if box.value]
-        series = history_sweep_lines(picked, sweep_region.value or "subject", shown)
+        mode = x_mode.value
+        left = state["left"]["sweeps"] = {}
+        series = history_sweep_lines(picked, sweep_region.value or "subject", shown, mode, left)
+        apply_x_mode(sweep_chart, mode, history=True)
         sweep_chart.options["series"] = series
         sweep_chart.options["legend"]["data"] = list(dict.fromkeys(sr["name"] for sr in series))
         sweep_chart.update()
         sweep_empty.text = ("Tick one or more runs above to draw them here." if not picked else
-                            "" if series else "The ticked runs have no region sweeps.")
+                            "" if series else "None of the ticked runs has a region sweep to draw by time (see the "
+                            "note above)." if left else "The ticked runs have no region sweeps.")
+        refresh_time_note(picked)
 
     def maps_data(d: Path) -> dict | None:
         """A maps folder read, kept until its files change."""
@@ -11824,6 +12121,10 @@ def build_history_tab(charts: list, f: Form | None = None):
         run_files.show(job_dir)
 
     ui.timer(5.0, while_connected(refresh_files))  # a running run's new checkpoints
+    with ui.column().classes("w-full gap-1"):  # Steps / Time: every chart below, by step or by training time
+        x_mode = XModeSwitch(lambda: draw())
+        time_note = hint("", warn=True).classes("whitespace-pre-line")
+        time_note.visible = False
     with section("Identity similarity", "How much each run's samples looked like the person (the average of each "
                  "sample step)", "face"):
         with ui.row().classes("items-center gap-3"):
@@ -12767,6 +13068,37 @@ def fleet_full_probes(folder) -> list[dict]:
         return []
 
 
+_STATUS_CLOCKS: dict[str, tuple] = {}  # status.json path -> (signature, its clock fields)
+CLOCK_FIELDS = ("clock", "clock_racers", "clock_of")
+
+
+def fleet_run_clock(folder, rec: dict | None = None) -> dict:
+    """{"clock", "clock_racers", "clock_of"} of a Fleet run: the downloaded status.json's (the complete one) when it
+    has a clock, else the run record's. Each is None when neither has it; nothing is estimated."""
+    got = _fleet_status_fields(folder)
+    src = got if (got.get("clock") or got.get("clock_racers")) else (rec or {})
+    return {k: src.get(k) for k in CLOCK_FIELDS}
+
+
+def _fleet_status_fields(folder) -> dict:
+    """The clock fields and "race_names" (history.race_names) of a folder's downloaded status.json, cached until the
+    file changes; {} without a readable one."""
+    if not folder:
+        return {}
+    path = Path(folder) / "status.json"
+    try:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        if _STATUS_CLOCKS.get(str(path), (None,))[0] != sig:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            fields = ({**{k: data.get(k) for k in CLOCK_FIELDS}, "race_names": history.race_names(data)}
+                      if isinstance(data, dict) else {})
+            _STATUS_CLOCKS[str(path)] = (sig, fields)
+        return _STATUS_CLOCKS[str(path)][1]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
 def fleet_probe_entries(folder, probes: list[dict] | None = None, full: bool = False) -> list[dict]:
     """A downloaded run's probe images (folder/probes) as the entries the Previous runs comparison draws:
     {"step", "kind", "seed", "racer", "path", "face", "body", "combined"} with that probe's scores from the run's
@@ -12831,21 +13163,23 @@ def fleet_compare_runs(recs: list[dict], root=None) -> list[dict]:
     kept probe images ("probe_images") and its region sweeps ("sweeps"), both from its downloaded folder, only when it
     lies inside `root`. The probe records are the downloaded status.json's where there is one, else the record's own
     (probe columns only: no normalised scores, which history.probe_series then reads from the *_norm_ema columns).
+    "clock", "clock_racers" and "clock_of" (fleet_run_clock) are the training clock, for the Time mode of the charts.
     Labels stay unique."""
     out, seen = [], {}
     for r in recs:
         folder = fleet_folder(r, root) if root is not None else (Path(r["folder"]) if r.get("folder") else None)
         full = fleet_full_probes(folder)
+        names = _fleet_status_fields(folder).get("race_names") or [] if full else []  # a race: split by configuration
         probes = full or [p for p in r.get("probes") or [] if isinstance(p, dict) and p.get("step") is not None]
         label = f"{r.get('job') or 'run'} · instance {r.get('instance')}"
         seen[label] = seen.get(label, 0) + 1
         if seen[label] > 1:
             label += f" ({seen[label]})"
         out.append({"id": r["key"], "label": label, "job": r.get("job") or "", "state": r.get("state") or "",
-                    "config": r.get("config") or {}, "probes": history.probe_series(probes),
-                    "probe_raw": history.probe_raw({"probes": probes}), "loss": r.get("losses") or [],
+                    "config": r.get("config") or {}, "probes": history.probe_series(probes, names),
+                    "probe_raw": history.probe_raw({"probes": probes, "race": {"names": names}}), "loss": r.get("losses") or [],
                     "probe_images": fleet_probe_entries(folder, probes, full=bool(full)),
-                    "sweeps": fleet_sweeps(folder)})
+                    "sweeps": fleet_sweeps(folder), **fleet_run_clock(folder, r)})
     return out
 
 
@@ -13785,10 +14119,13 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         with ui.column().classes("w-full gap-3") as cmp_box:
             with ui.row().classes("w-full items-center gap-2"):
                 cmp_title = ui.label("").classes("text-base font-medium")
+                cmp_x = XModeSwitch(lambda: draw_compare())  # Steps / Time for every chart below
                 ui.space()
                 ui.button("Close comparison", icon="close", color=None, on_click=lambda: close_compare()) \
                     .props("flat dense no-caps")
             cmp_note = hint("", warn=True)
+            cmp_time_note = hint("", warn=True).classes("whitespace-pre-line")
+            cmp_time_note.visible = False
             subhead("Likeness probes")
             hint("Each ticked run's smoothed probe scores (0 = a stranger, 100 = your references), one chart per "
                  "score, and the loss. Click a run's name in a legend to hide or show it.")
@@ -14025,7 +14362,9 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             keep = [i for i, q in enumerate(cmp["picks"]) if q in paths]
             cmp["picks"], cmp["captions"] = [cmp["picks"][i] for i in keep], [cmp["captions"][i] for i in keep]
         last = lambda pts: pts[-1] if pts else None  # noqa: E731  (a thinned series keeps its length: its end moves)
-        sig = (tuple(r["id"] for r in runs),
+        mode = cmp_x.value
+        sig = (tuple(r["id"] for r in runs), mode,
+               tuple(last((pick_clock(r) or {}).get("rows") or []) for r in runs),  # a growing clock
                tuple((len(r["loss"]), last(r["loss"]), len(r["probes"].get("combined") or []),
                       last(r["probes"].get("combined") or []), last(r["probes"].get("face") or []),
                       last(r["probes"].get("body") or []), len(r["probe_images"]), len(r["sweeps"]),
@@ -14043,9 +14382,11 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         cmp_scale_note.text = (f"On their own scale (no raw probe scores): {', '.join(own)}"
                                if own and cmp_scale_on.value else "")
         cmp_scale_note.visible = bool(cmp_scale_note.text)
+        left: dict = {}  # what Time mode leaves out (no clock, a race's sweeps), for the note under the switch
         for metric in ("face", "body", "combined"):
-            series = history_series(runs, "probes", [metric])
+            series = history_series(runs, "probes", [metric], mode, left)
             chart = cmp_charts[metric]
+            apply_x_mode(chart, mode, history=True)
             chart.options["series"] = series
             chart.options["legend"]["data"] = list(dict.fromkeys(sr["name"] for sr in series))
             charts.restyle(chart)
@@ -14053,14 +14394,20 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         for i, r in enumerate(runs):
             if len(r["loss"]) > 1:
                 color = HISTORY_COLORS[i % len(HISTORY_COLORS)]
+                points = trainclock.remap(r["loss"], pick_clock(r)) if mode == "time" else r["loss"]
+                if not points:
+                    leave_no_clock(left, r, None, r["label"])
+                    continue
                 loss_series.append({"name": r["label"], "id": f"{r['label']} · loss", "type": "line",
-                                    "data": r["loss"], "showSymbol": False, "itemStyle": {"color": color},
+                                    "data": points, "showSymbol": False, "itemStyle": {"color": color},
                                     "lineStyle": {"color": color, "width": 1.5}})
+        apply_x_mode(cmp_charts["loss"], mode)
         cmp_charts["loss"].options["series"] = loss_series
         cmp_charts["loss"].options["legend"]["data"] = [sr["name"] for sr in loss_series]
         charts.restyle(cmp_charts["loss"])
         shown = [spec[0] for spec, box in zip(SWEEP_SETS, cmp_sweep_sets) if box.value]
-        sweep_series_ = history_sweep_lines(runs, cmp_sweep_region.value or "subject", shown)
+        sweep_series_ = history_sweep_lines(runs, cmp_sweep_region.value or "subject", shown, mode, left)
+        apply_x_mode(cmp_charts["sweep"], mode, ids=True)
         cmp_charts["sweep"].options["series"] = sweep_series_
         cmp_charts["sweep"].options["legend"]["data"] = list(dict.fromkeys(sr["name"] for sr in sweep_series_))
         charts.restyle(cmp_charts["sweep"])
@@ -14070,6 +14417,8 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                                "ran without region sweeps." if len(no_sweeps) == len(runs) else
                                f"No region sweeps downloaded: {', '.join(no_sweeps)}.")
         cmp_sweep_note.visible = bool(cmp_sweep_note.text)
+        cmp_time_note.text = time_notes([left], runs) if mode == "time" else ""
+        cmp_time_note.visible = bool(cmp_time_note.text)
         diffs = probe_settings_differences(runs)
         cmp_warn.text = ("Probe settings differ, so these probes are not the same test: " + "; ".join(diffs)) \
             if diffs else ""
@@ -14880,17 +15229,18 @@ def build_page(local: bool = True):
                                                                 value=d.block_swap_compile) \
                                 .bind_visibility_from(w["multi_gpu"], "value", lambda x: x == "off") \
                                 .tooltip("torch.compile the blocks even with block swap: each block's forward is "
-                                         "compiled and the swap's streaming runs outside it. Experimental and "
-                                         "untested in RulZ AI Trainer: compare the step time and the compile report "
-                                         "with a run without it.")
+                                         "compiled and the swap's streaming runs outside it. Experimental: on an RTX "
+                                         "5090 it made a run with 14 blocks swapped 10% faster, as fast as no swap; "
+                                         "not measured on 16 GB cards.")
                             w["activation_offload"] = ui.switch("Activation offloading (experimental)",
                                                                 value=d.activation_offload) \
                                 .bind_visibility_from(w["gradient_checkpointing"], "value") \
                                 .tooltip("Checkpointed blocks keep their inputs for the backward on the GPU. This "
                                          "sends them to RAM during the forward and streams them back ahead of each "
                                          "block's recomputation, so more blocks can keep their activations or fewer "
-                                         "need swapping, for extra PCIe traffic. Experimental and untested in RulZ "
-                                         "AI Trainer.")
+                                         "need swapping, for extra PCIe traffic. Experimental: on an RTX 5090 it cost "
+                                         "no speed and gained where the freed memory let more blocks keep their "
+                                         "activations; not measured on 16 GB cards.")
                             w["checkpoint_save_attention"] = ui.switch("Keep attention outputs (experimental)",
                                                                         value=d.checkpoint_save_attention) \
                                 .bind_visibility_from(w["gradient_checkpointing"], "value") \
@@ -17553,6 +17903,12 @@ def build_page(local: bool = True):
                     sys_box = ui.element("div").classes("rz-machine-sys")
                 # one part of the run at a time instead of one long page
                 monitor_view = ViewSwitch(MONITOR_VIEWS, "overview")
+                # Steps / Time: the charts against the step or against training time (the run's clock)
+                with ui.column().classes("w-full gap-1") as time_row:
+                    x_mode = XModeSwitch(lambda: poll())
+                    time_note = hint("", warn=True).classes("whitespace-pre-line")
+                time_note.visible = False
+                time_left: dict = {}  # chart -> what it left out in Time mode (_leave), for the note
                 gpu_widgets: list[dict] = []
                 sys_widgets: dict = {}
                 with section("Queue", "Runs that start one after another when the current one is done",
@@ -17845,14 +18201,43 @@ def build_page(local: bool = True):
                     rs_label.text = ("\n".join(f"{race_config_label(c)}: step {c.get('step')} {c.get('line') or ''}"
                                                for c in configs)
                                      if configs else f"Sweep at step {rs.get('step')}: {rs.get('line') or ''}")
+                    mode = x_mode.value
                     sig = (str(_job_dir), rs_select.value if configs else None,
                            json.dumps(configs, sort_keys=True) if configs
-                           else (rs.get("step"), len(rs.get("history") or [])))
+                           else (rs.get("step"), len(rs.get("history") or [])), mode,
+                           # a clock that becomes usable (its second row) repaints a Time chart drawn blank before
+                           trainclock.usable(_raw_clock(st, str(rs.get("config") or "") if configs else None))
+                           if mode == "time" else None,
+                           tuple(trainclock.usable(c) for c in (st.get("clock_racers") or {}).values())
+                           if mode == "time" and configs else None)
                     if sig == rw_state["sweep"]:
+                        time_left["sweep"] = rw_state.get("left") or {}
                         return
                     rw_state["sweep"] = sig
                     history = sweep_history(rs, _job_dir)
-                    series, legend = race_sweep_gap_series(configs, _job_dir) if configs else sweep_gap_series(history)
+                    left: dict = {}
+                    rw_state["left"] = left
+                    time_left["sweep"] = left
+
+                    def in_mode(series, legend, group, label):
+                        """A sweep chart's series in the page's mode (Time: by the clock; none without one)."""
+                        if mode != "time":
+                            return series, legend
+                        moved = remap_series(series, pick_clock(st, group))
+                        if any(sr["data"] for sr in series) and not any(sr["data"] for sr in moved):
+                            leave_no_clock(left, st, group, label)
+                        return moved, legend
+
+                    if mode == "time" and configs:
+                        series, legend = race_sweep_gap_series(configs, _job_dir, st, left)
+                    elif mode == "time" and st.get("clock_racers"):  # a race's sweep rows carry no configuration name
+                        series, legend = [], []
+                        if history:
+                            _leave(left, "race_sweeps", "this run")
+                    elif configs:
+                        series, legend = race_sweep_gap_series(configs, _job_dir)
+                    else:
+                        series, legend = in_mode(*sweep_gap_series(history), None, "this run")
                     rs_gap_chart.options["series"] = series
                     rs_gap_chart.options["legend"]["data"] = legend
                     rs_gap_chart.update()
@@ -17860,6 +18245,11 @@ def build_page(local: bool = True):
                     drawn = False
                     for region, (cell, chart) in rs_region.items():
                         series, legend = sweep_region_series(history, region, rs.get("best"))
+                        if mode == "time" and st.get("clock_racers") and not configs:
+                            series, legend = [], []
+                        else:
+                            series, legend = in_mode(series, legend, str(rs.get("config") or "") if configs else None,
+                                                     race_config_label(rs) if configs else "this run")
                         chart.options["series"] = series
                         chart.options["legend"]["data"] = legend
                         chart.update()
@@ -17899,6 +18289,7 @@ def build_page(local: bool = True):
                 def show_view(name: str) -> None:
                     for key, (box, _, _) in view_boxes.items():
                         box.visible = key == name
+                    time_row.visible = name in ("overview", "details")  # the views with charts
                     ui.run_javascript(f"try {{ localStorage.setItem('rulz.monitor', {json.dumps(name)}) }} catch (e) {{}}")
 
                 monitor_view.on_change = show_view
@@ -17912,12 +18303,18 @@ def build_page(local: bool = True):
                         monitor_view.pick(name)
 
                 ui.timer(0.05, restore_view, once=True)
-            probe_view = {"probes": [], "names": []}
+            probe_view = {"probes": [], "names": [], "st": {}}
 
             def draw_probe_chart() -> None:
-                """The likeness chart from the last poll's probes; in a race only the scores the chips leave on."""
+                """The likeness chart from the last poll's probes; in a race only the scores the chips leave on. In
+                Time mode its points are by the clock of the run (of each configuration)."""
                 shown = [m for m, chip in race_metrics.items() if chip.value]
-                series, legend = probe_chart_series(probe_view["probes"], probe_view["names"], shown)
+                time = x_mode.value == "time"
+                left: dict = {}
+                series, legend = probe_chart_series(probe_view["probes"], probe_view["names"], shown,
+                                                    src=probe_view["st"] if time else None, left=left)
+                time_left["probe"] = left
+                apply_x_mode(probe_chart, x_mode.value)
                 probe_chart.options["series"] = series
                 probe_chart.options["legend"]["data"] = legend
                 probe_chart.update()
@@ -18107,9 +18504,16 @@ def build_page(local: bool = True):
                 clip = float(st.get("grad_clip") or 0)
                 clipped = sum(1 for v in norms[-100:] if v is not None and 0 < clip < v)
                 bad = sum(1 for v in norms if v is None)
+                limit = [[raw[0][0], clip], [raw[-1][0], clip]] if clip > 0 else []
+                if x_mode.value == "time":  # by the clock (a race's: the configuration training now)
+                    clock = pick_clock(st)
+                    if st.get("clock_racers") and not isinstance(st.get("race_step"), int):
+                        clock = None  # (the losses' numbering is the loss chart's: see poll)
+                    raw, sm = trainclock.remap(raw, clock), trainclock.remap(sm, clock)
+                    limit = remap_flat(limit, clock, [raw]) if limit and raw else []
                 grad_chart.options["series"][0]["data"] = raw
                 grad_chart.options["series"][1]["data"] = sm
-                grad_chart.options["series"][2]["data"] = [[raw[0][0], clip], [raw[-1][0], clip]] if clip > 0 else []
+                grad_chart.options["series"][2]["data"] = limit
                 grad_chart.options["legend"]["data"] = ["raw", "smoothed"] + (["clip limit"] if clip > 0 else [])
                 grad_chart.update()
                 now = st.get("grad_norm")
@@ -18147,6 +18551,22 @@ def build_page(local: bool = True):
                 step, total = st.get("step", 0), st.get("total", 0) or 0
                 eta = st.get("eta")
                 loss = st.get("loss")
+                # Steps / Time: the charts' axes, and the points of a Time chart by the run's clock (a race's
+                # losses by the configuration training now, numbered from its own step)
+                mode = x_mode.value
+                clk = pick_clock(st) if mode == "time" else None
+                time_left.clear()
+                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart,
+                              *(c for _, c in rs_region.values())):
+                    apply_x_mode(chart, mode)
+
+                def tm(pts: list) -> list:
+                    return trainclock.remap(pts, clk) if mode == "time" else pts
+
+                def no_clock_left(has_points: bool, left: dict) -> None:
+                    # a run before its second step has no usable clock yet: that is not a missing clock
+                    if mode == "time" and has_points and clk is None:
+                        leave_no_clock(left, st, None, "this run")
                 state = ("Running" if running else "Error" if st.get("error") else "Finished" if st.get("done")
                          else "Stopped")
                 show("state", state, _job_dir.name if _job_dir else "")
@@ -18178,24 +18598,41 @@ def build_page(local: bool = True):
                 job_bar.props(f"color={'primary' if running else 'warning' if st.get('error') else 'positive' if st.get('done') else 'grey-6'}")
                 losses = st.get("losses") or []
                 if losses:
-                    start = max(0, step - len(losses))
+                    race_own = mode == "time" and st.get("clock_racers") and isinstance(st.get("race_step"), int)
+                    lstep = st["race_step"] if race_own else step
+                    # a race's status step counts every configuration's steps: without race_step the losses cannot be
+                    # numbered by the configuration's own step, so they are not drawn by time
+                    unnumbered = mode == "time" and bool(st.get("clock_racers")) and not race_own
+                    start = max(0, lstep - len(losses))
                     raw = [[start + i + 1, v] for i, v in enumerate(losses)]
                     a = float(smoothing.value)
                     sm, ema = [], None
                     for x, v in raw:
                         ema = v if ema is None else a * ema + (1 - a) * v
                         sm.append([x, ema])
-                    loss_chart.options["series"][0]["data"] = raw
-                    loss_chart.options["series"][1]["data"] = sm
-                    id_pts = st.get("id_losses") or []  # [step, id loss] (identity loss, steps with a face only)
-                    if id_pts:
+                    loss_left: dict = {}
+                    no_clock_left(True, loss_left)
+                    if unnumbered:
+                        _leave(loss_left, "race_numbering", "this race")
+                        raw, sm = [], []
+                    # in a race the id_losses of the status can be an earlier configuration's (the status merges
+                    # keys), so they are not drawn by time
+                    id_pts = st.get("id_losses") or []
+                    if mode == "time" and (st.get("clock_racers") or unnumbered):
+                        id_pts = []
+                    time_left["loss"] = loss_left
+                    loss_chart.options["series"][0]["data"] = tm(raw)
+                    loss_chart.options["series"][1]["data"] = tm(sm)
+                    if id_pts:  # [step, id loss] (identity loss, steps with a face only)
                         ism, ema = [], None
                         for x, v in id_pts:
                             ema = v if ema is None else a * ema + (1 - a) * v
                             ism.append([x, ema])
-                        loss_chart.options["series"][2]["data"] = ism
+                        loss_chart.options["series"][2]["data"] = tm(ism)
                         loss_chart.options["yAxis"][1]["show"] = True
                         loss_chart.options["legend"]["data"] = ["raw", "smoothed", "id loss (smoothed)"]
+                    elif mode == "time" and (st.get("clock_racers") or unnumbered):
+                        loss_chart.options["series"][2]["data"] = []  # (a line drawn in Steps mode before)
                     loss_chart.update()
                     update_grad_chart(st, start, a)
                 fscores = st.get("face_scores") or []
@@ -18234,6 +18671,18 @@ def build_page(local: bool = True):
                         series.append(_line("your references" if normalized else "face reference self-similarity",
                                             "#34D399", lineStyle={"type": "dashed", "width": 1},
                                             data=[[min(xs), level], [max(xs), level]]))
+                    face_left: dict = {}
+                    time_left["face"] = face_left
+                    if mode == "time":
+                        if st.get("clock_racers"):  # the scores do not say which configuration's samples they are
+                            if series:
+                                _leave(face_left, "race_identity", "this run")
+                            series = []
+                        else:
+                            moved = remap_series(series, clk, flat=("your references",
+                                                                    "face reference self-similarity"))
+                            no_clock_left(bool(series) and not any(sr["data"] for sr in moved), face_left)
+                            series = [sr for sr in moved if sr["data"]]
                     face_chart.options["legend"]["data"] = [sr["name"] for sr in series]
                     face_chart.options["series"] = series
                     face_chart.update()
@@ -18361,6 +18810,7 @@ def build_page(local: bool = True):
                 if probes:
                     probe_exp.visible = True
                     probe_view["probes"], probe_view["names"] = probes, (rc or {}).get("names") or []
+                    probe_view["st"] = st
                     race_chips_row.visible = bool(probe_view["names"])
                     draw_probe_chart()
                     lk = st.get("likeness") or {}
@@ -18392,6 +18842,13 @@ def build_page(local: bool = True):
                     probe_img_exp.visible = bool(by_step)
                     probe_gallery.set(by_step)
                 sample_gallery.set(sample_steps(st.get("samples") or [], fscores, (rc or {}).get("names") or []))
+                race_src = {"label": "this run", "clock_racers": st.get("clock_racers"),
+                            "config": {"race": bool(rc), "race_follow": (rc or {}).get("follow"),
+                                       "race_parallel": (rc or {}).get("parallel")}}
+                note = time_notes(list(time_left.values()), [race_src]) if mode == "time" else ""
+                if note != time_note.text:
+                    time_note.text = note
+                time_note.visible = bool(note)
                 job_files.show(_job_dir)
                 states = list(st.get("states") or [])
                 saved_label.text = "Training states:\n" + "\n".join(states) if states else ""
@@ -18931,9 +19388,10 @@ the steps to match. The log says what was measured and chosen.
 streams each block's weights to the GPU just before it runs, the next one copied in while the current one computes.
 Measured on Krea 2 int8 with 14 of 28 blocks swapped: the training step's peak went from 10.8 to 7.7 GB at about the
 same step time. It needs gradient checkpointing and turns torch.compile off, unless *Compile with block swap*
-(experimental, untested) is on: then the swapped blocks compile their forward only and the swap runs outside it.
+(experimental) is on: then the swapped blocks compile their forward only and the swap runs outside it (on an RTX 5090
+10% faster with 14 blocks swapped, as fast as no swap).
 
-*Activation offloading* (next to gradient checkpointing; experimental, untested) sends each checkpointed block's
+*Activation offloading* (next to gradient checkpointing; experimental) sends each checkpointed block's
 saved inputs to RAM during the forward and streams them back just before that block's recomputation: about 0.8 GB
 less on H3 at 1 MP (estimate), for more kept blocks or less block swap, at the cost of PCIe traffic. Compare the step
 time and peak memory with a run without it. The log ends every run with its peak RAM.

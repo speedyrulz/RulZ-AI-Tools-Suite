@@ -1167,7 +1167,7 @@ def test_record_is_one_runs_settings_numbers_and_scores(install, capsys):
     make_job("a", run_id="a-1", losses=[0.5], probes=[{"step": 5, "face": 50.0}], likeness={"best": 50.0})
     code, rec = agent_json(capsys, "record", "a")
     assert code == 0 and rec["run_id"] == "a-1" and rec["state"] == "done" and rec["config"]["job_name"] == "a"
-    assert rec["probes"] == [{"step": 5, "face": 50.0}] and rec["losses"] == [[1, 0.5]]
+    assert rec["probes"] == [{"step": 5, "face": 50.0}] and rec["losses"] == [[10, 0.5]]  # step 10's loss
     assert rec["status"]["likeness"] == {"best": 50.0}
     code, cfg = agent_json(capsys, "config", "a", "--json")
     assert cfg["dataset_dir"] == "datasets/set"

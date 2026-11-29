@@ -1,4 +1,4 @@
-"""Activation offloading (experimental, untested in a real run): checkpointed blocks' saved inputs wait in RAM.
+"""Activation offloading (experimental; measured on an RTX 5090, README): checkpointed blocks' saved inputs wait in RAM.
 
 With gradient checkpointing a block keeps only its inputs for the backward (the hidden states, about tokens x hidden
 x 2 bytes each), and every checkpointed block's inputs are alive from its forward until the backward reaches it: on
