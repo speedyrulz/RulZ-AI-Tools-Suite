@@ -249,3 +249,58 @@ def test_bad_precision_and_quantization_config():
 def test_nf4_refuses_the_cpu():
     with pytest.raises(ValueError, match="CUDA"):
         omni.load_omni("x", "cpu", "nf4")
+
+
+class LoopingModel(FakeModel):
+    """Answers that use up the token limit unless the call blocks repeats (`loops_on_retry` makes the retry loop too)."""
+
+    def __init__(self, loops_on_retry=False):
+        super().__init__()
+        self.loops_on_retry = loops_on_retry
+
+    def generate(self, **kwargs):
+        self.kwargs.append(kwargs)
+        loops = "no_repeat_ngram_size" not in kwargs or self.loops_on_retry
+        return torch.zeros(1, 4 + (kwargs["max_new_tokens"] if loops else 5), dtype=torch.long)
+
+
+def make_looping(answers, loops_on_retry=False):
+    processor, model = FakeProcessor(), LoopingModel(loops_on_retry)
+    processor.answers = list(answers)
+    return AceStepTranscriber("repo/path", "cpu", "bf16", loader=lambda *a: (processor, model)), model
+
+
+def test_a_looping_transcript_is_asked_again_without_repeats():
+    tr, model = make_looping(["# Languages\nen\n\n# Lyrics\n[Intro]\n(Doo do do do do do", NORMAL])
+    out = tr.transcribe(np.zeros(16000 * 30, dtype=np.float32), 16000)
+    assert len(model.kwargs) == 2 and "no_repeat_ngram_size" not in model.kwargs[0]
+    assert model.kwargs[1]["no_repeat_ngram_size"] == omni.RETRY_NO_REPEAT_NGRAM
+    assert model.kwargs[1]["do_sample"] is False
+    assert "[Verse 1]" in out["lyrics"]
+
+
+def test_a_retry_that_loops_too_keeps_the_first_answer():
+    tr, model = make_looping(["# Languages\nen\n\n# Lyrics\n[Verse 1]\nfirst answer", "# Lyrics\n[Verse]\nsecond"],
+                             loops_on_retry=True)
+    out = tr.transcribe(np.zeros(16000 * 30, dtype=np.float32), 16000)
+    assert len(model.kwargs) == 2 and out["lyrics"] == "[Verse 1]\nfirst answer"
+
+
+def test_a_loop_at_the_end_keeps_the_first_answer():
+    """The loop began late: collapsing it left most of the lyrics, and a retry that varies the loop is not better."""
+    first = "# Languages\nen\n\n# Lyrics\n[Verse 1]\nnow that i have found you\ni am okay\n[Outro]\n(Aaah aaah aaah aaah)"
+    retry = first.replace("(Aaah aaah aaah aaah)", "(Aaa han)\n(Aaa gan)\n(Aaa tan)\n(Aaa god)")
+    tr, model = make_looping([first, retry])
+    out = tr.transcribe(np.zeros(16000 * 30, dtype=np.float32), 16000)
+    assert len(model.kwargs) == 2 and "han" not in out["lyrics"] and "found you" in out["lyrics"]
+
+
+def test_word_count_skips_section_tags():
+    assert omni.word_count("[Verse 1]\nnow that I've\n[Chorus - Piano]\nfound you") == 5
+    assert omni.word_count("[Instrumental]") == 0
+
+
+def test_an_answer_within_the_limit_is_not_asked_again():
+    tr, processor, model = make(AceStepTranscriber, [NORMAL])
+    tr.transcribe(np.zeros(16000 * 30, dtype=np.float32), 16000)
+    assert len(model.kwargs) == 1 and tr.hit_limit is False
