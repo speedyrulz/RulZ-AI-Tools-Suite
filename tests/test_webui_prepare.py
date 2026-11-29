@@ -189,7 +189,7 @@ def test_song_rows_carry_the_prep_state(env):
     rows = {r["rel"]: r for r in dataset.load_songs(env["ds"])}
     assert rows["one.wav"]["read"] == ["lyrics"] and rows["one.wav"]["suggested"] == ["caption"]
     assert rows["two.wav"]["prep"] is None and rows["two.wav"]["read"] == []
-    assert prep.missing_count(list(rows.values())) == 1
+    assert prep.missing_count(list(rows.values())) == 2  # a partial record counts, like no record
 
 
 # ---- the job manager ---------------------------------------------------------------------------------------------
@@ -254,7 +254,7 @@ async def test_rows_show_badges_and_the_card_is_there(env):
         await user.should_see("22 GB each")
         await user.should_see("Read through")
         await user.should_see("1 suggestion")
-        await user.should_see("1 of 2 songs have not been prepared yet")
+        await user.should_see("2 of 2 songs need preparing")  # one.wav has a partial record, two.wav none
         assert not next(iter(user.find(kind=ui.switch).elements)).value  # lrclib is off by default
         with pytest.raises(AssertionError):  # hidden while nothing runs
             button_of(user, "Stop")
@@ -268,7 +268,7 @@ async def test_prepare_all_is_primary_when_nothing_is_captioned(env):
     env["records"].clear()
     async with simulate() as user:
         await open_dataset(user, env)
-        await user.should_see("2 of 2 songs have not been prepared yet")
+        await user.should_see("2 of 2 songs need preparing")
         assert "rz-secondary" in button_of(user, "Encode").classes
         assert "rz-secondary" not in button_of(user, "Prepare all").classes
 
@@ -414,3 +414,22 @@ async def test_prepare_this_song_runs_only_that_song_with_redo(env):
         user.find(marker="prepare-song").click()
         assert await wait_until(lambda: env["commands"])
         assert env["commands"][0]["options"][-2:] == ["--only=one.wav", "--redo"]
+
+
+async def test_save_leaves_a_field_the_prepare_job_rewrote_meanwhile(env):
+    """The editor opened with the old caption; the job then wrote a new one. Saving only the lyrics must not put the
+    editor's stale caption (or key) back."""
+    ds = env["ds"]
+    (ds / "one.json").write_text(json.dumps({"keyscale": "A minor"}), encoding="utf-8")
+    async with simulate() as user:
+        await open_dataset(user, env)
+        await open_row(user)
+        (ds / "one.caption.txt").write_text("written by the job", encoding="utf-8")
+        (ds / "one.json").write_text(json.dumps({"keyscale": "F major"}), encoding="utf-8")
+        user.find(kind=ui.textarea, content="Lyrics").type(" changed")
+        user.find(marker="save-song").click()
+        assert await wait_until(lambda: (ds / "one.lyrics.txt").exists())
+        assert (ds / "one.lyrics.txt").read_text(encoding="utf-8").strip().endswith("changed")
+        await asyncio.sleep(0.3)
+        assert (ds / "one.caption.txt").read_text(encoding="utf-8") == "written by the job"
+        assert json.loads((ds / "one.json").read_text(encoding="utf-8")) == {"keyscale": "F major"}

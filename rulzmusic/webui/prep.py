@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..prep.store import fields_to_prepare, wanted_fields
+
 FIELDS = ("caption", "lyrics", "bpm", "keyscale")  # the fields the page shows and edits
 FIELD_LABELS = {"caption": "caption", "lyrics": "lyrics", "bpm": "BPM", "keyscale": "key"}
 LYRICS_SOURCES = {
@@ -116,9 +118,12 @@ def utc_stamp(now: datetime | None = None) -> str:
     return (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
 
 
-def missing_count(rows: list[dict]) -> int:
-    """Songs without a `.rulz_prep` record."""
-    return sum(1 for r in rows if r.get("prep") is None)
+def missing_count(rows: list[dict], form: dict[str, Any] | None = None) -> int:
+    """Songs "Prepare missing only" would work on: no `.rulz_prep` record, a record of other audio (size or modification
+    time changed), or any field the form asks for that is missing or failed. The job uses the same rule."""
+    form = form or default_form()
+    wanted = wanted_fields(bool(form.get("lyrics")), bool(form.get("captions")), bool(form.get("analysis")))
+    return sum(1 for r in rows if fields_to_prepare(r.get("prep"), Path(r["path"]), wanted))
 
 
 def progress_text(status: dict | None, state_word: str) -> str:

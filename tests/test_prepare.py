@@ -403,7 +403,8 @@ def test_undetected_bpm_is_noted_not_failed(tmp_path, world):
     audio = song(tmp_path)
     world.bpm_value = None
     run(tmp_path)
-    assert "bpm" not in fields(tmp_path, audio)
+    entry = fields(tmp_path, audio)["bpm"]
+    assert entry["status"] == "none" and entry["value"] is None and not entry["flag"]  # looked, nothing written
     assert "bpm: not detected" in load_prep(tmp_path, audio)["notes"]
 
 

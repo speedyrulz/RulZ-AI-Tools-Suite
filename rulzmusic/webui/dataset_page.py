@@ -261,16 +261,27 @@ def build() -> None:
                         button("Prepare this song", icon="auto_fix_high",
                                on_click=lambda: start_prep(only=[row["rel"]], redo=True)).mark("prepare-song")
 
+                    # what the editor showed when it was opened: Save and the drafts carried over a redraw hold only
+                    # what the user changed from it, never a stale copy of a field the prepare job rewrote meanwhile
+                    base = {"caption": row["caption"], "lyrics": row["lyrics"], "bpm": fmt_bpm(row["bpm"]),
+                            "keyscale": str(row["keyscale"] or "")}
+
                     def current() -> dict:
-                        return {k: el.value for k, el in w.items()}
+                        """The fields the user changed from `base`, with their text."""
+                        out = {}
+                        for key in ("caption", "lyrics"):
+                            if dataset.normalize_text(w[key].value) != dataset.normalize_text(base[key]):
+                                out[key] = w[key].value or ""
+                        if str(w["bpm"].value or "").strip() != base["bpm"]:
+                            out["bpm"] = w["bpm"].value
+                        if (w["keyscale"].value or "").strip() != base["keyscale"]:
+                            out["keyscale"] = w["keyscale"].value or ""
+                        return out
 
                     view["current"] = current
 
                     def differs() -> bool:
-                        return (dataset.normalize_text(w["caption"].value) != dataset.normalize_text(row["caption"])
-                                or dataset.normalize_text(w["lyrics"].value) != dataset.normalize_text(row["lyrics"])
-                                or str(w["bpm"].value or "").strip() != fmt_bpm(row["bpm"])
-                                or (w["keyscale"].value or "").strip() != str(row["keyscale"] or ""))
+                        return bool(current())
 
                     def changed() -> None:
                         d = differs()
@@ -279,12 +290,16 @@ def build() -> None:
 
                     async def do_save() -> None:
                         r = root()
+                        edited = current()  # only these are written: the rest may have been rewritten since the editor opened
+                        text_keys = [k for k in ("caption", "lyrics") if k in edited]
+                        meta_keys = [k for k in ("bpm", "keyscale") if k in edited]
                         try:
                             dataset.parse_bpm(w["bpm"].value)  # a bad BPM stops before anything is written
                             written = await run.io_bound(dataset.save_sidecars, row["path"], r,
-                                                         w["caption"].value or "", w["lyrics"].value or "")
+                                                         w["caption"].value or "", w["lyrics"].value or "",
+                                                         text_keys) if text_keys else []
                             meta = await run.io_bound(dataset.save_meta, row["path"], r, w["bpm"].value,
-                                                      w["keyscale"].value or "")
+                                                      w["keyscale"].value or "", meta_keys) if meta_keys else []
                         except (OSError, ValueError) as e:
                             notify_error(e)
                             return
@@ -351,10 +366,10 @@ def build() -> None:
                               f"{dataset.CACHE_MB_PER_SONG:g} MB per song for the text conditioning).")
             rows = data["rows"]
             if rows:
-                missing = prep.missing_count(rows)
+                missing = prep.missing_count(rows, form)
                 reading = sum(1 for r in rows if r["read"])
                 waiting = sum(1 for r in rows if r["suggested"])
-                parts = [f"{missing} of {len(rows)} songs have not been prepared yet"]
+                parts = [f"{missing} of {len(rows)} songs need preparing"]
                 if reading:
                     parts.append(f"{reading} to read through")
                 if waiting:
@@ -422,7 +437,7 @@ def build() -> None:
         # ---- Prepare ---------------------------------------------------------------------------------------
         for key, el in (("lyrics", chk_lyrics), ("captions", chk_captions), ("analysis", chk_analysis),
                         ("lyrics_source", source_sel)):
-            el.on_value_change(lambda e, k=key: form.__setitem__(k, e.value))
+            el.on_value_change(lambda e, k=key: (form.__setitem__(k, e.value), update_summary()))
         chk_lyrics.on_value_change(lambda e: source_sel.set_enabled(bool(e.value)))
         source_sel.set_enabled(bool(form["lyrics"]))
 
@@ -430,7 +445,7 @@ def build() -> None:
             idle = not prep_stop_btn.visible and not busy_reason()
             for btn in (prep_all_btn, prep_missing_btn):
                 btn.set_enabled(idle and bool(data["rows"]))
-            prep_missing_btn.set_enabled(idle and prep.missing_count(data["rows"]) > 0)
+            prep_missing_btn.set_enabled(idle and prep.missing_count(data["rows"], form) > 0)
 
         async def refresh_rows() -> None:
             """Read the songs again after a preparation and redraw the rows that changed (unsaved text stays)."""

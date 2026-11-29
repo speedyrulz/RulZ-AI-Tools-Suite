@@ -7,11 +7,11 @@ Nothing is written unless a caller asks for it (the Dataset page's Save button).
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
+from ..prep.store import atomic_write, dataset_lock
 from ..train import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
 from . import prep
 from .audio import duration_seconds
@@ -97,14 +97,15 @@ def normalize_text(text: str) -> str:
 
 def _write_text_atomic(path: Path, text: str) -> None:
     """UTF-8, no byte order mark, LF: written as bytes because `write_text` turns LF into CRLF on Windows."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(normalize_text(text).encode("utf-8") + (b"\n" if normalize_text(text) else b""))
-    os.replace(tmp, path)
+    atomic_write(path, normalize_text(text).encode("utf-8") + (b"\n" if normalize_text(text) else b""))
 
 
-def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str) -> list[Path]:
+def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str,
+                  only: Iterable[str] | None = None) -> list[Path]:
     """Write the caption and lyrics files of one song, only the ones whose text changed, and only inside `root`.
-    A missing file is not created for an empty text. Returns the paths written.
+    A missing file is not created for an empty text. Returns the paths written. `only` names the fields to touch
+    (`"caption"`, `"lyrics"`): the page passes the ones the user edited, so the other file, which the prepare job may
+    have written meanwhile, is never replaced by the editor's older text.
 
     Limit of the trainer's reader: an empty caption file is ignored and the JSON sidecar's caption is used instead,
     so clearing a caption that also sits in `<name>.json` does not stick. An empty lyrics file does win."""
@@ -114,17 +115,21 @@ def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str
     if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
         raise FileNotFoundError(str(audio))
     written = []
-    for path, text in zip(sidecar_paths(audio), (caption, lyrics)):
-        new = normalize_text(text)
-        old = _read_text(path)  # the trainer's own reader: UTF-16 and cp1252 files compare as the trainer sees them
-        if old is not None:
-            old = normalize_text(old)
-        if old is None and not new:
-            continue
-        if old == new:
-            continue
-        _write_text_atomic(path, new)
-        written.append(path)
+    wanted = None if only is None else set(only)
+    with dataset_lock(root):
+        for name, path, text in zip(("caption", "lyrics"), sidecar_paths(audio), (caption, lyrics)):
+            if wanted is not None and name not in wanted:
+                continue
+            new = normalize_text(text)
+            old = _read_text(path)  # the trainer's own reader: UTF-16 and cp1252 files compare as the trainer sees them
+            if old is not None:
+                old = normalize_text(old)
+            if old is None and not new:
+                continue
+            if old == new:
+                continue
+            _write_text_atomic(path, new)
+            written.append(path)
     return written
 
 
@@ -159,9 +164,7 @@ def _update_dataset_file(folder: str | Path, mutate: Callable[[dict], None], aga
             raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
         data = loaded
     mutate(data)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
-    os.replace(tmp, path)
+    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
     return path
 
 
@@ -205,38 +208,41 @@ def parse_bpm(text: Any) -> int | float | None:
     return int(value) if value == int(value) else round(value, 2)
 
 
-def save_meta(audio: str | Path, root: str | Path, bpm: Any, keyscale: str) -> list[str]:
+def save_meta(audio: str | Path, root: str | Path, bpm: Any, keyscale: str,
+              only: Iterable[str] | None = None) -> list[str]:
     """Write BPM and key into `<name>.json`, keeping every other key; only keys whose value changed are touched. An
-    empty value removes the key. A JSON file that is not an object is refused. Returns the keys written."""
+    empty value removes the key. A JSON file that is not an object is refused. Returns the keys written. `only` names
+    the keys to touch (`"bpm"`, `"keyscale"`): the page passes the ones the user edited."""
     audio = Path(audio).resolve()
     root = Path(root).resolve()
     audio.relative_to(root)
     if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
         raise FileNotFoundError(str(audio))
     wanted = {"bpm": parse_bpm(bpm), "keyscale": (keyscale or "").strip() or None}
+    if only is not None:
+        wanted = {k: v for k, v in wanted.items() if k in set(only)}
     path = meta_path(audio)
-    data: dict = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(_read_text(path) or "{}")
-        except ValueError as e:
-            raise ValueError(f"{path.name} is not valid JSON ({e}); fix or delete it first") from e
-        if not isinstance(loaded, dict):
-            raise ValueError(f"{path.name} is not a JSON object; fix or delete it first")
-        data = loaded
-    changed = []
-    for key, value in wanted.items():
-        if value is None:
-            if data.get(key) not in (None, ""):
-                del data[key]
+    with dataset_lock(root):
+        data: dict = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(_read_text(path) or "{}")
+            except ValueError as e:
+                raise ValueError(f"{path.name} is not valid JSON ({e}); fix or delete it first") from e
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{path.name} is not a JSON object; fix or delete it first")
+            data = loaded
+        changed = []
+        for key, value in wanted.items():
+            if value is None:
+                if data.get(key) not in (None, ""):
+                    del data[key]
+                    changed.append(key)
+            elif data.get(key) != value:
+                data[key] = value
                 changed.append(key)
-        elif data.get(key) != value:
-            data[key] = value
-            changed.append(key)
-    if changed:
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-        os.replace(tmp, path)
+        if changed:
+            atomic_write(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     return changed
 
 
