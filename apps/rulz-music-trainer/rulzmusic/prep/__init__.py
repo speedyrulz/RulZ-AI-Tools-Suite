@@ -5,3 +5,7 @@
 # 20.7%. acestep also gives section tags and the language; whisper is about four times faster.
 DEFAULT_TRANSCRIBER = "acestep"
 TRANSCRIBERS = ("acestep", "whisper")
+
+# Where `--lyrics-from` reads the audio: "mix" (the whole song) or "vocals" (the vocal stem). It stays "mix" until
+# tools/eval_lyrics.py has measured whether the vocal stem lowers the word error rate on JamendoLyrics.
+DEFAULT_LYRICS_FROM = "mix"

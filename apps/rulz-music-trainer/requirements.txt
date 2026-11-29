@@ -10,6 +10,8 @@ beat-this
 mutagen
 # audio file reading and writing
 soundfile
+# loudness (EBU R128 / BS.1770) for the Train page's loudness target
+pyloudnorm>=0.1.1
 # audio and video decoding
 av>=12
 transformers>=5.3,<5.20
