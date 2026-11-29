@@ -274,13 +274,18 @@ EXTRA_CSS = r'''
   border-radius: 8px; padding: 8px 12px; }
 .rz-metric .v { font-size: 16px; font-weight: 600; color: var(--rz-heading); font-variant-numeric: tabular-nums; }
 .rz-metric .k { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--rz-muted); }
-.rz-song-head { display: grid; grid-template-columns: minmax(160px, 2fr) 70px minmax(120px, 3fr) 70px 90px; gap: 12px;
+.rz-song-head { display: grid; grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3fr) 64px 96px 118px; gap: 12px;
   align-items: center; width: 100%; font-size: 13px; }
 .rz-song-head > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rz-song-cols { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--rz-muted); padding: 0 16px 0 52px; }
 .q-expansion-item.rz-song { border: 1px solid var(--rz-border); border-radius: 8px; background: var(--rz-surface); }
 .q-expansion-item.rz-song .q-item { min-height: 40px; }
 .q-expansion-item.rz-song + .q-expansion-item.rz-song { margin-top: 6px; }
+.rz-suggest { border: 1px dashed var(--rz-border-strong); border-radius: 8px; background: var(--rz-surface-2);
+  padding: 8px 12px; width: 100%; }
+.rz-suggest .rz-suggest-text { font-size: 13px; color: var(--rz-text-2); white-space: pre-wrap; word-break: break-word; }
+.rz-song-flags { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.3; }
+.rz-song-flags .q-icon { font-size: 15px; }
 .rz-step-card { background: var(--rz-surface-2); border: 1px solid var(--rz-border); border-radius: 8px; padding: 10px 12px; width: 100%; }
 
 /* audio player: waveform in muted on panel, the played part in accent, buttons secondary, time in faint */
@@ -335,6 +340,14 @@ def button(text: str = "", *, icon: str | None = None, on_click: Callable | None
     if large:
         btn.classes("rz-btn-lg")
     return btn
+
+
+def set_button_kind(btn: ui.button, kind: str) -> None:
+    """Switch a button between the primary (solid accent) and the secondary look after it was made."""
+    if kind == "primary":
+        btn.props("color=primary").classes(remove="rz-secondary")
+    else:
+        btn.props(remove="color").classes(add="rz-secondary")
 
 
 class PageLook:

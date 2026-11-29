@@ -36,7 +36,7 @@ def build() -> None:
                             with ui.row().classes("items-center gap-2 no-wrap rz-err"):
                                 ui.icon("error").classes("text-base")
                                 ui.label(message).classes("text-sm")
-            start.set_enabled(not errors and not st.jobs.is_running())
+            start.set_enabled(not errors and not st.jobs.is_running() and not st.prep.is_running())
             yaml_view.set_content(to_yaml(cfg) if cfg else "# fix the fields above to see the config")
             rights = dataset.read_rights(form["dataset"]) if form.get("dataset") and Path(str(form["dataset"])).is_dir() \
                 else {"source": "unknown", "note": ""}
@@ -135,6 +135,9 @@ def build() -> None:
             if st.jobs.is_running():
                 notify_error("A training job is already running. Stop it or wait for it to end.")
                 return
+            if st.prep.is_running():
+                notify_error("A dataset preparation job is running. Wait for it to end or stop it on the Dataset page.")
+                return
             if job_taken(form["output_root"], form["name"]):
                 new = suggest_free_name(form["output_root"], form["name"])
                 if not await confirm("Name already used", f"{form['name']} already holds a run. Use {new} instead?",
@@ -160,9 +163,11 @@ def build() -> None:
 
         def watch_running() -> None:
             running = st.jobs.is_running()
+            preparing = st.prep.is_running()
             running_note.set_text("A training job is running: stop it on the Monitor page before starting another."
-                                  if running else "")
-            if running:
+                                  if running else "A dataset preparation job is running: wait for it to end or stop it "
+                                                  "on the Dataset page." if preparing else "")
+            if running or preparing:
                 start.disable()
 
         start.on_click(start_training)

@@ -4,14 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rulzmusic"
-version = "0.1.0"
+version = "0.2.0"
 description = "RulZ Music Trainer: LoRA trainer for music and audio models."
 requires-python = ">=3.10"
 dependencies = [
   "torch>=2.9", "safetensors>=0.6", "huggingface_hub>=0.30", "pyyaml>=6", "numpy", "soundfile",
   "av>=12", "transformers>=5.3,<5.20", "einops>=0.8", "vector_quantize_pytorch>=1.20", "tqdm",
   "diffusers>=0.34", "nicegui>=3", "psutil",
+  # 4-bit (nf4) loading of the ACE-Step captioner and transcriber on cards under 24 GB
+  "bitsandbytes>=0.45",
+  # CQT key detection and the CPU beat tracker (downloads its checkpoint on first use)
+  "librosa>=0.10", "beat-this",
 ]
+
+[project.optional-dependencies]
+# Optional audio metadata tags
+metadata = ["mutagen"]
 
 [tool.setuptools.packages.find]
 include = ["rulzmusic*"]
