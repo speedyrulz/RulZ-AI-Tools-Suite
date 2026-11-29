@@ -95,7 +95,10 @@ def evaluate(embeddings: dict, ref: np.ndarray | None, songs: list[str] | None =
     positives = {v: [score(embeddings[(s, "orig")], embeddings[(s, v)], ref) for s in songs] for v in variants}
     negatives = [score(embeddings[(a, "orig")], embeddings[(b, "orig")], ref)
                  for a, b in itertools.combinations(songs, 2)]
-    return {"positives": positives, "negatives": negatives}
+    # a short excerpt of one song against a different whole song: the case where a short file could match by chance
+    crop_negatives = ([score(embeddings[(a, "crop_30s")], embeddings[(b, "orig")], ref)
+                       for a, b in itertools.permutations(songs, 2)] if "crop_30s" in variants else [])
+    return {"positives": positives, "negatives": negatives, "crop_negatives": crop_negatives}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         ref = reference_of([embeddings[(s, "orig")] for s in ref_songs])
         result = evaluate(embeddings, ref, test_songs)
         print(f"fold {fold}: highest negatives {sorted(result['negatives'])[-3:]}")
+        print(f"fold {fold}: highest excerpt-vs-other-song {sorted(result['crop_negatives'])[-3:]}")
         for name, scores in result["positives"].items():
             print(f"fold {fold}: {name} lowest {min(scores):.4f}")
     if args.write_reference:

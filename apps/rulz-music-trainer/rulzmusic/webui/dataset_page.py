@@ -394,14 +394,17 @@ def build() -> None:
                 dup_info.set_text("")
                 return
             checked, pairs = await run.io_bound(prep.duplicate_pairs, path)
+            unchecked = await run.io_bound(prep.duplicates_unchecked, path) if checked else []
+            gap = (f" {len(unchecked)} song{'s' if len(unchecked) != 1 else ''} could not be compared (see the song's "
+                   "notes); run Find duplicates again.") if unchecked else ""
             data["pairs"] = pairs
             if not pairs:
-                dup_info.set_text("No possible duplicates." if checked else
+                dup_info.set_text(("No possible duplicates." + gap) if checked else
                                   "Not checked yet: tick Find duplicates in Prepare and run it.")
                 return
             shown = pairs[:data["dup_limit"]]
             dup_info.set_text(f"{len(pairs)} possible pair{'s' if len(pairs) != 1 else ''}"
-                              + (f", {len(shown)} shown" if len(shown) < len(pairs) else "") + ".")
+                              + (f", {len(shown)} shown" if len(shown) < len(pairs) else "") + "." + gap)
             with dup_box:
                 for pair in shown:
                     with ui.column().classes("rz-suggest gap-2 w-full").mark("duplicate-pair"):

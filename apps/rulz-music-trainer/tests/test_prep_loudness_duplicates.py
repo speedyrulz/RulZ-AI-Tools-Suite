@@ -108,6 +108,42 @@ def test_cache_and_reports(tmp_path):
     assert duplicates.visible_pairs(report) == pairs
     report = duplicates.dismiss_pair(tmp_path, "b.wav", "a.wav")
     assert not duplicates.visible_pairs(report)
-    assert duplicates.save_report(tmp_path, pairs, 0.8)["dismissed"] == [["a.wav", "b.wav"]]
+    assert [(e["a"], e["b"]) for e in duplicates.save_report(tmp_path, pairs, 0.8)["dismissed"]] == [("a.wav", "b.wav")]
+    a.write_bytes(b"replaced")  # a dismissal stops counting once either song changes
+    assert duplicates.visible_pairs(duplicates.load_report(tmp_path)) == pairs
+    duplicates.dismiss_pair(tmp_path, "a.wav", "b.wav")
     b.unlink()
     assert not duplicates.visible_pairs(duplicates.save_report(tmp_path, pairs, 0.8))
+
+
+def test_score_is_the_same_either_way_round():
+    ref = np.array([0.0, 0.0, 0.0, 1.0])
+    u, v = [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]
+    a, b = np.array([u, u]), np.array([u, v])
+    assert duplicates.score(a, b, ref) == pytest.approx(duplicates.score(b, a, ref))
+
+
+def test_a_short_song_must_line_up_with_the_long_one():
+    ref = np.array([0.0, 0.0, 0.0, 0.0, 1.0])
+    e = ref + 0.01 * np.eye(5)[:4]  # close to the reference, so centring leaves four near-orthogonal directions
+    long = np.array([e[0], e[1], e[2], e[3]])
+    in_order = np.array([e[1], e[2], e[3]])  # windows 1..3 of the long song
+    scattered = np.array([e[3], e[0], e[2]])  # each window exists in the long song, but not in this order
+    assert duplicates.score(in_order, long, ref) == pytest.approx(1.0)
+    assert duplicates.score(scattered, long, ref) < 0.5
+
+
+def test_report_current_and_unchecked(tmp_path):
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    a.write_bytes(b"a")
+    b.write_bytes(b"b")
+    songs = {"a.wav": duplicates.file_identity(tmp_path, "a.wav"), "b.wav": duplicates.file_identity(tmp_path, "b.wav")}
+    assert not duplicates.report_current(tmp_path, ["a.wav", "b.wav"])  # no report yet
+    duplicates.save_report(tmp_path, [], 0.85, songs=songs)
+    assert duplicates.report_current(tmp_path, ["a.wav", "b.wav"])
+    assert not duplicates.report_current(tmp_path, ["a.wav", "b.wav", "c.wav"])  # a song was added
+    a.write_bytes(b"changed")
+    assert not duplicates.report_current(tmp_path, ["a.wav", "b.wav"])  # a song changed
+    duplicates.save_report(tmp_path, [], 0.85, songs={"b.wav": songs["b.wav"]}, unchecked=["a.wav"])
+    assert duplicates.load_report(tmp_path)["unchecked"] == ["a.wav"]
+    assert not duplicates.report_current(tmp_path, ["a.wav", "b.wav"])  # incomplete: run it again

@@ -93,8 +93,9 @@ class Extras:
             names = sorted(embeddings)
             return [{"a": names[0], "b": names[1], "score": 0.99}] if len(names) > 1 else []
 
-        def save_report(dataset, pairs, threshold, model="clap"):
+        def save_report(dataset, pairs, threshold, model="clap", songs=None, unchecked=None):
             extras.report = (pairs, threshold)
+            extras.report_songs = (sorted(songs or {}), sorted(unchecked or []))
             return {}
 
         self.stems = SimpleNamespace(
@@ -400,7 +401,7 @@ async def test_duplicate_pairs_are_listed_and_can_be_dismissed(env):
         await user.should_see("two.wav")
         user.find(marker="dismiss-duplicate").click()
         await user.should_see("No possible duplicates", retries=50)
-    assert duplicates.load_report(ds)["dismissed"] == [["one.wav", "two.wav"]]
+    assert [(e["a"], e["b"]) for e in duplicates.load_report(ds)["dismissed"]] == [("one.wav", "two.wav")]
     assert webprep.duplicate_pairs(ds) == (True, [])
 
 
@@ -487,11 +488,12 @@ def test_missing_count_for_duplicates_uses_the_cache_and_the_report(tmp_path, wo
     state = {"cached": False, "report": False}
     dups = SimpleNamespace(cached_embedding=lambda d, a: np.ones(2) if state["cached"] else None,
                            load_report=lambda d: {"updated": "now" if state["report"] else None},
+                           report_current=lambda d, rels: state["report"] and rels == ["a.wav"],
                            visible_pairs=lambda r: [])
     monkeypatch.setattr(webprep, "_module", lambda name: dups if name == "duplicates" else None)
     assert webprep.missing_count([row], form, tmp_path) == 1  # no embedding
     state["cached"] = True
-    assert webprep.missing_count([row], form, tmp_path) == 1  # embeddings cached but no report yet
+    assert webprep.missing_count([row], form, tmp_path) == 1  # embeddings cached but no current report
     state["report"] = True
     assert webprep.missing_count([row], form, tmp_path) == 0
     assert webprep.missing_count([row], {**form, "duplicates": False}, tmp_path) == 0
