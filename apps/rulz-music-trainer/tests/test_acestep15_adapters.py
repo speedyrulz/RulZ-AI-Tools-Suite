@@ -463,3 +463,49 @@ def test_the_real_xl_signatures_take_the_names_render_checks_for():
     assert "diffusion_guidance_scale" in base and "infer_steps" in base
     assert "fix_nfe" in turbo and "infer_steps" not in turbo
     assert "diffusion_guidance_sale" in inspect.signature(model_class("base").generate_audio).parameters
+
+
+def test_keep_without_a_peft_folder_removes_an_older_one_of_the_same_name(tmp_path):
+    from rulzmusic import export_checkpoint as ec
+    single, folder = tmp_path / "x-chosen.safetensors", tmp_path / "x-chosen_peft"
+    single.write_bytes(b"old lora")
+    folder.mkdir()
+    (folder / "adapter_model.safetensors").write_bytes(b"old lora folder")
+    ec._write_both(tmp_path, single, None, lambda path: path.write_bytes(b"new lokr"), None, drop=folder)
+    assert single.read_bytes() == b"new lokr" and not folder.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x-chosen.safetensors"]
+
+
+def test_a_weight_in_two_shards_is_refused(tmp_path):
+    import json as _json
+
+    import torch as _torch
+    from safetensors.torch import save_file
+
+    from rulzmusic.families.acestep15 import stage as st
+    w = {"a.weight": _torch.zeros(2, 2)}
+    save_file(w, str(tmp_path / "s1.safetensors"))
+    save_file(w, str(tmp_path / "s2.safetensors"))
+    (tmp_path / "model.safetensors.index.json").write_text(_json.dumps(
+        {"weight_map": {"a.weight": "s1.safetensors", "b.weight": "s2.safetensors"}}))
+    (tmp_path / "config.json").write_text("{}")
+
+    class Tiny(_torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = _torch.nn.Linear(2, 2, bias=False)
+
+    class Cfg:
+        @classmethod
+        def from_pretrained(cls, _):
+            return cls()
+
+    Tiny.config_class = Cfg
+    Tiny.__init__.__defaults__ = None
+    orig = st.model_class
+    st.model_class = lambda variant: type("T", (Tiny,), {"__init__": lambda self, config: Tiny.__init__(self)})
+    try:
+        with pytest.raises(RuntimeError, match="more than one shard"):
+            st.load_official_model("base", tmp_path, _torch.float32)
+    finally:
+        st.model_class = orig

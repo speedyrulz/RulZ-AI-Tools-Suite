@@ -203,7 +203,10 @@ def _run_names(output_root: Path, race_name: str, setting: str, values: list) ->
 
     names: list[str] = []
     for value in values:
-        base = safe_job_name(f"{race_name}-{setting}-{_value_text(value)}")
+        # the setting and value (an adapter's learning rate included) are what tell the runs apart: when the name
+        # is too long, the race name is shortened, never the value
+        tail = safe_job_name(f"-{setting}-{_value_text(value)}".lstrip("-"))
+        base = safe_job_name(f"{race_name[:max(1, 63 - len(tail))].rstrip('-_.')}-{tail}")
         name, n = base, 1
         while name in names or name == race_name:
             n += 1

@@ -261,6 +261,9 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
     unexpected: list[str] = []
     for name in names:
         shard = load_file(str(folder / name))
+        twice = sorted(seen.intersection(shard))
+        if twice:  # a later shard would silently replace the earlier copy
+            raise RuntimeError(f"{folder}: {len(twice)} weights are in more than one shard, for example {twice[:3]}")
         _, extra = model.load_state_dict(shard, strict=False)  # copies the matching tensors, cast to `dtype`
         seen.update(shard)
         unexpected.extend(extra)

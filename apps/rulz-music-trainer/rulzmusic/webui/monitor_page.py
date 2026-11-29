@@ -550,9 +550,12 @@ def build() -> None:
             cps = [str(c) for c in (status.get("checkpoints") or []) if c]
             raw_exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
             candidates = {str(k): str(v).strip() for k, v in raw_exports.items()
-                          if isinstance(v, str) and v.strip() and safe_relative(v.strip())}
-            if any((job_dir / rel).exists() for rel in candidates.values()):
-                exports = {k: rel for k, rel in candidates.items() if (job_dir / rel).exists()}
+                          if isinstance(v, str) and v.strip()}
+            # Only plain relative paths are looked up on disk: an exists() on a share named in status.json would
+            # contact that server (see jobs.safe_relative). Other rows are still listed; open_path refuses them.
+            present = {k for k, rel in candidates.items() if safe_relative(rel) and (job_dir / rel).exists()}
+            if present:
+                exports = {k: rel for k, rel in candidates.items() if k in present or not safe_relative(rel)}
             else:
                 exports = candidates
             key = (tuple(cps), tuple(sorted(exports.items())))
