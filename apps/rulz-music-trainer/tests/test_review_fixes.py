@@ -83,7 +83,8 @@ def test_acestep_stage_lists_its_cache_relevant_settings():
     stage = AceStepAcousticStage(AceStepSettings(tag_position="append", cache_max_seconds=60.0, model_dtype="float16",
                                                  vae_dtype="float32"))
     assert stage.cache_settings() == {"tag_position": "append", "cache_max_seconds": 60.0,
-                                      "model_dtype": "float16", "vae_dtype": "float32"}
+                                      "model_dtype": "float16", "vae_dtype": "float32",
+                                      "loudness_lufs": None, "audio_source": "mix"}
 
 
 # ---- 2. cache names

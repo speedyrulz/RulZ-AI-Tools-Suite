@@ -11,6 +11,8 @@ model:
   alpha: 16
   max_seconds: 30                 # crop length per training example
   gradient_checkpointing: true
+  audio_source: mix               # mix (full songs) or instrumental (needs Prepare with Stems run first)
+  loudness_lufs: null             # null (off) or a target in LUFS (-40 to -5, e.g. -14) matched before encoding
   # dit_dir / vae_dir / text_encoder_dir: local folders; leave out to download from Hugging Face
 
 train:

@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 import yaml
-from nicegui import run, ui
+from nicegui import background_tasks, run, ui
 
 from . import audio, dataset, prep, state
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok
@@ -19,6 +19,7 @@ from .theme import button, set_button_kind
 from .widgets import card, folder_input, page_title
 
 ROWS_SHOWN = 100
+DUPLICATES_SHOWN = 20
 
 
 def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir: str = "") -> str:
@@ -75,9 +76,16 @@ def build() -> None:
                 chk_analysis = ui.checkbox("BPM and key", value=bool(form["analysis"]))
                 source_sel = ui.select(prep.LYRICS_SOURCES, label="Lyrics source", value=form["lyrics_source"]) \
                     .props("outlined dense").classes("w-72")
+            with ui.row().classes("w-full items-center gap-4"):
+                ui.label("Also").classes("text-sm rulz-muted")
+                chk_stems = ui.checkbox(prep.STEMS_LABEL, value=bool(form["stems"]))
+                chk_lyrics_vocals = ui.checkbox(prep.LYRICS_VOCALS_LABEL, value=bool(form["lyrics_vocals"]))
+                chk_duplicates = ui.checkbox(prep.DUPLICATES_LABEL, value=bool(form["duplicates"]))
+            ui.label("Stems are written into the hidden .rulz_stems folder of the dataset; the songs themselves are "
+                     "never changed. Duplicates are only listed below, nothing is deleted.").classes("rz-hint")
             lrclib_sw = ui.switch(prep.LRCLIB_LABEL, value=False)
             ui.label("Saved in the dataset folder (.rulz_dataset.json) when you start. Off by default.").classes("rz-hint")
-            ui.label(prep.DOWNLOADS_NOTE).classes("rz-hint")
+            ui.label(prep.downloads_note()).classes("rz-hint")
             prep_info = ui.label("").classes("text-sm rulz-muted")
             with ui.row().classes("items-center gap-3"):
                 prep_all_btn = button("Prepare all", icon="auto_fix_high")
@@ -91,6 +99,12 @@ def build() -> None:
             prep_bar = ui.linear_progress(value=0, show_value=False).props("rounded size=8px")
             prep_bar.set_visibility(False)
             prep_note = ui.label("").classes("text-sm rz-warn")
+
+        with card("Possible duplicates", "content_copy",
+                  "Songs that sound almost the same, found with Find duplicates. Nothing is deleted: listen to a pair "
+                  "and remove a song yourself if you want to."):
+            dup_info = ui.label("").classes("text-sm rulz-muted")
+            dup_box = ui.column().classes("w-full gap-3")
 
         with card("Songs", "queue_music"):
             with ui.row().classes("w-full items-center gap-3"):
@@ -145,7 +159,7 @@ def build() -> None:
 
         def song(row: dict) -> None:
             heads: dict = {}
-            view: dict = {"current": lambda: {}, "editor": None}
+            view: dict = {"current": lambda: {}, "editor": None, "stems_shown": None, "stems_box": None}
             with ui.expansion().props("dense").classes("rz-song w-full") as exp:
                 with exp.add_slot("header"):
                     with ui.element("div").classes("rz-song-head"):
@@ -190,6 +204,8 @@ def build() -> None:
                 paint_heads()
                 if built["done"]:
                     render_editor(drafts)
+                    if view["stems_shown"] != row.get("stems"):  # the prepare job made (or rewrote) the stems
+                        background_tasks.create(render_stems())
                 update_summary()
 
             data["views"][row["rel"]] = lambda new: apply(new, view["current"]())
@@ -197,6 +213,19 @@ def build() -> None:
             async def reload_row(drafts: dict | None = None) -> None:
                 new = await run.io_bound(dataset.song_row, Path(row["path"]), Path(root()))
                 apply(new, drafts)
+
+            async def render_stems() -> None:
+                """Players for the two current stems (nothing when there are none), under the player of the mix."""
+                box = view["stems_box"]
+                files = await run.io_bound(prep.stem_files, root(), row["path"])
+                view["stems_shown"] = await run.io_bound(prep.stem_stamp, root(), row["path"]) if files else None
+                box.clear()
+                if not files:
+                    return
+                with box:
+                    for name, label in prep.STEM_LABELS.items():
+                        ui.label(f"{label} stem").classes("text-sm rulz-muted").mark(f"stem-{name}")
+                        await audio_player(prep.stems_dir(root()), files[name])
 
             def render_editor(drafts: dict | None = None) -> None:
                 drafts = drafts or {}
@@ -350,10 +379,58 @@ def build() -> None:
                     holder = ui.column().classes("w-full")
                     with holder:
                         await audio_player(folder.value.strip(), row["path"])
+                    view["stems_box"] = ui.column().classes("w-full gap-1")
                     view["editor"] = ui.column().classes("w-full gap-2")
                 render_editor()
+                await render_stems()
 
             exp.on_value_change(lambda e: fill() if e.value and not built["done"] else None)
+
+        async def render_duplicates() -> None:
+            """The pairs of the duplicate report that are not dismissed, each song with its own player."""
+            path = root()
+            dup_box.clear()
+            if not path or path != data.get("path"):
+                dup_info.set_text("")
+                return
+            checked, pairs = await run.io_bound(prep.duplicate_pairs, path)
+            unchecked = await run.io_bound(prep.duplicates_unchecked, path) if checked else []
+            gap = (f" {len(unchecked)} song{'s' if len(unchecked) != 1 else ''} could not be compared (see the song's "
+                   "notes); run Find duplicates again.") if unchecked else ""
+            data["pairs"] = pairs
+            if not pairs:
+                dup_info.set_text(("No possible duplicates." + gap) if checked else
+                                  "Not checked yet: tick Find duplicates in Prepare and run it.")
+                return
+            shown = pairs[:data["dup_limit"]]
+            dup_info.set_text(f"{len(pairs)} possible pair{'s' if len(pairs) != 1 else ''}"
+                              + (f", {len(shown)} shown" if len(shown) < len(pairs) else "") + "." + gap)
+            with dup_box:
+                for pair in shown:
+                    with ui.column().classes("rz-suggest gap-2 w-full").mark("duplicate-pair"):
+                        with ui.row().classes("w-full items-center gap-3"):
+                            ui.label(f"Similarity {float(pair.get('score') or 0.0):.3f}").classes("text-sm rz-num rz-warn")
+                            button("Not the same song", icon="close",
+                                   on_click=lambda p=pair: dismiss_duplicate(p)).mark("dismiss-duplicate")
+                        with ui.row().classes("w-full gap-4 no-wrap items-start"):
+                            for key in ("a", "b"):
+                                with ui.column().classes("flex-1 gap-1 min-w-0"):
+                                    ui.label(pair[key]).classes("rulz-mono text-sm")
+                                    await audio_player(path, Path(path) / pair[key])
+                if len(shown) < len(pairs):
+                    async def more() -> None:
+                        data["dup_limit"] += DUPLICATES_SHOWN
+                        await render_duplicates()
+                    button(f"Show more ({len(pairs) - len(shown)} left)", on_click=more)
+
+        async def dismiss_duplicate(pair: dict) -> None:
+            try:
+                await run.io_bound(prep.dismiss_duplicate, root(), pair["a"], pair["b"])
+            except Exception as e:  # noqa: BLE001
+                notify_error(e)
+                return
+            await render_duplicates()
+            notify_ok("Marked as not the same song.")
 
         def update_summary() -> None:
             s = dataset.summarize(data["rows"])
@@ -366,7 +443,7 @@ def build() -> None:
                               f"{dataset.CACHE_MB_PER_SONG:g} MB per song for the text conditioning).")
             rows = data["rows"]
             if rows:
-                missing = prep.missing_count(rows, form)
+                missing = prep.missing_count(rows, form, root())
                 reading = sum(1 for r in rows if r["read"])
                 waiting = sum(1 for r in rows if r["suggested"])
                 parts = [f"{missing} of {len(rows)} songs need preparing"]
@@ -392,8 +469,11 @@ def build() -> None:
             data["path"] = path
             data["rows"] = []
             data["limit"] = ROWS_SHOWN
+            data["dup_limit"] = DUPLICATES_SHOWN
             data["views"] = {}
             container.clear()
+            dup_box.clear()
+            dup_info.set_text("")
             encode_btn.disable()
             prep_all_btn.disable()
             prep_missing_btn.disable()
@@ -417,6 +497,7 @@ def build() -> None:
             lrclib_sw.set_value(await run.io_bound(dataset.read_lrclib, path))
             update_summary()
             render_rows()
+            await render_duplicates()
             if not rows:
                 summary.set_text("No audio files found (wav, flac, mp3, ogg, m4a, aac, opus). Hidden files and folders are skipped.")
             sync_encode()
@@ -436,16 +517,19 @@ def build() -> None:
 
         # ---- Prepare ---------------------------------------------------------------------------------------
         for key, el in (("lyrics", chk_lyrics), ("captions", chk_captions), ("analysis", chk_analysis),
-                        ("lyrics_source", source_sel)):
+                        ("lyrics_source", source_sel), ("stems", chk_stems), ("lyrics_vocals", chk_lyrics_vocals),
+                        ("duplicates", chk_duplicates)):
             el.on_value_change(lambda e, k=key: (form.__setitem__(k, e.value), update_summary()))
-        chk_lyrics.on_value_change(lambda e: source_sel.set_enabled(bool(e.value)))
+        chk_lyrics.on_value_change(lambda e: (source_sel.set_enabled(bool(e.value)),
+                                              chk_lyrics_vocals.set_enabled(bool(e.value))))
         source_sel.set_enabled(bool(form["lyrics"]))
+        chk_lyrics_vocals.set_enabled(bool(form["lyrics"]))
 
         def sync_prep_buttons() -> None:
             idle = not prep_stop_btn.visible and not busy_reason()
             for btn in (prep_all_btn, prep_missing_btn):
                 btn.set_enabled(idle and bool(data["rows"]))
-            prep_missing_btn.set_enabled(idle and prep.missing_count(data["rows"], form) > 0)
+            prep_missing_btn.set_enabled(idle and prep.missing_count(data["rows"], form, root()) > 0)
 
         async def refresh_rows() -> None:
             """Read the songs again after a preparation and redraw the rows that changed (unsaved text stays)."""
@@ -468,6 +552,7 @@ def build() -> None:
                     old.clear()
                     old.update(new)
             update_summary()
+            await render_duplicates()
 
         async def sync_prep() -> None:
             running = st.prep.is_running()

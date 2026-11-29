@@ -8,7 +8,7 @@ from nicegui import ui
 from . import dataset, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
-from .runconfig import SCHEDULERS, TRAIN_VARIANTS, job_dir_of, run_config_fields, to_yaml, validate
+from .runconfig import AUDIO_SOURCES, SCHEDULERS, TRAIN_VARIANTS, job_dir_of, run_config_fields, to_yaml, validate
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title
 
@@ -63,6 +63,11 @@ def build() -> None:
                     number("Rank", "rank", minimum=1, integer=True)
                     number("Alpha", "alpha", minimum=0.01)
                 number("Crop length (seconds)", "max_seconds", minimum=1, hint="30 s crops are twice as fast per step; whole songs need 240")
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    select("Train on", "audio_source", dict(AUDIO_SOURCES),
+                           "Instrumental stems need Prepare with Stems run first")
+                    number("Loudness target (LUFS)", "loudness_lufs",
+                           hint="Empty leaves loudness as it is; -14 is typical").props("placeholder=-14 stack-label")
                 switch("Gradient checkpointing", "gradient_checkpointing")
 
             with card("Optimisation", "tune"):

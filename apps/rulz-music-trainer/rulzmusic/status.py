@@ -17,7 +17,7 @@ STATUS_NAME = "status.json"
 STOP_NAME = "STOP"
 VERSION = 1
 STATES = ("starting", "downloading", "encoding", "training", "sampling", "exporting",
-          "analysing", "transcribing", "captioning",  # the dataset preparation job (rulzmusic.prepare)
+          "analysing", "separating", "transcribing", "captioning", "comparing",  # the dataset preparation job (rulzmusic.prepare)
           "done", "stopped", "failed")
 FINAL_STATES = ("done", "stopped", "failed")
 MAX_LOSSES = 2000  # the losses list stays under this many entries

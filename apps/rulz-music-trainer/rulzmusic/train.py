@@ -248,13 +248,28 @@ def resolve_rights(cfg: RunConfig) -> dict[str, str]:
     return {"source": "unknown", "note": ""}
 
 
+def _audio_source(cfg: RunConfig, stage: Any = None, family: Any = None) -> str:
+    for obj in (stage, family):
+        source = getattr(getattr(obj, "settings", None), "audio_source", None)
+        if source and source != "mix":
+            return str(source)
+    if isinstance(cfg.model, dict) and cfg.model.get("audio_source"):
+        return str(cfg.model["audio_source"])
+    for obj in (stage, family):
+        source = getattr(getattr(obj, "settings", None), "audio_source", None)
+        if source:
+            return str(source)
+    return "mix"
+
+
 def default_sample_prompts(cfg: RunConfig, stage) -> list[dict]:
     """"in_style" (the first dataset item's caption and lyrics) and "instrumental" (its caption, no lyrics)."""
     files = scan_dataset(cfg.dataset)
     first = read_sidecars(files[0]) if files else {}
     caption_of = getattr(stage, "sample_caption", None)  # the stage may apply the item's custom tag
     caption = caption_of(first) if callable(caption_of) else first.get("caption", "")
-    return [{"name": "in_style", "caption": caption, "lyrics": first.get("lyrics", "")},
+    lyrics = "[Instrumental]" if _audio_source(cfg, stage) == "instrumental" else first.get("lyrics", "")
+    return [{"name": "in_style", "caption": caption, "lyrics": lyrics},
             {"name": "instrumental", "caption": caption, "lyrics": "[Instrumental]"}]
 
 
@@ -272,6 +287,18 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     files = scan_dataset(dataset)
     if not files:
         raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {dataset}")
+    instrumental = _audio_source(cfg, stage, family) == "instrumental"
+    if instrumental:
+        from .prep.stems import stem_path, stems_current
+
+        missing = [audio.relative_to(dataset).as_posix() for audio in files if not stems_current(dataset, audio)]
+        if missing:
+            shown = ", ".join(missing[:5])
+            more = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+            raise ValueError(
+                f"{len(missing)} of {len(files)} song(s) have no current instrumental stem ({shown}{more}): "
+                "run Prepare with Stems first"
+            )
     variant = getattr(getattr(family, "settings", None), "variant", "") or ""
     cache_dir = Path(cfg.cache_dir) if cfg.cache_dir else dataset / ".rulz_cache" / f"{cfg.family}-{variant}"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -298,7 +325,12 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
             raise StopRequested("stopped while encoding")
         target = cache_dir / _cache_name(audio, dataset)
         sidecars = read_sidecars(audio)
-        key = _item_key(audio, sidecars, settings)
+        source_audio = audio
+        if instrumental:
+            source_audio = Path(stem_path(dataset, audio, "instrumental"))
+            sidecars["audio_path"] = str(source_audio)
+            sidecars["lyrics"] = "[Instrumental]"
+        key = _item_key(source_audio, sidecars, settings)
         if target.is_file():
             try:
                 entry = torch.load(target, map_location="cpu", weights_only=True)

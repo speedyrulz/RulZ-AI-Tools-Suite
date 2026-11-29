@@ -25,10 +25,88 @@ SOURCE_NAMES = {"acestep": "ACE-Step transcriber", "acestep-captioner": "ACE-Ste
 LRCLIB_LABEL = "Look up lyrics on lrclib.net: sends each song's artist and title to that public service"
 DOWNLOADS_NOTE = ("The first time, models are downloaded: the ACE-Step transcriber and captioner about 22 GB each, "
                   "Whisper large-v3 about 3 GB.")
+STEMS_LABEL = "Stems (vocals and instrumental)"
+LYRICS_VOCALS_LABEL = "Lyrics from the vocal stem"
+DUPLICATES_LABEL = "Find duplicates"
+STEMS_DIR = ".rulz_stems"  # `rulzmusic.prep.stems.STEMS_DIR`, used when that module is not there
+STEM_LABELS = {"vocals": "Vocals", "instrumental": "Instrumental"}
+STATE_WORDS = {"starting": "Starting", "downloading": "Downloading", "analysing": "Analysing",
+               "separating": "Separating", "transcribing": "Transcribing", "captioning": "Captioning",
+               "comparing": "Comparing"}
 
 
 def default_form() -> dict[str, Any]:
-    return {"lyrics": True, "captions": True, "analysis": True, "lyrics_source": "auto"}
+    return {"lyrics": True, "captions": True, "analysis": True, "lyrics_source": "auto",
+            "stems": False, "lyrics_vocals": False, "duplicates": False}
+
+
+def downloads_note() -> str:
+    """The downloads note with the separator and the CLAP model added (their sizes when those modules are there)."""
+    parts = []
+    for module, name, use in (("stems", "HTDemucs", "stems"), ("duplicates", "the CLAP music model", "duplicates")):
+        try:
+            mod = importlib.import_module(f"rulzmusic.prep.{module}")
+            size = int(getattr(mod, "SEPARATOR_DOWNLOAD_MB" if module == "stems" else "CLAP_DOWNLOAD_MB"))
+            parts.append(f"{name} about {size} MB (for {use})")
+        except Exception:  # noqa: BLE001  (the module or its size constant is not there: say it without a size)
+            parts.append(f"{name} (for {use})")
+    return f"{DOWNLOADS_NOTE} Also {parts[0]} and {parts[1]}."
+
+
+def _module(name: str) -> Any | None:
+    try:
+        return importlib.import_module(f"rulzmusic.prep.{name}")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def stems_dir(dataset: str | Path) -> Path:
+    mod = _module("stems")
+    return Path(dataset) / str(getattr(mod, "STEMS_DIR", STEMS_DIR))
+
+
+def stem_files(dataset: str | Path, audio: str | Path) -> dict[str, Path]:
+    """`{"vocals": path, "instrumental": path}` when the song's stems are current, else an empty dict."""
+    mod = _module("stems")
+    if mod is None:
+        return {}
+    try:
+        if not mod.stems_current(Path(dataset), Path(audio)):
+            return {}
+        return {name: Path(mod.stem_path(Path(dataset), Path(audio), name)) for name in STEM_LABELS}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def duplicate_pairs(dataset: str | Path) -> tuple[bool, list[dict]]:
+    """`(checked, pairs)`: whether a duplicate report exists, and its pairs that are not dismissed and whose songs both
+    still exist (`{"a": rel, "b": rel, "score": float}`, best first). Nothing found or readable gives `(False, [])`."""
+    mod = _module("duplicates")
+    if mod is None:
+        return False, []
+    try:
+        report = mod.load_report(Path(dataset))
+        return bool(report.get("updated")), [dict(p) for p in mod.visible_pairs(report)]
+    except Exception:  # noqa: BLE001
+        return False, []
+
+
+def duplicates_unchecked(dataset: str | Path) -> list[str]:
+    """The songs the last duplicate check could not compare (the report is incomplete without them)."""
+    mod = _module("duplicates")
+    if mod is None:
+        return []
+    try:
+        return list(mod.load_report(Path(dataset)).get("unchecked") or [])
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def dismiss_duplicate(dataset: str | Path, a: str, b: str) -> None:
+    mod = _module("duplicates")
+    if mod is None:
+        raise RuntimeError("The duplicate finder is not available.")
+    mod.dismiss_pair(Path(dataset), a, b)
 
 
 def backend() -> Any | None:
@@ -97,14 +175,21 @@ def source_text(info: dict) -> str:
 def build_args(form: dict[str, Any], *, only: list[str] | None = None, redo: bool = False,
                hf_cache_dir: str = "") -> list[str]:
     """The options of `python -m rulzmusic.prepare` for the Prepare card's choices. ValueError when nothing is chosen."""
-    if not (form.get("lyrics") or form.get("captions") or form.get("analysis")):
-        raise ValueError("Choose what to generate: lyrics, captions, or BPM and key.")
+    if not (form.get("lyrics") or form.get("captions") or form.get("analysis") or form.get("stems")
+            or form.get("duplicates")):
+        raise ValueError("Choose what to generate: lyrics, captions, BPM and key, stems, or duplicates.")
     source = form.get("lyrics_source") or "auto"
     if source not in LYRICS_SOURCES:
         raise ValueError(f"unknown lyrics source {source!r}")
     args = ["--lyrics", source if form.get("lyrics") else "none",
             "--captions", "acestep" if form.get("captions") else "none",
             "--analysis" if form.get("analysis") else "--no-analysis"]
+    if form.get("stems"):
+        args.append("--stems")
+    if form.get("lyrics") and form.get("lyrics_vocals"):
+        args += ["--lyrics-from", "vocals"]
+    if form.get("duplicates"):
+        args.append("--duplicates")
     for rel in only or []:
         args.append(f"--only={rel}")  # "=" so that a name starting with "-" is still a value
     if redo:
@@ -118,15 +203,64 @@ def utc_stamp(now: datetime | None = None) -> str:
     return (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
 
 
-def missing_count(rows: list[dict], form: dict[str, Any] | None = None) -> int:
+def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset: str | Path | None = None) -> int:
     """Songs "Prepare missing only" would work on: no `.rulz_prep` record, a record of other audio (size or modification
-    time changed), or any field the form asks for that is missing or failed. The job uses the same rule."""
+    time changed), or any field the form asks for that is missing or failed (the job uses the same rule); also, when
+    ticked, a song without current stems, a song that needs lyrics from a vocal stem it does not have yet, and (with
+    the `dataset` folder given) a song without a cached embedding. With every embedding cached but no duplicate
+    report yet, the count is 1: the job still has the report to write."""
     form = form or default_form()
     wanted = wanted_fields(bool(form.get("lyrics")), bool(form.get("captions")), bool(form.get("analysis")))
-    return sum(1 for r in rows if fields_to_prepare(r.get("prep"), Path(r["path"]), wanted))
+    dup = None
+    if form.get("duplicates") and dataset is not None:
+        dup = _module("duplicates")
+    count = 0
+    for r in rows:
+        audio = Path(r["path"])
+        need = fields_to_prepare(r.get("prep"), audio, wanted)
+        missing = bool(need)
+        if form.get("stems") and not r.get("stems"):
+            missing = True
+        if form.get("lyrics") and form.get("lyrics_vocals") and need & {"lyrics", "language"} and not r.get("stems"):
+            missing = True
+        if dup is not None and not missing:
+            try:
+                missing = dup.cached_embedding(Path(dataset), audio) is None
+            except Exception:  # noqa: BLE001
+                missing = False
+        count += 1 if missing else 0
+    if dup is not None and rows and count == 0:
+        try:
+            rels = [Path(r["path"]).resolve().relative_to(Path(dataset).resolve()).as_posix() for r in rows]
+            current = dup.report_current(Path(dataset), rels)
+        except Exception:  # noqa: BLE001
+            current = True
+        if not current:  # songs added, removed or changed since the report, or some could not be compared
+            return 1
+    return count
 
 
-def progress_text(status: dict | None, state_word: str) -> str:
+def stem_stamp(dataset: str | Path, audio: str | Path) -> tuple | None:
+    """None when the song has no current stems, else the size and modification time of both stem files: it changes
+    whenever the stems are written again, so an open song knows to rebuild its players."""
+    files = stem_files(dataset, audio)
+    if not files:
+        return None
+    try:
+        out: list[int] = []
+        for name in STEM_LABELS:
+            st = files[name].stat()
+            out += [st.st_size, st.st_mtime_ns]
+        return tuple(out)
+    except (OSError, KeyError):
+        return None
+
+
+def progress_text(status: dict | None, state_word: str = "") -> str:
+    """"Separating: 3 of 10 songs". Without a word, the one of the status file's state (all the prepare job's states,
+    separating and comparing included)."""
+    if not state_word:
+        state_word = STATE_WORDS.get(str((status or {}).get("state") or ""), "")
     if not status:
         return state_word
     step, steps = int(status.get("step") or 0), int(status.get("steps") or 0)

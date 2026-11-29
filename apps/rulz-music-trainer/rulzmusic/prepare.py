@@ -2,22 +2,27 @@
 
     python -m rulzmusic.prepare <dataset> [--job-dir DIR] [--lyrics auto|acestep|whisper|none]
         [--captions acestep|none] [--analysis | --no-analysis] [--only <relative path> ...] [--redo]
-        [--precision bf16|nf4] [--device cuda|cuda:N|cpu] [--hf-cache-dir DIR]
+        [--stems] [--lyrics-from mix|vocals] [--duplicates] [--precision bf16|nf4] [--device cuda|cuda:N|cpu]
+        [--hf-cache-dir DIR]
 
 For every song it produces lyrics (with section tags) and their language, a caption, BPM, key and duration:
 - lyrics and language: a transcriber (`acestep` or `whisper`); when the dataset opted in (`"lrclib": true` in
   `<dataset>/.rulz_dataset.json`) lrclib's lyrics replace the transcript if they match it (`LRCLIB_MIN_SCORE`);
 - caption: ACE-Step's captioner;
-- BPM, key, duration: detectors, never a model.
+- BPM, key, duration: detectors, never a model;
+- optional (`--stems`): vocal and instrumental stems in `<dataset>/.rulz_stems/` (HTDemucs). The transcriber can read
+  the vocal stem instead of the mix (`--lyrics-from vocals`) and training can use the instrumental;
+- optional (`--duplicates`): CLAP embeddings of every song and a report of near-identical pairs in
+  `<dataset>/.rulz_prep/duplicates.json`. Nothing is deleted.
 
 Never overwrite: a value is written to the song's sidecar only when the sidecar (or that JSON key) does not exist yet.
 Otherwise it is stored as a suggestion for the Dataset page (Accept / Dismiss), or as `kept` when it equals the user's
 value. What was done is kept per song in `<dataset>/.rulz_prep/<cache name>.json` (schema version 1, see
 `_research/m3-contract.md`).
 
-Models run one at a time over all songs (transcriber, then captioner), each freed before the next one is loaded. With
-`--job-dir` the job writes `status.json` (states starting, downloading, analysing, transcribing, captioning, done /
-stopped / failed; `step` / `steps` count songs within the state) and stops between songs when `STOP` appears there.
+Models run one at a time over all songs (separator, transcriber, captioner, duplicate embedder), each freed before the
+next one is loaded. With `--job-dir` the job writes `status.json` (states starting, downloading, analysing, separating,
+transcribing, captioning, comparing, done / stopped / failed; `step` / `steps` count songs within the state) and stops between songs when `STOP` appears there.
 """
 from __future__ import annotations
 
@@ -36,6 +41,7 @@ from typing import Any
 import numpy as np
 
 from .status import StatusWriter, stop_requested
+from .prep import DEFAULT_LYRICS_FROM
 from .prep.omni import has_words
 from .prep.store import (ANALYSIS_FIELDS, CAPTION_FIELDS, LYRICS_FIELDS, STORE_DIR, atomic_write as _atomic_write,
                          dataset_lock, fields_to_prepare, record_is_current, temp_name, wanted_fields)
@@ -50,6 +56,7 @@ NF4_BELOW_GIB = 23.0  # a "24 GB" card reports about 23.5 GiB: it gets bf16; sma
 LYRICS_CHOICES = ("auto", "acestep", "whisper", "none")
 CAPTION_CHOICES = ("acestep", "none")
 PRECISION_CHOICES = ("bf16", "nf4")
+LYRICS_FROM_CHOICES = ("mix", "vocals")
 
 FIELDS = ("lyrics", "language", "caption", "bpm", "keyscale", "duration")
 JSON_FIELDS = ("bpm", "keyscale", "language", "duration")  # kept as keys of `<name>.json`
@@ -77,6 +84,14 @@ def get_sections():
 
 def get_analysis():
     return importlib.import_module("rulzmusic.prep.analysis")
+
+
+def get_stems():
+    return importlib.import_module("rulzmusic.prep.stems")
+
+
+def get_duplicates():
+    return importlib.import_module("rulzmusic.prep.duplicates")
 
 
 def default_transcriber() -> str:
@@ -121,11 +136,11 @@ def gpu_memory_bytes(device: str) -> int | None:
     return int(torch.cuda.get_device_properties(index).total_memory)
 
 
-def download_model(repo: str, cache_dir: str | None) -> str:
+def download_model(repo: str, cache_dir: str | None, patterns: list[str] | None = None) -> str:
     """The local folder of a Hugging Face repository (the weights are downloaded the first time)."""
     from huggingface_hub import snapshot_download
 
-    return snapshot_download(repo_id=repo, cache_dir=cache_dir or None, allow_patterns=DOWNLOAD_PATTERNS)
+    return snapshot_download(repo_id=repo, cache_dir=cache_dir or None, allow_patterns=patterns or DOWNLOAD_PATTERNS)
 
 
 class _WhisperAdapter:
@@ -420,6 +435,9 @@ class PrepOptions:
     precision: str | None = None
     device: str | None = None
     hf_cache_dir: str | None = None
+    stems: bool = False
+    lyrics_from: str = DEFAULT_LYRICS_FROM
+    duplicates: bool = False
 
     def __post_init__(self) -> None:
         if self.lyrics not in LYRICS_CHOICES:
@@ -428,6 +446,8 @@ class PrepOptions:
             raise ValueError(f"captions must be one of {', '.join(CAPTION_CHOICES)}")
         if self.precision is not None and self.precision not in PRECISION_CHOICES:
             raise ValueError(f"precision must be one of {', '.join(PRECISION_CHOICES)}")
+        if self.lyrics_from not in LYRICS_FROM_CHOICES:
+            raise ValueError(f"lyrics_from must be one of {', '.join(LYRICS_FROM_CHOICES)}")
 
 
 def select_songs(dataset: Path, only: tuple[str, ...]) -> list[Path]:
@@ -460,6 +480,8 @@ class PrepJob:
         self.load_errors: list[str] = []
         self.stopped = False
         self.durations: dict[Path, float] = {}
+        self.stem_counts = {"written": 0, "failed": 0}
+        self.duplicate_pairs = 0
 
     # ---- plan
     def wanted(self) -> set[str]:
@@ -551,10 +573,14 @@ class PrepJob:
         self._state("starting")
         if any(self.need[s] & set(ANALYSIS_FIELDS) for s in songs):
             self._analyse(songs)
+        if not self._stop():
+            self._separate(songs)
         if not self._stop() and any(self.need[s] & set(LYRICS_FIELDS) for s in songs):
             self._transcribe(songs)
         if not self._stop() and any(self.need[s] & set(CAPTION_FIELDS) for s in songs):
             self._caption(songs)
+        if not self._stop() and self.options.duplicates:
+            self._find_duplicates()
         return self.summary()
 
     def summary(self) -> dict[str, Any]:
@@ -562,7 +588,8 @@ class PrepJob:
         for record in self.records.values():
             for entry in record["fields"].values():
                 counts[entry["status"]] = counts.get(entry["status"], 0) + 1
-        return {"songs": len(self.records), "fields": counts, "stopped": self.stopped, "errors": self.load_errors}
+        return {"songs": len(self.records), "fields": counts, "stopped": self.stopped, "errors": self.load_errors,
+                "stems": dict(self.stem_counts), "duplicates": {"pairs": self.duplicate_pairs}}
 
     def _duration(self, song: Path) -> float:
         if song not in self.durations:
@@ -616,12 +643,13 @@ class PrepJob:
             return
         self._store(song, field, convert(value), source, False)
 
-    def _load_model(self, repo: str, make):
+    def _load_model(self, repo: str, make, patterns: list[str] | None = None):
         """Download (state `downloading`) and load a model; None when that fails (the error is remembered) or when STOP
         came during the download (`self.stopped`: nothing is loaded and no song is marked failed)."""
         self._state("downloading")
         try:
-            path = download_model(repo, self.options.hf_cache_dir)
+            path = (download_model(repo, self.options.hf_cache_dir, patterns) if patterns
+                    else download_model(repo, self.options.hf_cache_dir))
             if self._stop():
                 return None
             return make(path)
@@ -629,6 +657,120 @@ class PrepJob:
             log.error("could not load %s: %s", repo, e, exc_info=not isinstance(e, ValueError))
             self.load_errors.append(f"could not load {repo}: {e}")
             return None
+
+    @staticmethod
+    def _release(model: Any) -> None:
+        """Close a model and give its GPU memory back before the next one is loaded."""
+        try:
+            model.close()
+        finally:
+            torch = sys.modules.get("torch")  # not imported yet: there is nothing to empty
+            try:
+                if torch is not None and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:  # a driver problem must never end the job
+                pass
+
+    def _note(self, song: Path, key: str, text: str | None) -> None:
+        """Set (or, with None, clear) a note on the song's record and keep it for the next save."""
+        self._touch(song, key)
+        _set_note(self.records[song], key, text)
+
+    def _load_separator(self):
+        """Load the stem separator (it fetches its own checkpoint, state `downloading`); None when that fails (the
+        error is remembered) or when STOP came meanwhile."""
+        self._state("downloading")
+        model = None
+        try:
+            cache = str(Path(self.options.hf_cache_dir) / "demucs") if self.options.hf_cache_dir else None  # not loose in the HF cache
+            model = get_stems().Separator(device=self.device, cache_dir=cache)
+            load = getattr(model, "load", None)
+            if callable(load):  # the weights are fetched here, not on the first song
+                load()
+        except Exception as e:
+            if model is not None:
+                try:
+                    self._release(model)
+                except Exception:
+                    pass
+            log.error("could not load the stem separator: %s", e, exc_info=not isinstance(e, ValueError))
+            self.load_errors.append(f"could not load the stem separator: {e}")
+            return None
+        if self._stop():
+            self._release(model)
+            return None
+        return model
+
+    def _stem_todo(self, songs: list[Path], stems: Any) -> list[Path]:
+        """Songs to separate: with `--stems` those whose stems are not current (all of them with `redo`), and with
+        `--lyrics-from vocals` the songs that need lyrics and have no current stems."""
+        out = []
+        for song in songs:
+            current = stems.stems_current(self.dataset, song)
+            if self.options.stems and (self.options.redo or not current):
+                out.append(song)
+            elif self.options.lyrics_from == "vocals" and not current and self.need[song] & set(LYRICS_FIELDS):
+                out.append(song)
+        return out
+
+    def _separate(self, songs: list[Path]) -> None:
+        if not (self.options.stems or self.options.lyrics_from == "vocals"):
+            return
+        try:
+            stems = get_stems()
+            todo = self._stem_todo(songs, stems)
+        except Exception as e:  # no separator module: the transcriber falls back to the mix, with a note
+            log.error("stems are not available: %s", e)
+            self.load_errors.append(f"stems are not available: {e}")
+            return
+        if not todo:
+            return
+        model = self._load_separator()
+        if model is None:
+            if self.stopped:
+                return
+            for song in todo:
+                self.stem_counts["failed"] += 1
+                self._note(song, "stems", self.load_errors[-1])
+                self._save(song)
+            return
+        try:
+            self._state("separating", len(todo))
+            for i, song in enumerate(todo, 1):
+                if self._stop():
+                    return
+                try:
+                    stat = song.stat()  # before reading: write_stems refuses when the song changed meanwhile
+                    stems.write_stems(self.dataset, song, model.separate_file(song),
+                                      source_stat=(stat.st_size, stat.st_mtime_ns))
+                except Exception as e:  # one bad song never stops the job
+                    self.stem_counts["failed"] += 1
+                    self._note(song, "stems", f"{type(e).__name__}: {e}")
+                    log.warning("%s: stems failed: %s", song.name, e)
+                else:
+                    self.stem_counts["written"] += 1
+                    self._note(song, "stems", None)
+                    log.info("%s: stems written", song.name)
+                self._save(song)
+                self._progress(i)
+        finally:
+            self._release(model)
+
+    def _lyrics_audio(self, song: Path, stems: Any) -> tuple[np.ndarray, int]:
+        """What the transcriber reads: with `--lyrics-from vocals` the vocal stem when it is current, else the mix (and
+        a note says the stem was missing)."""
+        if self.options.lyrics_from != "vocals":
+            self._note(song, "lyrics_source", None)
+            return load_audio(song)
+        try:
+            current = stems is not None and bool(stems.stems_current(self.dataset, song))
+        except Exception:
+            current = False
+        if current:
+            self._note(song, "lyrics_source", None)
+            return load_audio(stems.stem_path(self.dataset, song, "vocals"))
+        self._note(song, "lyrics_source", "vocal stem missing: transcribed from the mix")
+        return load_audio(song)
 
     def _transcribe(self, songs: list[Path]) -> None:
         todo = [s for s in songs if self.need[s] & set(LYRICS_FIELDS)]
@@ -643,6 +785,12 @@ class PrepJob:
                 self._fail(song, self.need[song] & set(LYRICS_FIELDS), kind, self.load_errors[-1])
                 self._save(song)
             return
+        stems = None
+        if self.options.lyrics_from == "vocals":
+            try:
+                stems = get_stems()
+            except Exception as e:
+                log.warning("stems are not available, transcribing from the mix: %s", e)
         try:
             self._state("transcribing", len(todo))
             for i, song in enumerate(todo, 1):
@@ -650,7 +798,7 @@ class PrepJob:
                     return
                 need = self.need[song] & set(LYRICS_FIELDS)
                 try:
-                    wave, sr = load_audio(song)
+                    wave, sr = self._lyrics_audio(song, stems)
                     result = model.transcribe(wave, sr)
                 except Exception as e:  # one bad song never stops the job
                     self._fail(song, need, kind, e)
@@ -659,7 +807,7 @@ class PrepJob:
                 self._save(song)
                 self._progress(i)
         finally:
-            model.close()
+            self._release(model)
 
     def _apply_transcript(self, song: Path, need: set[str], kind: str, result: dict[str, Any]) -> None:
         record = self.records[song]
@@ -736,7 +884,62 @@ class PrepJob:
                 self._save(song)
                 self._progress(i)
         finally:
-            model.close()
+            self._release(model)
+
+    def _find_duplicates(self) -> None:
+        """Embed every song of the dataset that has no cached embedding (not only the selected ones: a pair needs both
+        songs), then write the report of the pairs at the measured threshold. Nothing is deleted."""
+        try:
+            dup = get_duplicates()
+            everything = [p.resolve() for p in scan_dataset(self.dataset)]
+            todo = [s for s in everything if dup.cached_embedding(self.dataset, s) is None]
+        except Exception as e:
+            log.error("duplicates are not available: %s", e)
+            self.load_errors.append(f"duplicates are not available: {e}")
+            return
+        if todo:
+            model = self._load_model(dup.CLAP_REPO, lambda path: dup.ClapEmbedder(path, self.device),
+                                    getattr(dup, "CLAP_DOWNLOAD_PATTERNS", None))
+            if model is None:
+                return  # stopped, or the error is in load_errors: no report from a partial set
+            try:
+                self._state("comparing", len(todo))
+                for i, song in enumerate(todo, 1):
+                    if self._stop():
+                        return
+                    try:
+                        stat = song.stat()  # before reading: save_embedding refuses when the song changed meanwhile
+                        wave, sr = load_audio(song)
+                        dup.save_embedding(self.dataset, song, model.embed(wave, sr),
+                                           source_stat=(stat.st_size, stat.st_mtime_ns))
+                    except Exception as e:  # one bad song never stops the job
+                        log.warning("%s: duplicate check failed: %s", song.name, e)
+                        failure: str | None = f"{type(e).__name__}: {e}"
+                    else:
+                        failure = None
+                    if song in self.records:  # only the selected songs have a record to write the note into
+                        self._note(song, "duplicates", failure)
+                        self._save(song)
+                    self._progress(i)
+            finally:
+                self._release(model)
+        else:
+            self._state("comparing", 0)
+        embeddings, songs, unchecked = {}, {}, []
+        for song in everything:
+            rel = song.relative_to(self.dataset).as_posix()
+            stat = song.stat()  # before the cache read: a song changed after it is compared again next time
+            vector = dup.cached_embedding(self.dataset, song)
+            if vector is None:
+                unchecked.append(rel)  # could not be compared: the report says it is incomplete
+            else:
+                embeddings[rel] = vector
+                songs[rel] = [stat.st_size, stat.st_mtime_ns]
+        pairs = dup.find_pairs(embeddings, dup.DUPLICATE_THRESHOLD)
+        dup.save_report(self.dataset, pairs, dup.DUPLICATE_THRESHOLD, songs=songs, unchecked=unchecked)
+        self.duplicate_pairs = len(pairs)
+        log.info("duplicates: %d possible pair(s) among %d songs (%d could not be compared)", len(pairs),
+                 len(embeddings), len(unchecked))
 
 
 def _default_device() -> str:
@@ -794,6 +997,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", nargs="+", default=[], metavar="PATH", help="only these songs (paths relative to "
                                                                              "the dataset folder)")
     parser.add_argument("--redo", action="store_true", help="prepare the selected songs again, even if done")
+    parser.add_argument("--stems", action="store_true", help="write vocal and instrumental stems (HTDemucs) into "
+                                                             ".rulz_stems/ for the songs that have none")
+    parser.add_argument("--lyrics-from", choices=LYRICS_FROM_CHOICES, default=DEFAULT_LYRICS_FROM,
+                        help="audio the transcriber reads: the whole mix or the vocal stem (made when missing)")
+    parser.add_argument("--duplicates", action="store_true", help="find near-identical songs (CLAP embeddings); "
+                                                                  "report only, nothing is deleted")
     parser.add_argument("--precision", choices=PRECISION_CHOICES, help="default: nf4 below 24 GB of GPU memory")
     parser.add_argument("--device", help="cuda, cuda:N or cpu (default: cuda when available)")
     parser.add_argument("--hf-cache-dir", help="Hugging Face cache folder for the model downloads")
@@ -806,7 +1015,8 @@ def main(argv: list[str] | None = None) -> int:
             status = StatusWriter(args.job_dir, Path(args.job_dir).name, 0)
         options = PrepOptions(lyrics=args.lyrics, captions=args.captions, analysis=args.analysis,
                               only=tuple(args.only), redo=args.redo, precision=args.precision, device=args.device,
-                              hf_cache_dir=args.hf_cache_dir)
+                              hf_cache_dir=args.hf_cache_dir, stems=args.stems, lyrics_from=args.lyrics_from,
+                              duplicates=args.duplicates)
         summary = run(args.dataset, options, status)
     except KeyboardInterrupt:
         log.error("interrupted")

@@ -20,6 +20,7 @@ from ...core.stage import CacheField, Stage
 from ...core.window import Window
 
 DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
+AUDIO_SOURCES = ("mix", "instrumental")
 SAMPLE_RATE = 48000
 LATENT_RATE = 25.0  # latent frames per second: 48000 / 1920
 LATENT_CHANNELS = 64
@@ -64,12 +65,28 @@ class AceStepSettings:
     tag_position: str = "prepend"  # where a custom tag goes in the caption: prepend, append or replace
     timestep_mu: float = -0.4  # used until a model is loaded; its config then replaces both
     timestep_sigma: float = 1.0
+    loudness_lufs: float | None = None  # integrated loudness target (LUFS) before the VAE; None leaves audio as is
+    audio_source: str = "mix"  # mix (full songs) or instrumental (.rulz_stems instrumental stem)
 
     def __post_init__(self) -> None:
         if self.variant not in ("base", "sft", "turbo"):
             raise ValueError(f"variant must be base, sft or turbo, not {self.variant!r}")
         if self.rank < 1 or self.max_seconds <= 0:
             raise ValueError("rank must be >= 1 and max_seconds > 0")
+        if self.audio_source not in AUDIO_SOURCES:
+            raise ValueError(f"audio_source must be mix or instrumental, not {self.audio_source!r}")
+        if self.loudness_lufs is not None:
+            if isinstance(self.loudness_lufs, bool) or not isinstance(self.loudness_lufs, (int, float)):
+                raise ValueError(f"loudness_lufs must be a number in LUFS, not {self.loudness_lufs!r}")
+            val = float(self.loudness_lufs)
+            try:
+                from ...prep.loudness import LUFS_RANGE
+            except ImportError:
+                LUFS_RANGE = (-40.0, -5.0)
+            lo, hi = float(LUFS_RANGE[0]), float(LUFS_RANGE[1])
+            if not (lo <= val <= hi):
+                raise ValueError(f"loudness_lufs must be between {lo:g} and {hi:g} LUFS, not {self.loudness_lufs!r}")
+            self.loudness_lufs = val
 
 
 def torch_dtype(name: str) -> torch.dtype:
@@ -299,7 +316,8 @@ class AceStepAcousticStage(Stage):
         """Stage settings that change what an encoded item holds; the CLI folds them into each entry's item key."""
         s = self.settings
         return {"tag_position": s.tag_position, "cache_max_seconds": s.cache_max_seconds,
-                "model_dtype": s.model_dtype, "vae_dtype": s.vae_dtype}
+                "model_dtype": s.model_dtype, "vae_dtype": s.vae_dtype,
+                "loudness_lufs": s.loudness_lufs, "audio_source": s.audio_source}
 
     def cache_fields(self) -> list[CacheField]:
         fp = self.fingerprints()
@@ -337,6 +355,12 @@ class AceStepAcousticStage(Stage):
         if wave.shape[0] == 1:
             wave = wave.expand(2, -1)
         wave = wave[:, : int(s.cache_max_seconds * SAMPLE_RATE)]
+        if s.loudness_lufs is not None:
+            from ...prep.loudness import match_loudness
+
+            matched, _ = match_loudness(np.ascontiguousarray(wave.detach().cpu().numpy(), dtype=np.float32),
+                                        SAMPLE_RATE, s.loudness_lufs)
+            wave = torch.from_numpy(np.ascontiguousarray(matched, dtype=np.float32))
         duration = item.get("duration") or int(wave.shape[-1] / SAMPLE_RATE)
 
         with torch.no_grad():
