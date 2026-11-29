@@ -1,0 +1,515 @@
+"""The acoustic stage of ACE-Step 1.5: a LoRA on the DiT decoder, trained with the flow-matching loss.
+
+Everything model-shaped lives here: building the cache (VAE latents, prompt and lyric encodings, the DiT's own
+condition encoder), cropping and batching cached items, the decoder call, the model's own timestep distribution and
+the export. The training loop (rulzmusic.core.loop) owns noise, x_t, the target, the masked loss and the optimizer.
+"""
+from __future__ import annotations
+
+import gc
+import hashlib
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+import numpy as np
+import torch
+
+from ...common.lora import LoRALinear, inject_lora
+from ...core.stage import CacheField, Stage
+from ...core.window import Window
+
+DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
+SAMPLE_RATE = 48000
+LATENT_RATE = 25.0  # latent frames per second: 48000 / 1920
+LATENT_CHANNELS = 64
+CONTEXT_CHANNELS = 2 * LATENT_CHANNELS
+TEXT_TOKENS = 256
+LYRIC_TOKENS = 512
+WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
+
+# Prompt template and instruction of ACE-Step's preprocessing (acestep/constants.py, MIT; github.com/ace-step/ACE-Step-1.5).
+DEFAULT_DIT_INSTRUCTION = "Fill the audio semantic mask based on the given conditions:"
+SFT_GEN_PROMPT = "# Instruction\n{}\n\n# Caption\n{}\n\n# Metas\n{}<|endoftext|>\n"
+
+
+@dataclass(frozen=True)
+class AceStepFiles:
+    """Local files of one variant: the DiT folder (model weights, config.json), the VAE folder, the text encoder
+    folder and the silence latent."""
+
+    variant: str
+    dit_dir: Path
+    vae_dir: Path
+    text_encoder_dir: Path
+    silence_latent: Path
+
+
+@dataclass
+class AceStepSettings:
+    """Settings of the acoustic stage (the training loop's own settings live in LoopConfig)."""
+
+    variant: str = "base"
+    rank: int = 8
+    alpha: float = 16.0
+    dropout: float = 0.0
+    targets: tuple[str, ...] = DEFAULT_TARGETS
+    gradient_checkpointing: bool = False
+    model_dtype: str = "bfloat16"
+    vae_dtype: str = "bfloat16"
+    attn_implementation: str = "sdpa"
+    device: str = "auto"
+    max_seconds: float = 30.0  # longest crop of a song used for one training example
+    cache_max_seconds: float = 240.0  # longest audio encoded into the cache
+    tag_position: str = "prepend"  # where a custom tag goes in the caption: prepend, append or replace
+    timestep_mu: float = -0.4  # used until a model is loaded; its config then replaces both
+    timestep_sigma: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.variant not in ("base", "sft", "turbo"):
+            raise ValueError(f"variant must be base, sft or turbo, not {self.variant!r}")
+        if self.rank < 1 or self.max_seconds <= 0:
+            raise ValueError("rank must be >= 1 and max_seconds > 0")
+
+
+def torch_dtype(name: str) -> torch.dtype:
+    dtype = getattr(torch, name, None)
+    if not isinstance(dtype, torch.dtype):
+        raise ValueError(f"unknown torch dtype {name!r}")
+    return dtype
+
+
+def resolve_device(name: str) -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(name)
+
+
+def weight_files(folder: str | Path) -> list[Path]:
+    """The weight files directly inside `folder`, sorted by name."""
+    return sorted(p for p in Path(folder).iterdir() if p.is_file() and p.suffix in WEIGHT_SUFFIXES)
+
+
+def fingerprint(files: Iterable[str | Path], variant: str) -> str:
+    """A short hash of the files' names and sizes plus the variant: what a cache field records as its producer."""
+    digest = hashlib.sha256(variant.encode("utf-8"))
+    for path in sorted(Path(f) for f in files):
+        digest.update(f"{path.name}:{path.stat().st_size};".encode("utf-8"))
+    return digest.hexdigest()[:12]
+
+
+def custom_caption(caption: str, custom_tag: str = "", tag_position: str = "prepend") -> str:
+    """The caption with the dataset's custom tag applied (ACE-Step's AudioSample.get_full_caption, MIT)."""
+    if not custom_tag:
+        return caption
+    if tag_position == "prepend":
+        return f"{custom_tag}, {caption}" if caption else custom_tag
+    if tag_position == "append":
+        return f"{caption}, {custom_tag}" if caption else custom_tag
+    if tag_position == "replace":
+        return custom_tag
+    return caption
+
+
+def build_metas_str(bpm: Any, timesignature: Any, keyscale: Any, duration: Any) -> str:
+    """The metadata block of the prompt (ACE-Step's preprocess_utils.build_metas_str, MIT)."""
+    return (
+        f"- bpm: {bpm if bpm else 'N/A'}\n"
+        f"- timesignature: {timesignature if timesignature else 'N/A'}\n"
+        f"- keyscale: {keyscale if keyscale else 'N/A'}\n"
+        f"- duration: {duration} seconds\n"
+    )
+
+
+def build_text_prompt(caption: str, bpm: Any = None, timesignature: Any = "", keyscale: Any = "",
+                      duration: Any = 0, custom_tag: str = "", tag_position: str = "prepend") -> str:
+    """The text the text encoder reads (ACE-Step's preprocess_text.build_text_prompt, MIT)."""
+    metas = build_metas_str(bpm, timesignature, keyscale, duration)
+    return SFT_GEN_PROMPT.format(DEFAULT_DIT_INSTRUCTION, custom_caption(caption, custom_tag, tag_position), metas)
+
+
+def build_context_latents(silence_latent: torch.Tensor, length: int, dtype: torch.dtype) -> torch.Tensor:
+    """Context for text-to-music, [length, 128]: the silence latent [1, T, 64] cut (or, past its end, extended with its
+    own start as in ACE-Step's preprocess_context.build_context_latents, MIT) to `length`, then a mask of ones."""
+    silence = silence_latent
+    src = silence[:, :length, :].to(dtype)
+    if src.shape[1] < length:
+        pad = length - src.shape[1]
+        src = torch.cat([src, silence[:, :pad, :].expand(1, -1, -1).to(dtype)], dim=1)
+    mask = torch.ones(1, length, LATENT_CHANNELS, dtype=dtype)
+    return torch.cat([src, mask], dim=-1).squeeze(0)
+
+
+def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seconds: float | None = None
+                      ) -> torch.Tensor:
+    """Decode an audio file with PyAV to float32 stereo [2, samples] at `sample_rate`, stopping at `max_seconds`."""
+    import av
+
+    limit = None if max_seconds is None else int(max_seconds * sample_rate)
+    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sample_rate)
+    chunks: list[np.ndarray] = []
+    total = 0
+    with av.open(str(path)) as container:
+        stream = container.streams.audio[0]
+        for frame in container.decode(stream):
+            for out in resampler.resample(frame):
+                chunks.append(out.to_ndarray())
+                total += chunks[-1].shape[1]
+            if limit is not None and total >= limit:
+                break
+        else:
+            for out in resampler.resample(None):
+                chunks.append(out.to_ndarray())
+                total += chunks[-1].shape[1]
+    if not chunks:
+        raise ValueError(f"no audio decoded from {path}")
+    wave = torch.from_numpy(np.concatenate(chunks, axis=1)).float()
+    return wave if limit is None else wave[:, :limit]
+
+
+def model_class(variant: str):
+    """The official model class of a variant (the vendored Hugging Face code); turbo has its own file."""
+    if variant == "turbo":
+        from .vendor.modeling_acestep_v15_turbo import AceStepConditionGenerationModel
+    else:
+        from .vendor.modeling_acestep_v15_base import AceStepConditionGenerationModel
+    return AceStepConditionGenerationModel
+
+
+def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, attn_implementation: str = "sdpa"):
+    """The official model class built from `folder` (config.json plus model.safetensors or its shards).
+
+    `from_pretrained` cannot be used: transformers 5 builds the model on the meta device, and the official
+    ResidualFSQ layer asserts on a tensor value while it is built. So the model is built on the CPU in `dtype`
+    (without random weight init, which the checkpoint overwrites) and the weights are copied in; any weight the
+    checkpoint lacks is an error.
+    """
+    import json
+    from contextlib import nullcontext
+
+    from safetensors.torch import load_file
+
+    folder = Path(folder)
+    cls = model_class(variant)
+    config = cls.config_class.from_pretrained(str(folder))
+    config._attn_implementation = attn_implementation
+    index = folder / "model.safetensors.index.json"
+    if index.exists():
+        names = sorted(set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()))
+    else:
+        names = ["model.safetensors"]
+    try:
+        from transformers.initialization import no_init_weights
+    except ImportError:  # older transformers: random init runs, then the weights overwrite it
+        no_init_weights = nullcontext
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        with no_init_weights():
+            model = cls(config)
+    finally:
+        torch.set_default_dtype(previous)
+    state: dict[str, torch.Tensor] = {}
+    for name in names:
+        state.update(load_file(str(folder / name)))
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    if missing:
+        raise RuntimeError(f"{folder} lacks {len(missing)} weights of the model, for example {missing[:3]}")
+    if unexpected:
+        import logging
+
+        logging.getLogger("rulzmusic").warning("ignored %d unexpected weights in %s, for example %s", len(unexpected),
+                                               folder, unexpected[:3])
+    return model.to(dtype).eval()
+
+
+def _pad_rows(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Stack [n_i, ...] tensors into [B, max n, ...] with zero padding, plus a bool mask [B, max n]."""
+    length = max(r.shape[0] for r in rows)
+    out = rows[0].new_zeros((len(rows), length, *rows[0].shape[1:]))
+    mask = torch.zeros(len(rows), length, dtype=torch.bool)
+    for i, row in enumerate(rows):
+        out[i, : row.shape[0]] = row
+        mask[i, : row.shape[0]] = True
+    return out, mask
+
+
+class AceStepAcousticStage(Stage):
+    """LoRA on `model.decoder`; text, lyrics and the condition encoder are cached and not trained.
+
+    The collaborators (`codec`, `text_encoder`, `tokenizer`, `condition_model`, `silence_latent`, `model_factory`)
+    are loaded from `files` on first use; passing them in replaces loading (tests, other front ends).
+    """
+
+    objective = "flow"
+    frame_rate = LATENT_RATE
+    crop_multiple = 1  # the DiT pads an odd length to its patch size of 2 itself
+    adapter_roots = {
+        "dit": {"module": "decoder", "export_prefix": "base_model.model.", "targets": DEFAULT_TARGETS,
+                "defaults": {"rank": 8, "alpha": 16.0}},
+    }
+
+    def __init__(self, settings: AceStepSettings | None = None, files: AceStepFiles | None = None, *,
+                 codec: Any = None, text_encoder: Any = None, tokenizer: Any = None,
+                 condition_model: torch.nn.Module | None = None, silence_latent: torch.Tensor | None = None,
+                 model_factory: Callable[[], torch.nn.Module] | None = None) -> None:
+        self.settings = settings or AceStepSettings()
+        self.files = files
+        self.max_seconds = self.settings.max_seconds
+        self.timestep_mu = self.settings.timestep_mu
+        self.timestep_sigma = self.settings.timestep_sigma
+        self.codec = codec
+        self._text_encoder = text_encoder
+        self._tokenizer = tokenizer
+        self._condition_model = condition_model
+        self._silence = silence_latent
+        self._model_factory = model_factory
+        self.model: torch.nn.Module | None = None
+        self.injected: dict[str, LoRALinear] = {}
+        self.null_condition: torch.Tensor | None = None  # [1, 1, hidden], float32 on the CPU
+
+    # ---- cache
+    def fingerprints(self) -> dict[str, str]:
+        """Producer fingerprints: the VAE, the silence latent, and the text encoder with the DiT condition encoder."""
+        if self.files is None:
+            return {"vae": "unresolved", "silence": "unresolved", "condition": "unresolved"}
+        variant = self.files.variant
+        return {
+            "vae": fingerprint(weight_files(self.files.vae_dir), variant),
+            "silence": fingerprint([self.files.silence_latent], variant),
+            "condition": fingerprint(weight_files(self.files.text_encoder_dir) + weight_files(self.files.dit_dir),
+                                     variant),
+        }
+
+    def cache_fields(self) -> list[CacheField]:
+        fp = self.fingerprints()
+        return [
+            CacheField("target_latents", True, fp["vae"]),
+            CacheField("context_latents", True, fp["silence"]),
+            CacheField("encoder_hidden_states", False, fp["condition"]),
+            CacheField("encoder_attention_mask", False, fp["condition"]),
+        ]
+
+    def text_prompt(self, item: dict, duration: Any = None) -> str:
+        """The prompt the text encoder reads for an item: caption (with the custom tag) plus metadata."""
+        return build_text_prompt(
+            item.get("caption", ""), item.get("bpm"), item.get("timesignature", ""), item.get("keyscale", ""),
+            item.get("duration", 0) if duration is None else duration,
+            item.get("custom_tag", ""), item.get("tag_position", self.settings.tag_position))
+
+    def build_cache(self, item: dict) -> dict[str, Any]:
+        """Encode one item: {"audio_path" or "waveform" [C, S] at 48 kHz, "caption", "lyrics", "bpm", "keyscale",
+        "timesignature", "duration", "custom_tag"}. Returns the cached tensors and "song_length" in frames."""
+        s = self.settings
+        device = resolve_device(s.device)
+        dtype = torch_dtype(s.model_dtype)
+        wave = item.get("waveform")
+        if wave is None:
+            wave = load_audio_stereo(item["audio_path"], SAMPLE_RATE, s.cache_max_seconds)
+        wave = wave.float()
+        if wave.ndim == 1:
+            wave = wave.unsqueeze(0)
+        if wave.shape[0] == 1:
+            wave = wave.expand(2, -1)
+        wave = wave[:, : int(s.cache_max_seconds * SAMPLE_RATE)]
+        duration = item.get("duration") or int(wave.shape[-1] / SAMPLE_RATE)
+
+        with torch.no_grad():
+            latents = self.get_codec().encode(wave.unsqueeze(0))  # [1, T, 64]
+            length = latents.shape[1]
+            tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
+            text_hidden, text_mask = self._encode_text(tokenizer, text_encoder, self.text_prompt(item, duration),
+                                                       device, dtype)
+            lyric_hidden, lyric_mask = self._encode_lyrics(tokenizer, text_encoder,
+                                                           item.get("lyrics") or "[Instrumental]", device, dtype)
+            cond = self._condition(device, dtype)
+            refer = torch.zeros(1, 1, LATENT_CHANNELS, device=device, dtype=dtype)
+            enc_states, enc_mask = cond.encoder(
+                text_hidden_states=text_hidden, text_attention_mask=text_mask,
+                lyric_hidden_states=lyric_hidden, lyric_attention_mask=lyric_mask,
+                refer_audio_acoustic_hidden_states_packed=refer,
+                refer_audio_order_mask=torch.zeros(1, device=device, dtype=torch.long))
+            context = build_context_latents(self.silence_latent(), length, dtype)
+        return {
+            "target_latents": latents.squeeze(0).float().cpu(),
+            "context_latents": context.cpu(),
+            "encoder_hidden_states": enc_states.squeeze(0).cpu(),
+            "encoder_attention_mask": enc_mask.squeeze(0).cpu(),
+            "song_length": int(length),
+        }
+
+    def get_codec(self):
+        if self.codec is None:
+            if self.files is None:
+                raise RuntimeError("no files: pass `files` (Family.resolve) or a `codec`")
+            from .family import AceStepCodec
+
+            self.codec = AceStepCodec(self.files.vae_dir, dtype=self.settings.vae_dtype,
+                                      device=self.settings.device)
+        return self.codec
+
+    def silence_latent(self) -> torch.Tensor:
+        """The silence latent as [1, T, 64] (the file may hold [1, 64, T])."""
+        if self._silence is None:
+            if self.files is None:
+                raise RuntimeError("no files: pass `files` (Family.resolve) or a `silence_latent`")
+            self._silence = torch.load(self.files.silence_latent, map_location="cpu", weights_only=True)
+        silence = self._silence
+        if silence.ndim == 2:
+            silence = silence.unsqueeze(0)
+        if silence.shape[-1] != LATENT_CHANNELS and silence.shape[1] == LATENT_CHANNELS:
+            silence = silence.transpose(1, 2)
+        self._silence = silence.float().contiguous()
+        return self._silence
+
+    def _tokenizer_and_text_encoder(self, device: torch.device, dtype: torch.dtype):
+        if self._tokenizer is None or self._text_encoder is None:
+            if self.files is None:
+                raise RuntimeError("no files: pass `files` (Family.resolve) or a tokenizer and text_encoder")
+            from transformers import AutoModel, AutoTokenizer
+
+            folder = str(self.files.text_encoder_dir)
+            self._tokenizer = AutoTokenizer.from_pretrained(folder)
+            self._text_encoder = AutoModel.from_pretrained(folder, dtype=dtype).to(device).eval()
+        return self._tokenizer, self._text_encoder
+
+    @staticmethod
+    def _encode_text(tokenizer, text_encoder, prompt: str, device, dtype):
+        """Prompt -> [1, 256, text_dim] hidden states and mask, as ACE-Step's preprocess_text.encode_text (MIT)."""
+        inputs = tokenizer(prompt, padding="max_length", max_length=TEXT_TOKENS, truncation=True,
+                           return_tensors="pt")
+        ids = inputs.input_ids.to(device)
+        mask = inputs.attention_mask.to(device).to(dtype)
+        return text_encoder(ids).last_hidden_state.to(dtype), mask
+
+    @staticmethod
+    def _encode_lyrics(tokenizer, text_encoder, lyrics: str, device, dtype):
+        """Lyrics -> [1, 512, text_dim] token embeddings and mask, as preprocess_lyrics.encode_lyrics (MIT)."""
+        inputs = tokenizer(lyrics, padding="max_length", max_length=LYRIC_TOKENS, truncation=True,
+                           return_tensors="pt")
+        ids = inputs.input_ids.to(device)
+        mask = inputs.attention_mask.to(device).to(dtype)
+        return text_encoder.embed_tokens(ids).to(dtype), mask
+
+    def _condition(self, device: torch.device, dtype: torch.dtype):
+        """The DiT checkpoint whose frozen `encoder` combines text, lyrics and reference audio."""
+        if self._condition_model is None:
+            self._condition_model = self.model if self.model is not None else self._build_model()
+        self._condition_model.to(device)
+        if self.null_condition is None:
+            self.null_condition = self._condition_model.null_condition_emb.detach().float().cpu().clone()
+        return self._condition_model
+
+    def release_encoders(self) -> None:
+        """Drop the VAE, text encoder and condition model after caching (the trainable model, if loaded, stays)."""
+        self._text_encoder = self._tokenizer = None
+        self._condition_model = None
+        if self.codec is not None and hasattr(self.codec, "release"):
+            self.codec.release()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    # ---- model
+    def _build_model(self) -> torch.nn.Module:
+        s = self.settings
+        if self._model_factory is not None:
+            return self._model_factory()
+        if self.files is None:
+            raise RuntimeError("no files: pass `files` (Family.resolve) or a `model_factory`")
+        return load_official_model(s.variant, self.files.dit_dir, torch_dtype(s.model_dtype), s.attn_implementation)
+
+    def load_trainable(self, cfg: Any = None) -> dict[str, torch.nn.Module]:
+        """The DiT with every weight frozen and a LoRA on the decoder's attention projections. `cfg` may carry
+        rank / alpha / dropout / gradient_checkpointing to override the stage's settings."""
+        s = self.settings
+        overrides = {k: (cfg.get(k) if isinstance(cfg, dict) else getattr(cfg, k, None))
+                     for k in ("rank", "alpha", "dropout", "gradient_checkpointing")}
+        s = replace(s, **{k: v for k, v in overrides.items() if v is not None})
+        model = self._build_model()
+        model.requires_grad_(False)
+        model.config.use_cache = False
+        model.to(resolve_device(s.device))
+        self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout)
+        if not self.injected:
+            raise ValueError(f"no decoder module matches the LoRA targets {tuple(s.targets)}")
+        if s.gradient_checkpointing:
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        self.model = model
+        self.null_condition = model.null_condition_emb.detach().float().cpu().clone()
+        self.timestep_mu = float(model.config.timestep_mu)
+        self.timestep_sigma = float(model.config.timestep_sigma)
+        return {"dit": model}
+
+    # ---- examples
+    def make_example(self, cached: dict, window: Window, rng: np.random.Generator, drop_cond: bool) -> dict:
+        """Crop latents, context and frame mask to the window; the encoder states stay whole. With `drop_cond` the
+        encoder states become the model's null condition embedding (same shape, same encoder mask)."""
+        sl = slice(window.start, window.end)
+        latents = cached["target_latents"][sl]
+        context = cached["context_latents"][sl]
+        frames = cached.get("attention_mask")
+        frames = torch.ones(latents.shape[0], dtype=torch.bool) if frames is None else frames[sl].bool()
+        enc = cached["encoder_hidden_states"]
+        if drop_cond:
+            if self.null_condition is None:
+                raise RuntimeError("null condition unknown: call load_trainable (or build_cache) first")
+            enc = self.null_condition.to(enc.dtype).expand(1, enc.shape[0], -1).squeeze(0).clone()
+        return {"latents": latents, "context_latents": context, "frame_valid": frames,
+                "encoder_hidden_states": enc, "encoder_attention_mask": cached["encoder_attention_mask"]}
+
+    def collate(self, examples: list[dict]) -> dict[str, torch.Tensor]:
+        """Pad to the longest window. `frame_mask` marks real frames that count in the loss; `attention_mask` is what
+        the decoder is given (the same mask as floats)."""
+        latents, present = _pad_rows([e["latents"].float() for e in examples])
+        context, _ = _pad_rows([e["context_latents"].float() for e in examples])
+        valid, _ = _pad_rows([e["frame_valid"] for e in examples])
+        frame_mask = present & valid
+        enc, _ = _pad_rows([e["encoder_hidden_states"] for e in examples])
+        enc_mask, _ = _pad_rows([e["encoder_attention_mask"].to(torch.float32) for e in examples])
+        return {"latents": latents, "context_latents": context, "frame_mask": frame_mask,
+                "attention_mask": frame_mask.float(), "encoder_hidden_states": enc,
+                "encoder_attention_mask": enc_mask}
+
+    # ---- flow
+    def predict(self, nets: dict[str, torch.nn.Module], batch: dict[str, Any], x_t: torch.Tensor,
+                t: torch.Tensor) -> torch.Tensor:
+        """The decoder call of the model's own training forward (timestep_r = timestep), in float32 out."""
+        model = nets["dit"]
+        dtype = model.null_condition_emb.dtype
+        t = t.to(dtype)
+        out = model.decoder(
+            hidden_states=x_t.to(dtype), timestep=t, timestep_r=t,
+            attention_mask=batch["attention_mask"].to(dtype),
+            encoder_hidden_states=batch["encoder_hidden_states"].to(dtype),
+            encoder_attention_mask=batch["encoder_attention_mask"].to(dtype),
+            context_latents=batch["context_latents"].to(dtype))
+        return out[0].float()
+
+    def reference_timesteps(self, n: int, gen: torch.Generator) -> torch.Tensor:
+        """The model's `sample_t_r` with use_meanflow=False: two sigmoid-normal draws, t is the larger (r = t)."""
+        mu, sigma = self.timestep_mu, self.timestep_sigma
+        t = torch.sigmoid(torch.randn(n, generator=gen, dtype=torch.float32) * sigma + mu)
+        r = torch.sigmoid(torch.randn(n, generator=gen, dtype=torch.float32) * sigma + mu)
+        return torch.maximum(t, r)
+
+    # ---- export
+    def export(self, adapters: dict[str, LoRALinear] | None = None, fmt: str = "ace_peft",
+               path: str | Path | None = None, **metadata: Any):
+        """"ace_peft": the single-file state dict (written to `path` when given). "peft_folder": a PEFT adapter
+        folder at `path`. `adapters` defaults to the LoRA this stage injected."""
+        from . import export as ace_export
+
+        injected = self.injected if adapters is None else adapters
+        if not injected:
+            raise ValueError("nothing to export: no LoRA has been injected")
+        meta = dict(variant=self.settings.variant, **metadata)
+        if fmt == "ace_peft":
+            if path is not None:
+                ace_export.save_ace_peft(injected, path, **meta)
+            return ace_export.ace_peft_state_dict(injected)
+        if fmt == "peft_folder":
+            if path is None:
+                raise ValueError("fmt 'peft_folder' needs a path")
+            return ace_export.save_peft_folder(injected, path, **meta)
+        raise ValueError(f"unknown export format {fmt!r}; use 'ace_peft' or 'peft_folder'")
