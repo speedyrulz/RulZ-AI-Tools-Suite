@@ -3,6 +3,11 @@ safetensors>=0.6
 huggingface_hub>=0.30
 pyyaml>=6
 numpy
+# CQT key detection and the CPU beat tracker (downloads its checkpoint on first use)
+librosa>=0.10
+beat-this
+# Optional audio metadata tags
+mutagen
 # audio file reading and writing
 soundfile
 # audio and video decoding
@@ -17,3 +22,5 @@ diffusers>=0.34
 # the WebUI (python webui.py)
 nicegui>=3
 psutil
+# 4-bit (nf4) loading of the ACE-Step captioner and transcriber on cards under 24 GB
+bitsandbytes>=0.45

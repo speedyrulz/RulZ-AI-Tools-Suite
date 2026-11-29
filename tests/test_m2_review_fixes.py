@@ -378,7 +378,9 @@ def test_install_scripts_keep_an_installed_cuda_torch_unless_an_index_is_given()
     bat_text = bat.decode()
     assert 'if not "%~1"=="" goto :install_torch' in bat_text and ":requirements" in bat_text
     guard = bat_text.index("skipping the PyTorch download")
-    assert guard < bat_text.index('"torch>=2.9" --index-url') < bat_text.index("-r requirements.txt")
+    assert guard < bat_text.index('"torch>=2.9" torchaudio --index-url') < bat_text.index("-r requirements.txt")
+    for text in (bat_text, sh.decode()):  # torchaudio from the torch index, never PyPI (it would replace CUDA torch)
+        assert "import sys, torch, torchaudio" in text and "torchaudio --index-url" in text
     assert '[ -z "${1:-}" ]' in sh.decode()
 
 
