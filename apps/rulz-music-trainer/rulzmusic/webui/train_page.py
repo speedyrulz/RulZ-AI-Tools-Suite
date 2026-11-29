@@ -151,7 +151,7 @@ def build() -> None:
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Steps", "steps", minimum=1, integer=True)
                     number("Learning rate", "lr", minimum=0, fmt="%g")
-                lr_lokr_hint = ui.label("LoKr often needs a different learning rate than LoRA") \
+                lr_lokr_hint = ui.label("LoKr: start around 1e-3. Measured on ACE-Step 2B: 1e-4 barely changed the output, 1e-2 drifted away from the training songs") \
                     .classes("rz-hint rz-faint").mark("lr-lokr-hint")
                 lr_lokr_hint.set_visibility(str(form.get("adapter") or "lora") == "lokr")
                 with ui.row().classes("w-full no-wrap gap-3"):
