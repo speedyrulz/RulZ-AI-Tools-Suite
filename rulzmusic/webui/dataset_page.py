@@ -20,6 +20,7 @@ from .widgets import card, folder_input, page_title
 
 ROWS_SHOWN = 100
 DUPLICATES_SHOWN = 20
+SONG_GRID_STYLE = "grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3fr) 64px 96px 118px 96px"
 
 
 def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir: str = "") -> str:
@@ -29,6 +30,7 @@ def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir:
     cfg = to_config(f, hf_cache_dir)
     cfg["output_dir"] = out_dir
     cfg.pop("samples", None)
+    cfg.pop("probes", None)
     return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
 
 
@@ -45,7 +47,8 @@ def fmt_bpm(value) -> str:
 
 def build() -> None:
     st = state.get()
-    data: dict = {"rows": [], "limit": ROWS_SHOWN, "summary": None, "tmp": None, "views": {}, "prep_running": False}
+    data: dict = {"rows": [], "limit": ROWS_SHOWN, "summary": None, "tmp": None, "views": {}, "prep_running": False,
+                  "held_out": set(), "held_out_auto": True, "held_boxes": {}}
     form = st.prep_form
     for key, value in prep.default_form().items():
         form.setdefault(key, value)
@@ -111,8 +114,10 @@ def build() -> None:
                 search = ui.input(placeholder="Filter by file name or caption").props("outlined dense clearable") \
                     .classes("w-72")
                 count = ui.label("").classes("rz-hint")
-            with ui.row().classes("rz-song-head rz-song-cols"):
-                for head in ("File", "Length", "Caption", "Lyrics", "BPM / key", "Prepared"):
+                ui.space()
+                held_out_info = ui.label("").classes("text-sm rulz-muted rz-num").mark("held-out-summary")
+            with ui.row().classes("rz-song-head rz-song-cols").style(SONG_GRID_STYLE):
+                for head in ("File", "Length", "Caption", "Lyrics", "BPM / key", "Prepared", "Held out"):
                     ui.label(head)
             container = ui.column().classes("w-full gap-0")
 
@@ -141,12 +146,37 @@ def build() -> None:
                 return "An encode is running. Wait for it to end or cancel it."
             return ""
 
+        def sync_held_out_boxes() -> None:
+            for rel, box in data.get("held_boxes", {}).items():
+                box.set_value(rel in data["held_out"])
+
+        async def toggle_held_out(rel: str, checked: bool) -> None:
+            path = root()
+            if not path or (rel in data["held_out"]) == checked:
+                return
+            wanted = set(data["held_out"])
+            if checked:
+                wanted.add(rel)
+            else:
+                wanted.discard(rel)
+            ordered = [r["rel"] for r in data["rows"] if r["rel"] in wanted]
+            try:
+                await run.io_bound(dataset.write_held_out, path, ordered)
+            except (OSError, ValueError) as e:
+                notify_error(e)
+                sync_held_out_boxes()
+                return
+            data["held_out"] = set(ordered)
+            data["held_out_auto"] = False
+            update_summary()
+
         def render_rows() -> None:
             needle = (search.value or "").strip().lower()
             matching = [r for r in data["rows"] if not needle or needle in r["rel"].lower()
                         or needle in (r["caption"] or "").lower()]
             container.clear()
             data["views"] = {}
+            data["held_boxes"] = {}
             count.set_text(f"{len(matching)} of {len(data['rows'])} shown" if needle else "")
             with container:
                 for row in matching[:data["limit"]]:
@@ -162,7 +192,7 @@ def build() -> None:
             view: dict = {"current": lambda: {}, "editor": None, "stems_shown": None, "stems_box": None}
             with ui.expansion().props("dense").classes("rz-song w-full") as exp:
                 with exp.add_slot("header"):
-                    with ui.element("div").classes("rz-song-head"):
+                    with ui.element("div").classes("rz-song-head").style(SONG_GRID_STYLE):
                         heads["rel"] = ui.label(row["rel"]).classes("rulz-mono")
                         heads["len"] = ui.label(dataset.fmt_clock(row["duration"])).classes("rz-num rulz-muted")
                         heads["caption"] = ui.label("").classes("rulz-muted")
@@ -171,6 +201,11 @@ def build() -> None:
                             heads["lyrics"] = ui.label("")
                         heads["meta"] = ui.label("").classes("rulz-muted")
                         heads["flags"] = ui.element("div").classes("rz-song-flags")
+                        heads["held_out"] = ui.checkbox("Held out", value=row["rel"] in data["held_out"]) \
+                            .props("dense").mark(f"held-out-{row['rel']}")
+                        heads["held_out"].on("click.stop", lambda: None)
+                        heads["held_out"].on_value_change(lambda e, r=row["rel"]: toggle_held_out(r, bool(e.value)))
+                        data["held_boxes"][row["rel"]] = heads["held_out"]
                 body = ui.column().classes("w-full gap-2 p-3")
             built = {"done": False}
 
@@ -429,6 +464,10 @@ def build() -> None:
             except Exception as e:  # noqa: BLE001
                 notify_error(e)
                 return
+            held_out, held_out_auto = await run.io_bound(dataset.read_held_out, root())
+            data["held_out"], data["held_out_auto"] = set(held_out), held_out_auto
+            sync_held_out_boxes()
+            update_summary()
             await render_duplicates()
             notify_ok("Marked as not the same song.")
 
@@ -443,6 +482,9 @@ def build() -> None:
                               f"{dataset.CACHE_MB_PER_SONG:g} MB per song for the text conditioning).")
             rows = data["rows"]
             if rows:
+                held_n = sum(1 for r in rows if r["rel"] in data["held_out"])
+                held_out_info.set_text(f"{held_n} of {len(rows)} songs held out"
+                                       + (" (automatic)" if data["held_out_auto"] else ""))
                 missing = prep.missing_count(rows, form, root())
                 reading = sum(1 for r in rows if r["read"])
                 waiting = sum(1 for r in rows if r["suggested"])
@@ -453,6 +495,7 @@ def build() -> None:
                     parts.append(f"{waiting} with suggestions waiting")
                 prep_info.set_text(", ".join(parts) + ".")
             else:
+                held_out_info.set_text("")
                 prep_info.set_text("")
             # one primary button: Encode, unless the dataset has no captions or lyrics at all, then Prepare all
             nothing = bool(rows) and s["with_captions"] == 0 and s["with_lyrics"] == 0
@@ -471,9 +514,13 @@ def build() -> None:
             data["limit"] = ROWS_SHOWN
             data["dup_limit"] = DUPLICATES_SHOWN
             data["views"] = {}
+            data["held_boxes"] = {}
+            data["held_out"] = set()
+            data["held_out_auto"] = True
             container.clear()
             dup_box.clear()
             dup_info.set_text("")
+            held_out_info.set_text("")
             encode_btn.disable()
             prep_all_btn.disable()
             prep_missing_btn.disable()
@@ -489,6 +536,9 @@ def build() -> None:
             audio.ROOTS.add(path)
             st.dataset_dir = path
             data["rows"] = rows
+            held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path)
+            data["held_out"] = set(held_out)
+            data["held_out_auto"] = held_out_auto
             rights = dataset.read_rights(path)
             rights_source.set_value(rights["source"] if rights["source"] in dataset.RIGHTS_SOURCES else "own")
             rights_note.set_value(rights["note"])
@@ -551,6 +601,9 @@ def build() -> None:
                 else:
                     old.clear()
                     old.update(new)
+            held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path)
+            data["held_out"], data["held_out_auto"] = set(held_out), held_out_auto
+            sync_held_out_boxes()
             update_summary()
             await render_duplicates()
 

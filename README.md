@@ -93,11 +93,11 @@ Three more options on the Prepare card, all off by default:
 - **Lyrics from the vocal stem:** the transcriber reads the vocal stem instead of the whole song. On the benchmark
   below it did not help (ACE-Step 26.1% of words wrong against 26.3% from the mix, with more letters wrong), so it is
   off by default.
-- **Find duplicates:** compares every song with every other one using CLAP (LAION's music model, Apache-2.0, about
-  780 MB) and lists the pairs that sound almost the same under **Possible duplicates**, each with two players and a
-  **Not the same song** button. Nothing is deleted. A song is compared at the same loudness, in 10 s windows, so a
-  re-encoded copy, a quieter copy or an excerpt of a song is found. On the 20 benchmark songs it flagged no pair of
-  different songs (whole songs or 30 s excerpts, 270 comparisons) and found 79 of 80 altered copies.
+- **Find duplicates:** compares every song with every other one using CLAP (LAION's music-and-speech model,
+  Apache-2.0, about 780 MB) and lists the pairs that sound almost the same under **Possible duplicates**, each with
+  two players and a **Not the same song** button. Nothing is deleted. A song is compared at the same loudness, in 10 s
+  windows, so a re-encoded copy, a quieter copy or an excerpt of a song is found. On the 20 benchmark songs it found
+  all 80 altered copies and flagged 1 of 270 comparisons of different songs (whole songs or 30 s excerpts).
 
 "Prepare missing only" also runs these when they are ticked and something is missing (a song without stems, a song
 not yet compared, or a song added or changed since the last comparison).

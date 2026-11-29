@@ -15,9 +15,12 @@ The config (YAML):
     model: {variant: base, rank: 8, alpha: 16, max_seconds: 30, dit_dir: null, ...}
     train: {steps: 1000, lr: 1e-4, timestep_mode: reference, caption_dropout: 0.1, ...}
     samples: {every: 250, at_start: true, seconds: 30, steps: 50, guidance: 7.0, seed: 42, prompts: []}
+    probes: {seeds: [42, 7, 1234, 99], held_out: null, neutral: "...", scores: [clap, memorization, lyrics,
+             aesthetics], device: auto}       # optional: probe sets and scores (needs samples; see rulzmusic.probes)
     rights: {source: own, note: ""}       # own | licensed | public-domain | other; written into the exports
 
-Without a `samples` section no audio is rendered. Without `rights` the dataset's `.rulz_dataset.json` is read, then
+Without a `samples` section no audio is rendered. Without a `probes` section the sample sets are the plain ones
+(no held-out songs, no scores). Without `rights` the dataset's `.rulz_dataset.json` is read, then
 "unknown" is recorded.
 
 Hidden files and folders (a name starting with ".") never train, as in RulZ AI Trainer.
@@ -166,6 +169,7 @@ class RunConfig:
     resume_from: str | None = None  # a checkpoint folder of an earlier run to continue from
     samples: dict | None = None  # None: no sample renders; a mapping (even empty): SampleSettings, defaults filled in
     rights: dict | None = None  # None: the dataset's .rulz_dataset.json, then "unknown"
+    probes: dict | None = None  # None: 0.3.0's behaviour; a mapping (even empty): ProbeSettings, defaults filled in
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunConfig":
@@ -180,6 +184,12 @@ class RunConfig:
             SampleSettings.from_dict(d["samples"])  # refuse a bad section now, not after the encoding
         if d.get("rights") is not None:
             check_rights(d["rights"])
+        if d.get("probes") is not None:
+            from .probes import ProbeSettings
+
+            ProbeSettings.from_dict(d["probes"])
+            if d.get("samples") is None:
+                raise ValueError("probes need the samples section (they use its cadence, seconds, steps and guidance)")
         return cls(**d)
 
     @classmethod
@@ -262,9 +272,17 @@ def _audio_source(cfg: RunConfig, stage: Any = None, family: Any = None) -> str:
     return "mix"
 
 
-def default_sample_prompts(cfg: RunConfig, stage) -> list[dict]:
-    """"in_style" (the first dataset item's caption and lyrics) and "instrumental" (its caption, no lyrics)."""
+def default_sample_prompts(cfg: RunConfig, stage, held_out: list[str] | None = None) -> list[dict]:
+    """"in_style" (the first dataset item's caption and lyrics) and "instrumental" (its caption, no lyrics). With
+    probes on, the first *training* song: the held-out songs (`held_out`, else resolved here) are skipped."""
     files = scan_dataset(cfg.dataset)
+    if cfg.probes is not None:
+        from .probes import held_out_songs
+
+        held = set(held_out if held_out is not None
+                   else held_out_songs(cfg.dataset, (cfg.probes or {}).get("held_out")))
+        root = Path(cfg.dataset)
+        files = [f for f in files if f.relative_to(root).as_posix() not in held]
     first = read_sidecars(files[0]) if files else {}
     caption_of = getattr(stage, "sample_caption", None)  # the stage may apply the item's custom tag
     caption = caption_of(first) if callable(caption_of) else first.get("caption", "")
@@ -278,11 +296,12 @@ class StopRequested(Exception):
 
 
 def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int], None] | None = None,
-                   should_stop: Callable[[], bool] | None = None) -> list[dict]:
+                   should_stop: Callable[[], bool] | None = None, held_out: list[str] | None = None) -> list[dict]:
     """Encode every audio file into the cache folder (reusing valid entries) and return the cached items.
     `progress(done, total)` is called before the first file and after each one. `should_stop()` is asked before each
     file; when it returns True the encoders are released and StopRequested is raised (the entries written so far
-    stay in the cache)."""
+    stay in the cache). With probes on, the held-out songs (`held_out`, else resolved here) are not encoded, and a
+    folder with no training song left is refused."""
     dataset = Path(cfg.dataset)
     files = scan_dataset(dataset)
     if not files:
@@ -299,6 +318,14 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                 f"{len(missing)} of {len(files)} song(s) have no current instrumental stem ({shown}{more}): "
                 "run Prepare with Stems first"
             )
+    if cfg.probes is not None:
+        from .probes import held_out_songs
+
+        held = set(held_out if held_out is not None else held_out_songs(dataset, (cfg.probes or {}).get("held_out")))
+        files = [f for f in files if f.relative_to(dataset).as_posix() not in held]
+        if not files:
+            raise ValueError("no training song is left: every song is held out (change probes.held_out or the "
+                             "Held out ticks on the Dataset page)")
     variant = getattr(getattr(family, "settings", None), "variant", "") or ""
     cache_dir = Path(cfg.cache_dir) if cfg.cache_dir else dataset / ".rulz_cache" / f"{cfg.family}-{variant}"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -383,6 +410,71 @@ def _stopped_untrained(status: StatusWriter | None) -> dict:
     return {"checkpoints": [], "stopped": True, "final_loss": None}
 
 
+def _probe_setup(cfg: RunConfig) -> tuple[Any, list[str], dict | None]:
+    """The probe settings, the held-out list and (for a resumed run) the state of the run it continues.
+
+    A resumed run keeps the held-out list, seeds and neutral caption of that run's `probes_state.json`. It is refused
+    when the user named a held-out list (config or dataset file) that now leaves one of those songs in training."""
+    from . import probes
+
+    settings = probes.ProbeSettings.from_dict(cfg.probes)
+    resolved = probes.held_out_songs(cfg.dataset, settings.held_out)
+    state = None
+    if cfg.resume_from is not None:
+        path = probes.resume_state_path(cfg.resume_from, cfg.output_dir)
+        state = probes.read_state(path) if path is not None else None
+    if state is None:
+        return settings, resolved, None
+    songs = {p.relative_to(Path(cfg.dataset)).as_posix() for p in scan_dataset(cfg.dataset)}
+    held = [h for h in state["held_out"] if h in songs]  # a song deleted since then is simply gone
+    if probes.held_out_explicit(cfg.dataset, settings.held_out):
+        back = [h for h in held if h not in resolved]
+        if back:
+            raise ValueError(f"cannot resume: held-out song(s) {', '.join(back)} would now be trained on; the run "
+                             "being continued held them out (keep them in probes.held_out or the Dataset page's "
+                             "Held out ticks)")
+    elif resolved != held:
+        log.info("resuming with the held-out songs of the earlier run (%d), not the current automatic pick", len(held))
+    if list(state["seeds"]) != list(settings.seeds) or state.get("neutral", settings.neutral) != settings.neutral:
+        log.info("resuming with the seeds and neutral caption of the earlier run")
+    settings = dataclasses.replace(settings, seeds=list(state["seeds"]), neutral=state.get("neutral") or settings.neutral)
+    return settings, held, state
+
+
+def _training_device(nets: dict) -> str:
+    """The device the trainable weights live on (the LoRA, which never moves during a run)."""
+    for net in nets.values():
+        for p in net.parameters():
+            if p.requires_grad:
+                return str(p.device)
+    return "cpu"
+
+
+def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: list[str], state: dict | None):
+    from .probes import Scorer, probe_prompts
+
+    source = _audio_source(cfg, stage, family)
+    root = Path(cfg.dataset)
+    train_rels = [p.relative_to(root).as_posix() for p in scan_dataset(root)]
+    train_rels = [r for r in train_rels if r not in set(held_out)]
+    device = "cpu" if settings.device == "cpu" else _training_device(nets)
+    scorer = Scorer(root, settings, train_rels=train_rels, held_out=held_out, audio_source=source, device=device,
+                    hf_cache_dir=(cfg.model or {}).get("hf_cache_dir"),
+                    baseline=dict((state or {}).get("baseline") or {}))
+    scorer.prompts = probe_prompts(root, stage, settings, train_rels, held_out, source,
+                                   (cfg.samples or {}).get("prompts") or [])
+    return scorer
+
+
+def _save_probe_state(out: Path, scorer, settings) -> None:
+    from . import probes
+
+    try:
+        probes.write_state(probes.state_path(out), scorer.state(settings))
+    except OSError as e:  # a state that cannot be written must not stop the training
+        log.warning("could not write %s: %s", probes.state_path(out), e)
+
+
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
          status: StatusWriter | None) -> dict:
     loop_cfg = LoopConfig.from_dict({**cfg.train, "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
@@ -398,10 +490,20 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     family, stage = family_factory(cfg)
     if stop_seen():
         raise StopRequested("stopped while downloading")
+    probe_cfg = None
+    held_out: list[str] = []
+    resume_state: dict | None = None
+    if cfg.probes is not None:
+        if samples is None or not callable(getattr(stage, "render", None)):
+            log.warning("probes need sample renders (a samples section and a stage that can render): they are ignored")
+            cfg = dataclasses.replace(cfg, probes=None)
+        else:
+            probe_cfg, held_out, resume_state = _probe_setup(cfg)
     if status is not None:
         status.set_state("encoding")
     items = encode_dataset(cfg, family, stage, progress=None if status is None else status.encode_progress,
-                           should_stop=stop_seen if status is not None else None)
+                           should_stop=stop_seen if status is not None else None,
+                           held_out=held_out if probe_cfg is not None else None)
     if encode_only:
         if status is not None:
             status.finish("done")
@@ -415,6 +517,62 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
     rendered: set[int] = set()  # steps that already have a sample set
     written_samples: list[str] = []
+    scorer = None
+    score_rows: list[dict] = []
+    summaries: list[dict] = []
+    if probe_cfg is not None:
+        scorer = _make_scorer(cfg, stage, family, nets, probe_cfg, held_out, resume_state)
+        if status is not None:
+            status.update(force=True, held_out=list(held_out))
+        _save_probe_state(out, scorer, probe_cfg)  # a run that dies early can still be resumed with its held-out list
+
+    def render_probe_set(step: int) -> None:
+        """One probe set: every probe at every seed (one `stage.render` per seed), then the scores."""
+        collected: list[dict] = []
+        for seed in probe_cfg.seeds:
+            if stop_seen():
+                break
+            probes = scorer.prompts
+            named = [{"name": f"{p['name']}_s{seed}", "caption": p["caption"], "lyrics": p["lyrics"]} for p in probes]
+            renders = None
+            try:
+                renders = stage.render(nets, named, samples.seconds, seed, samples.steps, samples.guidance,
+                                       job_root / "samples", step)
+                for p, r in zip(probes, renders):  # the stage yields in prompt order
+                    written_samples.append(r["path"])
+                    rel = rel_path(job_root, r["path"])
+                    if status is not None:
+                        status.add_sample({**r, "path": rel})
+                    collected.append({"probe": p["name"], "seed": seed, "path": r["path"], "path_out": rel,
+                                      "caption": p["caption"], "lyrics": p["lyrics"], "own": p["own"]})
+                    if stop_seen():
+                        break
+            except Exception:  # a failed render must not end a long run: the log has the reason
+                log.warning("probe render at step %d (seed %d) failed:\n%s", step, seed, traceback.format_exc())
+            finally:
+                close = getattr(renders, "close", None)
+                if callable(close):
+                    close()
+        if not collected or stop_seen():
+            return
+        if status is not None:
+            status.set_state("scoring")
+        try:
+            records = scorer.score_set(step, collected)
+        except Exception:  # scoring never fails the run
+            log.warning("scoring at step %d failed:\n%s", step, traceback.format_exc())
+            records = []
+        if records:
+            from .probes import summarize
+
+            mem = getattr(scorer, "_memorization", None)
+            score_rows.extend(records)
+            summaries.append(summarize(step, records, scorer.baseline,
+                                       getattr(mem, "LYRIC_THRESHOLD", 0.3)))
+            if status is not None:
+                status.update(force=True, scores=list(score_rows), probe_summary=list(summaries))
+            if step == 0:
+                _save_probe_state(out, scorer, probe_cfg)
 
     def render_set(step: int, back_to: str) -> None:
         """One sample set at `step` (the nets are already in eval mode under no_grad)."""
@@ -423,6 +581,11 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         rendered.add(step)
         if status is not None:
             status.set_state("sampling")
+        if scorer is not None:
+            render_probe_set(step)
+            if status is not None:
+                status.set_state(back_to)
+            return
         prompts = samples.prompts or default_sample_prompts(cfg, stage)
         renders = None
         try:
@@ -448,7 +611,21 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         log.warning("this stage cannot render samples; the samples section is ignored")
         samples = None
     if samples is not None:
-        if samples.at_start and cfg.resume_from is None:
+        if scorer is not None:
+            # probes always get a step-0 baseline (whatever samples.at_start says); a resumed run reads its baseline
+            # from the state file, or renders one with the LoRA switched off when the stage can
+            if cfg.resume_from is None:
+                with eval_mode(nets):
+                    render_set(0, "training")
+            elif not scorer.baseline:
+                off = getattr(stage, "adapters_off", None)
+                if callable(off):
+                    with eval_mode(nets), off():
+                        render_set(0, "training")
+                else:
+                    log.warning("no probes_state.json for the run being resumed and the stage cannot switch its LoRA "
+                                "off: no step-0 baseline, so from_start and the drift stay empty")
+        elif samples.at_start and cfg.resume_from is None:
             with eval_mode(nets):
                 render_set(0, "training")
         if samples.every > 0:
@@ -468,13 +645,17 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
     if status is not None:
         status.set_state("training")
-    result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
-                   should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
-                   every_steps=every_steps, on_checkpoint=None if status is None else status.add_checkpoint, on_resume=on_resume)
-    stopped = result.stopped
-    if samples is not None and not stopped and result.step not in rendered:
-        with eval_mode(nets):
-            render_set(result.step, "training")  # the state moves on to exporting just below
+    try:
+        result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
+                       should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
+                       every_steps=every_steps, on_checkpoint=None if status is None else status.add_checkpoint, on_resume=on_resume)
+        stopped = result.stopped
+        if samples is not None and not stopped and result.step not in rendered:
+            with eval_mode(nets):
+                render_set(result.step, "training")  # the state moves on to exporting just below
+    finally:
+        if scorer is not None:
+            scorer.close()  # frees the scorer models
     if stop_seen():  # a STOP on the last step, in the final sample set or before the export ends the run as stopped
         stopped = True
 
@@ -496,6 +677,9 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     written["stopped"] = stopped
     if samples is not None:
         written["samples"] = written_samples
+    if scorer is not None:
+        written["probe_summary"] = summaries
+        written["held_out"] = list(held_out)
     if status is not None:
         status.update(force=True, exports=exports)
         status.finish("stopped" if stopped else "done")

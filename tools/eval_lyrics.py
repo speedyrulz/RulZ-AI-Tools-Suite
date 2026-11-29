@@ -21,10 +21,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
-import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 
@@ -32,48 +30,10 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
+from rulzmusic.scores.lyrics import edit_distance, normalise_words as words, normalize, rate  # noqa: E402,F401
+
 AUDIO_EXTS = (".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus")
 REF_SUFFIX = ".ref.txt"
-_TAG = re.compile(r"\[[^\]]*\]")
-_APOSTROPHES = "'’‘`´"
-_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯]")
-
-
-def normalize(text: str) -> str:
-    """Lower case, no section tags, no punctuation, single spaces (see the module text)."""
-    text = unicodedata.normalize("NFKC", text or "").casefold()
-    text = _TAG.sub(" ", text)
-    text = "".join(c for c in text if c not in _APOSTROPHES)
-    text = "".join(" " if unicodedata.category(c)[0] in "PS" else c for c in text)
-    return " ".join(text.split())
-
-
-def words(text: str) -> list[str]:
-    """The tokens WER counts: the normalised text's words, with each CJK character on its own."""
-    spaced = _CJK.sub(lambda m: f" {m.group(0)} ", normalize(text))
-    return spaced.split()
-
-
-def edit_distance(a: list, b: list) -> int:
-    """Levenshtein distance between two sequences (insert, delete, substitute, each 1)."""
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    previous = list(range(len(b) + 1))
-    for i, x in enumerate(a, 1):
-        current = [i]
-        for j, y in enumerate(b, 1):
-            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (x != y)))
-        previous = current
-    return previous[-1]
-
-
-def rate(edits: int, length: int) -> float:
-    """edits / length; with an empty reference 0.0 for no edits and 1.0 otherwise."""
-    if length == 0:
-        return 0.0 if edits == 0 else 1.0
-    return edits / length
 
 
 def score(reference: str, hypothesis: str) -> dict[str, Any]:
