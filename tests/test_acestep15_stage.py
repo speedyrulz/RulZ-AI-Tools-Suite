@@ -87,7 +87,7 @@ def test_predict_matches_direct_decoder_call():
     nets = stage.load_trainable(LoopConfig())
     model = nets["dit"]
     examples = [stage.make_example(cached_item(n, seed=n), Window(0, n, n), np.random.default_rng(0), False)
-                for n in (11, 7)]
+                for n in (11, 11)]  # equal lengths: the stage refuses to pad different ones together
     batch = stage.collate(examples)
     g = torch.Generator().manual_seed(1)
     x_t = torch.randn(2, 11, 64, generator=g)
@@ -124,14 +124,15 @@ def fixed_loss(stage, nets, items, draws: int = 12) -> float:
     total = 0.0
     with torch.no_grad():
         for _ in range(draws):
-            batch = stage.collate([stage.make_example(c, Window(0, min(c["song_length"], 15), c["song_length"]),
-                                                      np.random.default_rng(0), False) for c in items])
-            x0 = batch["latents"]
-            noise = torch.randn(x0.shape, generator=gen)
-            t = stage.reference_timesteps(x0.shape[0], gen)
-            s = t.view(-1, 1, 1)
-            pred = stage.predict(nets, batch, (1 - s) * x0 + s * noise, t)
-            total += float(masked_mse(pred, noise - x0, batch["frame_mask"]))
+            for c in items:  # one item per batch: the stage does not pad different lengths together
+                batch = stage.collate([stage.make_example(c, Window(0, min(c["song_length"], 15), c["song_length"]),
+                                                          np.random.default_rng(0), False)])
+                x0 = batch["latents"]
+                noise = torch.randn(x0.shape, generator=gen)
+                t = stage.reference_timesteps(x0.shape[0], gen)
+                s = t.view(-1, 1, 1)
+                pred = stage.predict(nets, batch, (1 - s) * x0 + s * noise, t)
+                total += float(masked_mse(pred, noise - x0, batch["frame_mask"])) / len(items)
     nets["dit"].train()
     return total / draws
 
@@ -149,8 +150,8 @@ def test_train_lowers_loss_and_changes_only_lora(tmp_path):
     before = {k: v.clone() for k, v in model.state_dict().items() if "lora_" not in k}
     lora_before = {k: v.clone() for k, v in model.state_dict().items() if "lora_up" in k}
     loss_before = fixed_loss(stage, nets, items)
-    cfg = LoopConfig(steps=60, lr=1e-2, batch_size=2, timestep_mode="reference", caption_dropout=0.2, seed=3,
-                     max_grad_norm=0.0)
+    cfg = LoopConfig(steps=60, lr=1e-2, batch_size=1, grad_accum=2, timestep_mode="reference", caption_dropout=0.2,
+                     seed=3, max_grad_norm=0.0)
     result = train(stage, items, cfg, nets=nets)
     loss_after = fixed_loss(stage, nets, items)
     assert np.isfinite(result.losses).all()
@@ -176,27 +177,30 @@ def test_window_slicing_and_padding():
     assert torch.equal(ex["encoder_hidden_states"], cached["encoder_hidden_states"])
     assert torch.equal(ex["encoder_attention_mask"], cached["encoder_attention_mask"])
 
-    short = stage.make_example(cached_item(7, enc_len=4, seed=5), Window(0, 7, 7), np.random.default_rng(0), False)
-    batch = stage.collate([ex, short])
-    assert batch["latents"].shape == (2, 7, 64) and batch["context_latents"].shape == (2, 7, 128)
+    longer = stage.make_example(cached_item(7, enc_len=9, seed=5), Window(0, 7, 7), np.random.default_rng(0), False)
+    with pytest.raises(ValueError, match="batch_size 1"):  # different lengths are never padded together
+        stage.collate([ex, longer])
+    other = stage.make_example(cached_item(5, enc_len=9, seed=5), Window(0, 5, 5), np.random.default_rng(0), False)
+    batch = stage.collate([ex, other])
+    assert batch["latents"].shape == (2, 5, 64) and batch["context_latents"].shape == (2, 5, 128)
     assert batch["frame_mask"].dtype == torch.bool
-    assert batch["frame_mask"][0].tolist() == [True, True, True, False, False, False, False]  # cached mask + padding
-    assert batch["frame_mask"][1].tolist() == [True] * 7
+    assert batch["frame_mask"][0].tolist() == [True, True, True, False, False]  # the cached mask
+    assert batch["frame_mask"][1].tolist() == [True] * 5
     assert batch["attention_mask"].equal(batch["frame_mask"].float())
-    assert (batch["latents"][0, 5:] == 0).all() and (batch["context_latents"][0, 5:] == 0).all()
-    assert batch["encoder_hidden_states"].shape == (2, 9, HIDDEN)  # whole encoder states, padded to the longest
-    assert batch["encoder_attention_mask"][1].tolist() == [1.0] * 4 + [0.0] * 5
-    assert (batch["encoder_hidden_states"][1, 4:] == 0).all()
+    assert batch["encoder_hidden_states"].shape == (2, 9, HIDDEN)
+    assert batch["encoder_attention_mask"][1].tolist() == [1.0] * 9
 
 
 def test_loss_ignores_padding():
-    """A batch whose short item is padded gives the same masked loss whatever the padding holds."""
+    """A batch whose second item is marked invalid after frame 5 gives the same masked loss whatever those frames hold."""
     from rulzmusic.core.losses import masked_mse
 
     stage = tiny_stage()
+    second = cached_item(9, seed=2)
+    second["attention_mask"] = torch.tensor([1] * 5 + [0] * 4)
     batch = stage.collate([
         stage.make_example(cached_item(9, seed=1), Window(0, 9, 9), np.random.default_rng(0), False),
-        stage.make_example(cached_item(5, seed=2), Window(0, 5, 5), np.random.default_rng(0), False)])
+        stage.make_example(second, Window(0, 9, 9), np.random.default_rng(0), False)])
     pred, target = torch.randn(2, 9, 64), torch.randn(2, 9, 64)
     base = masked_mse(pred, target, batch["frame_mask"])
     pred[1, 5:] = 1e6

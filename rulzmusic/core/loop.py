@@ -53,9 +53,10 @@ def lr_at(cfg: LoopConfig, step: int) -> float:
 
 
 def trainable_parameters(nets: dict[str, torch.nn.Module]) -> dict[str, torch.nn.Parameter]:
-    """Every parameter with requires_grad, keyed "<root>.<name>" in a stable order."""
+    """Every parameter with requires_grad, keyed "<root>.<name>" in a stable order. Empty placeholder parameters
+    (numel 0, such as the unused kinds' tensors of a LoRA wrapper) are left out."""
     return {f"{root}.{name}": p for root, net in nets.items() for name, p in net.named_parameters()
-            if p.requires_grad}
+            if p.requires_grad and p.numel() > 0}
 
 
 def _to_device(batch: dict[str, Any], device: torch.device) -> dict[str, Any]:
@@ -92,17 +93,22 @@ def _unpack(obj: Any, tensors: dict[str, torch.Tensor]) -> Any:
 def save_checkpoint(path: Path, step: int, params: dict[str, torch.nn.Parameter],
                     optimizer: torch.optim.Optimizer, gen: torch.Generator,
                     data_rng: np.random.Generator) -> Path:
-    """Write trainable parameters, optimizer state, step and RNG states into folder `path`."""
+    """Write trainable parameters, optimizer state, step and RNG states into folder `path`. The RNG states are the
+    loop's own generators plus torch's global one (and every CUDA device's), which dropout draws from."""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     opt_tensors: dict[str, torch.Tensor] = {}
     opt_state = _pack(optimizer.state_dict(), opt_tensors)
     meta = {"format": CHECKPOINT_FORMAT, "step": step, "optimizer": opt_state,
             "data_rng": data_rng.bit_generator.state, "param_names": list(params)}
+    rng = {"torch_generator": gen.get_state(), "torch_global": torch.get_rng_state()}
+    if torch.cuda.is_available():
+        for i, state in enumerate(torch.cuda.get_rng_state_all()):
+            rng[f"cuda_{i}"] = state
     files = {
         "trainable.safetensors": {k: v.detach().cpu().contiguous().clone() for k, v in params.items()},
         "optimizer.safetensors": opt_tensors,
-        "rng.safetensors": {"torch_generator": gen.get_state()},
+        "rng.safetensors": rng,
     }
     for name, tensors in files.items():
         tmp = path / (name + ".tmp")
@@ -128,7 +134,14 @@ def load_checkpoint(path: Path, params: dict[str, torch.nn.Parameter], optimizer
         for name, p in params.items():
             p.copy_(saved[name].to(p.device, p.dtype))
     optimizer.load_state_dict(_unpack(meta["optimizer"], load_file(str(path / "optimizer.safetensors"))))
-    gen.set_state(load_file(str(path / "rng.safetensors"))["torch_generator"])
+    rng = load_file(str(path / "rng.safetensors"))
+    gen.set_state(rng["torch_generator"])
+    if "torch_global" in rng:  # absent from checkpoints written before the global state was kept
+        torch.set_rng_state(rng["torch_global"])
+    if torch.cuda.is_available():
+        cuda = [rng[f"cuda_{i}"] for i in range(torch.cuda.device_count()) if f"cuda_{i}" in rng]
+        if len(cuda) == torch.cuda.device_count():
+            torch.cuda.set_rng_state_all(cuda)
     data_rng.bit_generator.state = meta["data_rng"]
     return int(meta["step"])
 
@@ -146,7 +159,9 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         raise ValueError(f"unknown objective {stage.objective!r}")
     if not items:
         raise ValueError("no items to train on")
-    nets = stage.load_trainable(cfg) if nets is None else nets
+    if nets is None:
+        torch.manual_seed(cfg.seed)  # seeds the adapter initialisation the stage draws while loading
+        nets = stage.load_trainable(cfg)
     for net in nets.values():
         net.train()
     params = trainable_parameters(nets)

@@ -90,11 +90,17 @@ def weight_files(folder: str | Path) -> list[Path]:
     return sorted(p for p in Path(folder).iterdir() if p.is_file() and p.suffix in WEIGHT_SUFFIXES)
 
 
-def fingerprint(files: Iterable[str | Path], variant: str) -> str:
-    """A short hash of the files' names and sizes plus the variant: what a cache field records as its producer."""
+def fingerprint(files: Iterable[str | Path], variant: str, hashed: Iterable[str | Path] = ()) -> str:
+    """A short hash of the variant, each of `files` (name, size, modification time; ordered by file name, not by
+    folder) and the content of each of `hashed` (config files; a missing one counts as missing): what a cache field
+    records as its producer."""
     digest = hashlib.sha256(variant.encode("utf-8"))
-    for path in sorted(Path(f) for f in files):
-        digest.update(f"{path.name}:{path.stat().st_size};".encode("utf-8"))
+    for path in sorted((Path(f) for f in files), key=lambda p: p.name):
+        stat = path.stat()
+        digest.update(f"{path.name}:{stat.st_size}:{stat.st_mtime_ns};".encode("utf-8"))
+    for path in sorted((Path(f) for f in hashed), key=lambda p: p.name):
+        content = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
+        digest.update(f"{path.name}={content};".encode("utf-8"))
     return digest.hexdigest()[:12]
 
 
@@ -130,13 +136,13 @@ def build_text_prompt(caption: str, bpm: Any = None, timesignature: Any = "", ke
 
 def build_context_latents(silence_latent: torch.Tensor, length: int, dtype: torch.dtype) -> torch.Tensor:
     """Context for text-to-music, [length, 128]: the silence latent [1, T, 64] cut (or, past its end, extended with its
-    own start as in ACE-Step's preprocess_context.build_context_latents, MIT) to `length`, then a mask of ones."""
+    own start as in ACE-Step's preprocess_context.build_context_latents, MIT; repeated as often as `length` needs) to
+    `length`, then a mask of ones on the same device."""
     silence = silence_latent
+    if silence.shape[1] < length:
+        silence = silence.repeat(1, -(-length // silence.shape[1]), 1)
     src = silence[:, :length, :].to(dtype)
-    if src.shape[1] < length:
-        pad = length - src.shape[1]
-        src = torch.cat([src, silence[:, :pad, :].expand(1, -1, -1).to(dtype)], dim=1)
-    mask = torch.ones(1, length, LATENT_CHANNELS, dtype=dtype)
+    mask = torch.ones(1, length, LATENT_CHANNELS, dtype=dtype, device=src.device)
     return torch.cat([src, mask], dim=-1).squeeze(0)
 
 
@@ -220,7 +226,13 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
 
         logging.getLogger("rulzmusic").warning("ignored %d unexpected weights in %s, for example %s", len(unexpected),
                                                folder, unexpected[:3])
-    return model.to(dtype).eval()
+    # The official from_pretrained computes the rotary inverse frequencies in float32; keep them there through the cast.
+    freqs = {n: b.detach().clone() for n, b in model.named_buffers() if n.rsplit(".", 1)[-1].endswith("inv_freq")}
+    model = model.to(dtype).eval()
+    for name, value in freqs.items():
+        owner, _, leaf = name.rpartition(".")
+        model.get_submodule(owner)._buffers[leaf] = value
+    return model
 
 
 def _pad_rows(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -273,13 +285,21 @@ class AceStepAcousticStage(Stage):
         """Producer fingerprints: the VAE, the silence latent, and the text encoder with the DiT condition encoder."""
         if self.files is None:
             return {"vae": "unresolved", "silence": "unresolved", "condition": "unresolved"}
-        variant = self.files.variant
+        f, variant = self.files, self.files.variant
+        tokenizer_files = [f.text_encoder_dir / n for n in ("tokenizer.json", "tokenizer_config.json")]
         return {
-            "vae": fingerprint(weight_files(self.files.vae_dir), variant),
-            "silence": fingerprint([self.files.silence_latent], variant),
-            "condition": fingerprint(weight_files(self.files.text_encoder_dir) + weight_files(self.files.dit_dir),
-                                     variant),
+            "vae": fingerprint(weight_files(f.vae_dir), variant, [f.vae_dir / "config.json"]),
+            "silence": fingerprint([f.silence_latent], variant),
+            "condition": fingerprint(weight_files(f.text_encoder_dir) + weight_files(f.dit_dir), variant,
+                                     [f.text_encoder_dir / "config.json", f.dit_dir / "config.json"]
+                                     + tokenizer_files),
         }
+
+    def cache_settings(self) -> dict[str, Any]:
+        """Stage settings that change what an encoded item holds; the CLI folds them into each entry's item key."""
+        s = self.settings
+        return {"tag_position": s.tag_position, "cache_max_seconds": s.cache_max_seconds,
+                "model_dtype": s.model_dtype, "vae_dtype": s.vae_dtype}
 
     def cache_fields(self) -> list[CacheField]:
         fp = self.fingerprints()
@@ -395,7 +415,7 @@ class AceStepAcousticStage(Stage):
         """The DiT checkpoint whose frozen `encoder` combines text, lyrics and reference audio."""
         if self._condition_model is None:
             self._condition_model = self.model if self.model is not None else self._build_model()
-        self._condition_model.to(device)
+        self._condition_model.encoder.to(device)  # only the condition encoder runs; the decoder is not needed here
         if self.null_condition is None:
             self.null_condition = self._condition_model.null_condition_emb.detach().float().cpu().clone()
         return self._condition_model
@@ -403,6 +423,8 @@ class AceStepAcousticStage(Stage):
     def release_encoders(self) -> None:
         """Drop the VAE, text encoder and condition model after caching (the trainable model, if loaded, stays)."""
         self._text_encoder = self._tokenizer = None
+        if self._condition_model is not None and self._condition_model is self.model:
+            self.model.encoder.to("cpu")  # the trainable model keeps its condition encoder off the GPU
         self._condition_model = None
         if self.codec is not None and hasattr(self.codec, "release"):
             self.codec.release()
@@ -429,14 +451,20 @@ class AceStepAcousticStage(Stage):
         model = self._build_model()
         model.requires_grad_(False)
         model.config.use_cache = False
-        model.to(resolve_device(s.device))
+        # Training runs the decoder alone: only it and null_condition_emb go to the device. The condition encoder,
+        # audio tokenizer and detokenizer stay on the CPU, so they take no GPU memory.
+        null_condition = model.null_condition_emb.detach().float().cpu().clone()
+        device = resolve_device(s.device)
+        model.decoder.to(device)
+        model.null_condition_emb = torch.nn.Parameter(model.null_condition_emb.detach().to(device),
+                                                      requires_grad=False)
         self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout)
         if not self.injected:
             raise ValueError(f"no decoder module matches the LoRA targets {tuple(s.targets)}")
         if s.gradient_checkpointing:
             model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         self.model = model
-        self.null_condition = model.null_condition_emb.detach().float().cpu().clone()
+        self.null_condition = null_condition
         self.timestep_mu = float(model.config.timestep_mu)
         self.timestep_sigma = float(model.config.timestep_sigma)
         return {"dit": model}
@@ -459,8 +487,12 @@ class AceStepAcousticStage(Stage):
                 "encoder_hidden_states": enc, "encoder_attention_mask": cached["encoder_attention_mask"]}
 
     def collate(self, examples: list[dict]) -> dict[str, torch.Tensor]:
-        """Pad to the longest window. `frame_mask` marks real frames that count in the loss; `attention_mask` is what
-        the decoder is given (the same mask as floats)."""
+        """Stack examples of equal length. `frame_mask` marks real frames that count in the loss; `attention_mask` is
+        what the decoder is given (the same mask as floats). The decoder ignores its attention masks, so examples that
+        would need padding are refused: train with batch_size 1 and raise grad_accum."""
+        if len({(e["latents"].shape[0], e["encoder_hidden_states"].shape[0]) for e in examples}) > 1:
+            raise ValueError("acestep15 trains with batch_size 1: examples of different lengths would be padded "
+                             "together, and its decoder ignores attention masks; raise grad_accum instead")
         latents, present = _pad_rows([e["latents"].float() for e in examples])
         context, _ = _pad_rows([e["context_latents"].float() for e in examples])
         valid, _ = _pad_rows([e["frame_valid"] for e in examples])

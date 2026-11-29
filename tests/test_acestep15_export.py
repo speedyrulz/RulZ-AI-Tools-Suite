@@ -141,7 +141,7 @@ def test_peft_folder(trained, tmp_path):
     config = json.loads((folder / "adapter_config.json").read_text(encoding="utf-8"))
     assert config["peft_type"] == "LORA" and config["r"] == RANK and config["lora_alpha"] == RANK
     assert config["target_modules"] == ["k_proj", "o_proj", "q_proj", "v_proj"]
-    assert config["rank_pattern"] == {} and config["use_dora"] is False and config["bias"] == "none"
+    assert "rank_pattern" not in config and "use_dora" not in config and config["bias"] == "none"
     weights = load_file(str(folder / "adapter_model.safetensors"))
     assert set(weights) == set(stage.export(fmt="ace_peft"))
     with pytest.raises(ValueError):
