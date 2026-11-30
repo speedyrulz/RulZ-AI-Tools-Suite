@@ -9,7 +9,7 @@ Fleet tab and for an AI assistant with a shell alike.
     python scripts/vast/rulz_fleet.py instances --refresh       # find the running instances, list them
     python scripts/vast/rulz_fleet.py status                    # every instance, its run, the queue, the watches
     python scripts/vast/rulz_fleet.py queue add --job t1 --from my_lora --set steps=300
-    python scripts/vast/rulz_fleet.py queue add --job race1 --config race.yaml --split   # one part per instance
+    python scripts/vast/rulz_fleet.py queue add --config base.yaml --race race.json --split   # MT: one run per instance
     python scripts/vast/rulz_fleet.py download probes=during loras=end --every 300
     python scripts/vast/rulz_fleet.py watch add avg_loss above 0.5 --note "diverging?"
     python scripts/vast/rulz_fleet.py daemon                    # the loop that does the work (or keep the WebUI open)
@@ -31,7 +31,14 @@ Output is JSON. Exit status: 0 fine, 1 refused, 2 wait timed out, 3 nothing reac
 MT: in RulZ Music Trainer 0.8.0 this is the backend of Send to vast.ai (no Fleet tab yet): state in ~/.rulz_music_vast,
 only instances music_identity recognises join, a sent run downloads into its own run folder in the WebUI's output
 folder (<output>/<job>, remote.json beside its files), a run no send started only on request into
-<output>/_vast/<instance>/<job>. No races and no probes (RT's likeness metrics) here."""
+<output>/_vast/<instance>/<job>. No probes (RT's likeness metrics) here.
+MT 0.9.0: the Fleet tab's backend too. A run queued here (not by a send) reserves its folder in the output folder the
+same way (remote.json; record field "own"). Races (MT's model, rulzmusic/race.py) come as plain data from the WebUI
+({"name", "setting", "values", "runs": [{"name", "config"}]}, made by rulzmusic/race_plan.py; never imported here):
+a whole race is one entry of kind "race" that the agent starts with `start --entry ID --race`; a split race is one
+ordinary entry per run (group = the race). The PC's copy of a race is <output>/<race>/remote_race.json, never
+race.json; the instance's race.json downloads as remote_race.instance.json beside it. Remove and delete files moves a
+run folder to the Recycle Bin (send2trash) only after delete_run's checks."""
 from __future__ import annotations
 
 import argparse
@@ -46,6 +53,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile  # MT: a race's files are fetched into a folder of the Fleet's own first
 import threading
 import time
 import urllib.parse
@@ -97,7 +105,7 @@ WAIT_KINDS = ("watch", "run_done", "run_failed", "run_ended", "run_lost", "dispa
               "instance_gone", "download_failed", "queue_empty", "update_failed", "send_failed", "send_alert")
 EVENT_KINDS = WAIT_KINDS + ("run_started", "dispatched", "instance_up", "instance_added", "instance_rebooting",
                             "instance_rebooted", "instance_updated", "send_started", "instance_stopped_after_run",
-                            "instance_destroyed_after_run")
+                            "instance_destroyed_after_run", "race_ended")  # MT: race_ended
 # a kind of file that is only asked for by name (rulz_send.py's check before a destroy), never a rule of its own
 MANUAL_KINDS = ("tree",)
 RECENT_KEPT = 30
@@ -134,40 +142,105 @@ class Refused(Exception):
 WINDOWS = os.name == "nt"
 
 
+NO_SEND2TRASH = ("Moving files to the Recycle Bin needs the Send2Trash package, which is not installed: run "
+                 "pip install -r requirements.txt, or use Forget this run (its files stay).")  # MT
+
+
 def move_to_recycle_bin(path) -> bool:
-    """Move a file or folder to the Recycle Bin and return True. Raises OSError when it did not work.
-
-    On Windows this is SHFileOperationW with FOF_ALLOWUNDO (no new dependency). Windows deletes for good, not into
-    the bin, for a path on a network share or a drive with no bin, and when the item is bigger than the bin's
-    limit; it still reports success then. Elsewhere there is no bin: the folder is removed outright and the answer
-    is False."""
-    target = Path(path).resolve()
-    if not WINDOWS:
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink()
-        return False
-    import ctypes
-    from ctypes import wintypes
-
-    class ShFileOp(ctypes.Structure):
-        _pack_ = 1 if ctypes.sizeof(ctypes.c_void_p) == 4 else 8
-        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
-                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
-                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
-
-    FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = 3, 0x4, 0x10, 0x40, 0x400
-    op = ShFileOp()
-    op.hwnd, op.wFunc, op.pTo = None, FO_DELETE, None
-    op.pFrom = str(target) + "\0"  # the list ends with a second NUL (ctypes adds the first)
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
-    code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-    if code != 0:
-        raise OSError(f"Windows could not move it to the Recycle Bin (error code {code:#x}).")
-    if op.fAnyOperationsAborted:
-        raise OSError("Moving it to the Recycle Bin was stopped before it finished.")
+    """Move a folder to the Recycle Bin (the system's trash elsewhere) and return True. Raises OSError when it did not
+    work, Refused when Send2Trash is missing. MT: send2trash (amendment 8), imported here so the Fleet starts without
+    it; nothing is ever removed outright (no fallback)."""
+    try:
+        from send2trash import send2trash
+    except ImportError as e:
+        raise Refused(NO_SEND2TRASH) from e
+    send2trash(str(Path(path)))
     return True
+
+
+def network_path(path) -> bool:
+    """MT: whether a path lies on a network share: a UNC path, or (Windows) a drive letter whose GetDriveType is
+    DRIVE_REMOTE. The Recycle Bin deletes for good there, so delete_run refuses it. A path that cannot be told counts
+    as a network path."""
+    text = str(path)
+    if text.startswith(("\\\\", "//")):
+        return True
+    if not WINDOWS:
+        return False
+    try:
+        drive = os.path.splitdrive(os.path.abspath(text))[0]
+    except (OSError, ValueError):
+        return True
+    if drive.startswith(("\\\\", "//")):
+        return True
+    if not drive:
+        return False
+    try:
+        import ctypes
+
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4  # DRIVE_REMOTE
+    except (OSError, AttributeError):
+        return True
+
+
+def is_link(path) -> bool:
+    """MT: whether a path is a symbolic link or a junction (or another reparse point), told without following it."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    import stat as stat_module
+
+    if stat_module.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT (a junction)
+
+
+def own_folder(path) -> bool:
+    """MT: a reserved folder this PC may change: a real folder (no link or junction, checked without following),
+    not on a network path, whose parent resolves to itself plus its name (<output root>/<job> exactly)."""
+    path = Path(path)
+    if network_path(path) or is_link(path):
+        return False
+    try:
+        if not os.path.isdir(path):
+            return False
+        real = path.resolve(strict=True)
+        parent = path.parent.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return os.path.normcase(str(real)) == os.path.normcase(str(parent / path.name))
+
+
+JOB_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # MT: the agent's and the WebUI's job names
+RACE_FILE_PC = "remote_race.json"  # MT: the PC's copy of a race on vast.ai (amendment 9: never race.json here)
+RACE_FILE_INSTANCE = "remote_race.instance.json"  # MT: the instance's race.json, downloaded under this name
+RACE_FILES = ("race.json", "status.json")  # MT: what a race folder on the instance lists (its runs are own jobs)
+
+
+def plain_name(name) -> bool:
+    """MT: a job, run or race name that is one plain folder name (it becomes a folder here and on the instance)."""
+    return isinstance(name, str) and bool(JOB_NAME_RE.fullmatch(name)) and not name.endswith(".")
+
+
+def race_state_of(line: dict) -> str:
+    """MT: a whole race's state for the Fleet from the agent's races line (amendment 3 vocabulary): running while it
+    runs; done only when the race is done AND every run is done; error when the runner failed; else ended (stopped,
+    cut off, or done with a run that failed or stopped)."""
+    state = str((line or {}).get("state") or "")
+    if state == "running":
+        return "running"
+    runs = [r for r in (line or {}).get("runs") or [] if isinstance(r, dict)]
+    if state == "done":
+        return "done" if runs and all(r.get("state") == "done" for r in runs) else "ended"
+    return "error" if state == "error" else "ended"
+
+
+RACE_FINAL = ("done", "ended", "error", "lost", "removed", "failed")  # MT: a race record's final states
+# MT: a whole race that a look shows over with runs still to go (its runner not seen) is settled only when that holds
+# this long (a look between two spawns, or one that missed the runner, is no end)
+RACE_SETTLE = 300.0
+
 
 
 def folder_mb(path) -> float:
@@ -460,16 +533,28 @@ class Fleet:
         return None
 
     @staticmethod
+    def ours(rec: dict) -> bool:
+        """MT: a run (or race) this PC queued: a send's, or one queued on the Fleet tab ("own"). Only these download by
+        themselves, into their own reserved folder in the output folder."""
+        return bool((rec or {}).get("send") or (rec or {}).get("own"))
+
+    @staticmethod
     def sent_folder_ok(folder, rec: dict) -> bool:
         """MT: a sent run's local folder is trusted when it is named after the job and its remote.json (written by the
-        send that started it) names this run's send: a record can only point downloads at a folder its send made."""
-        if not folder or not rec.get("send") or Path(str(folder)).name != str(rec.get("job")):
+        send that started it) names this run's send: a record can only point downloads at a folder its send made.
+        0.9.0: a run queued on the Fleet tab ("own") needs a remote.json naming its entry instead."""
+        if not folder or not bool((rec or {}).get("send") or (rec or {}).get("own")) \
+                or Path(str(folder)).name != str(rec.get("job")):  # MT: ours (a send's or own)
             return False
         try:
             mark = json.loads((Path(folder) / RUN_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        return isinstance(mark, dict) and mark.get("send") == rec.get("send") and mark.get("job") == rec.get("job")
+        if not isinstance(mark, dict) or mark.get("job") != rec.get("job"):
+            return False
+        if rec.get("send"):
+            return mark.get("send") == rec.get("send")
+        return bool(rec.get("entry")) and mark.get("entry") == rec.get("entry")  # MT: own
 
     def pull_folder(self, rec: dict) -> Path:
         """Where a download of this run goes: the run's own folder when it exists inside a trusted root (current,
@@ -477,7 +562,7 @@ class Fleet:
         MT: a sent run goes only into its own folder in the output folder (remote.json names its send), never
         anywhere else (Refused when that folder is gone); a run no send started into <output>/_vast/<instance>/<job>."""
         folder = rec.get("folder")
-        if rec.get("send"):  # MT
+        if self.ours(rec):  # MT: a send's, or one queued on the Fleet tab
             if self.sent_folder_ok(folder, rec):
                 return Path(folder)
             raise Refused(f"{rec.get('job')}: its run folder on this PC ({folder or 'none'}) is missing or is not "
@@ -532,6 +617,8 @@ class Fleet:
             settings["download"].setdefault(kind, mode)
         data.setdefault("seq", 0)
         data.setdefault("readers", {})
+        if not isinstance(data.get("races"), dict):  # MT: races on vast.ai by name (whole and split)
+            data["races"] = {}
         return data
 
     def read(self) -> dict:
@@ -659,7 +746,30 @@ class Fleet:
         rec = self.find_run(key)
         if rec.get("state") == "running":
             raise Refused("That run is still going.")
-        self.run_path(rec["key"]).unlink(missing_ok=True)
+        self._forget_hold(rec)  # MT
+        self.run_path(rec["key"]).unlink(missing_ok=True)  # MT: never a file of it, here or on the instance
+        self._mark_fetched(rec)
+
+    def _forget_hold(self, rec: dict) -> None:
+        """MT (amendment 1): a run's record stays while its final download is due or going, and while its race is
+        not over (the after-run checks read it)."""
+        job = rec.get("job")
+        if rec.get("final_pull") or self.downloading(rec["key"]):
+            raise Refused(f"{job}: its last download is still due or going; it can be forgotten once that is over.")
+        race = self.read()["races"].get(rec.get("race") or "") if rec.get("race") else None
+        if race is not None and rec.get("entry") in race.get("entries", []) and race.get("state") not in RACE_FINAL:
+            raise Refused(f"{job}: its race {race['name']} is not over yet; it can be forgotten once the race is.")
+
+    def _mark_fetched(self, rec: dict) -> None:
+        """MT: a forgotten run of a race counts as fetched (race_final, and no record is made for it again)."""
+        if not rec.get("race"):
+            return
+        with self.edit() as st:
+            race = st["races"].get(rec["race"])
+            if race is not None and rec.get("entry") in race.get("entries", []):
+                for run in race["runs"]:
+                    if run["name"] == rec.get("job"):
+                        run["fetched"] = True
 
     def run_folder(self, rec: dict) -> Path | None:
         """The run's downloaded folder when it lies strictly inside one of the downloads roots (the current one,
@@ -680,36 +790,79 @@ class Fleet:
                 return True
         return any(e.get("run") == key and e.get("state") == "going" for e in self.downloads())
 
-    def delete_run(self, key: str) -> dict:
-        """Drop a run from the history and move its downloaded folder to the Recycle Bin (not on the instance).
-
-        Refused while the run goes or a download of it goes, and when the bin move fails (the record stays then).
-        Only a folder strictly inside the downloads root is touched: a record that points elsewhere is dropped and
-        that folder is left alone ("folder" is None in the answer). A missing folder just drops the record. Where
-        there is no Recycle Bin the folder is deleted outright ("binned" False); on a network share Windows deletes
-        for good even into the bin. An instance folder left empty is removed too."""
-        rec = self.find_run(key)
+    def delete_check(self, rec: dict) -> Path | None:
+        """MT (amendment 8): the run folder Remove and delete files may move to the Recycle Bin, None when the record
+        names no folder or the folder is not there (then only the record goes). Refused, nothing touched, unless
+        every check holds: the run is not running and no download of it goes; the folder and the output folder are
+        not on a network path (UNC, or a mapped drive Windows calls remote: the Recycle Bin deletes for good there);
+        the folder, with links and junctions resolved, is exactly <output folder>/<job> and is no link itself; and
+        its remote.json names this run's job and instance (and its entry when the record has one). A run no send of
+        this PC started (no remote.json) can only be forgotten."""
+        job = str(rec.get("job") or "")
+        only_forget = "only Forget this run is possible (its files stay)."
         if rec.get("state") == "running":
-            raise Refused(f"{rec.get('job')}: that run is still going.")
+            raise Refused(f"{job}: that run is still going.")
         if self.downloading(rec["key"]):
-            raise Refused(f"{rec.get('job')}: a download of this run is going; wait for it to finish.")
-        folder = self.run_folder(rec)
+            raise Refused(f"{job}: a download of this run is going; wait for it to finish.")
+        folder = rec.get("folder")
+        if not folder:
+            return None
+        root = self.output_root()
+        if root is None:
+            raise Refused(f"{job}: the output folder is not known here, so {only_forget}")
+        if network_path(folder) or network_path(root):
+            raise Refused(f"{job}: its folder {folder} is on a network drive, where the Recycle Bin deletes for good, "
+                          f"so {only_forget}")
+        path = Path(folder)
+        if is_link(path):  # MT: before anything that follows it (a junction to a share would be contacted)
+            raise Refused(f"{job}: its folder {folder} is a link or junction, so {only_forget}")
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
+        try:
+            linked = False
+            real, base = path.resolve(strict=True), root.resolve(strict=True)
+        except (OSError, ValueError, RuntimeError) as e:
+            raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
+        if network_path(real):
+            raise Refused(f"{job}: its folder {folder} leads to a network drive, so {only_forget}")
+        if linked or not plain_name(job) or os.path.normcase(str(real)) != os.path.normcase(str(base / job)):
+            raise Refused(f"{job}: its folder {folder} is not {base / job} in the output folder, so {only_forget}")
+        try:
+            mark = json.loads((real / RUN_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            mark = None
+        if not isinstance(mark, dict) or mark.get("job") != job or str(mark.get("instance")) != str(rec.get("instance")) \
+                or (rec.get("entry") and mark.get("entry") != rec.get("entry")):
+            raise Refused(f"{job}: its folder {real} has no {RUN_FILE} naming this run and instance {rec.get('instance')}, "
+                          f"so {only_forget}")
+        return real
+
+    def delete_run(self, key: str) -> dict:
+        """Drop a run from the history and move its downloaded folder to the Recycle Bin (not on the instance: nothing
+        there is ever deleted).
+
+        MT (amendment 8): only after delete_check's checks (refused, the record kept, otherwise). Refused when
+        Send2Trash is missing or the bin move fails (the record stays then). A record without a folder, or whose folder
+        is gone, just drops the record ("folder" None). Nothing else is removed (no empty parent folder either)."""
+        rec = self.find_run(key)
+        if rec.get("state") != "running":
+            self._forget_hold(rec)  # MT (amendment 1): a race not over, or a last download due, keeps the record
+        folder = self.delete_check(rec)
         result: dict = {"job": rec.get("job"), "mb": 0.0, "folder": None, "binned": False}
-        if folder is not None and folder.exists():
+        if folder is not None:
             result["folder"] = str(folder)
             result["mb"] = folder_mb(folder)
             try:
                 result["binned"] = bool(move_to_recycle_bin(folder))
             except OSError as e:
-                raise Refused(f"{rec.get('job')}: its files could not be removed ({e}). The run stays listed.") from e
-            parent, root = folder.parent, self.root_of(folder)
-            try:
-                if root is not None and parent != root.resolve() and parent.is_relative_to(root.resolve()) \
-                        and not any(parent.iterdir()):
-                    parent.rmdir()
-            except OSError:
-                pass
+                raise Refused(f"{rec.get('job')}: its files could not be moved to the Recycle Bin ({e}). The run stays "
+                              "listed.") from e
         self.run_path(rec["key"]).unlink(missing_ok=True)
+        self._mark_fetched(rec)
         return result
 
     # ---------------------------------------------------------------- instances
@@ -739,8 +892,18 @@ class Fleet:
             raise Refused(f"Instance {iid} is not in the fleet (see instances).")
         return inst
 
-    def add_instance(self, iid, label: str = "") -> dict:
-        """Take an instance into the fleet by its vast.ai id."""
+    @staticmethod
+    def rt_of(raw: dict) -> bool:
+        """MT (amendment 2): an instance RulZ AI Trainer takes as its own (its marks, none of ours): MT may run there
+        (installed beside), but the Fleet never reboots it."""
+        image = (str(raw.get("image_uuid") or "") + " " + str(raw.get("image") or "")).strip()
+        return not remote.is_music(raw) and music_identity.is_rulz_trainer_marks(
+            raw.get("extra_env"), image, str(raw.get("label") or ""))
+
+    def add_instance(self, iid, label: str = "", rt: bool | None = None) -> dict:
+        """Take an instance into the fleet by its vast.ai id. MT: rt=True (a send says the instance is RulZ AI
+        Trainer's) or RT's marks in vast.ai's listing mark it "rt"; when the listing cannot be read and nobody said,
+        "rt" stays unknown (reboot then asks vast.ai again, and refuses when it cannot)."""
         iid = str(int(iid))
         try:
             listed = {str(i.get("id")): i for i in self.list_instances()}
@@ -753,6 +916,10 @@ class Fleet:
             inst.update({k: v for k, v in (("gpu", raw.get("gpu_name")), ("dph", raw.get("dph_total")),
                                            ("status", raw.get("actual_status")), ("label", label or None))
                          if v is not None})
+            if rt or (raw and self.rt_of(raw)):  # MT
+                inst["rt"] = True
+            elif raw and not inst.get("rt"):
+                inst["rt"] = False
             inst.pop("gone", None)
             return dict(inst)
 
@@ -797,6 +964,10 @@ class Fleet:
                 status = raw.get("actual_status") if raw else "destroyed"
                 if raw:
                     inst.update(gpu=raw.get("gpu_name"), dph=raw.get("dph_total"))
+                    if self.rt_of(raw):  # MT: RulZ AI Trainer's marks: never rebooted from here (amendment 2)
+                        inst["rt"] = True
+                    elif "rt" not in inst:
+                        inst["rt"] = False
                 inst["status"] = status
                 if status == "running":
                     inst.pop("gone", None)
@@ -842,6 +1013,14 @@ class Fleet:
                        error=rec.get("error") or f"the instance is {status}")
             self.save_run(rec)
             self.event(st, "run_lost", instance=int(iid), job=rec["job"], run=rec["key"], step=rec.get("step"))
+        for race in st["races"].values():  # MT: a whole race on that instance is lost with it
+            if not race.get("split") and str(race.get("instance")) == str(iid) and race.get("state") == "running":
+                race.update(state="lost", ended=self.now(), final_pull=False, error=f"the instance is {status}")
+                for run in race["runs"]:
+                    if run.get("state") in ("pending", "running", None):
+                        run["state"] = "lost"
+                self.event(st, "race_ended", instance=int(iid), race=race["name"], state="lost")
+                self._race_file(race)
 
     # ---------------------------------------------------------------- looking
 
@@ -924,15 +1103,24 @@ class Fleet:
             inst["gpu"] = snap["gpus"][0].get("name")
         known = {r["key"]: r for r in self.runs(instance=iid)}
         seen, running_key = set(), None
+        race_names = {str(r.get("name")) for r in snap.get("races") or [] if isinstance(r, dict)}  # MT
         for line in snap.get("jobs") or []:
             job_name = str(line.get("job") or "")
             if not job_name or job_name in (".", "..") or Path(job_name).name != job_name:
                 continue  # not a plain folder name: never a run of ours (its files would land outside its folder)
+            if job_name in race_names:
+                continue  # MT: a race folder is no run (its runs are their own jobs)
             key = run_key(iid, line)
             if key in seen:
                 continue
             seen.add(key)
             rec, state = known.get(key), line.get("state") or "ended"
+            if rec is None:  # MT: a race's run recorded from its reserved name before a look showed it as a job
+                rec = next((r for r in known.values() if r.get("synthetic") and r.get("job") == job_name), None)
+                if rec is not None:
+                    key = rec["key"]
+                    seen.add(key)
+                    rec["run_id"] = rec.get("run_id") or line.get("run_id")
             before = json.dumps(rec, sort_keys=True, default=str) if rec else ""
             if rec is None:
                 # a finished run nobody saw running: there before this instance was first looked at (taken into the
@@ -945,14 +1133,11 @@ class Fleet:
                 if state == "running" or ours:
                     rec["started"] = now - float(line.get("elapsed") or 0)
                     rec.update((inst.get("pending") or {}).pop(line.get("job"), {}))
-                    if not rec.get("send") and line.get("entry"):  # MT: seen before dispatch wrote "pending"
+                    if not self.ours(rec) and line.get("entry"):  # MT: seen before dispatch wrote "pending"
                         queued = next((e for e in st["queue"]["active"] + st["queue"]["waiting"]
                                        if e.get("id") == line["entry"]), None)
                         if queued is not None:
-                            rec.update({k: v for k, v in (("entry", queued["id"]), ("group", queued.get("group")),
-                                                          ("download", queued.get("download")),
-                                                          ("label", queued.get("label")), ("send", queued.get("send")),
-                                                          ("folder", queued.get("folder"))) if v})
+                            rec.update(self.pending_rows(queued).get(line.get("job")) or {})
                     self.event(st, "run_started", instance=int(iid), job=rec["job"], run=key, group=rec.get("group"))
                 if state != "running" and ours:
                     self._close(st, rec, state, line)
@@ -971,7 +1156,7 @@ class Fleet:
             if state == "running" and (snap.get("job") or {}).get("job") == rec["job"]:
                 job, series = snap["job"], snap.get("series") or {}
                 for field in ("loss", "lr", "eta", "eta_seconds", "peak_vram_gb", "stage",
-                              "step_time"):  # MT: MT's numbers, no probes
+                              "step_time", "last_probe"):  # MT: MT's numbers, the last probe set's summary
                     if job.get(field) is not None:
                         rec[field] = job[field]
                 rec["losses"], rec["probes"] = series.get("losses") or [], series.get("probes") or []
@@ -987,6 +1172,7 @@ class Fleet:
                 self._close(st, rec, "ended", {})
                 rec["state"] = "ended"
                 self.save_run(rec)
+        self._observe_races(st, iid, snap)  # MT
         job = snap.get("job") or {}
         running = job.get("job") if snap.get("job_running") else None
         self.check_watches(st, inst, running, metrics_of(snap, inst.get("dph")), running_key)
@@ -994,12 +1180,226 @@ class Fleet:
     def _close(self, st: dict, rec: dict, state: str, line: dict) -> None:
         """A run that was running and is not any more."""
         # MT: only a sent run gets its final download by itself (a run no send started downloads on request)
-        rec.update(ended=self.now(), final_pull=bool(rec.get("send")), fill=True, pull_fails=0)
+        rec.update(ended=self.now(), final_pull=self.ours(rec), fill=True, pull_fails=0)  # MT: a send's or own run
         kind = {"done": "run_done", "error": "run_failed"}.get(state, "run_ended")
         self.event(st, kind, instance=rec["instance"], job=rec["job"], run=rec["key"], group=rec.get("group"),
                    step=line.get("step", rec.get("step")), total=line.get("total", rec.get("total")),
                    best=line.get("best", rec.get("best")), avg_loss=line.get("avg_loss", rec.get("avg_loss")),
                    error=line.get("error"))
+
+    # ---- MT: races (st["races"][name]): their runs' states in the Fleet's words (pending, running, done, error,
+    # ended, lost; "failed" = never started, "removed" = taken out of the queue) and the race's own state
+
+    def _race_of(self, st: dict, entry: dict) -> dict | None:
+        race = st["races"].get((entry.get("race") or {}).get("name") or "")
+        return race if race is not None and entry["id"] in race.get("entries", []) else None
+
+    def _race_sent(self, st: dict, entry: dict, iid) -> None:
+        """MT: an entry of a race reached its instance."""
+        race = self._race_of(st, entry)
+        if race is None:
+            return
+        if entry.get("kind") == "race":
+            race.update(instance=int(iid), state="running", dispatched=self.now())
+            for run in race["runs"]:
+                run["instance"] = int(iid)
+        else:
+            for run in race["runs"]:
+                if run.get("entry") == entry["id"]:
+                    run["instance"] = int(iid)
+            if race.get("state") == "queued":
+                race["state"] = "running"
+        self._race_file(race)
+
+    def _race_failed(self, st: dict, entry: dict, message: str) -> None:
+        """MT: an entry of a race that no instance took (set aside): a whole race failed; a split race's run did."""
+        race = self._race_of(st, entry)
+        if race is None:
+            return
+        for run in race["runs"]:
+            if entry.get("kind") == "race" or run.get("entry") == entry["id"]:
+                if run.get("state") in ("pending", None):
+                    run["state"] = "failed"
+        if entry.get("kind") == "race":
+            race.update(state="failed", error=message, ended=self.now())
+        self._settle_split(st, race)
+        self._race_file(race)
+
+    def _settle_split(self, st: dict, race: dict) -> None:
+        """MT: a split race's state from its runs: running while one waits or runs, else done when every run is done,
+        ended otherwise (stopped, failed, removed or lost)."""
+        if not race.get("split") or race.get("state") in RACE_FINAL:
+            return
+        states = [r.get("state") for r in race["runs"]]
+        if any(s in ("pending", "running", None) for s in states):
+            if any(r.get("instance") is not None for r in race["runs"]) and race.get("state") == "queued":
+                race["state"] = "running"
+            return
+        final = "done" if all(s == "done" for s in states) else \
+            "removed" if all(s == "removed" for s in states) else "ended"
+        race.update(state=final, ended=self.now())
+        self.event(st, "race_ended", race=race["name"], state=final)
+
+    def _observe_races(self, st: dict, iid: str, snap: dict) -> None:
+        """MT: a look's `races` (the agent's race.json of each race folder) into the race records: a whole race on
+        this instance takes its runs' states and its own state from it (race_state_of); a split race's runs take
+        theirs from their run records. Only states are taken from the instance."""
+        lines = {str(r.get("name")): r for r in snap.get("races") or [] if isinstance(r, dict)}
+        words = {"failed": "error", "stopped": "ended"}
+        for name, race in st["races"].items():
+            if race.get("state") in RACE_FINAL:
+                continue
+            before = json.dumps(race, sort_keys=True, default=str)
+            if race.get("split"):
+                recs = {r.get("job"): r for r in self.runs(group=name) if r.get("entry") in race.get("entries", [])}
+                for run in race["runs"]:
+                    rec = recs.get(run["name"])
+                    if rec is not None and run.get("state") not in ("removed", "failed"):
+                        run.update(state=rec.get("state"), instance=rec.get("instance"))
+                self._settle_split(st, race)
+            elif str(race.get("instance")) == iid and race.get("state") == "running":
+                line = lines.get(name)
+                if line is not None and line.get("entry") and race.get("entry") and line["entry"] != race["entry"]:
+                    line = None  # another race of that name: not this one
+                if line is None and not race.get("seen"):
+                    pass  # not there yet (the start's reply came before its first look)
+                else:
+                    state, unfinished = "ended", True
+                    if line is not None:
+                        race["seen"] = True
+                        states = {str(r.get("name")): str(r.get("state") or "") for r in line.get("runs") or []
+                                  if isinstance(r, dict)}
+                        for run in race["runs"]:
+                            if run["name"] in states:
+                                run["state"] = words.get(states[run["name"]], states[run["name"]])
+                        race["current"] = line.get("current")
+                        state = race_state_of(line)
+                        unfinished = any(states.get(r["name"]) in ("pending", "running") for r in race["runs"])
+                    if state == "running":
+                        race.pop("unsettled", None)
+                    elif unfinished and self.now() - race.setdefault("unsettled", self.now()) < RACE_SETTLE:
+                        pass  # amendment 1: a look that does not see its runner (or its folder) with runs still to
+                        # go is no end yet; it is settled only when that holds for RACE_SETTLE
+                    else:
+                        for run in race["runs"]:  # cut off: a run that never began, or whose runner is gone
+                            if run.get("state") in ("pending", "running", None):
+                                run["state"] = "ended"
+                        race.pop("unsettled", None)
+                        race.update(state=state, ended=self.now(), final_pull=self.ours(race) and line is not None,
+                                    pull_fails=0, current=None)
+                        self.event(st, "race_ended", instance=int(iid), race=name, state=state)
+            if json.dumps(race, sort_keys=True, default=str) != before:
+                self._race_file(race)
+        self._record_unseen_runs(st, iid)
+
+    def _record_unseen_runs(self, st: dict, iid: str) -> None:
+        """MT (amendment 1): a whole race's run that the instance's race.json says is over (done, stopped, failed, or
+        cut off) but that no look showed as a job (no status.json yet, or past the snapshot's newest jobs) gets its
+        record here, from what this PC reserved (name, instance, entry, folder), with its final download due: the race
+        is final only when every reserved run has been fetched. A run already fetched (its record forgotten after
+        that) is not made again."""
+        for name, race in st["races"].items():
+            if race.get("split") or str(race.get("instance")) != iid or not race.get("seen") \
+                    or race.get("state") in ("queued", "lost", "removed", "failed"):
+                continue
+            have = {r.get("job") for r in self.runs(instance=iid) if r.get("entry") in race.get("entries", [])}
+            for run in race["runs"]:
+                if run.get("state") in ("pending", "running", None) or run.get("fetched") or run["name"] in have:
+                    continue
+                now = self.now()
+                rec = {"key": run_key(iid, {"run_id": f"race-{race.get('entry')}-{run['name']}"}), "instance": int(iid),
+                       "job": run["name"], "run_id": None, "entry": race.get("entry"), "race": name, "group": name,
+                       "gpu": (st["instances"].get(iid) or {}).get("gpu"), "first_seen": now, "ended": now,
+                       "state": run["state"], "synthetic": True, "fill": False, "pull_fails": 0,
+                       "final_pull": self.ours(race), "download": race.get("download") or {},
+                       "label": race.get("label") or None}
+                rec.update({k: v for k, v in (("send", race.get("send")), ("own", race.get("own"))) if v})
+                if race.get("folder"):
+                    rec["folder"] = str(Path(race["folder"]).parent / run["name"])
+                self.save_run({k: v for k, v in rec.items() if v is not None})
+                (st["instances"].get(iid) or {}).get("pending", {}).pop(run["name"], None)
+
+    def race_final(self, name: str) -> bool:
+        """MT: whether a race is over and every file of it is here: the race is final on the instance (every run
+        done, stopped or failed and the runner gone), every run that started has ended and has no final download
+        still due or going, and (a whole race) its race folder's files came down. MT (amendment 1): every reserved run
+        must have been fetched: one without a record waits for it (_record_unseen_runs makes it from the reserved name
+        when the instance says the run is over); a run whose folder never existed there is fetched empty. Only a race
+        whose instance is gone (lost) or that never started (removed, failed) has runs nothing can be fetched of.
+        False for a race not on record."""
+        race = self.read()["races"].get(name)
+        if race is None or race.get("state") not in RACE_FINAL:
+            return False
+        if not race.get("split") and (race.get("final_pull") or self.downloading(f"race:{name}")):
+            return False
+        recs = {r.get("job"): r for r in self.runs() if r.get("entry") in race.get("entries", [])}
+        for run in race["runs"]:
+            rec = recs.get(run["name"])
+            if rec is None:
+                if run.get("fetched") or race.get("state") in ("lost", "removed", "failed") or run.get("state") in (
+                        "removed", "failed", "lost"):
+                    continue  # fetched before its record was forgotten, or nothing there to fetch
+                return False  # it may still run, or its record (and so its final download) is still to come
+            if rec.get("state") == "running" or rec.get("final_pull") or self.downloading(rec["key"]):
+                return False
+        return True
+
+    def pull_race(self, inst: dict, name: str, final: bool = False) -> dict:
+        """MT: a whole race's own files (the instance's race.json and status.json) into its race folder here, the
+        race.json as remote_race.instance.json (amendment 9: never race.json on this PC). Fetched into a temporary
+        folder of the Fleet's own (outside the output folder) and moved from there; only into a race folder whose
+        remote_race.json is this race's."""
+        race = self.read()["races"].get(name)
+        if race is None:
+            return {}
+        folder = Path(race.get("folder") or "")
+        mark = self._mark_read(folder / RACE_FILE_PC) if race.get("folder") else None
+        failure, got, stage = None, 0, None
+        try:
+            if mark is None or mark.get("remote") is not True or folder.name != name \
+                    or not set(mark.get("entries") or []) & set(race.get("entries") or []):
+                raise OSError(f"{name}: its race folder here ({folder}) is missing or is not this race's")
+            target = self.remote_for(inst)
+            listing = target.agent_json("files", name, "--what", "logs")
+            files = listing.get("files") if isinstance(listing, dict) else None
+            problem = remote.listing_problem(files, name)
+            if problem:
+                raise SystemExit(problem)
+            wanted = {f"{name}/{n}": n for n in RACE_FILES}
+            paths = [f["path"].replace("\\", "/") for f in files if f["path"].replace("\\", "/") in wanted]
+            if paths:
+                (self.home / "tmp").mkdir(parents=True, exist_ok=True)
+                stage = Path(tempfile.mkdtemp(prefix="race-", dir=self.home / "tmp"))
+                self.fetch(target, listing["base"], paths, stage)
+                for path in paths:
+                    src = stage / path
+                    if src.is_file():  # copied beside its place first (the stage may be on another drive), then put
+                        final = folder / (RACE_FILE_INSTANCE if wanted[path] == "race.json" else wanted[path])
+                        tmp = folder / f".{final.name}.{os.getpid()}.tmp"
+                        shutil.copyfile(src, tmp)
+                        os.replace(tmp, final)
+                        got += 1
+        except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
+                tarfile.TarError) as e:
+            failure = str(e)[:300] or type(e).__name__
+        finally:
+            if stage is not None:
+                shutil.rmtree(stage, ignore_errors=True)
+        with self.edit() as st:
+            live = st["races"].get(name)
+            if live is not None:
+                live["pulled_at"] = self.now()
+                if failure is None:
+                    live.pop("pull_error", None)
+                    if final:
+                        live.update(final_pull=False, pulled_final=self.now())
+                else:
+                    live["pull_error"] = failure
+                    live["pull_fails"] = live.get("pull_fails", 0) + 1
+                    if final and live["pull_fails"] >= PULL_RETRIES:
+                        live["final_pull"] = False
+                        self.event(st, "download_failed", instance=int(inst["id"]), job=name, error=failure)
+        return {"fetched": got, **({"error": failure} if failure else {})}
 
     # ---------------------------------------------------------------- watches
 
@@ -1061,18 +1461,66 @@ class Fleet:
 
     # ---------------------------------------------------------------- the queue
 
+    @staticmethod
+    def race_spec(job: str, race) -> dict:
+        """MT: check the WebUI's race (plain data from rulzmusic/race_plan.py: {"name", "setting", "values", "runs":
+        [{"name", "config"}]}) for what the Fleet relies on: its name is the job, 2-4 distinct values, one run per value
+        with a plain folder name that is neither repeated nor the race's, a config per run, and one held-out song list
+        for every run. The setting and values themselves are race_plan's to check. Returns {"name", "setting",
+        "values", "runs": [names], "configs": [dicts]}."""
+        if not isinstance(race, dict):
+            raise Refused("A race comes as {name, setting, values, runs}.")
+        name = race.get("name") or job
+        if not plain_name(name) or (job and name != job):
+            raise Refused(f"Not a race name for the job {job!r}: {name!r}")
+        setting, values, runs = race.get("setting"), race.get("values"), race.get("runs")
+        if not isinstance(setting, str) or not setting:
+            raise Refused("The race names no setting.")
+        if not isinstance(values, list) or not 2 <= len(values) <= 4 or \
+                len({json.dumps(v, sort_keys=True, default=str) for v in values}) != len(values):
+            raise Refused("A race needs 2 to 4 different values.")
+        if not isinstance(runs, list) or len(runs) != len(values) or not all(
+                isinstance(r, dict) and isinstance(r.get("config"), dict) and r["config"] for r in runs):
+            raise Refused("The race needs one run (a name and its settings) for each value.")
+        names = [r.get("name") for r in runs]
+        if not all(plain_name(n) for n in names) or len({str(n).casefold() for n in names} | {name.casefold()}) \
+                != len(names) + 1:
+            raise Refused(f"The race's run names must be plain folder names, all different and not the race's: "
+                          f"{', '.join(str(n) for n in names)}")
+        held = {json.dumps((r["config"].get("probes") or {}).get("held_out") if isinstance(r["config"].get("probes"),
+                                                                                           dict) else None,
+                           sort_keys=True, default=str) for r in runs}
+        if len(held) > 1:
+            raise Refused("The race's runs name different held-out songs: they must all be scored on the same ones.")
+        return {"name": name, "setting": setting, "values": list(values), "runs": [str(n) for n in names],
+                "configs": [copy.deepcopy(r["config"]) for r in runs]}
+
+    def names_taken_there(self, names) -> list[str]:
+        """MT: the names among `names` that a job or a race of an instance in the fleet already has (its last look)."""
+        wanted = {str(n).casefold(): str(n) for n in names}
+        found = []
+        for snap in self.snapshots().values():
+            there = {str(j.get("job") or "").casefold() for j in snap.get("jobs") or [] if isinstance(j, dict)}
+            there |= {str(r.get("name") or "").casefold() for r in snap.get("races") or [] if isinstance(r, dict)}
+            found += [wanted[n] for n in wanted if n in there and wanted[n] not in found]
+        return found
+
     def plan(self, job: str, config: dict, sets=(), preset: str = "", instance=None, push=(), download=None,
-             overwrite: bool = False, split: int = 0, label: str = "", entry_id: str = "",
-             send: str = "", folder: str = "") -> list[dict]:
-        """The queue entries a run makes, nothing queued yet: one, or with split one per part of a race (its
-        configurations dealt over that many instances; the parts are kept together as a group). MT: folder is a sent
-        run's local folder (its downloads go there); races are not sent in 0.8.0."""
+             overwrite: bool = False, split: bool = False, label: str = "", entry_id: str = "",
+             send: str = "", folder: str = "", race: dict | None = None, output_root=None) -> list[dict]:
+        """The queue entries a run makes, nothing queued yet (and nothing reserved: enqueue does that).
+        MT: folder is a sent run's local folder (its downloads go there; a send reserved it). Without a send, an
+        output_root (or the one a send remembered) gives the run its folder <output root>/<job>, reserved by enqueue
+        ("own"). race (MT 0.9.0, see race_spec): with split False ONE entry of kind "race" (the base config, the race
+        and its run names; job = the race's name; the agent runs the runs one after another); with split True one
+        ordinary entry per run (its own config, group = the race; each to the next idle instance). A race needs the
+        output folder: the race folder and every run folder are reserved there."""
         if not job or Path(job).name != job:
             raise Refused(f"Not a job name: {job!r}")
-        if split:  # MT
-            raise Refused("Races on vast.ai come in 0.9.0; send the runs one at a time.")
         if not isinstance(config, dict) or not config:
             raise Refused("The run has no settings: give --config FILE or --from JOB.")
+        if split and race is None:  # MT: only an MT race splits (no race_configs)
+            raise Refused("Only a race can be split over the instances.")
         modes = dict(download or {})
         bad = [f"{k}={v}" for k, v in modes.items() if k not in DOWNLOAD_KINDS or v not in DOWNLOAD_MODES]
         if bad:
@@ -1082,33 +1530,217 @@ class Fleet:
             raise Refused(f"Not found here: {', '.join(missing)}")
         if entry_id and (split or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", entry_id)):
             raise Refused(f"Not an entry id for one run: {entry_id!r}")
+        spec = self.race_spec(job, race) if race is not None else None  # MT
+        root = Path(output_root) if output_root else (Path(folder).parent if folder else self.output_root())  # MT
+        if spec is not None and root is None:
+            raise Refused("A race on vast.ai needs the output folder (its runs land there): give output_root.")
+        own = not send and root is not None and (spec is not None or output_root is not None)  # MT
+        if output_root is not None and self.output_root() != Path(output_root):
+            # MT: GPU check 0.9.0: the WebUI's output folder, as a send records it; without it delete_check refused
+            # "Remove and delete files" for every run the Fleet tab queued (the output folder was "not known here")
+            self.set_output_root(output_root)
+        if own:  # MT: a name taken here, or on an instance of the fleet, refuses the plan
+            names = [job] + (spec["runs"] if spec else [])
+            here = [n for n in names if (root / n).exists() or (root / n).is_symlink()]
+            if here:
+                raise Refused(f"These names are already in use in the output folder {root}: {', '.join(here)}. "
+                              "Pick another name.")
+            there = self.names_taken_there(names)
+            if there:
+                raise Refused(f"These names are already taken on an instance of the fleet: {', '.join(there)}. Pick "
+                              "another name.")
         push = with_reg_folder(config, push)
         base = {"config": point_at_pushed(config, push), "set": list(sets), "preset": preset or "", "push": [str(Path(p)) for p in push],
                 "instance": int(instance) if instance else None, "download": modes, "overwrite": bool(overwrite),
                 "label": label or "", "added": self.now(), **({"send": send} if send else {}),
                 **({"folder": str(folder)} if folder else {})}  # MT: the sent run's local folder
-        if split:
-            hands = race_parts(config, split)
-            plans = [(f"{job}_{hand[0]}" if len(hand) == 1 else f"{job}_part{i + 1}", hand)
-                     for i, hand in enumerate(hands)]
-        else:
-            plans = [(job, [])]
-        return [dict(base, id=entry_id or uuid.uuid4().hex[:10], job=name, race_rows=rows,
-                     group=job if split else None)
-                for name, rows in plans]
+        if own:  # MT: reserved by enqueue, downloads by itself into it
+            base.update(own=True, reserve=True, folder=str(root / job))
+        if spec is None:
+            return [dict(base, id=entry_id or uuid.uuid4().hex[:10], job=job, race_rows=[], group=None)]
+        race_line = {"name": spec["name"], "setting": spec["setting"], "values": spec["values"], "runs": spec["runs"],
+                     "folder": str(root / spec["name"]), "split": bool(split)}  # MT
+        if not split:  # MT: a whole race: the base config, its run folders beside the race folder
+            whole = copy.deepcopy(base["config"])
+            whole.update(output_dir=f"output/{spec['name']}")  # the agent's dry run checks the race's own name
+            return [dict(base, config=whole, id=entry_id or uuid.uuid4().hex[:10], job=spec["name"], kind="race",
+                         race=race_line, race_rows=[], group=spec["name"], folder=str(root / spec["name"]),
+                         folders={n: str(root / n) for n in spec["runs"]})]
+        entries = []
+        for value, name, cfg in zip(spec["values"], spec["runs"], spec["configs"]):  # MT: a split race
+            cfg = point_at_pushed(dict(cfg, name=name, output_dir=f"output/{name}"), push)
+            entries.append(dict(base, config=cfg, id=uuid.uuid4().hex[:10], job=name, race_rows=[], group=spec["name"],
+                                race=dict(race_line, value=value), folder=str(root / name)))
+        return entries
+
+    # ---- MT: reserved folders in the output folder (remote.json, remote_race.json)
+
+    @staticmethod
+    def _mark_write(path: Path, data: dict) -> None:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _mark_read(path: Path) -> dict | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def reserve(self, entries: list[dict], send: str = "", label: str = "") -> list[Path]:
+        """MT: make each entry's run folder (and a race's race folder and run folders) in the output folder, each with
+        its mark: remote.json {"instance", "job", "entry", "send", "label", "race"} in a run folder, remote_race.json
+        {"remote": true, ...} in a race folder (amendment 9: never race.json). A folder that is already there refuses
+        it all and the folders made here are removed again. Returns the folders made. Used by enqueue (entries queued
+        on the Fleet tab) and by a race send's create (send = its id)."""
+        made: list[Path] = []
+        races: dict[str, dict] = {}
+        try:
+            for entry in entries:
+                race = entry.get("race")
+                runs = (entry.get("folders") or {}) if entry.get("kind") == "race" else \
+                    {entry["job"]: entry["folder"]} if entry.get("folder") else {}
+                for name, path in runs.items():
+                    mark = {"instance": entry.get("instance"), "job": name, "entry": entry["id"],
+                            "send": send or entry.get("send") or None, "label": label or entry.get("label") or ""}
+                    if race:
+                        mark["race"] = race["name"]
+                    self._reserve_one(Path(path), RUN_FILE, mark, made)
+                if race and race["name"] not in races:
+                    races[race["name"]] = {"race": race, "entries": [], "instance": entry.get("instance")}
+                if race:
+                    races[race["name"]]["entries"].append(entry["id"])
+            for name, item in races.items():
+                race = item["race"]
+                whole = not race.get("split")
+                self._reserve_one(Path(race["folder"]), RACE_FILE_PC, {
+                    "remote": True, "name": name, "setting": race["setting"], "values": race["values"],
+                    "split": not whole, "entry": item["entries"][0] if whole else None, "entries": item["entries"],
+                    "send": send or None, "instance": item["instance"], "state": "pending", "created": self.now(),
+                    "runs": [{"name": n, "state": "pending", "instance": item["instance"]} for n in race["runs"]]}, made)
+        except Refused:
+            self.unreserve(made)
+            raise
+        return made
+
+    def _reserve_one(self, path: Path, mark_name: str, mark: dict, made: list) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.mkdir()
+        except FileExistsError:
+            raise Refused(f"The folder {path} is already in use in the output folder: pick another name.") from None
+        except OSError as e:
+            raise Refused(f"The folder {path} could not be made: {type(e).__name__}") from None
+        made.append(path)
+        try:
+            self._mark_write(path / mark_name, mark)
+        except OSError as e:
+            raise Refused(f"The folder {path} could not be written: {type(e).__name__}") from None
+
+    @staticmethod
+    def unreserve(folders) -> None:
+        """MT: give reserved names back: a folder that holds nothing but its mark (remote.json / remote_race.json) is
+        removed; one with anything else in it is left as it is. Never a link or junction, never one on a network
+        path, and only a folder whose parent is the folder the mark was made in (nothing is followed)."""
+        for path in folders or []:
+            try:
+                path = Path(path)
+                if not own_folder(path):
+                    continue
+                left = {p.name for p in path.iterdir()}
+                if left <= {RUN_FILE, RACE_FILE_PC}:
+                    for name in left:
+                        (path / name).unlink(missing_ok=True)
+                    path.rmdir()
+            except OSError:
+                pass
+
+    @staticmethod
+    def entry_folders(entry: dict) -> list[str]:
+        """MT: the local folders an entry reserved (its run folder, or a whole race's run folders and race folder)."""
+        if entry.get("kind") == "race":
+            return list((entry.get("folders") or {}).values()) + [(entry.get("race") or {}).get("folder")]
+        return [entry["folder"]] if entry.get("folder") else []
+
+    def _race_record(self, st: dict, entries: list[dict]) -> None:
+        """MT: a race's record in the state (st["races"][name]) for the entries of one race, made when it is queued."""
+        for entry in entries:
+            race = entry.get("race")
+            if not race:
+                continue
+            rec = st.setdefault("races", {}).get(race["name"])
+            if rec is None or rec.get("state") in RACE_FINAL and rec.get("created", 0) < entry.get("added", 0):
+                rec = st["races"][race["name"]] = {
+                    "name": race["name"], "setting": race["setting"], "values": race["values"],
+                    "split": bool(race.get("split")), "entry": None if race.get("split") else entry["id"],
+                    "entries": [], "folder": race.get("folder"), "send": entry.get("send"), "own": entry.get("own"),
+                    "label": entry.get("label") or "", "download": entry.get("download") or {},
+                    "instance": entry.get("instance"), "state": "queued", "created": self.now(),
+                    "runs": [{"name": n, "state": "pending", "instance": entry.get("instance"),
+                              "entry": entry["id"] if not race.get("split") else None} for n in race["runs"]]}
+            if entry["id"] not in rec["entries"]:
+                rec["entries"].append(entry["id"])
+            for run in rec["runs"]:
+                if race.get("split") and run["name"] == entry["job"]:
+                    run["entry"] = entry["id"]
+
+    def _race_file(self, race: dict) -> None:
+        """MT: bring <output root>/<race>/remote_race.json up to date with the race's record (states, instances),
+        only when that file is this race's (its entry, or for a split race one of its entries)."""
+        folder = race.get("folder")
+        if not folder:
+            return
+        path = Path(folder) / RACE_FILE_PC
+        mark = self._mark_read(path)
+        if mark is None or mark.get("remote") is not True or not set(mark.get("entries") or []) & set(race["entries"]):
+            return
+        mark.update(state=race.get("state"), instance=race.get("instance"),
+                    runs=[{"name": r["name"], "state": r.get("state"), "instance": r.get("instance")}
+                          for r in race["runs"]])
+        try:
+            self._mark_write(path, mark)
+        except OSError:
+            pass
+
+    def _stamp_instance(self, entry: dict, iid: str) -> None:
+        """MT: a dispatched entry's run folders name its instance in remote.json (delete_run checks it)."""
+        for path in self.entry_folders(entry):
+            if not path:
+                continue
+            mark_path = Path(path) / RUN_FILE
+            mark = self._mark_read(mark_path)
+            if mark is not None and mark.get("entry") == entry["id"] and mark.get("instance") in (None, int(iid)):
+                mark["instance"] = int(iid)
+                try:
+                    self._mark_write(mark_path, mark)
+                except OSError:
+                    pass
 
     def enqueue(self, job: str = "", config: dict | None = None, entries: list[dict] | None = None, **options):
         """Queue a run for the first instance that falls idle (or for one instance): plan()'s arguments, or the
-        entries it made."""
+        entries it made. MT: entries planned with a folder of their own ("reserve") get it made here, in the same step
+        as the queue's name check (a taken name refuses them all); a race gets its record."""
         entries = entries if entries is not None else self.plan(job, config or {}, **options)
         with self.edit() as st:
-            taken = {e["job"] for e in st["queue"]["waiting"] + st["queue"]["active"]}
-            clash = [e["job"] for e in entries if e["job"] in taken]
+            queued = st["queue"]["waiting"] + st["queue"]["active"]
+            taken = {n.casefold() for e in queued for n in [e["job"]] + list((e.get("race") or {}).get("runs") or [])}
+            clash = [n for e in entries for n in [e["job"]] + list((e.get("race") or {}).get("runs") or [])
+                     if n.casefold() in taken]  # MT: a race's run names too
             if clash:
                 raise Refused(f"Already queued: {', '.join(clash)}")
-            ids = {e["id"] for e in st["queue"]["waiting"] + st["queue"]["active"]}
+            ids = {e["id"] for e in queued}
             if any(e["id"] in ids for e in entries):
                 raise Refused(f"Already queued: entry {', '.join(e['id'] for e in entries if e['id'] in ids)}")
+            fresh = [e for e in entries if e.get("reserve")]  # MT
+            if fresh:
+                self.reserve(fresh)
+            for e in fresh:
+                e.pop("reserve", None)
+            self._race_record(st, entries)  # MT
+            for race in {(e.get("race") or {}).get("name") for e in entries} - {None}:
+                self._race_file(st["races"][race])
             st["queue"]["waiting"] += entries
         return entries
 
@@ -1119,6 +1751,7 @@ class Fleet:
             if action in ("pause", "resume"):
                 q["paused"] = action == "pause"
             elif action == "clear":
+                self._dropped(st, q["waiting"])  # MT
                 q["waiting"] = []
             elif action in ("remove", "move"):
                 if entry_id not in ids:
@@ -1126,7 +1759,30 @@ class Fleet:
                 entry = q["waiting"].pop(ids.index(entry_id))
                 if action == "move":
                     q["waiting"].insert(max(0, min(len(ids) - 1, ids.index(entry_id) + delta)), entry)
+                else:
+                    self._dropped(st, [entry])  # MT
         return self.queue_view()
+
+    def _dropped(self, st: dict, entries: list[dict]) -> None:
+        """MT: entries taken out of the queue before they started: a race's record says so (a whole race is
+        "removed", a split race's run too), and an entry queued on the Fleet tab gives its reserved names back (a
+        send's folder is the send's to free)."""
+        for entry in entries:
+            race = st["races"].get((entry.get("race") or {}).get("name") or "")
+            if race is not None and entry["id"] in race.get("entries", []):
+                if entry.get("kind") == "race":
+                    race["state"] = "removed"
+                for run in race["runs"]:
+                    if entry.get("kind") == "race" or run.get("entry") == entry["id"]:
+                        run["state"] = "removed"
+                if race.get("split") and all(r.get("state") in RACE_FINAL for r in race["runs"]):
+                    race["state"] = "removed" if all(r.get("state") == "removed" for r in race["runs"]) else \
+                        race.get("state")
+                self._race_file(race)
+            if entry.get("own") and not entry.get("send"):
+                self.unreserve(self.entry_folders(entry))
+                if race is not None and race.get("split") and all(r.get("state") == "removed" for r in race["runs"]):
+                    self.unreserve([race.get("folder")])
 
     def queue_view(self, st: dict | None = None) -> dict:
         q = (st or self.read())["queue"]
@@ -1138,7 +1794,9 @@ class Fleet:
                 "race_rows": e.get("race_rows") or None, "steps": cfg.get("steps"), "preset": cfg.get("preset"),
                 "set": e.get("set") or None, "push": e.get("push") or None, "label": e.get("label") or None,
                 "refused_by": e.get("refused_by") or None, "sent_to": e.get("sent_to"),
-                "uncertain_on": e.get("uncertain"), "send": e.get("send")}.items() if v is not None}
+                "uncertain_on": e.get("uncertain"), "send": e.get("send"), "kind": e.get("kind"),  # MT
+                "race": {k: v for k, v in (e.get("race") or {}).items() if k != "folder"} or None,  # MT
+                "folder": e.get("folder"), "own": e.get("own")}.items() if v is not None}
 
         return {"paused": q["paused"], "waiting": [line(e) for e in q["waiting"]],
                 "starting": [line(e) for e in q["active"]], "recent": q["recent"][:8]}
@@ -1189,10 +1847,8 @@ class Fleet:
             entry.pop("uncertain_at", None)
             live = st["instances"].get(held)
             if live is not None:  # observe() makes the run's record from it in this tick, an ended one's too
-                live.setdefault("pending", {})[entry["job"]] = {
-                    k: v for k, v in (("entry", entry["id"]), ("group", entry.get("group")),
-                                      ("download", entry.get("download")), ("label", entry.get("label")),
-                                      ("send", entry.get("send")), ("folder", entry.get("folder"))) if v}  # MT: folder
+                live.setdefault("pending", {}).update(self.pending_rows(entry))  # MT: folder, own, a race's runs
+            self._race_sent(st, entry, held)  # MT
             note = "the connection dropped after it was sent"
             q["recent"] = ([{"id": entry["id"], "job": entry["job"], "instance": int(held), "group": entry.get("group"),
                              "time": now, "state": state, "note": note}] + q["recent"])[:RECENT_KEPT]
@@ -1233,7 +1889,7 @@ class Fleet:
                 if rec.get("fill") and fills < FILLS_PER_TICK:
                     fills += 1
                     self.submit(iid, "io", ("fill", key), lambda inst=dict(inst), key=key: self.fill(inst, key))
-                if not rec.get("send"):  # MT: a run no send of this PC started downloads only on request
+                if not self.ours(rec):  # MT: a run this PC did not queue downloads only on request
                     if rec.get("final_pull"):
                         self.update_run(key, lambda r: r.update(final_pull=False))
                     continue
@@ -1253,6 +1909,14 @@ class Fleet:
                     if kinds:
                         self.submit(iid, "io", ("pull", key),
                                     lambda inst=dict(inst), key=key, kinds=kinds: self.pull(inst, key, kinds))
+            for name, race in st["races"].items():  # MT: a whole race's own files (race.json, status.json)
+                if race.get("split") or not self.ours(race) or str(race.get("instance")) != iid or moving:
+                    continue
+                mark = ("pull", f"race:{name}")
+                if race.get("final_pull"):
+                    self.submit(iid, "io", mark, lambda inst=dict(inst), name=name: self.pull_race(inst, name, True))
+                elif race.get("state") == "running" and now - race.get("pulled_at", 0) >= settings["download_every"]:
+                    self.submit(iid, "io", mark, lambda inst=dict(inst), name=name: self.pull_race(inst, name))
 
     def submit(self, iid: str, lane: str, mark: tuple, func) -> bool:
         """Hand a job to one of an instance's lanes, unless the same job is already there."""
@@ -1284,8 +1948,39 @@ class Fleet:
     def start_args(self, entry: dict, dry_run: bool = False) -> list[str]:
         """MT: the agent's start: the entry id (written into output/<job>/remote_entry.json before the run is spawned,
         so a start whose reply was lost is found again by it) and the config in the piped program. The job is the
-        config's output_dir; MT has no presets, --set, races or instance queue."""
-        return ["start", "--entry", entry["id"]] + (["--dry-run"] if dry_run else [])
+        config's output_dir; MT has no presets, --set, races or instance queue.
+        0.9.0: a whole race starts with --race, its request in the agent's SENT_CONFIG slot (start_input); its dry run
+        is --race --dry-run with the same request (the trainer's check, busy, the entry, the run names; nothing
+        written)."""
+        race = ["--race"] if entry.get("kind") == "race" else []  # MT
+        return ["start", "--entry", entry["id"]] + race + (["--dry-run"] if dry_run else [])
+
+    @staticmethod
+    def start_input(entry: dict, config: dict) -> bytes:
+        """MT: what the agent's start reads from its SENT_CONFIG slot (rulz_remote.agent_program; never stdin, which
+        carries the agent itself): the config as YAML, or for a whole race the JSON
+        request {"config", "race": {"name", "setting", "values"}, "runs": [reserved names]} (amendment 4: the agent
+        refuses, nothing written, unless make_race's names are these)."""
+        if entry.get("kind") != "race":
+            return config_bytes(config)
+        race = entry["race"]
+        return json.dumps({"config": config, "race": {"name": race["name"], "setting": race["setting"],
+                                                      "values": race["values"]},
+                           "runs": list(race["runs"])}, default=str).encode("utf-8")
+
+    @staticmethod
+    def pending_rows(entry: dict) -> dict[str, dict]:
+        """MT: what a run's record takes from its queue entry when a look first sees it (inst["pending"], by job
+        name): one row for a run, one per reserved run for a whole race (its own folder, group = the race)."""
+        fields = {k: v for k, v in (("entry", entry["id"]), ("group", entry.get("group")),
+                                    ("download", entry.get("download")), ("label", entry.get("label")),
+                                    ("send", entry.get("send")), ("own", entry.get("own"))) if v}
+        race = (entry.get("race") or {}).get("name")
+        if race:
+            fields["race"] = race
+        if entry.get("kind") == "race":
+            return {name: dict(fields, folder=path) for name, path in (entry.get("folders") or {}).items()}
+        return {entry["job"]: dict(fields, **({"folder": entry["folder"]} if entry.get("folder") else {}))}
 
     def push_datasets(self, target, entry: dict, snap: dict) -> dict:
         """Send the run's datasets the instance lacks, and return its config pointed at them. Each goes as
@@ -1324,6 +2019,9 @@ class Fleet:
         "running" while it runs, else "done" (it started and ended between two looks; never started again)."""
         if entry:  # MT
             for line in snap.get("jobs") or []:
+                if isinstance(line, dict) and line.get("entry") == entry:
+                    return "running" if line.get("state") == "running" else "done"
+            for line in snap.get("races") or []:  # MT 0.9.0: a whole race's remote_entry.json is in its race folder
                 if isinstance(line, dict) and line.get("entry") == entry:
                     return "running" if line.get("state") == "running" else "done"
         queue = snap.get("queue") or {}
@@ -1371,13 +2069,22 @@ class Fleet:
                 outcome, message = "sent", "the connection dropped after it was sent"
             else:
                 config = self.push_datasets(target, entry, snap)
-                done = target.agent(*self.start_args(entry), config=config_bytes(config), retry=False)
+                done = target.agent(*self.start_args(entry), config=self.start_input(entry, config),
+                                    retry=False)  # MT: a whole race's request is JSON
                 try:
                     reply = json.loads(done.stdout or b"{}")
                 except ValueError:
                     reply = {}
+                if not isinstance(reply, dict):
+                    reply = {}
                 message = (done.stderr or b"").decode("utf-8", "replace").strip()[-400:] \
-                    or str(reply.get("message") or "")
+                    or str(reply.get("message") or reply.get("error") or "")
+                if entry.get("kind") == "race" and done.returncode == 0 and reply.get("race") == entry["job"]:
+                    # MT: the race runner started ({"race", "runs", "pid"}). The agent checked the run names before
+                    # it spawned anything (amendment 4), so names never fail an entry after a start
+                    reply = dict(reply, state="running")
+                    if [str(n) for n in reply.get("runs") or []] != list(entry["race"]["runs"]):
+                        message = "the instance answered with other run names than the reserved ones"
             if done is None:
                 pass
             elif done.returncode == remote.SSH_FAILED:
@@ -1405,10 +2112,9 @@ class Fleet:
                          "time": self.now()}
             if outcome == "sent":
                 if live is not None:
-                    live.setdefault("pending", {})[entry["job"]] = {
-                        k: v for k, v in (("entry", entry["id"]), ("group", entry.get("group")),
-                                          ("download", entry.get("download")), ("label", entry.get("label")),
-                                          ("send", entry.get("send")), ("folder", entry.get("folder"))) if v}  # MT
+                    live.setdefault("pending", {}).update(self.pending_rows(entry))  # MT: folder, own, a race's runs
+                self._race_sent(st, entry, iid)  # MT
+                self._stamp_instance(entry, iid)  # MT
                 q["recent"] = ([dict(done_line, state=reply.get("state"), note=message or None)]
                                + q["recent"])[:RECENT_KEPT]
                 self.event(st, "dispatched", instance=int(iid), job=entry["job"], entry=entry["id"],
@@ -1432,6 +2138,7 @@ class Fleet:
                     q["recent"] = ([dict(done_line, error=message or "refused")] + q["recent"])[:RECENT_KEPT]
                     self.event(st, "dispatch_failed", instance=int(iid), job=entry["job"], entry=entry["id"],
                                group=entry.get("group"), error=message or "refused")
+                    self._race_failed(st, entry, message or "refused")  # MT
                     return
             q["waiting"].insert(0, entry)  # out of reach, or another instance may take it
 
@@ -1585,6 +2292,9 @@ class Fleet:
         except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
                 tarfile.TarError) as e:  # TarError: the stream broke (a dropped ssh)
             failure = str(e)[:300] or type(e).__name__
+            if rec.get("race") and rec.get("synthetic") and "No job named" in failure:
+                failure = None  # MT: a race's run whose folder was never made there (its runner died first): empty
+                result["empty"] = True
 
         ended = self.now()
         entry.update(state="done" if failure is None else "failed", updated=ended,
@@ -1805,8 +2515,31 @@ class Fleet:
     def stop_entry(self, entry: str, kill: bool = False) -> dict:
         """MT: the Monitor's Stop of a sent run: the run record of this entry id (never matched by job name), on its
         instance, while the record says it runs; the agent's stop always gets --job (it refuses when another job has
-        taken over there). A refusal is raised as it is: no wider stop is ever tried after it."""
-        rec = next((r for r in self.runs() if entry and r.get("entry") == entry), None)
+        taken over there). A refusal is raised as it is: no wider stop is ever tried after it.
+        0.9.0: a whole race's entry stops the whole race (the agent's stop --race NAME: STOP in its race folder ends
+        the current run cleanly and cancels the rest); a split race's entry is one run and stops that run only."""
+        race = next((r for r in self.read()["races"].values()
+                     if entry and not r.get("split") and r.get("entry") == entry), None)  # MT
+        if race is not None:
+            if race.get("state") != "running" or race.get("instance") is None:
+                raise Refused(f"The race {race['name']} is not running on vast.ai (as far as the last look saw), so "
+                              "nothing was stopped.")
+            inst = self.instance(race["instance"])
+            done = self.remote_for(inst).agent("stop", "--race", str(race["name"]), retry=False)
+            if done.returncode == remote.SSH_FAILED:
+                raise Refused(f"Instance {inst['id']} could not be reached, so the race may still run: try Stop "
+                              "again in a moment.")
+            if done.returncode != 0:  # the agent refuses a race that is not running: it had already ended there
+                said = (done.stderr or b"").decode("utf-8", "replace").strip().removeprefix("[refused] ")
+                return {"stopped": None, "already_ended": True, "note": said or "the race had already ended",
+                        "instance": inst["id"], "race": race["name"]}
+            return dict(json.loads(done.stdout or b"{}"), instance=inst["id"], race=race["name"])
+        recs = [r for r in self.runs() if entry and r.get("entry") == entry]
+        if len(recs) > 1:  # MT: several runs of one entry are a whole race's: never one of them alone
+            raise Refused("That entry is a whole race whose record is gone here, so nothing was stopped.")
+        rec = recs[0] if recs else None
+        if rec is not None and rec.get("race") and not (self.read()["races"].get(rec["race"]) or {}).get("split"):
+            raise Refused("That run belongs to a whole race: stop the race.")  # MT
         if rec is None or rec.get("state") != "running":
             raise Refused("That run is not running on vast.ai (as far as the last look saw), so nothing was stopped.")
         inst = self.instance(rec["instance"])
@@ -1869,6 +2602,18 @@ class Fleet:
         (or force); an update going, a run being sent or a reboot already under way need force. The fleet then waits
         for it (REBOOT_GRACE) before an instance out of reach or not running on vast.ai counts as down or gone."""
         iid = str(iid)
+        known = self.read()["instances"].get(iid)  # MT (amendment 2): never RulZ AI Trainer's instance
+        if known is not None and known.get("rt") is not False:
+            rt = known.get("rt")
+            if rt is None:  # unknown: vast.ai's listing decides, and one that cannot be read refuses
+                try:
+                    raw = next((i for i in self.list_instances() if str(i.get("id")) == iid), None)
+                except (remote.Unreachable, ValueError):
+                    raw = None
+                rt = True if raw is None else self.rt_of(raw)
+            if rt:
+                raise Refused(f"Instance {iid} belongs to {music_identity.RT_APP} (or that could not be ruled out): a "
+                              f"reboot would kill its runs, so {music_identity.APP} never reboots it.")
         snap = self.snapshots().get(iid) or {}
         running = next(iter(self.runs(instance=iid, state="running")), None)
         job = (running or {}).get("job") or ((snap.get("job") or {}).get("job") if snap.get("job_running") else None)
@@ -1934,7 +2679,10 @@ class Fleet:
     def update_trainer(self, iid, discard: bool = False, force: bool = False, reinstall: bool = False) -> dict:
         """Update an instance's RulzTrainer to the newest and restart its WebUI on it (the agent's update): seconds,
         or minutes when the requirements changed. The queue sends it nothing meanwhile. discard replaces files
-        changed there (by rulz_remote.py sync); force updates under a running job."""
+        changed there (by rulz_remote.py sync); force updates under a running job.
+        MT (amendment 2): the agent's update brings MT's own checkout (REMOTE_DIR) up to date and restarts only the
+        supervisor program music_identity.SERVICE ("rulzmusic"); never RulZ AI Trainer's program and never the
+        container (no vast.ai call here), so it is safe on an instance shared with RulZ AI Trainer."""
         iid = str(iid)
         with self.edit() as st:
             inst = st["instances"].get(iid)
@@ -2001,6 +2749,9 @@ class Fleet:
         """The address of an instance's own WebUI, with the Instance Portal's token in it so the browser is signed in
         (as vast.ai's Open button does). Asked of the instance each time: the token is never kept here."""
         iid = str(iid)
+        if self._usable(iid).get("rt"):  # MT (amendment 2): the Music Trainer's WebUI does not run there
+            raise Refused(f"Instance {iid} belongs to {music_identity.RT_APP}: {music_identity.APP}'s WebUI does not "
+                          "run there (its runs are followed from this PC).")
         try:
             info = self.remote_for(self._usable(iid)).agent_json("webui")
         except (SystemExit, ValueError) as e:
@@ -2146,6 +2897,7 @@ class Fleet:
             line = {"id": int(iid), "label": inst.get("label"), "gpu": inst.get("gpu"), "dph": inst.get("dph"),
                     "state": state, "status": inst.get("status"), "error": inst.get("error"),
                     "accept": inst.get("accept", True), "reserved": inst.get("reserved"),
+                    "rt": inst.get("rt"),  # MT: RulZ AI Trainer's instance (no reboot, no Open WebUI; amendment 2)
                     "webui_running": snap.get("webui_running"),
                     "disk_free_gb": snap.get("disk_free_gb"), "disk_total_gb": snap.get("disk_total_gb"),
                     "gpus": snap.get("gpus"), "datasets": snap.get("datasets"),
@@ -2167,6 +2919,8 @@ class Fleet:
         cursor = st["readers"].get("cli", 0)
         return {"looking": self.someone_looks(), "looked": round(now - st["ticked"]) if st.get("ticked") else None,
                 "discover_error": st.get("discover_error"), "instances": instances, "queue": self.queue_view(st),
+                "races": [self.race_line(r) for r in sorted(st["races"].values(), key=lambda r: r.get("created") or 0,
+                                                            reverse=True)],  # MT
                 "watches": [{k: v for k, v in w.items() if k != "seen" and v is not None} for w in st["watches"]],
                 "settings": st["settings"], "unread_events": len(self.events(after=cursor, kinds=WAIT_KINDS))}
 
@@ -2183,16 +2937,64 @@ class Fleet:
                 "downloaded": rec.get("downloaded"), "folder": rec.get("folder"), "error": rec.get("error")}
         return {k: v for k, v in line.items() if v is not None}
 
+    @staticmethod
+    def race_line(race: dict) -> dict:
+        """MT: a race in a listing (whole or split): its setting and values, state, instance, runs with their states,
+        the entry that stops a whole race."""
+        return {k: v for k, v in {
+            "name": race["name"], "setting": race.get("setting"), "values": race.get("values"),
+            "split": bool(race.get("split")), "state": race.get("state"), "instance": race.get("instance"),
+            "entry": race.get("entry"), "entries": race.get("entries"), "current": race.get("current"),
+            "folder": race.get("folder"), "send": race.get("send"), "error": race.get("error"),
+            "runs_done": sum(1 for r in race["runs"] if r.get("state") in ("done", "error", "ended", "lost", "failed",
+                                                                          "removed")),
+            "runs_total": len(race["runs"]), "ended": race.get("ended"),
+            "runs": [{k: v for k, v in r.items() if v is not None} for r in race["runs"]]}.items() if v is not None}
+
+    def races(self) -> list[dict]:
+        """MT: every race on record (whole and split), newest first."""
+        return [self.race_line(r) for r in sorted(self.read()["races"].values(),
+                                                  key=lambda r: r.get("created") or 0, reverse=True)]
+
     def group(self, name: str) -> dict:
-        """A split race's parts side by side, the best likeness first."""
-        parts = [self.run_line(r) for r in self.runs(group=name)]
+        """A race's runs side by side (MT: whole or split, in the race's own order) with each run's state and its
+        latest probe summary (style drift, held-out similarity, PQ, memorization flags as the trainer wrote them).
+        MT: no winner and no "best" (the owner's 0.4.0 decision: no automatic best marker). A race's run not on
+        record yet is listed with its state from the race (pending, failed, removed)."""
+        st = self.read()
+        race = st["races"].get(name)
+        recs = self.runs(group=name)
+        if race is not None:
+            recs = [r for r in recs if r.get("entry") in race.get("entries", [])] or recs
+        by_job: dict[str, dict] = {}
+        for rec in recs:  # newest first: the newest record of each run
+            by_job.setdefault(str(rec.get("job")), rec)
+        order = [r["name"] for r in race["runs"]] if race is not None else sorted(by_job)
+        parts = []
+        for job in order:
+            rec = by_job.get(job)
+            if rec is None:
+                run = next((r for r in (race or {}).get("runs", []) if r["name"] == job), {})
+                parts.append({k: v for k, v in {"job": job, "state": run.get("state") or "pending",
+                                                "instance": run.get("instance")}.items() if v is not None})
+                continue
+            line = self.run_line(rec)
+            line.pop("best", None)
+            line.pop("best_step", None)
+            probes = [p for p in rec.get("probes") or [] if isinstance(p, dict)]
+            probe = probes[-1] if probes else rec.get("last_probe")
+            if isinstance(probe, dict):
+                line["probe"] = probe
+            parts.append(line)
         if not parts:
-            raise Refused(f"No runs of a group {name!r} on record yet.")
-        parts.sort(key=lambda r: r.get("best") if r.get("best") is not None else float("-inf"), reverse=True)
-        waiting = [e["job"] for e in self.read()["queue"]["waiting"] if e.get("group") == name]
-        return {"group": name, "leader": parts[0]["job"] if parts[0].get("best") is not None else None,
-                "finished": all(p["state"] != "running" for p in parts) and not waiting,
-                "waiting": waiting, "parts": parts}
+            raise Refused(f"No runs of a race {name!r} on record yet.")
+        waiting = [e["job"] for e in st["queue"]["waiting"] if e.get("group") == name]
+        out = {"group": name, "finished": all(p.get("state") not in ("running", "pending") for p in parts)
+               and not waiting, "waiting": waiting, "parts": parts}
+        if race is not None:
+            out["race"] = self.race_line(race)
+            out["finished"] = out["finished"] and race.get("state") in RACE_FINAL
+        return out
 
     def set_download(self, modes: dict, every: int | None = None, run: str | None = None) -> dict:
         """Each kind of file's rule (off, end, during), for every run or for one; every: seconds between the
@@ -2264,7 +3066,7 @@ def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
             continue
         inst = pool[0]
         done = fleet.remote_for(inst).agent(*fleet.start_args(entry, dry_run=True),
-                                            config=config_bytes(entry["config"]))
+                                            config=fleet.start_input(entry, entry["config"]))  # MT: a race's request
         if done.returncode == 0:
             try:
                 plan = json.loads(done.stdout)
@@ -2334,17 +3136,18 @@ def cmd_queue(fleet: Fleet, args) -> int:
         if bool(args.config) == bool(args.base):
             raise Refused("Say what to start from: --config FILE or --from JOB[@INSTANCE] (one of them).")
         config = load_config(args.config) if args.config else config_from(fleet, args.base)
-        split = args.split
-        if split == -1:  # --split alone: one part per instance in the fleet
-            split = len([i for i in fleet.read()["instances"].values() if i.get("enabled", True) and not i.get("gone")])
+        race = load_config(args.race) if args.race else None  # MT: race_plan's plain data, as a JSON/YAML file
+        if args.split and race is None:
+            raise Refused("--split needs --race FILE (a race made by the WebUI's race planner).")
         download = dict(item.split("=", 1) for item in args.download if "=" in item)
-        wanted = {"job": args.job, "config": config, "sets": args.set, "preset": args.preset,
-                  "instance": args.instance, "push": args.push, "download": download, "overwrite": args.overwrite,
-                  "split": split, "label": args.label}
+        wanted = {"job": args.job or (race or {}).get("name") or "", "config": config, "sets": args.set,
+                  "preset": args.preset, "instance": args.instance, "push": args.push, "download": download,
+                  "overwrite": args.overwrite, "split": bool(args.split), "label": args.label, "race": race,
+                  "output_root": args.output_root or None}  # MT
         entries = fleet.plan(**wanted)
         plans = None if args.no_check else check_entries(fleet, entries)
         fleet.enqueue(entries=entries)
-        show({"queued": [{"id": e["id"], "job": e["job"], "race_rows": e["race_rows"] or None, "group": e["group"]}
+        show({"queued": [{"id": e["id"], "job": e["job"], "kind": e.get("kind"), "group": e["group"]}  # MT
                          for e in entries], "checks": plans, "looking": fleet.someone_looks(),
               "queue": fleet.queue_view()})
         return 0
@@ -2555,8 +3358,10 @@ def parser() -> argparse.ArgumentParser:
                    help="add: a local dataset folder to copy to the instance's datasets/ first when it is not there")
     p.add_argument("--download", action="append", default=[], metavar="KIND=RULE",
                    help="add: this run's own download rule (see download)")
-    p.add_argument("--split", type=int, nargs="?", const=-1, default=0, metavar="PARTS",
-                   help="add: deal a race's configurations over this many instances (alone: one per instance)")
+    p.add_argument("--race", help="add: a race (JSON or YAML: name, setting, values, runs) made by the WebUI")  # MT
+    p.add_argument("--split", action="store_true",
+                   help="add: the race's runs at the same time, one per idle instance (else one after another on one)")
+    p.add_argument("--output-root", default="", help="add: the WebUI's output folder (the run folders go there)")
     p.add_argument("--overwrite", action="store_true", help="add: replace an earlier run's folder of that name")
     p.add_argument("--label", default="")
     p.add_argument("--no-check", action="store_true", help="add: skip the trainer's checks on an instance")
@@ -2573,7 +3378,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--forget", action="store_true", help="drop it from the history (downloaded files stay)")
     p.add_argument("--delete", action="store_true",
                    help="drop it from the history and move its downloaded files to the Recycle Bin")
-    p = command("group", cmd_group, "a split race's parts side by side, best likeness first")
+    p = command("group", cmd_group, "a race's runs side by side with their last probe summary (no winner)")  # MT
     p.add_argument("name")
     p = command("download", cmd_download, "each kind of file's download rule: KIND=off|end|during")
     p.add_argument("rules", nargs="*", metavar="KIND=RULE", help=f"kinds: {', '.join(DOWNLOAD_KINDS)}")

@@ -72,6 +72,9 @@ class AppState:
     dataset_dir: str = ""
     monitor_job: str = ""  # the run folder the Monitor shows ("" = the current or last job)
     run_on: str = "pc"  # "pc" | "vast" (shared by the Train page and the Wizard)
+    fleet_prefill: dict[str, Any] | None = None  # MT 0.9.0: the Train page's "Add to the fleet queue" (fleet_page.prefill_add)
+    compare_run: str | None = None  # MT 0.9.0: the Fleet tab's Compare: open the Compare page with this run ...
+    compare_group: str | None = None  # ... or this race's runs together (cleared once the Compare page took it)
     host: str = "127.0.0.1"
     port: int = 7880
     gpu_loaded: bool = False

@@ -753,7 +753,11 @@ def test_the_scripts_of_the_install_use_the_identitys_names_and_are_clean(tmp_pa
     order = [provision.index(x) for x in ("git clone", "-m venv", "pip install", "import torch", "touch \"${DIR}/.provisioned\"")]
     assert order == sorted(order)  # the mark comes last, after the import check
     assert provision.rstrip().splitlines()[-2].startswith('touch "${DIR}/.provisioned"')
-    assert "vastai create template" in template and "vastai create template" in template.split("cmd=(")[1]
+    assert "verb=(create template)" in template and 'cmd=(vastai "${verb[@]}"' in template
+    # 0.9.0: the tag goes in separately (vast.ai joins image and tag: a tag in both made every start fail with
+    # "invalid reference format")
+    assert '--image "$IMAGE" --image_tag "$IMAGE_TAG"' in template
+    assert 'IMAGE="${IMAGE:-vastai/pytorch}"' in template
     tail = template.split("cmd=(")[1].split(")\n", 1)[1]
     assert tail.strip() == "printf '%q ' \"${cmd[@]}\"; echo"  # prints, never runs it
 
@@ -844,3 +848,295 @@ def test_the_snapshot_says_whether_files_are_arriving_and_busy_does_not(install,
     for p in (sent, sent.parent):
         os.utime(p, (old, old))
     assert watch.arriving_now(install, now=time.time() + 3600) is False
+
+
+# ---------------------------------------------------------------- races (0.9.0): start --race, snapshot races, stop --race
+
+RACE_BASE = {"family": "acestep15", "dataset": "datasets/ds", "output_dir": "output/r1", "name": "r1",
+             "model": {"variant": "base", "rank": 8, "alpha": 16.0}, "train": {"steps": 10, "lr": 1e-4},
+             "probes": {"seeds": 1, "held_out": []}}
+RUNS = ["r1-lr-0p0001", "r1-lr-0p0002"]
+
+
+def race_request(name="r1", runs=None, **race):
+    return json.dumps({"config": dict(RACE_BASE, name=name, output_dir=f"output/{name}"),
+                       "race": dict({"name": name, "setting": "lr", "values": ["1e-4", "2e-4"]}, **race),
+                       "runs": RUNS if runs is None else runs})
+
+
+@pytest.fixture
+def race_start(install, monkeypatch):
+    """start --race with the real helper (`-m rulzmusic.race --make`) and the real runner, whose trainer is tests/
+    fake_trainer.py (RULZ_RACE_TRAINER): "wait" runs until their folder gets a STOP."""
+    make_dataset(install)
+    monkeypatch.setattr(agent, "venv_python", lambda: Path(PYTHON))
+    checked = []
+
+    def check(config):  # the trainer's own --check, canned (it imports torch); what it was given is kept
+        cfg = json.loads(config)
+        checked.append(cfg)
+        return dict(FACTS, job=cfg["name"], output_dir=cfg["output_dir"])
+
+    monkeypatch.setattr(agent, "run_check", check)
+    monkeypatch.setattr(agent, "START_SETTLE", 0.3)
+    monkeypatch.setenv("PYTHONPATH", str(APP))
+    monkeypatch.setenv(agent_trainer_env(), json.dumps([PYTHON, str(FAKE), "{job_dir}", "wait"]))
+
+    def send(entry="e1", text=None, *flags):
+        monkeypatch.setattr(agent, "SENT_CONFIG", base64.b64encode((text or race_request()).encode()).decode())
+        return agent_run("start", *(["--entry", entry] if entry else []), "--race", *flags)
+
+    send.checked = checked
+    yield send
+    for item in agent.busy()["what"]:  # nothing may outlive a test
+        try:
+            agent.live_process(item["pid"]).kill()
+        except Exception:  # noqa: BLE001
+            pass
+    time.sleep(0.2)
+
+
+def agent_trainer_env():
+    from rulzmusic import race
+
+    return race.TRAINER_ENV
+
+
+def wait_for(fn, seconds=30.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        if fn():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def snapshot_race(name="r1"):
+    return next((r for r in agent_run("snapshot")[1]["races"] if r["name"] == name), None)
+
+
+def test_start_race_writes_the_entry_first_makes_the_names_and_records_the_runner(race_start, install, monkeypatch):
+    seen = {}
+    real = agent.spawn_trainer
+
+    def spy(command, log_path, env):
+        seen["marker"] = json.loads((install / "output" / "r1" / "remote_entry.json").read_text(encoding="utf-8"))
+        seen["race_json"] = (install / "output" / "r1" / "race.json").is_file()
+        seen["command"] = command
+        return real(command, log_path, env)
+
+    monkeypatch.setattr(agent, "spawn_trainer", spy)
+    code, reply, err = race_start("e1")
+    assert code == 0, err
+    assert reply["race"] == "r1" and reply["runs"] == RUNS and isinstance(reply["pid"], int) and set(reply) == {
+        "race", "runs", "pid"}
+    assert seen["marker"]["entry"] == "e1" and seen["race_json"] is True  # on disk before the runner starts
+    assert seen["command"][1:] == ["-m", "rulzmusic.race", "output/r1"]  # a list: no shell string with config values
+    rec = json.loads((install / ".webui_race_job.json").read_text(encoding="utf-8"))  # jobs.RaceJob's record shape
+    assert set(rec) == {"pid", "job_dir", "started", "create_time"} and rec["pid"] == reply["pid"]
+    assert Path(rec["job_dir"]) == (install / "output" / "r1").absolute()
+    assert not (install / ".webui_job.lock").exists()
+    race = json.loads((install / "output" / "r1" / "race.json").read_text(encoding="utf-8"))
+    assert race["setting"] == "lr" and [r["name"] for r in race["runs"]] == RUNS
+    for name, lr in zip(RUNS, (1e-4, 2e-4)):  # one folder per value, each with its config
+        text = (install / "output" / name / "config.yaml").read_text(encoding="utf-8")
+        assert f"name: {name}" in text and f"lr: {lr}" in text
+    assert wait_for(lambda: (snapshot_race() or {}).get("current") == RUNS[0])
+    row = snapshot_race()
+    assert row["state"] == "running" and row["entry"] == "e1" and [r["name"] for r in row["runs"]] == RUNS
+    assert {r["name"]: r["state"] for r in row["runs"]} == {RUNS[0]: "running", RUNS[1]: "pending"}
+    snap = agent_run("snapshot")[1]
+    assert snap["busy"]["busy"] is True and any(j["job"] == RUNS[0] and j["state"] == "running" for j in snap["jobs"])
+    assert "r1" not in [j["job"] for j in snap["jobs"]]  # the race folder is a race, not a job
+
+
+def test_start_race_is_refused_while_busy_or_started_before_and_leaves_nothing(race_start, install):
+    assert race_start("e1")[0] == 0
+    code, reply, err = race_start("e2", race_request("r2", runs=["r2-lr-0p0001", "r2-lr-0p0002"]))
+    assert code == 1 and "is running here" in err and reply["error"].startswith("race")
+    assert not (install / "output" / "r2").exists() and not (install / "output" / "r2-lr-0p0001").exists()
+    assert agent_run("stop", "--race", "r1")[0] == 0
+    assert wait_for(lambda: not agent.busy()["busy"])
+    code, reply, err = race_start("e1", race_request("r3", runs=["r3-lr-0p0001", "r3-lr-0p0002"]))  # same entry, again
+    assert code == 1 and "Entry e1 already has a run here" in reply["error"] and "r1" in reply["error"]
+    assert not (install / "output" / "r3").exists()
+    assert not (install / ".webui_job.lock").exists()
+
+
+def test_start_race_refuses_when_the_names_differ_and_writes_nothing(race_start, install):
+    before = {p.name for p in (install / "output").iterdir()}
+    code, reply, err = race_start("e1", race_request(runs=["r1-lr-0p0001", "something-else"]))
+    assert code == 1 and "[refused]" in err and "nothing was started" in reply["error"] and "r1-lr-0p0002" in reply["error"]
+    assert {p.name for p in (install / "output").iterdir()} == before  # no race folder, no run folder, no marker
+    assert not (install / ".webui_race_job.json").exists() and not agent.busy()["busy"]
+    taken = install / "output" / "r1-lr-0p0002"
+    taken.mkdir()
+    (taken / "old.txt").write_text("x", encoding="utf-8")  # a name taken on the instance: refused as well
+    code, reply, _ = race_start("e1")
+    assert code == 1 and "already in use" in reply["error"] and not (install / "output" / "r1").exists()
+
+
+def test_start_race_needs_an_entry_and_a_readable_request(race_start, install, monkeypatch):
+    assert race_start("", race_request())[0] == 1
+    for text in ("not json", "[]", json.dumps({"config": {}}), json.dumps({"config": {}, "race": {"name": "a b",
+                 "setting": "lr", "values": []}, "runs": ["x"]}), race_request(runs=[])):
+        code, reply, _ = race_start("e1", text)
+        assert code == 1 and reply["error"], text
+    code, _, err = race_start("e1", None, "--preset", "x")
+    assert code == 1 and "--preset is not supported with --race" in err
+    assert not (install / "output" / "r1").exists()
+    monkeypatch.setattr(agent, "SENT_CONFIG", "")  # no slot: the request comes on stdin
+    monkeypatch.setattr(sys, "stdin", io.StringIO(race_request()))
+    code, reply, err = agent_run("start", "--entry", "e7", "--race")
+    assert code == 0, err
+    assert reply["race"] == "r1"
+
+
+def test_start_race_without_the_install_says_not_installed(install, monkeypatch):
+    monkeypatch.setattr(agent, "venv_python", lambda: install / "venv" / "bin" / "python")
+    monkeypatch.setattr(agent, "SENT_CONFIG", base64.b64encode(race_request().encode()).decode())
+    code, reply, err = agent_run("start", "--entry", "e1", "--race")
+    assert code == 1 and "not installed" in reply["error"] and not (install / "output" / "r1").exists()
+
+
+def test_a_start_that_cannot_spawn_leaves_nothing_that_refuses_the_retry(race_start, install, monkeypatch):
+    def broken(command, log_path, env):
+        raise OSError("no such program")
+
+    monkeypatch.setattr(agent, "spawn_trainer", broken)
+    code, reply, _ = race_start("e1")
+    assert code == 1 and "Could not start the race" in reply["error"]
+    assert not any((install / "output" / n).exists() for n in ["r1", *RUNS])
+    monkeypatch.undo()
+    assert not (install / ".webui_race_job.json").exists()
+
+
+def test_stop_race_writes_stop_in_the_race_folder_and_the_race_ends_stopped(race_start, install):
+    assert race_start("e1")[0] == 0
+    assert wait_for(lambda: (snapshot_race() or {}).get("current") == RUNS[0])
+    code, reply, err = agent_run("stop", "--race", "r1")
+    assert code == 0, err
+    assert reply == {"stopped": "r1"} and (install / "output" / "r1" / "STOP").is_file()
+    assert wait_for(lambda: not agent.busy()["busy"])
+    assert wait_for(lambda: (snapshot_race() or {}).get("state") == "ended")
+    row = snapshot_race()
+    assert {r["name"]: r["state"] for r in row["runs"]} == {RUNS[0]: "stopped", RUNS[1]: "stopped"}
+    assert row["current"] is None
+    code, _, err = agent_run("stop", "--race", "r1")  # over: nothing to stop
+    assert code == 1 and "is not running" in err
+
+
+def test_stop_race_refuses_names_that_are_not_races(install):
+    write_run(install, "single")
+    (install / "output" / "plain").mkdir()
+    for name, needle in [("single", "not a race"), ("plain", "not a race"), ("missing", "not a race"),
+                         ("..", "Not a race name"), ("../output", "Not a race name"), ("a/b", "Not a race name"),
+                         ("", None)]:
+        code, reply, err = agent_run("stop", "--race", name)
+        if needle is None:  # an empty name is the plain stop: no job runs
+            assert code == 1 and "No job running" in err
+            continue
+        assert code == 1 and needle in err, name
+    assert not list((install / "output").rglob("STOP"))
+
+
+def make_static_race(root, name="r1", state="done", run_states=("done", "done"), entry="e1"):
+    d = root / "output" / name
+    d.mkdir(parents=True)
+    runs = [{"name": f"{name}-{i}", "value": i, "job_dir": str(root / "output" / f"{name}-{i}"), "state": s,
+             "pid": None, "create_time": None} for i, s in enumerate(run_states)]
+    (d / "race.json").write_text(json.dumps({"version": 1, "name": name, "setting": "lr", "values": [1, 2],
+                                             "runs": runs, "state": state}), encoding="utf-8")
+    (d / "status.json").write_text(json.dumps({"state": "done" if state == "done" else state, "step": 2, "steps": 2}),
+                                   encoding="utf-8")
+    (d / "race.log").write_text("log", encoding="utf-8")
+    if entry:
+        (d / "remote_entry.json").write_text(json.dumps({"entry": entry, "started": 1.0}), encoding="utf-8")
+    for r in runs:
+        write_run(root, r["name"], "done" if r["state"] == "done" else "stopped")
+    return d
+
+
+@pytest.mark.parametrize("raw, run_states, expected", [("done", ("done", "done"), "done"),
+                                                       ("failed", ("failed", "failed"), "error"),
+                                                       ("stopped", ("done", "stopped"), "ended"),
+                                                       ("running", ("done", "pending"), "ended"),  # nothing alive behind it
+                                                       ("pending", ("pending", "pending"), "ended")])
+def test_the_snapshots_races_map_race_json_to_the_job_words(install, raw, run_states, expected):
+    make_static_race(install, state=raw, run_states=run_states)
+    snap = agent_run("snapshot")[1]
+    assert [r["name"] for r in snap["races"]] == ["r1"]
+    row = snap["races"][0]
+    assert row["state"] == expected and row["entry"] == "e1" and row["current"] is None
+    assert [r["state"] for r in row["runs"]] == list(run_states) and [r["name"] for r in row["runs"]] == ["r1-0", "r1-1"]
+    assert {j["job"] for j in snap["jobs"]} == {"r1-0", "r1-1"}  # its runs are ordinary jobs, the race folder is not
+    assert snap["races"] and not any(j["job"] == "r1" for j in agent_run("jobs")[1])
+
+
+def test_the_snapshot_skips_a_folder_that_is_not_a_race(install):
+    write_run(install, "single")
+    (install / "output" / "broken").mkdir()
+    (install / "output" / "broken" / "race.json").write_text("{half", encoding="utf-8")
+    assert agent_run("snapshot")[1]["races"] == []
+
+
+def test_a_race_folder_lists_race_json_and_status_json_only(install):
+    d = make_static_race(install)
+    (d / "STOP").write_text("", encoding="utf-8")
+    (d / ".hidden").write_text("h", encoding="utf-8")
+    for what in (["logs"], ["all"], ["tree"], ["samples"], ["exports"], ["checkpoints"]):
+        args = ["files", "r1"]
+        for w in what:
+            args += ["--what", w]
+        code, data, _ = agent_run(*args)
+        assert code == 0 and {f["path"] for f in data["files"]} == {"r1/race.json", "r1/status.json"}, what
+        assert data["base"] == str((install / "output").resolve())
+    assert {f["path"].split("/")[0] for f in listed("r1-0")[1]["files"]} == {"r1-0"}  # a run lists as itself
+
+
+def test_start_race_runs_the_trainers_check_on_the_base_config_first_and_a_refusal_stops_it(race_start, install, monkeypatch):
+    text = json.dumps(dict(json.loads(race_request()), config=dict(RACE_BASE, race={"name": "r1"})))
+    assert race_start("e1", text)[0] == 0
+    assert len(race_start.checked) == 1 and "race" not in race_start.checked[0]  # the base config, as a single run's
+    assert race_start.checked[0]["output_dir"] == "output/r1"
+    assert agent_run("stop", "--race", "r1")[0] == 0
+    assert wait_for(lambda: not agent.busy()["busy"])
+
+    def refuse(config):
+        raise agent.Refused("Dataset folder not found: datasets/ds")
+
+    monkeypatch.setattr(agent, "run_check", refuse)
+    code, reply, err = race_start("e2", race_request("r2", runs=["r2-lr-0p0001", "r2-lr-0p0002"]))
+    assert code == 1 and reply["error"] == "Dataset folder not found: datasets/ds"  # the Fleet matches on these words
+    assert not (install / "output" / "r2").exists() and not (install / "output" / "r2-lr-0p0001").exists()
+
+
+def test_start_race_dry_run_checks_everything_and_starts_nothing(race_start, install):
+    before = {p.name for p in (install / "output").iterdir()}
+    code, plan, err = race_start("", None, "--dry-run")  # a dry run needs no entry
+    assert code == 0, err
+    assert plan["dry_run"] is True and plan["race"] == "r1" and plan["runs"] == RUNS and plan["job_running"] is False
+    assert plan["arch"] == "acestep15-base" and plan["steps"] == 10 and plan["datasets"] == ["datasets/ds"]
+    assert {p.name for p in (install / "output").iterdir()} == before and not (install / ".webui_race_job.json").exists()
+    assert not (install / ".webui_job.lock").exists()
+    code, reply, err = race_start("e1", race_request(runs=["r1-lr-0p0001", "other"]), "--dry-run")
+    assert code == 1 and "nothing was started" in reply["error"]
+    taken = install / "output" / "r1-lr-0p0002"
+    taken.mkdir()
+    (taken / "old.txt").write_text("x", encoding="utf-8")
+    code, reply, _ = race_start("e1", None, "--dry-run")
+    assert code == 1 and "already in use" in reply["error"]
+    taken.joinpath("old.txt").unlink()
+    taken.rmdir()
+    assert race_start("e1")[0] == 0
+    assert race_start("e1", None, "--dry-run")[0] == 1  # the entry has its race now
+    code, plan, _ = race_start("e9", race_request("r4", runs=["r4-lr-0p0001", "r4-lr-0p0002"]), "--dry-run")
+    assert code == 0 and plan["job_running"] is True  # a dry run says what runs here, as a single run's does
+
+
+def test_files_of_a_race_whose_runner_died_at_once_are_listed_without_a_status_json(install):
+    d = install / "output" / "r1"
+    d.mkdir()
+    (d / "race.json").write_text(json.dumps({"runs": [], "state": "failed"}), encoding="utf-8")
+    code, data, _ = agent_run("files", "r1", "--what", "all")
+    assert code == 0 and {f["path"] for f in data["files"]} == {"r1/race.json"}

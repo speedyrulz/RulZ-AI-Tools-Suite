@@ -19,7 +19,7 @@ from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
 PAGES = (("Wizard", "auto_fix_high", "/wizard", "wizard"), ("Dataset", "library_music", "/dataset", "dataset"),
          ("Train", "tune", "/train", "train"), ("Monitor", "insights", "/monitor", "monitor"),
          ("Compare", "compare", "/compare", "compare"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
-         ("Settings", "settings", "/settings", "settings"))
+         ("Fleet", "dns", "/fleet", "fleet"), ("Settings", "settings", "/settings", "settings"))
 
 # state -> (word, icon, tone). Status is always a word plus an icon, never colour alone.
 STATUS = {
@@ -119,7 +119,7 @@ def frame(active: str = "") -> Iterator[PageLook]:
                 ui.label("MUSIC TRAINER").classes("rz-wordmark gt-xs")
             ui.element("div").classes("w-3")
             for label, icon, target, key in PAGES:
-                if key == "rent" and vast_ui is None:
+                if key in ("rent", "fleet") and vast_ui is None:  # MT 0.9.0: the Fleet tab hides like Rent GPUs
                     continue
                 btn = ui.button(label, icon=icon, on_click=lambda t=target: ui.navigate.to(t), color=None) \
                     .props("flat no-caps dense").classes("rz-nav-btn")

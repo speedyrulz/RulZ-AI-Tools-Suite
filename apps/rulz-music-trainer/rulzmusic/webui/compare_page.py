@@ -19,7 +19,7 @@ from starlette.responses import FileResponse, Response
 
 from . import state, votes
 from .frame import frame
-from .jobs import list_runs, read_status, safe_relative
+from .jobs import list_races, list_remote_races, list_runs, read_status, safe_relative
 from .monitor_page import EXPORT_KEYS, fmt_pm, fmt_score, is_remote_running, read_remote
 from .theme import button
 from .widgets import card, page_title
@@ -48,6 +48,35 @@ def compare_runs(output_root: str | Path) -> dict[str, dict]:
         steps = sorted({int(s.get("step") or 0) for s in scores})
         found[r["name"]] = {"path": Path(r["path"]), "scores": scores, "summary": summary, "steps": steps}
     return found
+
+
+def compare_groups(output_root: str | Path, runs: dict[str, dict] | None = None) -> dict[str, list[str]]:
+    """A race's runs together: `{race name: [run names that have scores, in the race's order]}` for local races
+    (race.json), whole remote races and split remote races (remote_race.json), and a run whose remote.json names a
+    race. Each run of `runs` also gets `"group"` (its race, or ""). A race with no run that has scores is left out."""
+    runs = compare_runs(output_root) if runs is None else runs
+    groups: dict[str, list[str]] = {}
+    for race in list_races(output_root) + list_remote_races(output_root):
+        names = [str(r.get("name")) for r in race.get("runs") or [] if isinstance(r, dict) and r.get("name")]
+        groups[race["name"]] = names
+    for name, info in runs.items():  # a run folder that names its race (a split race's parts) joins it
+        remote = read_remote(info["path"]) or {}
+        race = str(remote.get("race") or "")
+        if race:
+            members = groups.setdefault(race, [])
+            if name not in members:
+                members.append(name)
+    out: dict[str, list[str]] = {}
+    for race, names in groups.items():
+        have = [n for n in names if n in runs]
+        if have:
+            out[race] = have
+    for info in runs.values():
+        info["group"] = ""
+    for race, names in out.items():
+        for n in names:
+            runs[n]["group"] = race
+    return out
 
 
 def pair_key(rec: dict) -> tuple[str, int]:
@@ -331,7 +360,10 @@ def run_label(name: str, step: int) -> str:
 async def build() -> None:
     st = state.get()
     root = st.output_root()
-    view: dict = {"runs": {}, "pairs": [], "index": 0, "voted": False}
+    view: dict = {"runs": {}, "pairs": [], "index": 0, "voted": False, "groups": {}}
+    # MT 0.9.0: the Fleet tab (or the Monitor) asks for a race's runs together, or one run; taken once, then cleared
+    want = {"group": st.compare_group, "run": st.compare_run}
+    st.compare_group = st.compare_run = None
 
     with frame("compare"):
         page_title("Compare", "Listen to two renders of the same probe and seed, and keep the better checkpoint.")
@@ -346,6 +378,8 @@ async def build() -> None:
                         picks[side + "_step"] = ui.select([], label="Step").props("outlined dense") \
                             .classes("w-full").mark(f"{side}-step")
             with ui.row().classes("w-full items-center gap-4"):
+                group_select = ui.select({"": "All runs"}, value="", label="Race").props("outlined dense") \
+                    .classes("min-w-[240px]").mark("group")
                 pair_select = ui.select({}, label="Probe and seed").props("outlined dense") \
                     .classes("min-w-[280px]").mark("pair")
                 blind_switch = ui.switch("Blind mode").mark("blind")
@@ -364,11 +398,43 @@ async def build() -> None:
             view["runs"] = await run.io_bound(compare_runs, root)
             for r in view["runs"].values():
                 TOKENS.allow_root(r["path"])
-            names = list(view["runs"])
+            view["groups"] = compare_groups(root, view["runs"])
             view["quiet"] = True  # the selects' change events are not ours to act on while we fill them
+            group_select.set_options({"": "All runs", **{g: f"{g} ({len(m)} runs)" for g, m in view["groups"].items()}},
+                                     value=group_select.value if group_select.value in view["groups"] else "")
+            first = take_wanted() if (want["group"] or want["run"]) else {}
+            names = group_names()
             for side in ("a", "b"):
                 sel = picks[side + "_run"]
-                sel.set_options(names, value=sel.value if sel.value in names else (names[0] if names else None))
+                pick = first.get(side) if first.get(side) in names else sel.value
+                sel.set_options(names, value=pick if pick in names else (names[0] if names else None))
+                fill_steps(side)
+            view["quiet"] = False
+            await choices_changed()
+
+        def group_names() -> list[str]:
+            group = group_select.value or ""
+            return list(view["groups"].get(group) or []) if group else list(view["runs"])
+
+        def take_wanted() -> dict[str, str]:
+            """Apply compare_group / compare_run once: select the race, and A and B in it."""
+            group, run_name = str(want["group"] or ""), str(want["run"] or "")
+            want["group"] = want["run"] = None
+            if not group and run_name in view["runs"]:
+                group = view["runs"][run_name].get("group") or ""  # a race's run: its race's runs together
+            if group in view["groups"]:
+                group_select.set_value(group)
+            members = list(view["groups"].get(group) or []) or list(view["runs"])
+            a = run_name if run_name in members else (members[0] if members else "")
+            others = [m for m in members if m != a]
+            return {"a": a, "b": others[0] if others else a}
+
+        async def group_changed() -> None:
+            names = group_names()
+            view["quiet"] = True
+            for side, pick in zip(("a", "b"), (names[:1], names[1:2] or names[:1])):
+                sel = picks[side + "_run"]
+                sel.set_options(names, value=pick[0] if pick else None)
                 fill_steps(side)
             view["quiet"] = False
             await choices_changed()
@@ -606,6 +672,7 @@ async def build() -> None:
             return lambda _: None if view.get("quiet") else fn(*args)
 
         await load_runs()
+        group_select.on_value_change(when_user(group_changed))
         picks["a_run"].on_value_change(when_user(run_changed, "a"))
         picks["b_run"].on_value_change(when_user(run_changed, "b"))
         picks["a_step"].on_value_change(when_user(choices_changed))
