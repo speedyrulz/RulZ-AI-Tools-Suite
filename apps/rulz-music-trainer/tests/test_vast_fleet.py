@@ -3,8 +3,9 @@ hands the next run to the first idle instance, the per-kind download rules, the 
 them. No ssh and no GPU: the instances are fakes that answer the agent's commands.
 
 Ported from RulZ AI Trainer 4.12.2 tests/test_vast_fleet.py. MT: the agent's own tests are in test_vast_agent.py;
-no race split (races refused), no likeness metrics; MT's download kinds; only a sent run downloads by itself, into
-its own run folder (remote.json); paths from the instance are checked; MT recognition only."""
+no likeness metrics; MT's download kinds; only a sent run downloads by itself, into its own run folder
+(remote.json); paths from the instance are checked; MT recognition only. 0.9.0: MT races (whole and split), the
+checks before Remove and delete files (amendment 8), RulZ AI Trainer's instances (amendment 2)."""
 import json
 import os
 import sys
@@ -55,6 +56,32 @@ class Machine:
         self.started: list[str] = []  # MT: the jobs a start (not a dry run) began, in order
         self.job_of = lambda entry: None  # MT: the job of a queue entry id (the World sets it)
         self.listing = None  # MT: files' answer instead of the made-up one
+        self.races: dict[str, dict] = {}  # MT 0.9.0: whole races here (the agent's race.json, as races[] shows it)
+        self.race_requests: list[dict] = []  # MT: what start --race read
+        self.race_runs_answer = None  # MT: start --race answers these run names instead of the asked ones
+        self.busy = None  # MT: the agent's busy when set (else: a run or a race runner going)
+
+    # ---- MT 0.9.0: a whole race, run after run
+
+    def race_next(self, name):
+        """The race's runner starts its next pending run (a job folder with status.json appears)."""
+        race = self.races[name]
+        run = next(r for r in race["runs"] if r["state"] == "pending")
+        run["state"] = "running"
+        race["current"] = run["name"]
+        self.run(run["name"])
+        return run["name"]
+
+    def race_end_run(self, name, state="done"):
+        """The race's current run ends; with no run pending the race ends too."""
+        race = self.races[name]
+        run = next(r for r in race["runs"] if r["state"] == "running")
+        self.finish({"done": "done", "failed": "error", "stopped": "ended"}[state])
+        run["state"] = state
+        race["current"] = None
+        if not any(r["state"] == "pending" for r in race["runs"]):
+            race["state"] = "done" if state != "failed" or any(r["state"] == "done" for r in race["runs"]) \
+                else "error"
 
     def run(self, name, **status):
         self.n += 1
@@ -78,7 +105,10 @@ class Machine:
                 "gpus": [{"name": "RTX 5090", "memory_used_mb": 9000, "memory_total_mb": 32000, "utilization": 97,
                           "temperature": self.temp}],
                 "job_running": self.running is not None, "queue": {"paused": False, "waiting": [], "recent": []},
-                "jobs": jobs}
+                "jobs": jobs, "races": [dict(r, runs=[dict(x) for x in r["runs"]]) for r in self.races.values()]}
+        racing = any(r["state"] == "running" for r in self.races.values())  # MT: a race's runner counts as busy
+        snap["busy"] = {"busy": self.busy if self.busy is not None else (self.running is not None or racing),
+                        "what": []}
         if self.jobs:
             name = self.running or list(self.jobs)[-1]
             job = self.jobs[name]
@@ -93,6 +123,22 @@ class Machine:
         command = args[0]
         if command == "snapshot":
             return 0, self.snapshot(), b""
+        if command == "start" and "--race" in args:  # MT 0.9.0: start --entry ID --race, the request as JSON
+            entry = args[args.index("--entry") + 1]
+            request = json.loads(config)
+            if "--dry-run" in args:  # MT: checks only, nothing written
+                if self.refuse:
+                    return 1, {"error": self.refuse}, f"[refused] {self.refuse}".encode()
+                return 0, {"race": request["race"]["name"], "runs": request["runs"], "dry_run": True,
+                           "steps": 100, "family": "acestep15"}, b""
+            self.race_requests.append(dict(request, entry=entry))
+            if self.refuse:
+                return 1, {"error": self.refuse}, f"[refused] {self.refuse}".encode()
+            name = request["race"]["name"]
+            self.races[name] = {"name": name, "state": "running", "current": None, "entry": entry,
+                                "setting": request["race"]["setting"],
+                                "runs": [{"name": n, "state": "pending"} for n in request["runs"]]}
+            return 0, {"race": name, "runs": self.race_runs_answer or request["runs"], "pid": 4242}, b""
         if command == "start":  # MT: start --entry ID [--dry-run]; the job is the config's output_dir
             entry = args[args.index("--entry") + 1]
             cfg = yaml.safe_load(config)  # the instance reads it as YAML
@@ -112,10 +158,22 @@ class Machine:
         if command == "files":
             if self.listing is not None:
                 return 0, self.listing, b""
+            if args[1] in self.races:  # MT: a race folder lists race.json and status.json only
+                return 0, {"base": "/out", "files": [{"path": f"{args[1]}/race.json", "size": 5},
+                                                     {"path": f"{args[1]}/status.json", "size": 5}]}, b""
             kinds = [args[i + 1] for i, a in enumerate(args) if a == "--what"]
             return 0, {"base": "/out", "files": [{"path": f"{args[1]}/{kind}.bin", "size": 5} for kind in kinds]}, b""
+        if command == "stop" and "--race" in args:  # MT 0.9.0: STOP in the race folder
+            name = args[args.index("--race") + 1]
+            if name not in self.races:
+                return 1, b"", f"[refused] {name} is not a race folder".encode()
+            self.races[name]["stop"] = True
+            return 0, {"stopped": name}, b""
         if command == "stop":
             return 0, {"job": self.running, "state": "stopping"}, b""
+        if command == "update":  # MT: the agent's update (it restarts only the rulzmusic program)
+            return 0, {"state": "done", "to": {"version": "0.9.0", "commit": "abc"},
+                       "from": {"version": "0.8.0"}}, b""
         if command == "config":
             return 0, {"steps": 50, "family": "stableaudio3"}, b""
         raise AssertionError(f"unexpected {args}")
@@ -427,51 +485,50 @@ def test_a_run_can_be_forgotten_but_not_while_it_goes(world):
 
 
 def _finished_run_with_files(world, job="a"):
-    """A finished run whose downloaded folder (two files) lies in the fleet's downloads root; its record key."""
-    world.machines["1"].run(job)
+    """MT: a finished sent run whose folder (two files and its remote.json) is <output>/<job>; its key and folder."""
+    world.fleet.set_output_root(world.out)
+    world.send_entry(job)
+    world.tick()
     world.tick()
     world.machines["1"].finish()
     world.tick()
     rec = world.fleet.find_run(job)
-    folder = world.fleet.pulls / str(rec["instance"]) / job
-    (folder / "samples").mkdir(parents=True)
+    folder = world.out / job
+    (folder / "samples").mkdir(parents=True, exist_ok=True)
     (folder / "log.txt").write_bytes(b"x" * 1000)
     (folder / "samples" / "p.flac").write_bytes(b"y" * 500)
-    world.fleet.update_run(rec["key"], lambda r: r.update(folder=str(folder)))
+    mark = json.loads((folder / "remote.json").read_text(encoding="utf-8"))
+    mark["instance"] = 1  # as the send's create writes it for its instance
+    (folder / "remote.json").write_text(json.dumps(mark), encoding="utf-8")
+    assert rec["folder"] == str(folder)
     return rec["key"], folder
 
 
 @pytest.fixture
 def bin_calls(monkeypatch):
+    """MT: never the real Recycle Bin (Send2Trash is installed here): send2trash is a fake that records the path."""
     calls = []
 
-    def fake_bin(path):
+    def fake_send2trash(path):
         calls.append(Path(path))
         import shutil
 
         shutil.rmtree(path)
-        return True
 
-    monkeypatch.setattr(fleet_module, "move_to_recycle_bin", fake_bin)
+    monkeypatch.setitem(sys.modules, "send2trash", SimpleNamespace(send2trash=fake_send2trash))
     return calls
 
 
 def test_delete_run_bins_the_folder_and_drops_the_record(world, bin_calls):
     key, folder = _finished_run_with_files(world)
+    before = len(world.machines["1"].calls)
     result = world.fleet.delete_run(key)
     assert bin_calls == [folder.resolve()]
     assert (result["job"], result["binned"], result["folder"]) == ("a", True, str(folder.resolve()))
     assert result["mb"] == 0.0 and not folder.exists()  # 1500 bytes round to 0.0 MB
     assert world.fleet.runs() == []
-    assert not world.fleet.pulls.joinpath("1").exists()  # the emptied instance folder goes too
-    assert world.fleet.pulls.is_dir() or not world.fleet.pulls.exists()
-
-
-def test_delete_run_keeps_an_instance_folder_that_still_holds_other_runs(world, bin_calls):
-    key, folder = _finished_run_with_files(world)
-    (folder.parent / "other").mkdir()
-    world.fleet.delete_run(key)
-    assert folder.parent.is_dir() and (folder.parent / "other").is_dir()
+    assert world.out.is_dir()  # nothing else goes (no parent folder is removed)
+    assert len(world.machines["1"].calls) == before  # MT: nothing is asked of (or deleted on) the instance
 
 
 def test_delete_run_measures_megabytes(world, bin_calls):
@@ -481,11 +538,13 @@ def test_delete_run_measures_megabytes(world, bin_calls):
 
 
 def test_delete_run_refuses_a_running_run(world, bin_calls):
-    world.machines["1"].run("a")
+    world.fleet.set_output_root(world.out)
+    world.send_entry("a")
+    world.tick()
     world.tick()
     with pytest.raises(Refused, match="still going"):
         world.fleet.delete_run("a")
-    assert bin_calls == [] and len(world.fleet.runs()) == 1
+    assert bin_calls == [] and len(world.fleet.runs()) == 1 and (world.out / "a").is_dir()
 
 
 def test_delete_run_refuses_while_a_download_goes(world, bin_calls):
@@ -500,23 +559,95 @@ def test_delete_run_refuses_while_a_download_goes(world, bin_calls):
     assert bin_calls == [] and folder.exists() and len(world.fleet.runs()) == 1
 
 
-def test_delete_run_never_touches_a_folder_outside_the_downloads_root(world, bin_calls, tmp_path):
-    key, _ = _finished_run_with_files(world)
-    outside = tmp_path / "precious"
-    outside.mkdir()
+def test_delete_run_never_touches_a_folder_outside_the_output_folder(world, bin_calls, tmp_path):  # MT: amendment 8
+    key, folder = _finished_run_with_files(world)
+    outside = tmp_path / "precious" / "a"
+    outside.mkdir(parents=True)
     (outside / "keep.txt").write_text("keep")
+    (outside / "remote.json").write_text((folder / "remote.json").read_text(encoding="utf-8"), encoding="utf-8")
     world.fleet.update_run(key, lambda r: r.update(folder=str(outside)))
-    result = world.fleet.delete_run(key)  # the record goes, the foreign folder stays
-    assert result["folder"] is None and not result["binned"] and bin_calls == []
-    assert (outside / "keep.txt").read_text() == "keep" and world.fleet.runs() == []
+    with pytest.raises(Refused, match="only Forget"):
+        world.fleet.delete_run(key)
+    assert (outside / "keep.txt").read_text() == "keep" and bin_calls == [] and len(world.fleet.runs()) == 1
 
 
-def test_delete_run_leaves_the_downloads_root_itself_alone(world, bin_calls):
-    key, _ = _finished_run_with_files(world)
-    world.fleet.update_run(key, lambda r: r.update(folder=str(world.fleet.pulls)))
-    (world.fleet.pulls / "mine.txt").write_text("keep")
-    world.fleet.delete_run(key)
-    assert bin_calls == [] and (world.fleet.pulls / "mine.txt").exists() and world.fleet.runs() == []
+def _junction(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def test_delete_run_refuses_a_junction_that_leads_out_of_the_output_folder(world, bin_calls, tmp_path):
+    key, folder = _finished_run_with_files(world)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("keep")
+    (elsewhere / "remote.json").write_text((folder / "remote.json").read_text(encoding="utf-8"), encoding="utf-8")
+    import shutil
+
+    shutil.rmtree(folder)
+    _junction(folder, elsewhere)  # <output>/a is a link to a folder outside the output folder
+    with pytest.raises(Refused, match="only Forget"):
+        world.fleet.delete_run(key)
+    assert (elsewhere / "keep.txt").exists() and bin_calls == [] and len(world.fleet.runs()) == 1
+
+
+def test_delete_run_needs_the_runs_own_remote_json(world, bin_calls):  # MT: amendment 8
+    key, folder = _finished_run_with_files(world)
+    mark = json.loads((folder / "remote.json").read_text(encoding="utf-8"))
+    (folder / "remote.json").write_text(json.dumps(dict(mark, instance=2)), encoding="utf-8")  # another instance's
+    with pytest.raises(Refused, match="only Forget"):
+        world.fleet.delete_run(key)
+    (folder / "remote.json").unlink()  # none at all
+    with pytest.raises(Refused, match="only Forget"):
+        world.fleet.delete_run(key)
+    assert folder.is_dir() and bin_calls == [] and len(world.fleet.runs()) == 1
+
+
+def test_delete_run_refuses_a_run_no_send_started(world, bin_calls):  # MT: downloaded on request, no remote.json
+    world.fleet.set_output_root(world.out)
+    world.machines["1"].run("theirs")
+    world.tick()
+    world.machines["1"].finish()
+    world.tick()
+    rec = world.fleet.find_run("theirs")
+    assert "error" not in world.fleet.pull_now(rec["key"], ["logs"])
+    folder = Path(world.fleet.find_run("theirs")["folder"])
+    assert folder == world.out / "_vast" / "1" / "theirs" and folder.is_dir()
+    with pytest.raises(Refused, match="only Forget"):
+        world.fleet.delete_run(rec["key"])
+    assert folder.is_dir() and bin_calls == []
+    world.fleet.forget_run(rec["key"])  # Forget is always possible; the files stay
+    assert world.fleet.runs() == [] and folder.is_dir()
+
+
+@pytest.mark.parametrize("where", ["unc", "remote_drive"])
+def test_delete_run_refuses_a_network_path_and_offers_only_forget(world, bin_calls, monkeypatch, where):
+    key, folder = _finished_run_with_files(world)
+    if where == "unc":
+        world.fleet.update_run(key, lambda r: r.update(folder=r"\\server\share\output\a"))
+    else:  # a mapped drive whose GetDriveType is DRIVE_REMOTE
+        real = fleet_module.network_path
+        monkeypatch.setattr(fleet_module, "network_path", lambda p: str(p).startswith(str(world.out)) or real(p))
+    with pytest.raises(Refused, match="network drive.*only Forget"):
+        world.fleet.delete_run(key)
+    assert folder.is_dir() and bin_calls == [] and len(world.fleet.runs()) == 1
+
+
+def test_network_path_knows_unc_paths(tmp_path):
+    assert fleet_module.network_path(r"\\server\share\x") and fleet_module.network_path("//server/share/x")
+    assert not fleet_module.network_path(tmp_path)
+
+
+def test_delete_run_refuses_without_send2trash_and_never_removes_outright(world, monkeypatch):
+    key, folder = _finished_run_with_files(world)
+    monkeypatch.setitem(sys.modules, "send2trash", None)  # import send2trash raises ImportError
+    with pytest.raises(Refused, match="Send2Trash"):
+        world.fleet.delete_run(key)
+    assert folder.is_dir() and (folder / "log.txt").exists() and len(world.fleet.runs()) == 1
 
 
 def test_delete_run_with_a_missing_folder_just_drops_the_record(world, bin_calls):
@@ -534,18 +665,17 @@ def test_delete_run_keeps_the_record_when_the_bin_fails(world, monkeypatch):
     def broken(path):
         raise OSError("bin is full")
 
-    monkeypatch.setattr(fleet_module, "move_to_recycle_bin", broken)
+    monkeypatch.setitem(sys.modules, "send2trash", SimpleNamespace(send2trash=broken))
     with pytest.raises(Refused, match="bin is full"):
         world.fleet.delete_run(key)
     assert folder.exists() and len(world.fleet.runs()) == 1
 
 
-def test_move_to_recycle_bin_without_a_bin_removes_the_folder(tmp_path, monkeypatch):
-    monkeypatch.setattr(fleet_module, "WINDOWS", False)
+def test_move_to_recycle_bin_uses_send2trash(tmp_path, bin_calls):
     folder = tmp_path / "gone"
     folder.mkdir()
     (folder / "f").write_text("x")
-    assert fleet_module.move_to_recycle_bin(folder) is False and not folder.exists()
+    assert fleet_module.move_to_recycle_bin(folder) is True and bin_calls == [folder] and not folder.exists()
 
 
 # ---------------------------------------------------------------- the queue
@@ -812,17 +942,428 @@ def test_runs_being_sent_when_the_looker_died_are_queued_again(world):
     assert world.fleet.read()["queue"]["waiting"][0]["uncertain"] == "2"
 
 
-# ---------------------------------------------------------------- a race over several instances
+# ---------------------------------------------------------------- MT 0.9.0: races on vast.ai (whole and split)
 
-RACE = {"steps": 100, "race": True, "race_configs": [{"name": "lo", "learning_rate": 5e-5}, {"learning_rate": 1e-4},
-                                                     {"name": "hi", "learning_rate": 2e-4}]}
+HELD = ["songs/a.flac"]
 
 
-def test_a_race_is_not_split_over_instances_in_this_version(world):  # MT: races on vast.ai come in 0.9.0
-    for parts in (2, 9, 1):
-        with pytest.raises(Refused, match="0.9.0"):
-            world.fleet.plan("r", RACE, split=parts)
-    assert world.fleet.read()["queue"]["waiting"] == []
+def race_spec(name="r1", values=(1e-4, 2e-4), held=HELD):
+    """A race as the WebUI's race planner (rulzmusic/race_plan.py) hands it to the Fleet: plain data."""
+    runs = [{"name": f"{name}-lr-{i}", "config": {"family": "acestep15", "train": {"learning_rate": v},
+                                                  "probes": {"held_out": list(held)}}}
+            for i, v in enumerate(values)]
+    return {"name": name, "setting": "learning_rate", "values": list(values), "runs": runs}
+
+
+BASE = {"family": "acestep15", "train": {"steps": 100}, "probes": {"held_out": HELD}}
+
+
+def no_race_json(root: Path) -> bool:
+    return not any(p.name == "race.json" for p in root.rglob("*"))
+
+
+def queue_race(world, split=False, instance=None, name="r1", **kw):
+    entries = world.fleet.plan(name, BASE, race=race_spec(name, **kw), split=split, output_root=world.out,
+                               instance=instance)
+    return world.fleet.enqueue(entries=entries)
+
+
+def test_a_whole_race_is_one_entry_that_reserves_every_folder_without_a_race_json(world):
+    entries = queue_race(world)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["kind"] == "race" and entry["job"] == "r1" and entry["group"] == "r1"
+    assert entry["race"]["runs"] == ["r1-lr-0", "r1-lr-1"] and entry["config"]["output_dir"] == "output/r1"
+    mark = json.loads((world.out / "r1" / "remote_race.json").read_text(encoding="utf-8"))
+    assert mark["remote"] is True and mark["split"] is False and mark["entry"] == entry["id"]
+    assert [(r["name"], r["state"]) for r in mark["runs"]] == [("r1-lr-0", "pending"), ("r1-lr-1", "pending")]
+    for run in ("r1-lr-0", "r1-lr-1"):
+        run_mark = json.loads((world.out / run / "remote.json").read_text(encoding="utf-8"))
+        assert run_mark["job"] == run and run_mark["entry"] == entry["id"] and run_mark["race"] == "r1"
+    assert no_race_json(world.out)  # amendment 9: never race.json on the PC
+    assert world.fleet.races()[0]["state"] == "queued"
+
+
+def test_a_whole_race_runs_run_after_run_on_one_instance_and_downloads_into_its_folders(world):
+    world.machines["2"].run("busy2")
+    entry = queue_race(world)[0]
+    world.tick()
+    m = world.machines["1"]
+    assert [c for c in m.calls if c[0] == "start"] == [("start", "--entry", entry["id"], "--race")]
+    request = m.race_requests[0]
+    assert request["race"] == {"name": "r1", "setting": "learning_rate", "values": [1e-4, 2e-4]}
+    assert request["runs"] == ["r1-lr-0", "r1-lr-1"] and request["config"]["probes"]["held_out"] == HELD
+    assert world.fleet.races()[0]["state"] == "running" and world.fleet.races()[0]["instance"] == 1
+    assert json.loads((world.out / "r1-lr-0" / "remote.json").read_text(encoding="utf-8"))["instance"] == 1
+    first = m.race_next("r1")
+    world.tick()
+    rec = world.fleet.find_run(first)
+    assert rec["entry"] == entry["id"] and rec["group"] == "r1" and rec["race"] == "r1" and rec["own"]
+    assert rec["folder"] == str(world.out / first)
+    m.race_end_run("r1")
+    world.tick()
+    world.tick()
+    # between runs: run 1 done and downloaded, run 2 pending, the race still runs (never final)
+    race = world.fleet.races()[0]
+    assert race["state"] == "running" and [r["state"] for r in race["runs"]] == ["done", "pending"]
+    assert (world.out / first / f"{first}" / "logs.bin").exists() or any((world.out / first).rglob("*.bin"))
+    assert not world.fleet.race_final("r1")
+    second = m.race_next("r1")
+    world.tick()
+    m.race_end_run("r1")
+    world.tick()
+    world.tick()
+    race = world.fleet.races()[0]
+    assert race["state"] == "done" and [r["state"] for r in race["runs"]] == ["done", "done"]
+    assert any((world.out / second).rglob("*.bin"))
+    assert (world.out / "r1" / "remote_race.instance.json").is_file()  # the instance's race.json, renamed
+    assert (world.out / "r1" / "status.json").is_file() and no_race_json(world.out)
+    mark = json.loads((world.out / "r1" / "remote_race.json").read_text(encoding="utf-8"))
+    assert mark["remote"] is True and mark["state"] == "done" and mark["instance"] == 1
+    assert world.fleet.race_final("r1")
+    assert [e["race"] for e in world.kinds("race_ended")] == ["r1"]
+
+
+def test_the_race_state_mapping():
+    def line(state, *runs):
+        return {"state": state, "runs": [{"name": str(i), "state": s} for i, s in enumerate(runs)]}
+
+    assert fleet_module.race_state_of(line("running", "done", "pending")) == "running"
+    assert fleet_module.race_state_of(line("done", "done", "done")) == "done"
+    assert fleet_module.race_state_of(line("done", "done", "failed")) == "ended"  # only every run done is done
+    assert fleet_module.race_state_of(line("ended", "done", "stopped")) == "ended"
+    assert fleet_module.race_state_of(line("error", "failed")) == "error"
+
+
+def _race_with_run1_done(world):
+    queue_race(world)
+    world.tick()
+    m = world.machines["1"]
+    m.race_next("r1")
+    world.tick()
+    m.race_end_run("r1")
+    world.tick()
+    world.tick()
+    return m
+
+
+def test_one_look_that_misses_the_runner_is_no_end_of_the_race(world):  # amendment 1
+    m = _race_with_run1_done(world)
+    m.races["r1"]["state"] = "ended"  # B's agent: busy() did not name the race at this look; run 2 still pending
+    m.busy = False
+    world.tick()
+    assert world.fleet.races()[0]["state"] == "running" and not world.fleet.race_final("r1")
+    m.races["r1"]["state"] = "running"
+    m.busy = None
+    world.tick(400)  # back: the settle clock starts again
+    m.races["r1"]["state"] = "ended"
+    world.tick(30)
+    assert world.fleet.races()[0]["state"] == "running"
+    m.races["r1"]["state"] = "running"
+    m.race_next("r1")
+    world.tick()
+    m.race_end_run("r1")
+    world.tick()
+    world.tick()
+    assert world.fleet.races()[0]["state"] == "done" and world.fleet.race_final("r1")
+
+
+def test_a_race_whose_runner_died_is_settled_as_ended_after_a_while(world):
+    m = _race_with_run1_done(world)
+    m.races["r1"]["state"] = "ended"  # race.json stuck, no runner: the agent says ended, runs [done, pending]
+    m.busy = False
+    world.tick()
+    world.tick(200)
+    assert world.fleet.races()[0]["state"] == "running"  # within the settle time
+    world.tick(200)
+    race = world.fleet.races()[0]
+    assert race["state"] == "ended" and [r["state"] for r in race["runs"]] == ["done", "ended"]
+    world.tick()
+    assert world.fleet.race_final("r1")  # the run that never began has nothing to download
+
+
+def test_a_forgotten_run_record_does_not_hold_a_finished_race_back(world):
+    m = _race_with_run1_done(world)
+    m.race_next("r1")
+    world.tick()
+    m.race_end_run("r1")
+    world.tick()
+    world.tick()
+    assert world.fleet.race_final("r1")
+    world.fleet.forget_run(world.fleet.find_run("r1-lr-0")["key"])
+    assert world.fleet.race_final("r1")
+
+
+def test_race_files_land_in_the_race_folder_even_when_the_fleets_home_is_elsewhere(world, tmp_path):
+    queue_race(world)
+    world.tick()
+    world.tick()
+    assert (world.out / "r1" / "remote_race.instance.json").is_file()  # copied, not moved across folders
+    assert not list((world.fleet.home / "tmp").iterdir()) and no_race_json(world.out)
+    assert not list((world.out / "r1").glob(".*.tmp"))
+
+
+def test_a_failed_and_a_stopped_race_say_so(world):
+    queue_race(world)
+    world.tick()
+    m = world.machines["1"]
+    m.race_next("r1")
+    world.tick()
+    m.race_end_run("r1", "stopped")
+    for run in m.races["r1"]["runs"]:
+        run["state"] = "stopped" if run["state"] == "pending" else run["state"]
+    m.races["r1"]["state"] = "ended"
+    world.tick()
+    world.tick()
+    race = world.fleet.races()[0]
+    assert race["state"] == "ended" and [r["state"] for r in race["runs"]] == ["ended", "ended"]
+    assert world.fleet.race_final("r1")  # the cancelled run never started: nothing of it to download
+
+
+def test_a_split_race_is_one_entry_per_run_and_the_runs_land_on_separate_instances(world):
+    entries = queue_race(world, split=True)
+    assert [e["job"] for e in entries] == ["r1-lr-0", "r1-lr-1"] and {e["group"] for e in entries} == {"r1"}
+    assert all("kind" not in e for e in entries)
+    assert [e["config"]["output_dir"] for e in entries] == ["output/r1-lr-0", "output/r1-lr-1"]
+    assert [e["config"]["train"]["learning_rate"] for e in entries] == [1e-4, 2e-4]
+    assert entries[0]["config"]["probes"]["held_out"] == entries[1]["config"]["probes"]["held_out"] == HELD
+    mark = json.loads((world.out / "r1" / "remote_race.json").read_text(encoding="utf-8"))
+    assert mark["split"] is True and mark["entries"] == [e["id"] for e in entries]
+    world.tick()
+    assert world.starts(1) == ["r1-lr-0"] and world.starts(2) == ["r1-lr-1"]
+    race = world.fleet.races()[0]
+    assert race["split"] and race["state"] == "running" and sorted(r["instance"] for r in race["runs"]) == [1, 2]
+    world.tick()
+    world.machines["1"].finish()
+    world.tick()
+    assert world.fleet.races()[0]["state"] == "running"  # one run still goes
+    world.machines["2"].finish()
+    world.tick()
+    world.tick()
+    group = world.fleet.group("r1")
+    assert [p["job"] for p in group["parts"]] == ["r1-lr-0", "r1-lr-1"]
+    assert {p["instance"] for p in group["parts"]} == {1, 2}
+    assert "leader" not in group and all("best" not in p for p in group["parts"])  # no winner (0.4.0 decision)
+    assert group["race"]["state"] == "done" and group["finished"]
+    assert any((world.out / "r1-lr-0").rglob("*.bin")) and any((world.out / "r1-lr-1").rglob("*.bin"))
+    assert no_race_json(world.out)
+
+
+def test_group_shows_each_runs_latest_probe_summary_and_runs_not_started_yet(world):
+    queue_race(world)
+    world.tick()
+    m = world.machines["1"]
+    first = m.race_next("r1")
+    world.tick()
+    world.fleet.update_run(world.fleet.find_run(first)["key"], lambda r: r.update(
+        probes=[{"step": 50, "style_drift": 0.3}, {"step": 100, "style_drift": 0.2, "heldout_sim": 0.7}]))
+    group = world.fleet.group("r1")
+    assert group["parts"][0]["probe"] == {"step": 100, "style_drift": 0.2, "heldout_sim": 0.7}
+    assert group["parts"][1] == {"job": "r1-lr-1", "state": "pending", "instance": 1}
+    assert not group["finished"] and group["race"]["entry"]
+
+
+def test_taken_race_names_are_refused(world):
+    (world.out / "r1-lr-1").mkdir(parents=True)  # a local run of that name
+    with pytest.raises(Refused, match="already in use"):
+        world.fleet.plan("r1", BASE, race=race_spec(), output_root=world.out)
+    world.machines["1"].run("r2-lr-0")  # a job of that name on an instance
+    world.tick()
+    with pytest.raises(Refused, match="taken on an instance"):
+        world.fleet.plan("r2", BASE, race=race_spec("r2"), output_root=world.out)
+    queue_race(world, name="r3")
+    other = world.fleet.plan("r3b", BASE, race=dict(race_spec("r3b"), runs=[
+        {"name": "r3-lr-0", "config": {"x": 1}}, {"name": "zz", "config": {"x": 1}}]), output_root=world.out / "o2")
+    with pytest.raises(Refused, match="Already queued: r3-lr-0"):
+        world.fleet.enqueue(entries=other)
+    assert not (world.out / "o2" / "r3b").exists()  # nothing reserved for a refused entry
+    with pytest.raises(Refused, match="plain folder names"):
+        world.fleet.plan("r4", BASE, race=dict(race_spec("r4"), runs=[
+            {"name": "../x", "config": {"x": 1}}, {"name": "ok", "config": {"x": 1}}]), output_root=world.out)
+    with pytest.raises(Refused, match="output folder"):
+        Fleet(home=world.out.parent / "f2").plan("r5", BASE, race=race_spec("r5"))
+
+
+def test_a_race_whose_runs_name_different_held_out_songs_is_refused(world):
+    spec = race_spec()
+    spec["runs"][1]["config"]["probes"]["held_out"] = ["songs/b.flac"]
+    with pytest.raises(Refused, match="held-out"):
+        world.fleet.plan("r1", BASE, race=spec, output_root=world.out)
+    with pytest.raises(Refused, match="2 to 4"):
+        world.fleet.plan("r1", BASE, race=dict(race_spec(), values=[1, 1]), output_root=world.out)
+    with pytest.raises(Refused, match="Only a race"):
+        world.fleet.plan("r1", BASE, split=True)
+
+
+def test_a_race_reply_with_other_names_does_not_fail_the_started_race(world):  # amendment 4
+    world.machines["1"].race_runs_answer = ["x", "y"]
+    world.machines["2"].run("busy2")
+    entry = queue_race(world)[0]
+    world.tick()
+    recent = world.fleet.queue_view()["recent"][0]
+    assert recent["id"] == entry["id"] and recent["state"] == "running" and "other run names" in recent["note"]
+    assert not world.kinds("dispatch_failed") and world.fleet.races()[0]["state"] == "running"
+
+
+def test_a_race_the_instances_refuse_is_set_aside_and_the_race_says_failed(world):
+    world.machines["1"].refuse = world.machines["2"].refuse = "something runs here"
+    queue_race(world)
+    world.tick()
+    world.tick()
+    assert world.kinds("dispatch_failed") and world.fleet.read()["queue"]["waiting"] == []
+    assert world.fleet.races()[0]["state"] == "failed"
+
+
+def test_a_lost_race_start_reply_is_found_by_its_entry_and_never_started_again(world):
+    entry = queue_race(world, instance=1)[0]
+    m = world.machines["1"]
+    real = m.answer
+
+    def lands_then_drops(args, config):
+        code, out, err = real(args, config)
+        if args[0] == "start" and "--race" in args:
+            return 255, b"", b"connection dropped"
+        return code, out, err
+
+    m.answer = lands_then_drops
+    world.tick()
+    world.tick()
+    assert len(m.race_requests) == 1  # never a second start
+    assert world.fleet.races()[0]["state"] == "running" and world.fleet.queue_view()["waiting"] == []
+    assert world.fleet.found_there(m.snapshot(), "r1", entry=entry["id"]) == "running"
+
+
+def test_stop_entry_stops_a_whole_race_and_one_run_of_a_split_race(world):
+    whole = queue_race(world, instance=1)[0]
+    world.tick()
+    world.machines["1"].race_next("r1")
+    world.tick()
+    world.fleet.stop_entry(whole["id"])
+    assert ("stop", "--race", "r1") in world.machines["1"].calls
+    assert world.machines["1"].races["r1"]["stop"] is True
+    assert not [c for c in world.machines["1"].calls if c[0] == "stop" and "--job" in c]  # never a run alone
+    split = queue_race(world, split=True, name="s1", instance=2)
+    world.tick()
+    world.tick()
+    world.fleet.stop_entry(split[0]["id"])
+    assert ("stop", "--job", "s1-lr-0") in world.machines["2"].calls
+    assert not [c for c in world.machines["2"].calls if c[0] == "stop" and "--race" in c]
+
+
+def test_a_race_is_checked_with_its_request_by_the_agents_race_dry_run(world):
+    entries = world.fleet.plan("r1", BASE, race=race_spec(), output_root=world.out)
+    assert world.fleet.start_args(entries[0], dry_run=True) == ["start", "--entry", entries[0]["id"], "--race",
+                                                               "--dry-run"]
+    plans = fleet_module.check_entries(world.fleet, entries)
+    assert plans[0]["ok"] and plans[0]["checked"] == 1
+    assert not world.machines["1"].races and not world.machines["1"].race_requests  # nothing started
+
+
+def test_a_stop_of_a_race_that_already_ended_there_is_no_error(world):
+    entry = queue_race(world, instance=1)[0]
+    world.tick()
+    world.machines["1"].races.pop("r1")  # it ended there before the look saw it: the agent refuses stop --race
+    reply = world.fleet.stop_entry(entry["id"])
+    assert reply["already_ended"] is True and reply["race"] == "r1"
+
+
+def test_stop_entry_of_a_race_that_is_not_running_stops_nothing(world):
+    entry = queue_race(world)[0]
+    with pytest.raises(Refused, match="not running"):
+        world.fleet.stop_entry(entry["id"])
+    assert not [c for m in world.machines.values() for c in m.calls if c[0] == "stop"]
+
+
+def test_removing_a_queued_race_gives_its_names_back(world):
+    entry = queue_race(world)[0]
+    world.fleet.queue_edit("pause")
+    world.fleet.queue_edit("remove", entry["id"])
+    assert not (world.out / "r1").exists() and not (world.out / "r1-lr-0").exists()
+    assert world.fleet.races()[0]["state"] == "removed"
+    queue_race(world)  # the names are free again
+
+
+def test_a_race_on_an_instance_that_is_gone_is_lost(world):
+    queue_race(world)
+    world.tick()
+    world.machines["1"].race_next("r1")
+    world.tick()
+    world.listed = lambda: listing([world.machines["2"]])
+    world.fleet.discover()
+    race = world.fleet.races()[0]
+    assert race["state"] == "lost" and race["runs"][1]["state"] == "lost"
+    assert world.fleet.race_final("r1")
+
+
+def test_a_sent_race_entry_uses_the_sends_folders_and_reserves_nothing_itself(world):
+    world.fleet.set_output_root(world.out)
+    spec = race_spec("sr")
+    world.fleet.reserve([{"id": "s-sr", "kind": "race", "job": "sr", "instance": 1, "send": "s-sr",
+                          "race": {"name": "sr", "setting": spec["setting"], "values": spec["values"],
+                                   "runs": [r["name"] for r in spec["runs"]], "folder": str(world.out / "sr"),
+                                   "split": False},
+                          "folders": {r["name"]: str(world.out / r["name"]) for r in spec["runs"]}}], send="s-sr")
+    entries = world.fleet.plan("sr", BASE, instance=1, race=spec, entry_id="s-sr", send="s-sr",
+                               folder=str(world.out / "sr"))
+    assert entries[0]["folders"] == {"sr-lr-0": str(world.out / "sr-lr-0"), "sr-lr-1": str(world.out / "sr-lr-1")}
+    assert "reserve" not in entries[0] and "own" not in entries[0]
+    world.fleet.enqueue(entries=entries)  # the send's folders are there: no second reservation
+    world.tick()
+    world.machines["1"].race_next("sr")
+    world.tick()
+    rec = world.fleet.find_run("sr-lr-0")
+    assert rec["send"] == "s-sr" and world.fleet.sent_folder_ok(rec["folder"], rec)
+
+
+# ---------------------------------------------------------------- MT: instance controls (amendment 2)
+
+
+def test_reboot_refuses_rulz_ai_trainers_instance(world):
+    asked = []
+    world.fleet.vast = lambda *a: asked.append(a) or "Rebooting instance 1."
+    world.listed = lambda: [dict(listing([world.machines["1"]])[0], extra_env=[["RULZ_REPO", "x"]],
+                                 label="rulz-trainer-abc")] + listing([world.machines["2"]])
+    world.fleet.discover()
+    assert world.fleet.instance(1)["rt"] is True and world.fleet.instance(2)["rt"] is False
+    with pytest.raises(Refused, match="RulZ AI Trainer"):
+        world.fleet.reboot(1, force=True, kill=True)
+    assert asked == [] and world.fleet.overview()["instances"][0]["rt"] is True
+    with pytest.raises(Refused, match="does not run there"):  # no Open WebUI there either
+        world.fleet.webui_link(1)
+    assert world.fleet.reboot(2)["state"] == "rebooting" and asked == [("reboot", "instance", "2")]
+
+
+def test_reboot_of_an_instance_whose_owner_is_unknown_asks_vast_and_refuses_when_it_cannot(world):
+    asked = []
+    world.fleet.vast = lambda *a: asked.append(a) or "Rebooting instance 1."
+    world.fleet.set_instance(1, rt=None)
+    with world.fleet.edit() as st:
+        st["instances"]["1"].pop("rt", None)
+
+    def unreachable():
+        raise remote.Unreachable("vast.ai is out of reach")
+
+    world.listed = unreachable
+    with pytest.raises(Refused, match="could not be ruled out"):
+        world.fleet.reboot(1)
+    assert asked == []
+    world.listed = lambda: listing(world.machines.values())
+    assert world.fleet.reboot(1)["state"] == "rebooting"
+
+
+def test_add_instance_takes_the_sends_word_that_an_instance_is_rulz_ai_trainers(world):
+    world.listed = lambda: []
+    world.fleet.add_instance(7, rt=True)
+    assert world.fleet.instance(7)["rt"] is True
+
+
+def test_update_asks_the_agent_only_and_never_vast_ai(world):
+    asked = []
+    world.fleet.vast = lambda *a: asked.append(a) or ""
+    world.tick()
+    reply = world.fleet.update_trainer(1)
+    assert reply["state"] == "done" and asked == []
+    assert [c for c in world.machines["1"].calls if c[0] == "update"] == [("update",)]
 
 
 # ---------------------------------------------------------------- downloads
@@ -1064,12 +1605,18 @@ def test_cli_queue_add_checks_on_an_instance_then_queues(cli, tmp_path):
     assert call("queue", "add", "--job", "t3")[0] == 1  # nothing to start from
 
 
-def test_cli_split_is_refused(cli, tmp_path):  # MT: no race split in this version
+def test_cli_split_needs_a_race_and_a_race_is_queued(cli, tmp_path):  # MT 0.9.0
     world, call = cli
-    path = tmp_path / "race.json"
-    path.write_text(json.dumps(RACE), encoding="utf-8")
-    code, _, err = call("queue", "add", "--job", "r", "--config", str(path), "--split", "--no-check")
-    assert code == 1 and "0.9.0" in err
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps(BASE), encoding="utf-8")
+    code, _, err = call("queue", "add", "--job", "r", "--config", str(base), "--split", "--no-check")
+    assert code == 1 and "--race" in err
+    race = tmp_path / "race.json"
+    race.write_text(json.dumps(race_spec("cr")), encoding="utf-8")
+    code, out, _ = call("queue", "add", "--config", str(base), "--race", str(race), "--split", "--no-check",
+                        "--output-root", str(world.out))
+    assert code == 0 and [q["job"] for q in out["queued"]] == ["cr-lr-0", "cr-lr-1"]
+    assert (world.out / "cr" / "remote_race.json").is_file() and no_race_json(world.out)
 
 
 def test_cli_from_takes_an_earlier_runs_settings(cli):
@@ -1246,9 +1793,9 @@ def test_an_entry_can_be_given_its_id_and_the_send_it_belongs_to(world):
         world.fleet.enqueue("z", {"steps": 5}, entry_id="send-1")
     with pytest.raises(Refused, match="Not an entry id"):
         world.fleet.plan("w", {"steps": 5}, entry_id="../x")
-    with pytest.raises(Refused, match="0.9.0"):  # MT: a split is refused before its entry id
+    with pytest.raises(Refused, match="Only a race"):  # MT: only an MT race splits (no race_configs)
         world.fleet.plan("w", {"race": True, "race_configs": [{"name": "a"}, {"name": "b"}], "steps": 5},
-                         entry_id="one", split=2)
+                         entry_id="one", split=True)
 
 
 def test_the_entry_id_and_the_send_reach_the_run_record(world):

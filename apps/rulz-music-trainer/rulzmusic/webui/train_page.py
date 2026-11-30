@@ -157,6 +157,9 @@ def build() -> None:
             start.set_text("Send to vast.ai" if remote else "Start training")
             start.props(f"icon={'cloud_upload' if remote else 'play_arrow'}")
             start.set_enabled(not errors if remote else (not errors and not busy))
+            if fleet_btn is not None:
+                fleet_btn.set_visibility(remote)
+                fleet_btn.set_enabled(not errors)
             start_race_btn.set_enabled(probes_on and not errors and not busy)
             race_probes_hint.set_visibility(not probes_on)
             cur_setting = str(form.get("race_setting") or default_race_setting)
@@ -414,6 +417,10 @@ def build() -> None:
             if vast_ui is not None:
                 vast_ui.build_run_on()
             start = button("Start training", icon="play_arrow", kind="primary", large=True)
+            fleet_btn = None
+            if vast_ui is not None:  # MT 0.9.0: the second, secondary button (only while Run on is vast.ai)
+                fleet_btn = button("Add to the fleet queue", icon="dns", kind="secondary").mark("add-to-fleet")
+                fleet_btn.set_visibility(False)
             running_note = ui.label("").classes("text-sm rz-warn")
 
         async def start_training() -> None:
@@ -513,6 +520,24 @@ def build() -> None:
             st.monitor_job = ""
             ui.navigate.to("/monitor")
 
+        def race_in_form() -> dict | None:
+            """The Race group when it is filled: `{"setting", "values"}` (the values as typed), else None."""
+            raw = str(form.get("race_values") or "").strip()
+            if not raw:
+                return None
+            return {"setting": str(form.get("race_setting") or default_race_setting), "values": raw}
+
+        def build_race_spec(base: dict, race: dict) -> dict:
+            """The whole race as plain data (race_plan.race_spec): the race's name is the run's name on the form, the
+            run names are checked against the output folder. A ValueError carries the sentence."""
+            from .. import race_plan
+
+            root = Path(str(form["output_root"]))
+            family = str(base.get("family") or "acestep15")
+            values = race_plan.parse_values(race["setting"], race["values"], family)
+            return race_plan.race_spec(base, str(form["name"]), race["setting"], values,
+                                       lambda name: (root / name).exists())
+
         async def send_training() -> None:
             if vast_ui is None or vast_ui.sending_busy:
                 return
@@ -520,15 +545,38 @@ def build() -> None:
             if errors or cfg is None:
                 notify_error("Fix the settings first.")
                 return
+            race_spec = None
+            race = race_in_form()
+            if race is not None:  # MT 0.9.0: the Race group is filled: the whole race goes to the one instance
+                try:
+                    race_spec = build_race_spec(cfg, race)
+                except ValueError as e:
+                    show_banner_errors([str(e)])
+                    notify_error(e)
+                    return
             if str(form.get("family") or "acestep15") == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
                 await open_license_dialog(st)
                 refresh()
                 return
             vast_ui.sending_busy = True
             try:
-                await vast_ui.open_send(cfg, str(form["name"]), root=settings.app_dir(), held=True)
+                if race_spec is not None:
+                    await vast_ui.open_send(cfg, str(form["name"]), root=settings.app_dir(), held=True, race=race_spec)
+                else:
+                    await vast_ui.open_send(cfg, str(form["name"]), root=settings.app_dir(), held=True)
             finally:
                 vast_ui.sending_busy = False
+
+        def add_to_fleet() -> None:
+            """MT 0.9.0: open the Fleet tab's Add a run form with this form's config (and its Race group)."""
+            errors, cfg = validate(form, st.settings.hf_cache_dir)
+            if errors or cfg is None:
+                notify_error("Fix the settings first.")
+                return
+            from . import fleet_page
+
+            fleet_page.prefill_add(cfg, str(form["name"]), race_in_form(), False, "form")
+            ui.navigate.to("/fleet")
 
         async def start_or_send() -> None:
             if is_remote():
@@ -553,6 +601,8 @@ def build() -> None:
         if vast_ui is not None:
             vast_ui.on_run_on(lambda _: (refresh(), watch_running()))
         start.on_click(start_or_send)
+        if fleet_btn is not None:
+            fleet_btn.on_click(add_to_fleet)
         start_race_btn.on_click(start_race)
         refresh()
         watch_running()

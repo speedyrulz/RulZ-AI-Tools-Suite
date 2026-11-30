@@ -4,7 +4,7 @@ destroys anything real, touches the network or uses a GPU. tick() runs with the 
 it fails the test.
 
 Ported from RulZ AI Trainer 4.12.2 tests/test_vast_send.py. MT: MT run configs (music_plan), the agent's start
---entry, the run folder <output>/<job>/remote.json, the install on an instance without it, races refused; no LoRA
+--entry, the run folder <output>/<job>/remote.json, the install on an instance without it, a whole race (0.9.0); no LoRA
 test reference sets, no several datasets per run."""
 import hashlib
 import inspect
@@ -94,6 +94,23 @@ class Machine:
         self.install_runs: list[str] = []  # MT: the install commands piped there
         self.busy = False  # MT: the agent's busy (a preparation, an encode)
         self.arriving = False  # MT (review F1): files arriving there (an upload, a fetch, provisioning)
+        self.races: dict[str, dict] = {}  # MT 0.9.0: whole races here, as the snapshot's races[] shows them
+        self.race_busy = None  # MT: the race runner's busy as a look sees it (None: busy while the race runs)
+
+    def race_next(self, name):  # MT 0.9.0: the race's runner starts its next pending run
+        race = self.races[name]
+        run = next(r for r in race["runs"] if r["state"] == "pending")
+        run["state"], race["current"] = "running", run["name"]
+        self.run(run["name"])
+        return run["name"]
+
+    def race_end_run(self, name, state="done"):  # MT 0.9.0: the current run ends; the last one ends the race
+        race = self.races[name]
+        run = next(r for r in race["runs"] if r["state"] == "running")
+        self.finish({"done": "done", "failed": "error", "stopped": "ended"}[state])
+        run["state"], race["current"] = state, None
+        if not any(r["state"] == "pending" for r in race["runs"]):
+            race["state"] = "done"
 
     def run(self, name, entry=None):
         self.n += 1
@@ -117,7 +134,10 @@ class Machine:
                 "queue": {"paused": False, "waiting": list(self.queue_waiting), "recent": []}, "jobs": jobs,
                 "trainer": {"version": self.version, "provisioned": self.provisioned}, "tests_running": self.tests, "watchdog": dict(self.watchdog),
                 "autostop": {"armed": self.autostop}, "busy": {"busy": self.busy, "what": []},
-                "arriving": self.arriving}
+                "arriving": self.arriving,
+                "races": [dict(r, runs=[dict(x) for x in r["runs"]]) for r in self.races.values()]}  # MT 0.9.0
+        racing = any(r["state"] == "running" for r in self.races.values())
+        snap["busy"]["busy"] = self.busy or (racing if self.race_busy is None else self.race_busy)
         if self.jobs:
             name = self.running or list(self.jobs)[-1]
             job = self.jobs[name]
@@ -132,6 +152,21 @@ class Machine:
         command = args[0]
         if command == "snapshot":
             return 0, self.snapshot(), b""
+        if command == "start" and "--race" in args:  # MT 0.9.0: start --entry ID --race (a JSON request)
+            entry = args[args.index("--entry") + 1]
+            request = json.loads(config)
+            if "--dry-run" in args:  # MT: checks only, nothing written
+                if self.refuse:
+                    return 1, {"error": self.refuse}, f"[refused] {self.refuse}".encode()
+                return 0, {"race": request["race"]["name"], "runs": request["runs"], "dry_run": True,
+                           "steps": 100, "family": "acestep15"}, b""
+            if self.refuse:
+                return 1, {"error": self.refuse}, f"[refused] {self.refuse}".encode()
+            name = request["race"]["name"]
+            self.configs[name] = request["config"]
+            self.races[name] = {"name": name, "state": "running", "current": None, "entry": entry,
+                                "runs": [{"name": n, "state": "pending"} for n in request["runs"]]}
+            return 0, {"race": name, "runs": request["runs"], "pid": 7}, b""
         if command == "start":  # MT: start --entry ID [--dry-run]; the job is the config's output_dir
             entry = args[args.index("--entry") + 1]
             cfg = yaml.safe_load(config)
@@ -148,6 +183,9 @@ class Machine:
             job = self.jobs[args[1]]
             return 0, {"job": args[1], "run_id": job["run_id"], "config": {"steps": job["total"]},
                        "status": {"step": job["step"]}, "probes": [], "losses": []}, b""
+        if command == "files" and args[1] in self.races:  # MT 0.9.0: a race folder lists its two files
+            return 0, {"base": "/out", "files": [{"path": f"{args[1]}/race.json", "size": 5},
+                                                 {"path": f"{args[1]}/status.json", "size": 5}]}, b""
         if command == "files":
             kinds = [args[i + 1] for i, a in enumerate(args) if a == "--what"]
             if kinds == ["tree"]:
@@ -155,7 +193,7 @@ class Machine:
                                                      for n, s in self.tree.get(args[1], [])]}, b""
             return 0, {"base": "/out", "files": [{"path": f"{args[1]}/{k}.bin", "size": 5} for k in kinds]}, b""
         if command == "jobs":
-            return 0, [{"job": n} for n in [*self.jobs, *self.extra_jobs]], b""
+            return 0, [{"job": n} for n in [*self.jobs, *self.extra_jobs, *self.races]], b""  # MT: as all_job_dirs
         if command == "watchdog":
             self.watch_calls.append(args[1])
             if args[1] == "arm":
@@ -2317,10 +2355,186 @@ def to_after(world, sid, limit=200):
     raise AssertionError("never reached the after step")
 
 
-def test_a_race_is_refused_at_create(world):
-    with pytest.raises(SendError, match="0.9.0"):
+def test_race_keys_in_the_config_are_refused_at_create(world):  # MT: a race comes as race= (race_plan's data)
+    with pytest.raises(SendError, match="race settings"):
         world.create(config=world.config(race=True, race_configs=[{"name": "a"}, {"name": "b"}]))
     assert world.mgr.sends() == [] and not (world.root / "output" / "t1").exists()
+
+
+# ---- MT 0.9.0: a whole race through Send to vast.ai (amendment 1: its after-run is a money rule)
+
+
+def race_input(name="r1"):
+    """A race as rulzmusic/race_plan.py's race_spec hands it over (plain data)."""
+    return {"name": name, "setting": "lr", "values": [1e-4, 2e-4],
+            "runs": [{"name": f"{name}-lr-{i}", "config": {"family": "acestep15", "train": {"learning_rate": v},
+                                                           "probes": {"held_out": []}}}
+                     for i, v in enumerate((1e-4, 2e-4))]}
+
+
+def race_config(w):
+    return w.config(samples={}, probes={"held_out": []})  # a race compares runs by their probe scores (music_plan)
+
+
+def race_world(tmp_path, after="stop"):
+    """A race send: to instance 1 (stop), or to a rental this app makes (destroy)."""
+    if after == "destroy":
+        w = World(tmp_path, ids=())
+        w.machines["500"] = Machine(500)
+        send = w.mgr.create("r1", race_config(w), w.root, rent={"offer": offer()}, after="destroy",
+                            race=race_input())
+        w.market.rows[500].update(status="running", actual_status="running")
+        return w, send, w.machines["500"], 500
+    w = World(tmp_path)
+    return w, w.create(job="r1", config=race_config(w), after=after, race=race_input()), w.machines["1"], 1
+
+
+def test_a_race_send_reserves_every_folder_and_lists_every_run_from_the_start(world):
+    send = world.create(job="r1", config=race_config(world), race=race_input())
+    out = world.root / "output"
+    assert send["runs"] == [{"name": "r1-lr-0", "state": "pending"}, {"name": "r1-lr-1", "state": "pending"}]
+    assert send["race"]["name"] == "r1" and send["race"]["setting"] == "lr"
+    mark = json.loads((out / "r1" / "remote_race.json").read_text(encoding="utf-8"))
+    assert mark["remote"] is True and mark["send"] == send["id"] and mark["entry"] == send["id"]
+    for run in ("r1-lr-0", "r1-lr-1"):
+        run_mark = json.loads((out / run / "remote.json").read_text(encoding="utf-8"))
+        assert run_mark["send"] == run_mark["entry"] == send["id"] and run_mark["race"] == "r1"
+    assert not (out / "r1" / "remote.json").exists()  # the race folder is no run folder
+    assert not any(p.name == "race.json" for p in out.rglob("*"))  # amendment 9
+
+
+def test_a_race_send_with_a_taken_run_name_or_split_is_refused_and_reserves_nothing(world):
+    out = world.root / "output"
+    (out / "r1-lr-1").mkdir(parents=True)
+    with pytest.raises(SendError, match="already in use"):
+        world.create(job="r1", config=race_config(world), race=race_input())
+    assert not (out / "r1").exists() and not (out / "r1-lr-0").exists() and world.mgr.sends() == []
+    with pytest.raises(SendError, match="Fleet tab"):
+        world.create(job="r2", config=race_config(world), race=dict(race_input("r2"), split=True))
+    with pytest.raises(SendError, match="race name"):
+        world.create(job="other", config=race_config(world), race=race_input("r3"))
+
+
+def test_a_dismissed_race_send_that_never_ran_gives_its_names_back(world):
+    send = world.create(job="r1", config=race_config(world), race=race_input())
+    world.mgr.cancel(send["id"])
+    world.mgr.dismiss(send["id"])
+    out = world.root / "output"
+    assert not (out / "r1").exists() and not (out / "r1-lr-0").exists() and not (out / "r1-lr-1").exists()
+
+
+def test_a_whole_race_send_is_one_race_entry_and_runs_to_the_end(world):
+    send = world.create(job="r1", config=race_config(world), after="stop", race=race_input())
+    m = world.machines["1"]
+    world.until(lambda: "r1" in m.races)
+    starts = [c for c in m.calls if c[0] == "start" and "--dry-run" not in c]
+    assert starts == [("start", "--entry", send["id"], "--race")]
+    assert m.configs["r1"]["dataset"] == "datasets/anna"  # the base config with the instance's paths
+    assert "race" not in m.configs["r1"]  # the race goes beside the config, never in it
+    for _ in range(2):
+        m.race_next("r1")
+        world.tick()
+        world.tick()
+        m.race_end_run("r1")
+    done = world.run_to_end(send["id"], finish=False)
+    assert done["state"] == "done" and "race finished" in done["result"] and "stopped" in done["result"]
+    assert world.market.of("stop") == [("stop", 1)]
+    assert [r["state"] for r in done["runs"]] == ["done", "done"]
+    out = world.root / "output"
+    for run in ("r1-lr-0", "r1-lr-1"):
+        assert any((out / run).rglob("*.bin")), run  # every run downloaded into its own folder
+    assert (out / "r1" / "remote_race.instance.json").is_file()
+    assert not any(p.name == "race.json" for p in out.rglob("*"))
+
+
+def _race_run1_done(w, m):
+    w.until(lambda: "r1" in m.races)
+    m.race_next("r1")
+    w.tick()
+    w.tick()
+    m.race_end_run("r1")
+    for _ in range(2):
+        w.tick()
+    first = w.fleet.find_run("r1-lr-0")
+    assert first["state"] == "done" and first.get("pulled_final") and not first.get("final_pull")
+
+
+def _race_to_its_end(w, m, sid):
+    m.race_busy = None
+    m.races["r1"]["state"] = "running"
+    m.race_next("r1")
+    w.tick()
+    w.tick()
+    m.race_end_run("r1")
+    return w.run_to_end(sid, finish=False)
+
+
+@pytest.mark.parametrize("after", ["stop", "destroy"])
+@pytest.mark.parametrize("moment", ["between_runs", "run1_done_run2_pending"])
+def test_a_race_send_is_never_stopped_or_destroyed_before_the_race_is_final(tmp_path, after, moment):
+    """Amendment 1. between_runs: a look that does not see the runner (the agent then says the race "ended", runs
+    [done, pending], nothing busy); run1_done_run2_pending: run 1 done and downloaded, run 2 not begun. The after-run
+    facts never hold, and even a send pushed on to its after step stops or destroys nothing."""
+    w, send, m, iid = race_world(tmp_path, after)
+    sid = send["id"]
+    _race_run1_done(w, m)
+    if moment == "between_runs":
+        m.race_busy = False
+        m.races["r1"]["state"] = "ended"  # what B's agent answers when busy() does not name the race
+    w.tick()
+    assert w.view(sid)["step"] == "run"  # the race is not over: the send still trains
+    facts = w.mgr._after_facts(iid, [w.mgr._raw(sid)], [], after)
+    assert facts["finals_done"] is False
+    if after == "destroy":
+        assert facts["runs_done"] is False
+    if moment == "between_runs":
+        assert facts["no_job"] is True  # nothing busy at this look: only amendment 1 holds the action back
+    else:
+        assert facts["no_job"] is False  # the runner counts as busy too
+    # even a send at its after step (a bug, a restart) waits: every money action is held back
+    w.mgr._mut(sid, lambda x: x.update(step="after", state="going"))
+    for _ in range(4):  # 240 s: past the 3-minute countdown, within the race's settle time
+        w.tick(60)
+    assert not w.market.of("stop") and not w.market.of("destroy"), (after, moment)
+    assert w.view(sid)["countdown"] is None
+    assert w.fleet.races()[0]["state"] == "running"  # one look without the runner is no end of the race
+    # the race goes on to its end: then (and only then) the after-run action is taken, once
+    w.mgr._mut(sid, lambda x: x.update(step="run"))
+    done = _race_to_its_end(w, m, sid)
+    assert done["state"] == "done" and [r["state"] for r in done["runs"]] == ["done", "done"]
+    if after == "destroy":  # the send's own race folder (listed by jobs --all) is not foreign: the destroy goes ahead
+        assert [c[:2] for c in w.market.of("destroy")] == [("destroy", iid)] and not w.market.of("stop"), done["result"]
+    else:
+        assert w.market.of("stop") == [("stop", iid)] and not w.market.of("destroy")
+    assert all(r.get("pulled_final") for r in w.fleet.runs() if r.get("entry") == sid)
+
+
+def test_a_race_send_with_a_foreign_job_there_is_stopped_not_destroyed(tmp_path):
+    """The own race folder is allowed in the no-foreign check, nothing else: another job on the instance still makes
+    the destroy a stop."""
+    w, send, m, iid = race_world(tmp_path, "destroy")
+    sid = send["id"]
+    _race_run1_done(w, m)
+    m.extra_jobs = ["someone_elses_run"]
+    done = _race_to_its_end(w, m, sid)
+    assert done["state"] == "done"
+    assert w.market.of("stop") == [("stop", iid)] and not w.market.of("destroy")
+    assert "not destroyed" in done["result"]
+
+
+@pytest.mark.parametrize("after", ["stop", "destroy"])
+def test_a_race_whose_runner_died_ends_after_a_while_and_is_stopped_never_destroyed(tmp_path, after):
+    """The runner is gone with run 2 never begun (race.json stuck): after the settle time the race counts as ended,
+    the send finishes and the instance is stopped (a destroy needs every run done)."""
+    w, send, m, iid = race_world(tmp_path, after)
+    sid = send["id"]
+    _race_run1_done(w, m)
+    m.race_busy = False
+    m.races["r1"]["state"] = "ended"
+    done = w.run_to_end(sid, finish=False)
+    assert done["state"] == "done" and "race ended early" in done["result"]
+    assert w.market.of("stop") == [("stop", iid)] and not w.market.of("destroy")
+    assert [r["state"] for r in done["runs"]] == ["done", "ended"]
 
 
 def test_create_reserves_the_run_folder_with_remote_json_and_a_taken_local_name_is_refused(world, tmp_path):
