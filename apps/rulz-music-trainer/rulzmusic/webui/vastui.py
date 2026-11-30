@@ -35,6 +35,7 @@ SA3_LICENSE_NOTE = ("Your acceptance of the Stability AI Community License and t
                     "this run on your rented instance.")  # MT: section 10
 INSTALL_TEXT = f"Install {APP} on it"  # MT: amendment 5
 RT_APP = music_identity.RT_APP  # MT: the other app that may share an instance
+INSTALL_BASE = f"Install {APP} on it: takes about 10 minutes."  # MT: alone for RT's and labelled instances
 INSTALL_NOTE = (f"Install {APP} on it: takes about 10 minutes; an instance without a label gets the label "
                 f"{music_identity.LABEL_PREFIX}… so {RT_APP} leaves it alone.")  # MT: amendment 5 (review F2c)
 RT_NOTE = (f"This instance belongs to {RT_APP}: the Music Trainer installs beside it and never stops "
@@ -47,9 +48,9 @@ def install_note(row: dict | None) -> str:
     """MT: what installing on this instance means (the confirmation and the row's hint)."""
     row = row or {}
     if row.get("rt"):
-        return f"{INSTALL_NOTE} {RT_NOTE}"
+        return f"{INSTALL_BASE} {RT_NOTE}"  # never labelled: no label sentence (GPU check 2026-11-30)
     if row.get("label"):
-        return f"{INSTALL_NOTE} {LABELLED_NOTE}"
+        return f"{INSTALL_BASE} {LABELLED_NOTE}"
     return INSTALL_NOTE
 PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
                  "x-forwarded-proto", "cf-connecting-ip", "via")  # MT: local viewer check
@@ -3124,12 +3125,33 @@ def sends_loop(services: Services = SERVICES, every: float = 3.0, sleep=time.sle
         sleep(wait)
 
 
+def fleet_loop(services: Services = SERVICES, every: float = 2.0, sleep=time.sleep, rounds: int | None = None) -> None:
+    """MT: the source app's webui.py fleet_loop (not copied with this file). Look at the Fleet's instances while there are any (rulz_fleet's
+    step: the queue moves on, due files come down). A daemon or a wait elsewhere may hold the looking; then this only
+    waits for its turn. Without it a sent run stays in the Fleet queue for ever (GPU check 2026-11-30)."""
+    n = 0
+    while rounds is None or n < rounds:
+        n += 1
+        wait = every
+        try:
+            fleet = services.get_fleet()
+            if fleet is None:
+                wait = 30.0
+            else:
+                fleet.step()
+        except Exception as e:  # noqa: BLE001  (the loop must outlive one bad look)
+            print(f"[fleet] {type(e).__name__}: {e}", flush=True)
+        sleep(wait)
+
+
 def start_loops(enabled: bool = True) -> None:
-    """The account watch and the sends loop, as daemon threads (webui's app.on_startup; not on a vast.ai instance)."""
+    """The account watch, the Fleet's loop and the sends loop, as daemon threads (webui's app.on_startup; not on a
+    vast.ai instance)."""
     if not enabled:
         return
     try:
         WATCH.start(True)
+        threading.Thread(target=fleet_loop, name="rulz-fleet", daemon=True).start()  # MT: as RT's webui.py
         threading.Thread(target=sends_loop, name="rulz-vast-sends", daemon=True).start()
     except Exception as e:  # noqa: BLE001  (this must never stop the WebUI from starting)
         print(f"[vast] could not start: {type(e).__name__}: {e}", flush=True)

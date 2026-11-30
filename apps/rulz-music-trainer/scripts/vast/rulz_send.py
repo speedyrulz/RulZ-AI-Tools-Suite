@@ -78,6 +78,7 @@ RENT_GRACE = 120.0  # a rent call in flight is waited for this long before no in
 RACES_REASON = "Races on vast.ai come in 0.9.0; send the runs one at a time."  # MT
 RT_APP = music_identity.RT_APP  # MT: the other app that may share an instance
 RT_NOTE = (f"This instance belongs to {RT_APP}: the Music Trainer installs beside it and never stops it.")  # MT
+INSTALL_BASE = f"Install {music_identity.APP} on it: takes about 10 minutes."  # MT: for RT's and labelled instances
 INSTALL_NOTE = (f"Install {music_identity.APP} on it: takes about 10 minutes; an instance without a label gets the "
                 f"label {music_identity.LABEL_PREFIX}... so {RT_APP} leaves it alone.")  # MT
 LABELLED_NOTE = (f"This instance has its own label, so it keeps it: {RT_APP} may treat it as its own when it is the "
@@ -87,9 +88,9 @@ LABELLED_NOTE = (f"This instance has its own label, so it keeps it: {RT_APP} may
 def install_reason(row: dict) -> str:
     """MT: what the dialog says about installing on a running instance that is not set up for this app."""
     if row.get("is_rt"):
-        return f"{INSTALL_NOTE} {RT_NOTE}"
+        return f"{INSTALL_BASE} {RT_NOTE}"  # MT: never labelled, so no label sentence
     if row.get("label"):
-        return f"{INSTALL_NOTE} {LABELLED_NOTE}"
+        return f"{INSTALL_BASE} {LABELLED_NOTE}"
     return INSTALL_NOTE
 RUN_FILE = rulz_fleet.RUN_FILE  # MT: <output root>/<job>/remote.json, written by create()
 INSTALL_DIR = "/workspace/.rulzmusic_install"  # MT: where the install step puts provision_music.sh (not REMOTE_DIR)
