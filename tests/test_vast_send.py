@@ -2415,6 +2415,24 @@ def test_a_race_send_with_a_taken_run_name_or_split_is_refused_and_reserves_noth
         world.create(job="other", config=race_config(world), race=race_input("r3"))
 
 
+def test_freeing_a_run_folder_never_follows_a_junction(world, tmp_path):  # review 3
+    send = world.create(job="t1")
+    folder = world.root / "output" / "t1"
+    target = tmp_path / "theirs"
+    target.mkdir()
+    (target / "remote.json").write_text("{}", encoding="utf-8")
+    (folder / "remote.json").unlink()
+    folder.rmdir()
+    if rulz_send_os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(folder))
+    else:
+        rulz_send_os.symlink(target, folder, target_is_directory=True)
+    world.mgr._free_folder(world.mgr._raw(send["id"]))
+    assert (target / "remote.json").exists() and rulz_send_os.path.lexists(folder)
+
+
 def test_a_dismissed_race_send_that_never_ran_gives_its_names_back(world):
     send = world.create(job="r1", config=race_config(world), race=race_input())
     world.mgr.cancel(send["id"])

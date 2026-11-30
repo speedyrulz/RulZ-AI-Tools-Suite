@@ -60,6 +60,8 @@ class Machine:
         self.race_requests: list[dict] = []  # MT: what start --race read
         self.race_runs_answer = None  # MT: start --race answers these run names instead of the asked ones
         self.busy = None  # MT: the agent's busy when set (else: a run or a race runner going)
+        self.missing_jobs: set[str] = set()  # MT: job folders that do not exist here (files refuses them)
+        self.files_fail: set[str] = set()  # MT: jobs whose listing fails (a broken disk)
 
     # ---- MT 0.9.0: a whole race, run after run
 
@@ -156,6 +158,10 @@ class Machine:
             return 0, {"job": args[1], "run_id": job["run_id"], "config": {"family": "acestep15", "steps": job["total"]},
                        "status": {"step": job["step"], "peak_vram_gb": 20.5}, "losses": [[1, 0.5]]}, b""
         if command == "files":
+            if args[1] in self.missing_jobs:  # MT: the agent's job_dir refusal for a folder that is not there
+                return 1, b"", f"[refused] No job named {args[1]!r} (see jobs).".encode()
+            if args[1] in self.files_fail:
+                return 1, b"", b"[refused] the disk did not answer"
             if self.listing is not None:
                 return 0, self.listing, b""
             if args[1] in self.races:  # MT: a race folder lists race.json and status.json only
@@ -593,6 +599,42 @@ def test_delete_run_refuses_a_junction_that_leads_out_of_the_output_folder(world
     with pytest.raises(Refused, match="only Forget"):
         world.fleet.delete_run(key)
     assert (elsewhere / "keep.txt").exists() and bin_calls == [] and len(world.fleet.runs()) == 1
+
+
+def test_delete_run_refuses_a_broken_junction_and_never_follows_one(world, bin_calls, tmp_path, monkeypatch):
+    key, folder = _finished_run_with_files(world)
+    elsewhere = tmp_path / "gone_target"
+    elsewhere.mkdir()
+    import shutil
+
+    shutil.rmtree(folder)
+    _junction(folder, elsewhere)
+    elsewhere.rmdir()  # the junction now leads nowhere
+    followed = []
+    real_resolve = Path.resolve
+    monkeypatch.setattr(Path, "exists", lambda self, *a, **k: followed.append(self) or False)
+    monkeypatch.setattr(Path, "resolve", lambda self, *a, **k: followed.append(self) or real_resolve(self, *a, **k))
+    with pytest.raises(Refused, match="link or junction"):
+        world.fleet.delete_run(key)
+    assert not [p for p in followed if str(p) == str(folder)]  # nothing followed the junction
+    monkeypatch.undo()
+    assert len(world.fleet.runs()) == 1 and bin_calls == []
+
+
+def test_unreserve_never_touches_a_folder_behind_a_junction(world, tmp_path):  # review 3
+    target = tmp_path / "theirs"
+    target.mkdir()
+    (target / "remote.json").write_text("{}", encoding="utf-8")
+    link = world.out / "r9"
+    world.out.mkdir(parents=True, exist_ok=True)
+    _junction(link, target)
+    Fleet.unreserve([link])
+    assert (target / "remote.json").exists() and os.path.lexists(link)
+    real = world.out / "r8"
+    real.mkdir()
+    (real / "remote.json").write_text("{}", encoding="utf-8")
+    Fleet.unreserve([real])  # our own folder holding only its mark goes
+    assert not real.exists()
 
 
 def test_delete_run_needs_the_runs_own_remote_json(world, bin_calls):  # MT: amendment 8
@@ -1092,6 +1134,74 @@ def test_a_forgotten_run_record_does_not_hold_a_finished_race_back(world):
     assert world.fleet.race_final("r1")
     world.fleet.forget_run(world.fleet.find_run("r1-lr-0")["key"])
     assert world.fleet.race_final("r1")
+
+
+def _race_ends_with_run2_unseen(m):
+    """Run 2 ran and is done in the instance's race.json, but no look ever showed it as a job."""
+    race = m.races["r1"]
+    race["runs"][1]["state"] = "done"
+    race["state"] = "done"
+
+
+def test_a_done_run_no_look_showed_gets_its_record_and_is_pulled_before_the_race_is_final(world):  # review 1A
+    m = _race_with_run1_done(world)
+    m.files_fail.add("r1-lr-1")  # its first downloads fail: the race must not count as final meanwhile
+    _race_ends_with_run2_unseen(m)
+    world.tick()
+    rec = world.fleet.find_run("r1-lr-1")
+    assert rec["synthetic"] and rec["entry"] == world.fleet.races()[0]["entry"] and rec["state"] == "done"
+    assert rec["folder"] == str(world.out / "r1-lr-1")
+    world.tick(1000)  # far past any waiting time: still not final, the run's files are not here
+    assert not world.fleet.race_final("r1")
+    m.files_fail.clear()
+    world.tick()
+    world.tick()
+    rec = world.fleet.find_run("r1-lr-1")
+    assert rec.get("pulled_final") and any((world.out / "r1-lr-1").rglob("*.bin"))
+    assert world.fleet.race_final("r1")
+    assert len(world.fleet.runs(job="r1-lr-1")) == 1  # one record for it
+
+
+def test_a_run_recorded_from_its_name_takes_the_job_line_when_it_shows_up(world):
+    m = _race_with_run1_done(world)
+    _race_ends_with_run2_unseen(m)
+    world.tick()
+    m.run("r1-lr-1")  # the folder appears in a later look's jobs
+    m.finish()
+    world.tick()
+    world.tick()
+    assert len(world.fleet.runs(job="r1-lr-1")) == 1 and world.fleet.race_final("r1")
+
+
+def test_a_run_whose_folder_never_existed_is_fetched_empty_and_does_not_block_for_ever(world):
+    m = _race_with_run1_done(world)
+    m.missing_jobs.add("r1-lr-1")  # the runner died before make_race's folder existed
+    _race_ends_with_run2_unseen(m)
+    world.tick()
+    world.tick()
+    rec = world.fleet.find_run("r1-lr-1")
+    assert rec.get("pulled_final") and not rec.get("pull_error") and world.fleet.race_final("r1")
+
+
+def test_a_race_run_cannot_be_forgotten_while_its_race_or_its_last_download_is_not_over(world):  # review 1B
+    m = _race_with_run1_done(world)
+    key = world.fleet.find_run("r1-lr-0")["key"]
+    with pytest.raises(Refused, match="race r1 is not over"):
+        world.fleet.forget_run(key)
+    with pytest.raises(Refused, match="race r1 is not over"):
+        world.fleet.delete_run(key)
+    m.race_next("r1")
+    world.tick()
+    m.race_end_run("r1")
+    world.tick()  # ended: its final download is due
+    second = world.fleet.find_run("r1-lr-1")
+    if second.get("final_pull"):
+        with pytest.raises(Refused, match="last download"):
+            world.fleet.forget_run(second["key"])
+    world.fleet.update_run(second["key"], lambda r: r.update(final_pull=True))
+    with pytest.raises(Refused, match="last download"):
+        world.fleet.forget_run(second["key"])
+    assert len(world.fleet.runs(job="r1-lr-1")) == 1
 
 
 def test_race_files_land_in_the_race_folder_even_when_the_fleets_home_is_elsewhere(world, tmp_path):
