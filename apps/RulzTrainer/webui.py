@@ -37,6 +37,7 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock)
 from rulztrainer.train_queue import TrainQueue
+from rulztrainer import notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
@@ -200,6 +201,86 @@ _start_lock = threading.RLock()  # the queue's thread and a page may start a run
 AUTOSTOP = machine.AutoStop()  # "stop this instance when the runs are done" (a vast.ai rental), queue_loop()
 _watched: dict = {}  # the job this WebUI saw running ({"pid", "job_dir"}): when it ends, out-of-memory recovery looks
 _killed_pids: set[int] = set()  # jobs you killed: never a memory failure to recover from
+
+# ---- notifications and the after-queue action (settings: .rulz_settings.json, keys "notify" and "after_queue")
+SETTINGS_FILE = ROOT / ".rulz_settings.json"
+_notify_cache: dict = {"stamp": None, "data": None}
+_notify_lock = threading.Lock()
+NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
+_FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
+_queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
+
+
+def notify_settings() -> dict:
+    """The saved notification settings, read again only when the file changed."""
+    try:
+        st = SETTINGS_FILE.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    with _notify_lock:
+        if _notify_cache["data"] is None or _notify_cache["stamp"] != stamp:
+            _notify_cache.update(stamp=stamp, data=rulz_notify.load(SETTINGS_FILE))
+        return _notify_cache["data"]
+
+
+def notifier():
+    """The one Notifier of this WebUI, made from the saved settings on first use."""
+    global NOTIFIER
+    with _notify_lock:
+        if NOTIFIER is None:
+            NOTIFIER = rulz_notify.Notifier(notify_settings)
+    return NOTIFIER
+
+
+def notify_post(event: dict) -> None:
+    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue."""
+    try:
+        notifier().post(event)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+
+
+def _after_queue_save(action: str, command: str) -> None:
+    rulz_power.save(SETTINGS_FILE, {"action": action, "command": command})
+
+
+AFTER_QUEUE = rulz_power.AfterQueue(save=_after_queue_save)  # the one-shot "when the queue is empty" action
+
+
+def after_queue_blockers() -> list[str]:
+    """Why the after-queue action must not run now (rulz_power.blockers): this PC's runs, a LoRA test, the Fleet's
+    runs, sends and Render on this PC. What cannot be read counts as not blocking."""
+    fleet_runs = fleet_waiting = sends = 0
+    try:
+        f = fleet()
+        q = f.read()["queue"]
+        fleet_runs = max(len(f.runs(state="running")), len(q.get("active") or []))
+        fleet_waiting = len(q.get("waiting") or [])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        mgr = getattr(vastui.SERVICES, "manager", None) if vastui is not None else None
+        sends = len(mgr.sends(active=True)) if mgr is not None else 0
+    except Exception:  # noqa: BLE001
+        pass
+    rendering = False
+    try:
+        if _RENDER_HELPERS is not None:
+            rendering = any(_RENDER_HELPERS.running(i) for i in list(_RENDER_HELPERS._procs))
+    except Exception:  # noqa: BLE001
+        pass
+    return rulz_power.blockers(run_active=_running(), waiting=len(QUEUE.snapshot()["waiting"]),
+                               lora_test=lt_live_test() is not None, fleet_runs=fleet_runs,
+                               fleet_waiting=fleet_waiting, sends=sends, remote_render=rendering)
+
+
+def after_queue_tick() -> None:
+    """The countdown's end (queue_loop calls it): look again at what runs, then act or say why not."""
+    if not AFTER_QUEUE.due():
+        return
+    status, text = AFTER_QUEUE.finish(after_queue_blockers())
+    print(f"[after queue] {status}: {text}", flush=True)
 
 
 # ---------------------------------------------------------------- backend helpers
@@ -867,6 +948,9 @@ def queue_tick() -> None:
     page starts in between is seen as running, not failed as "already running" with the queue paused). A watched run
     that ran out of memory is started again first (recover_after_oom); it then holds the queue like any run."""
     note = None
+    ended = None  # the event for a watched run that ended (not one out-of-memory recovery started again)
+    countdown = None
+    became_empty = False
     with _start_lock:
         reattach_job()
         running = _running()
@@ -876,17 +960,40 @@ def queue_tick() -> None:
         elif _watched.get("pid") is not None:
             seen, _watched["pid"] = _watched["pid"], None
             code = _proc.poll() if _proc is not None and _proc.pid == seen else None
+            job_dir = _watched["job_dir"]
+            try:  # read before recovery: a restart writes the same folder's status.json again
+                ended_status = json.loads((Path(job_dir) / "status.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                ended_status = None
             try:
-                note = recover_after_oom(_watched["job_dir"], code, seen in _killed_pids)
+                note = recover_after_oom(job_dir, code, seen in _killed_pids)
             except Exception as e:  # noqa: BLE001  (recovery must never stop the queue)
                 note = f"recovery failed: {type(e).__name__}: {e}"
+            restarted = bool(note) and ("started again" in note or "carried on from" in note)
+            if not restarted:
+                ended = rulz_notify.run_end_event(Path(job_dir).name, ended_status, seen in _killed_pids)
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab)
         done = QUEUE.advance(running or lt_live_test() is not None, _start_queued)
+        try:  # the queue-empty message and the after-queue countdown must never stop the queue itself
+            empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None
+            became_empty = empty and _queue_empty["was"] is False
+            if not empty and AFTER_QUEUE.counting():
+                AFTER_QUEUE.cancel("Cancelled: a run or test started")
+            _queue_empty["was"] = empty
+            if became_empty and VAST_INSTANCE is None:
+                countdown = AFTER_QUEUE.on_queue_empty()
+        except Exception as e:  # noqa: BLE001
+            became_empty = False
+            print(f"[after queue] {type(e).__name__}: {e}", flush=True)
     if note:
         print(f"[oom recovery] {note}", flush=True)
     if done is not None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
+    if ended is not None:
+        notify_post(ended)
+    if became_empty:
+        notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
 
 
 def queue_loop() -> None:
@@ -894,18 +1001,25 @@ def queue_loop() -> None:
     if QUEUE.on_startup(_running()):
         print("[queue] runs are waiting and nothing runs: the queue is paused until you Resume it (Monitor)",
               flush=True)
+    if VAST_INSTANCE is None:
+        saved = rulz_power.load(SETTINGS_FILE)
+        AFTER_QUEUE.configure(saved["action"], saved["command"])
     while True:
         try:
             queue_tick()
         except Exception as e:  # noqa: BLE001  (a bad tick must not end the queue)
             print(f"[queue] {e}", flush=True)
         try:
+            after_queue_tick()
+        except Exception as e:  # noqa: BLE001
+            print(f"[after queue] {type(e).__name__}: {e}", flush=True)
+        try:
             stopped = AUTOSTOP.tick(_running(), len(QUEUE.snapshot()["waiting"]))
             if stopped is not None:
                 print(f"[autostop] {stopped[1]}", flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[autostop] {e}", flush=True)
-        time.sleep(3.0)
+        time.sleep(1.0 if AFTER_QUEUE.counting() else 3.0)
 
 
 def read_status() -> dict | None:
@@ -12833,7 +12947,126 @@ def fleet_loop() -> None:
             fleet().step()
         except Exception as e:  # noqa: BLE001  (the loop must outlive one bad look)
             print(f"[fleet] {e!r}", flush=True)
+        try:
+            fleet_notify()
+        except Exception as e:  # noqa: BLE001
+            print(f"[notify] {type(e).__name__}", flush=True)
         time.sleep(2.0)
+
+
+def fleet_notify() -> None:
+    """Send the Fleet events written since the last look to the channels that want them. Only when a channel is set
+    up at all; the reader's cursor moves for every event, so adding a channel later does not replay old ones."""
+    global _FLEET_READER
+    if not notify_settings()["channels"]:
+        return
+    if _FLEET_READER is None:
+        _FLEET_READER = rulz_notify.FleetEventReader(fleet().home)
+    for event in _FLEET_READER.poll():
+        notify_post(event)
+
+
+NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your own ntfy server and topic)",
+                    "discord": "https://discord.com/api/webhooks/... (Discord: channel settings, Integrations, Webhooks)",
+                    "webhook": "https://... (it gets a JSON message: title, text and event)"}
+
+
+async def open_notify_dialog(local: bool = False) -> None:
+    """Notifications: one card per channel (service, URL, on or off, which events), a test button, Save. Only for a
+    page opened on this PC: the URLs are secrets, and a test send reaches any address this PC can reach."""
+    if not local:
+        ui.notify("Notifications can only be set up on the PC the WebUI runs on.", type="warning")
+        return
+    saved = rulz_notify.load(SETTINGS_FILE)
+    channels = saved["channels"]
+    for ch in channels:
+        ch["_saved"] = ch["url"]  # kept on the server; the page only ever gets the masked form
+    errors = notifier().last_errors()
+    with ui.dialog() as dlg, ui.card().classes("w-[46rem] max-w-full gap-3"):
+        ui.label("Notifications").classes("rz-setting-title")
+        hint("Get a message when a run finishes, fails or is stopped, when a vast.ai run needs you, or when the queue "
+             "is empty. Job names, steps and instance numbers are sent to the service you choose. Nothing is sent "
+             "until you add a channel.")
+        holder = ui.column().classes("w-full gap-2")
+
+        def draw():
+            holder.clear()
+            with holder:
+                if not channels:
+                    hint("No channels yet. Add one to start.")
+                for ch in channels:
+                    channel_card(ch)
+
+        def channel_card(ch: dict):
+            with ui.column().classes("rz-intro w-full gap-2"):
+                with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                    ui.select(rulz_notify.CHANNEL_KINDS, value=ch["kind"], label="Service",
+                              on_change=lambda e, c=ch: (c.update(kind=e.value), draw())).classes("w-56")
+                    ui.space()
+                    ui.switch("On", value=ch["enabled"], on_change=lambda e, c=ch: c.update(enabled=bool(e.value)))
+                # the saved URL never goes to the page: the box starts empty, typing replaces it, empty keeps it
+                ui.input("URL" if not ch.get("_saved") else "New URL (empty keeps the saved one)", value="",
+                         password=True, password_toggle_button=True,
+                         placeholder=NOTIFY_URL_HINTS[ch["kind"]],
+                         on_change=lambda e, c=ch: c.update(url=(e.value or "").strip() or c.get("_saved", ""))) \
+                    .classes("w-full")
+                hint(f"Saved: {rulz_notify.mask(ch['_saved'])}. The URL is a secret: keep it to yourself."
+                     if ch.get("_saved") else "The URL is a secret: keep it to yourself.")
+                for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS)):
+                    ui.label(title).classes("text-sm font-medium")
+                    with ui.row().classes("w-full gap-x-4 gap-y-0"):
+                        for key, label in labels.items():
+                            ui.checkbox(label, value=key in ch["events"],
+                                        on_change=lambda e, c=ch, k=key: (
+                                            c["events"].append(k) if e.value and k not in c["events"]
+                                            else c["events"].remove(k) if not e.value and k in c["events"] else None))
+                result = hint(f"Last send failed: {errors[ch['id']]}" if ch["id"] in errors else "", warn=True)
+
+                async def test(c=ch, out=result):
+                    out.text = "Sending a test message..."
+                    out.classes(remove="rz-warn")
+                    ok, err = await run.io_bound(notifier().send_test, c)
+                    out.text = "The test message was sent." if ok else f"The test message failed: {err}"
+                    out.classes(remove="rz-warn") if ok else out.classes(add="rz-warn")
+
+                def remove(c=ch):
+                    channels.remove(c)
+                    draw()
+
+                with ui.row().classes("w-full justify-end gap-2"):
+                    ui.button("Send a test", icon="send", on_click=test, color=None).props("flat dense no-caps")
+                    ui.button("Remove", icon="delete", on_click=remove, color=None).props("flat dense no-caps")
+
+        def add():
+            channels.append(rulz_notify.new_channel())
+            draw()
+
+        def save():
+            bad = [c for c in channels if c["url"] and not c["url"].lower().startswith(("http://", "https://"))]
+            if bad:
+                ui.notify("A channel's URL must start with http:// or https://.", type="warning")
+                return
+            try:
+                rulz_notify.save(SETTINGS_FILE, {"channels": [{k: v for k, v in c.items() if k != "_saved"}
+                                                              for c in channels if c["url"]],
+                                                 "fleet_cursor_owner": saved["fleet_cursor_owner"]})
+            except OSError as e:
+                ui.notify(f"Could not save the settings: {e}", type="negative")
+                return
+            with _notify_lock:
+                _notify_cache["data"] = None
+            ui.notify("Notifications saved." + ("" if any(c["url"] for c in channels) else " No channel is set up."),
+                      type="positive")
+            dlg.submit(True)
+
+        draw()
+        with ui.row().classes("w-full justify-between items-center gap-2"):
+            ui.button("Add a channel", icon="add", on_click=add, color=None).props("flat no-caps")
+            with ui.row().classes("gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat no-caps")
+                ui.button("Save", on_click=save).props("unelevated no-caps")
+    await dlg
+    dlg.delete()
 
 
 def fleet_num(value, digits: int = 1) -> str:
@@ -18332,11 +18565,24 @@ def build_page(local: bool = True):
                 time_left: dict = {}  # chart -> what it left out in Time mode (_leave), for the note
                 gpu_widgets: list[dict] = []
                 sys_widgets: dict = {}
+                # the countdown of "When the queue is empty" (Queue section): in view whatever section is open
+                with ui.row().classes("rz-intro w-full items-center gap-3") as after_box:
+                    after_label = ui.label("").classes("text-sm font-medium")
+                    ui.space()
+                    ui.button("Cancel", icon="close", color=None,
+                              on_click=lambda: AFTER_QUEUE.cancel("Cancelled: the PC will stay on")) \
+                        .props("flat dense no-caps")
+                after_box.visible = False
                 with section("Queue", "Runs that start one after another when the current one is done",
                              "queue", open_=False) as queue_exp:
                     with ui.row().classes("w-full items-center gap-2"):
                         queue_state = ui.label("").classes("text-sm font-medium")
                         ui.space()
+                        if local:  # the URLs are secrets and a test send reaches this PC's network: local pages only
+                            ui.button("Notifications", icon="notifications",
+                                      on_click=lambda: open_notify_dialog(local), color=None) \
+                                .props("flat dense no-caps") \
+                                .tooltip("Messages to ntfy, Discord or a webhook when runs end or the queue is empty")
                         queue_pause = ui.button("", on_click=lambda: (QUEUE.set_paused(
                             not QUEUE.snapshot()["paused"]), queue_draw(force=True)), color=None) \
                             .props("outline dense no-caps")
@@ -18354,6 +18600,34 @@ def build_page(local: bool = True):
                          "running; a WebUI restarted with runs waiting and nothing running pauses the queue until you "
                          "Resume it.")
                     queue_list = ui.column().classes("w-full gap-1")
+                    after_select = after_command = None
+                    # local pages only: the command runs on this PC, so a page opened over Tailscale or the network
+                    # must not set it (a vast.ai instance stops itself instead: see below)
+                    if VAST_INSTANCE is None and local:
+                        def after_changed(_e=None):
+                            if not local:
+                                return
+                            AFTER_QUEUE.configure(after_select.value, after_command.value or "")
+                            after_command.visible = after_select.value == "command"
+                            try:
+                                rulz_power.save(SETTINGS_FILE, {"action": AFTER_QUEUE.action,
+                                                                "command": AFTER_QUEUE.command})
+                            except OSError as e:
+                                ui.notify(f"Could not save the setting: {e}", type="negative")
+
+                        with ui.column().classes("rz-intro w-full gap-2"):
+                            with ui.row().classes("w-full items-center gap-3"):
+                                after_select = ui.select({a: rulz_power.LABELS[a] for a in rulz_power.ACTIONS},
+                                                         value=AFTER_QUEUE.action, label="When the queue is empty",
+                                                         on_change=after_changed).classes("w-64")
+                                after_command = ui.input("Command", value=AFTER_QUEUE.command,
+                                                         on_change=after_changed).props("debounce=600") \
+                                    .classes("grow")
+                            after_command.visible = AFTER_QUEUE.action == "command"
+                            hint(f"Once, when the queue next runs empty: a {rulz_power.COUNTDOWN_SECONDS} s countdown "
+                                 "you can cancel, then this PC does it. Nothing happens while a run, a LoRA test, a "
+                                 "vast.ai run or send, or rendering on this PC is still going. It switches itself "
+                                 "back to Do nothing afterwards.")
                     autostop_switch = None
                     if VAST_INSTANCE is not None and VAST_INSTANCE["can_stop"]:
                         # a rental bills while it sits idle: let it stop itself after the last run
@@ -18797,8 +19071,21 @@ def build_page(local: bool = True):
                 if AUTOSTOP.seconds_left() is not None:  # counting down: the switch that cancels it in view
                     queue_exp.value = True
 
+            def after_draw():
+                left = AFTER_QUEUE.seconds_left()
+                after_box.visible = left is not None
+                if left is not None:
+                    after_label.text = (f"The PC will {rulz_power.VERBS.get(AFTER_QUEUE.action, 'act')} in {left} s "
+                                        "because the queue is empty.")
+                if after_select is not None and after_select.value != AFTER_QUEUE.action:
+                    after_select.value = AFTER_QUEUE.action  # fired or cancelled: back to Do nothing
+                note = AFTER_QUEUE.take_notice()
+                if note:
+                    ui.notify(note, type="warning", timeout=10000)
+
             ui.timer(2.0, while_connected(queue_draw))
             ui.timer(2.0, while_connected(autostop_draw))
+            ui.timer(1.0, while_connected(after_draw))
             log_state = {"job": None, "pos": 0, "rest": "", "decoder": None, "head": b"", "console_shown": False}
 
             def show(key: str, value: str, sub: str = ""):
@@ -19736,6 +20023,11 @@ two at any time; styles and concepts are set up on the Train tab.
    **Add to queue** instead starts the run after the current one (and any queued before it) is done; the Monitor's
    *Queue* section reorders, removes, pauses and resumes the waiting runs. Kill pauses the queue when runs are waiting.
    Stop saves after the current step and goes on to the next run. Keep the WebUI open to start the next run.
+   The Queue section's **Notifications** button sends a message (ntfy, Discord or a webhook) when a run finishes, fails
+   or is stopped, when a vast.ai run needs you, or when the queue is empty: only job names, steps and instance numbers
+   leave this PC, and nothing is sent until you add a channel. **When the queue is empty** can sleep, hibernate or
+   shut down the PC, or run a command, once, after a 60 s countdown you can cancel (not while anything still runs).
+   The URLs are secrets kept in `.rulz_settings.json`.
 4. LoRAs are written to `output/<job>/<job>_<step>.safetensors` and `output/<job>/<job>.safetensors` (bf16 by default).
 
 ## Quantization

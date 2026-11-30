@@ -115,6 +115,9 @@ def test_queue_holds_while_a_test_is_live(tmp_path, monkeypatch):
         def advance(self, running, start):
             calls.append(running)
 
+        def snapshot(self):
+            return {"waiting": [], "paused": False, "recent": []}
+
     monkeypatch.setattr(webui, "QUEUE", FakeQueue())
     monkeypatch.setattr(webui, "reattach_job", lambda: None)
     monkeypatch.setattr(webui, "_running", lambda: False)
@@ -750,6 +753,9 @@ def _oom_setup(monkeypatch, tmp_path, live):
     class FakeQueue:
         def advance(self, running, start):
             calls.append(running)
+
+        def snapshot(self):
+            return {"waiting": [], "paused": False, "recent": []}
 
     class FakeConfig:
         job_name = "job"

@@ -183,6 +183,29 @@ the queue; *Stop* goes on to the next run. The queue is kept in `output/_queue.j
 the next run, so keep it running; a WebUI restarted with runs waiting and nothing running pauses the queue until you
 *Resume* it.
 
+## Notifications and after-queue actions
+
+New in 4.15.0. The *Notifications* button in the Monitor's *Queue* section opens the settings. Add a channel (ntfy, a
+Discord webhook or a generic JSON webhook), paste its URL and pick what it should tell you: a run on this PC finished,
+failed or was stopped, the queue ran empty, or something happened on a vast.ai instance (a run finished, failed or was
+lost, a run could not be started, an instance went down, a watch you set went off, a send needs you). *Send a test*
+checks the channel. Only job names, steps and instance numbers are sent, to the service you choose; no folder paths, no
+settings, no pictures. Nothing is sent until you add a channel. The channels are saved in `.rulz_settings.json` in the
+app folder (kept out of git): the URLs are secrets, so do not share that file. Vast.ai events are also sent while only
+`scripts/vast/rulz_fleet.py daemon` is running. A run the out-of-memory recovery started again is not reported as
+failed, and events from before you added the first channel are not sent late.
+
+*When the queue is empty* (same section) can put this PC to sleep, hibernate it, shut it down or run a command you
+type. It works once: when the queue next runs empty, a 60 s countdown starts (a banner on the Monitor, with *Cancel*,
+and a message to channels that want "the queue is empty"), then the action runs and the setting goes back to *Do
+nothing*, as it does when you cancel. Nothing happens, and you are told why, if a run, a LoRA test, a vast.ai run or
+send, or rendering on this PC is still going when the countdown ends. It is not offered on a vast.ai instance, which
+has its own stop switch.
+
+Both are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command runs
+on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
+dialog shows it masked, and you type a new one to replace it.
+
 **One name, one run.** *Start training* and *Add to queue* also refuse a job name whose folder already holds an
 earlier run's files, and name the next free one (`my_lora_2`, `my_lora_3`, ...; a name that ends in a number counts on
 from it). Two runs in one folder mix their checkpoints, training states, samples and probe records, and the later one

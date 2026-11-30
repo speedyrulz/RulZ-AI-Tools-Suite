@@ -38,13 +38,19 @@ def load_settings(path) -> dict:
 
 
 def save_settings(path, data: dict) -> None:
-    """Write the settings whole or not at all (temporary file, then os.replace). Raises OSError on failure."""
+    """Write the settings whole or not at all (temporary file, then os.replace). Raises OSError on failure.
+    Only this module's keys change: every other key in the file (notify, after_queue, ...) is kept."""
     path = Path(path)
-    payload = {
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        existing = {}
+    payload = dict(existing) if isinstance(existing, dict) else {}
+    payload.update({
         "version": 1,
         "comfy_loras": str(data.get("comfy_loras") or ""),
         "comfy_subfolders": bool(data.get("comfy_subfolders", True)),
-    }
+    })
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
