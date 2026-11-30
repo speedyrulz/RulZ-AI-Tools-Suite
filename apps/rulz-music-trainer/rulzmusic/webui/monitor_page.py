@@ -1,22 +1,24 @@
 """Monitor: the live view of a run from its status.json (read every second), and the list of earlier runs."""
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime
 from pathlib import Path
 
 from nicegui import background_tasks, run, ui
 
-from . import state
-from .frame import STATUS, StatusBadge, confirm, frame, notify_ok, open_folder
+from . import state, vastui
+from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder
 from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
-from .jobs import (ACTIVE_STATES, LOG_FILE, display_state, list_runs, read_status, request_stop, run_folder_target,
-                   tail_lines)
+from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_runs, read_status, request_stop,
+                   run_folder_target, tail_lines)
 from .player import audio_player
 from .theme import button
 from .widgets import card, page_title
 
 
+REMOTE_FILE = "remote.json"
 RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
@@ -163,6 +165,179 @@ def fmt_when(ts) -> str:
         return ""
 
 
+def read_remote(job_dir: str | Path | None) -> dict | None:
+    """The run folder's remote.json (`{"instance", "job", "entry", "send", "label"}`), or None for a local run."""
+    if job_dir is None:
+        return None
+    try:
+        data = json.loads((Path(job_dir) / REMOTE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def remote_tag(remote: dict | None) -> str:
+    """'on vast.ai <instance>' for a sent run folder with remote.json, '' for a local run."""
+    if not isinstance(remote, dict):
+        return ""
+    inst = remote.get("instance")
+    if inst is not None and str(inst).strip():
+        return f"on vast.ai {inst}"
+    label = str(remote.get("label") or "").strip()
+    return f"on vast.ai ({label})" if label else "on vast.ai"
+
+
+def remote_run_record(remote: dict | None) -> dict | None:
+    """The Fleet's run record of a sent run (matched by the entry id in remote.json, never by job name), or None."""
+    if not isinstance(remote, dict):
+        return None
+    entry = remote.get("entry") or remote.get("send")
+    if not entry:
+        return None
+    manager = vastui.SERVICES.manager
+    fleet = getattr(manager, "fleet", None) if manager is not None else None
+    fleet = fleet or getattr(vastui.SERVICES, "fleet", None)
+    runs = getattr(fleet, "runs", None)
+    if not callable(runs):
+        return None
+    try:
+        return next((r for r in runs() or [] if isinstance(r, dict) and r.get("entry") == entry), None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def remote_stoppable(remote: dict | None) -> bool:
+    """The Stop button of a sent run: only while the Fleet's record of that run (by its entry) says it runs."""
+    rec = remote_run_record(remote)
+    return bool(rec and rec.get("state") == "running")
+
+
+def is_remote_running(job_dir: Path | None, remote: dict | None = None, status: dict | None = None) -> bool:
+    """Whether a run folder with remote.json is currently active on vast.ai."""
+    if remote is None:
+        remote = read_remote(job_dir)
+    if remote is None:
+        return False
+    if status is None and job_dir is not None:
+        status = read_status(job_dir)
+    state_str = str((status or {}).get("state") or "")
+    if state_str in ("done", "stopped", "failed"):
+        return False
+    manager = vastui.SERVICES.manager
+    if manager is not None and callable(getattr(manager, "sends", None)):
+        try:
+            for s in manager.sends() or []:
+                if not isinstance(s, dict):
+                    continue
+                if ((remote.get("send") and s.get("id") == remote.get("send"))
+                        or (remote.get("entry") and s.get("entry") == remote.get("entry"))
+                        or (job_dir is not None and s.get("job") == job_dir.name)):
+                    if s.get("state") in ("going", "waiting", "running"):
+                        return True
+                    if s.get("state") in ("done", "failed", "cancelled") and state_str not in ACTIVE_STATES:
+                        return False
+        except Exception:  # noqa: BLE001
+            pass
+    return state_str in ACTIVE_STATES
+
+
+def stop_remote_run(remote: dict, job_dir: Path | None = None):
+    """Stop a run with remote.json: a send that has not queued its run is cancelled; otherwise the Fleet stops that
+    run only (Fleet.stop_entry: the run record of this entry, the agent's stop with --job). A refusal is raised as it
+    is: never a second, wider stop (an instance-wide stop would hit whatever other paid run goes there)."""
+    send_id = str(remote.get("send") or remote.get("entry") or "")
+    entry = str(remote.get("entry") or remote.get("send") or "")
+    manager = vastui.SERVICES.get_manager()
+    if manager is not None and send_id and callable(getattr(manager, "get", None)) \
+            and callable(getattr(manager, "cancel", None)):
+        try:
+            send = manager.get(send_id)
+        except Exception:  # noqa: BLE001
+            send = None
+        if isinstance(send, dict) and vastui.send_can_cancel(send):
+            return manager.cancel(send_id)
+    fleet = getattr(manager, "fleet", None) if manager is not None else None
+    fleet = fleet or vastui.SERVICES.get_fleet()
+    fn = getattr(fleet, "stop_entry", None) if fleet is not None else None
+    if not entry or not callable(fn):
+        raise RuntimeError("Could not reach the vast.ai fleet to stop this run.")
+    return fn(entry)
+
+
+def list_monitor_runs(output_root: str | Path) -> list[dict]:
+    """Run folders with a status.json or remote.json under output_root, newest first."""
+    runs = list_runs(output_root)
+    seen = {Path(r["path"]).name for r in runs}
+    for r in runs:
+        r["remote"] = read_remote(r["path"])
+    root = Path(output_root)
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        entries = []
+    for d in entries:
+        if not d.is_dir() or d.name.startswith(".") or d.name in seen or (d / RACE_FILE).exists():
+            continue
+        rem = read_remote(d)
+        if rem is None:
+            continue
+        try:
+            mtime = (d / REMOTE_FILE).stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        runs.append({
+            "name": d.name, "path": str(d), "state": "starting" if is_remote_running(d, rem, None) else "none",
+            "step": 0, "steps": 0, "updated": mtime, "started": mtime, "remote": rem,
+        })
+    runs.sort(key=lambda r: r["updated"], reverse=True)
+    return runs
+
+
+async def sync_samples(job_dir: Path, status: dict, view: dict | None = None, samples_box=None,
+                       samples_hint=None) -> list[Path]:
+    """Build players for any new sample WAVs in status.json whose path passes safe_relative BEFORE any file access."""
+    job_dir = Path(job_dir)
+    built = view["samples_built"] if view is not None else set()
+    cards = view["step_cards"] if view is not None else {}
+    samples = [s for s in (status.get("samples") or []) if isinstance(s, dict)]
+    accepted: list[Path] = []
+    for s in sorted(samples, key=lambda s: (s.get("step", 0), str(s.get("name", "")))):
+        key = (s.get("step"), s.get("name"))
+        if key in built:
+            continue
+        rel = s.get("path")
+        if not rel or not isinstance(rel, str) or not safe_relative(rel):
+            continue
+        wav = job_dir / rel
+        try:
+            wav.resolve().relative_to(job_dir.resolve())
+        except (OSError, ValueError):
+            continue
+        if not wav.is_file():
+            continue
+        built.add(key)
+        accepted.append(wav)
+        if samples_box is None:
+            continue
+        if samples_hint is not None:
+            samples_hint.set_visibility(False)
+        step = s.get("step")
+        card_el = cards.get(step)
+        if card_el is None:
+            with samples_box:
+                card_el = ui.column().classes("rz-step-card gap-2")
+                with card_el:
+                    ui.label(f"Step {step}" + (" (before training)" if step == 0 else "")).classes("rz-card-title rz-num")
+            card_el.move(samples_box, target_index=0)
+            cards[step] = card_el
+        with card_el:
+            with ui.row().classes("w-full items-center no-wrap gap-3"):
+                ui.label(str(s.get("name"))).classes("rz-sample-name rulz-mono")
+                with ui.element("div").classes("flex-1"):
+                    await audio_player(job_dir, wav)
+    return accepted
+
+
 def build() -> None:
     st = state.get()
     view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
@@ -186,15 +361,21 @@ def build() -> None:
         return Path(runs[0]["path"]) if runs else None
 
     with frame("monitor") as look:
+        vast_ui = getattr(look, "vast_ui", None)
         with ui.row().classes("w-full items-center gap-3"):
             ui.label("Monitor").classes("rz-page-title")
             job_name = ui.label("").classes("rz-title rulz-mono")
+            remote_label = ui.label("").classes("rz-hint rulz-mono").mark("remote-instance")
+            remote_label.set_visibility(False)
             badge = StatusBadge("none")
             ui.space()
             back_btn = button("Back to the current run", icon="arrow_back")
             open_btn = button("Open folder", icon="folder_open")
             stop_btn = button("Stop", icon="stop", kind="primary")
             stop_btn.set_visibility(False)
+
+        if vast_ui is not None:
+            vast_ui.build_sends_card()
 
         empty = ui.column().classes("w-full")
         with empty:
@@ -326,15 +507,15 @@ def build() -> None:
                         with ui.row().classes("w-full items-center gap-4"):
                             for part in parts:
                                 ui.label(part).classes("text-xs rulz-muted rz-num")
-                        if job_dir is not None and r.get("path"):
+                        if job_dir is not None and r.get("path") and safe_relative(str(r.get("path"))):
                             wav = job_dir / str(r.get("path"))
-                            if wav.is_file():
-                                try:
-                                    wav.resolve().relative_to(job_dir.resolve())
-                                    holder = ui.element("div").classes("w-full")
-                                    player_slots.append((holder, wav))
-                                except ValueError:
-                                    pass
+                            try:
+                                wav.resolve().relative_to(job_dir.resolve())
+                            except (OSError, ValueError):
+                                wav = None
+                            if wav is not None and wav.is_file():
+                                holder = ui.element("div").classes("w-full")
+                                player_slots.append((holder, wav))
             for holder, wav in player_slots:
                 if job_dir is not None:
                     with holder:
@@ -524,36 +705,6 @@ def build() -> None:
                     ui.link("Compare the runs", "/compare").classes("rz-link text-sm").mark("compare-runs-link")
             return info
 
-        async def sync_samples(job_dir: Path, status: dict) -> None:
-            samples = [s for s in (status.get("samples") or []) if isinstance(s, dict)]
-            for s in sorted(samples, key=lambda s: (s.get("step", 0), str(s.get("name", "")))):
-                key = (s.get("step"), s.get("name"))
-                if key in view["samples_built"]:
-                    continue
-                wav = job_dir / str(s.get("path", ""))
-                if not wav.is_file():
-                    continue
-                try:
-                    wav.resolve().relative_to(job_dir.resolve())
-                except ValueError:
-                    continue
-                view["samples_built"].add(key)
-                samples_hint.set_visibility(False)
-                step = s.get("step")
-                card_el = view["step_cards"].get(step)
-                if card_el is None:
-                    with samples_box:
-                        card_el = ui.column().classes("rz-step-card gap-2")
-                        with card_el:
-                            ui.label(f"Step {step}" + (" (before training)" if step == 0 else "")).classes("rz-card-title rz-num")
-                    card_el.move(samples_box, target_index=0)
-                    view["step_cards"][step] = card_el
-                with card_el:
-                    with ui.row().classes("w-full items-center no-wrap gap-3"):
-                        ui.label(str(s.get("name"))).classes("rz-sample-name rulz-mono")
-                        with ui.element("div").classes("flex-1"):
-                            await audio_player(job_dir, wav)
-
         def sync_files(job_dir: Path, status: dict) -> None:
             cps = [str(c) for c in (status.get("checkpoints") or []) if c]
             raw_exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
@@ -579,12 +730,12 @@ def build() -> None:
                         ui.icon("save").classes("rz-ic-muted")
                         ui.label(rel).classes("rulz-mono text-sm flex-1")
                         button("Open folder", icon="folder_open",
-                               on_click=lambda r=rel: open_path(job_dir, job_dir / r)).props("dense")
+                               on_click=lambda r=rel: open_path(job_dir, r)).props("dense")
                 ordered_kinds = ([k for k in EXPORT_KEYS if k in exports]
                                  + [k for k in exports if k not in EXPORT_KEYS])
                 for kind in ordered_kinds:
                     rel = exports[kind]
-                    target = job_dir / str(rel)
+                    target = str(rel)  # MT: checked as text in open_path before any file access
                     with ui.row().classes("w-full items-center gap-2 no-wrap").mark(f"export-{kind}"):
                         ui.icon("inventory_2").classes("rz-ic-muted")
                         ui.label(f"{EXPORT_LABELS.get(kind, kind)}: {rel}") \
@@ -592,16 +743,20 @@ def build() -> None:
                         button("Open folder", icon="folder_open",
                                on_click=lambda t=target: open_path(job_dir, t)).props("dense")
 
-        def open_path(job_dir: Path, path: Path) -> None:
+        def open_path(job_dir: Path, rel: str | None) -> None:
             """Open a folder of the run in the file manager. The paths in status.json come from the run folder, which
-            anyone can have planted: only a folder inside the run folder is opened (a file opens its folder)."""
-            target = run_folder_target(job_dir, path)
+            anyone can have planted: only a folder inside the run folder is opened (a file opens its folder). `rel`
+            (None: the run folder itself) is checked as text (safe_relative) before anything resolves it."""
+            if rel is not None and not safe_relative(str(rel)):
+                ui.notify("Could not open the folder.")
+                return
+            target = run_folder_target(job_dir, job_dir if rel is None else job_dir / str(rel))
             if target is None or not open_folder(target):
                 ui.notify("Could not open the folder.")
 
         async def scan_runs(root: Path) -> None:
             try:
-                view["runs"] = await run.io_bound(list_runs, root)
+                view["runs"] = await run.io_bound(list_monitor_runs, root)
             except Exception:  # noqa: BLE001 - the next scan tries again
                 pass
             finally:
@@ -619,7 +774,7 @@ def build() -> None:
             runs = view["runs"]
             if runs is None:  # the first scan has not come back yet
                 return
-            key = tuple((r["name"], r["state"], r["step"]) for r in runs) + (str(view["dir"]),)
+            key = tuple((r["name"], r["state"], r["step"], remote_tag(r.get("remote"))) for r in runs) + (str(view["dir"]),)
             if key == view["runs_key"]:
                 return
             view["runs_key"] = key
@@ -628,9 +783,16 @@ def build() -> None:
                 if not runs:
                     ui.label("No earlier runs in " + str(st.output_root())).classes("rz-hint")
                 for r in runs:
+                    rem = r.get("remote")
+                    rem_live = rem is not None and is_remote_running(Path(r["path"]), rem, {"state": r["state"]})
+                    r_badge = r["state"] if (rem_live and r["state"] in ACTIVE_STATES) else (
+                        "interrupted" if r["state"] in ACTIVE_STATES else r["state"] or "none"
+                    )
                     with ui.row().classes("w-full items-center gap-3 no-wrap"):
                         ui.label(r["name"]).classes("rulz-mono text-sm w-56 ellipsis")
-                        StatusBadge("interrupted" if r["state"] in ACTIVE_STATES else r["state"] or "none")
+                        StatusBadge(r_badge)
+                        if rem is not None:
+                            ui.label(remote_tag(rem)).classes("rz-hint rulz-mono text-xs")
                         ui.label(f"{r['step']} / {r['steps']}" if r["steps"] else "").classes("rz-num rulz-muted text-sm w-24")
                         ui.label(fmt_when(r["updated"])).classes("rz-num rulz-muted text-sm flex-1")
                         if str(Path(r["path"])) != str(view["dir"]):
@@ -647,6 +809,15 @@ def build() -> None:
         async def _confirm_stop_run(job_dir: Path) -> None:
             if await confirm("Stop this run?", "The trainer saves a checkpoint and exports the LoRA first, then ends. "
                              "That can take a minute.", ok_label="Stop and save"):
+                remote = read_remote(job_dir)
+                if remote is not None:
+                    try:
+                        await run.io_bound(stop_remote_run, remote, job_dir)
+                    except Exception as e:  # noqa: BLE001
+                        notify_error(vastui.sentence(e))
+                        return
+                    notify_ok("Stop requested: the trainer saves a checkpoint and exports first.")
+                    return
                 request_stop(job_dir)
                 notify_ok("Stop requested: the trainer saves a checkpoint and exports first.")
 
@@ -660,7 +831,10 @@ def build() -> None:
                 race_mgr.request_stop()
                 notify_ok("Stop requested: the current run saves and ends, and the rest of the race is stopped.")
                 return None
-            if job_dir is None or not is_current(job_dir):
+            if job_dir is None:
+                return None
+            remote = read_remote(job_dir)
+            if not (remote_stoppable(remote) if remote is not None else is_current(job_dir)):
                 return None
             return _confirm_stop_run(job_dir)
 
@@ -681,11 +855,17 @@ def build() -> None:
                                 and callable(getattr(race_mgr, "is_running", None)) and race_mgr.is_running())
             if job_dir is not None:
                 job_name.set_text(job_dir.name)
+                remote = read_remote(job_dir)
+                tag = remote_tag(remote)
+                remote_label.set_text(tag)
+                remote_label.set_visibility(bool(tag))
                 status = read_status(job_dir)
-                running = is_current(job_dir)
+                running = is_current(job_dir) or is_remote_running(job_dir, remote, status)
                 name = display_state(status, running)
                 badge.set(name)
-                stop_btn.set_visibility((running and name in ACTIVE_STATES) or (race_running and not st.monitor_job))
+                # a sent run's Stop shows only while the Fleet's record of it (by its entry) runs
+                can_stop = remote_stoppable(remote) if remote is not None else (running and name in ACTIVE_STATES)
+                stop_btn.set_visibility(can_stop or (race_running and not st.monitor_job))
                 if status:
                     update_progress(status, name)
                     sync_chart(status)
@@ -704,12 +884,13 @@ def build() -> None:
                     if ui.context.client.has_socket_connection:
                         ui.run_javascript(f"const e = getHtmlElement({log_box.id}); if (e) e.scrollTop = e.scrollHeight;")
             else:
+                remote_label.set_visibility(False)
                 stop_btn.set_visibility(race_running and not st.monitor_job)
             sync_runs()
 
         async def run_samples(job_dir: Path, status: dict) -> None:
             try:
-                await sync_samples(job_dir, status)
+                await sync_samples(job_dir, status, view, samples_box, samples_hint)
             except Exception:  # noqa: BLE001 - a deleted client or a vanished file must not kill the timer
                 pass
             finally:
@@ -746,7 +927,7 @@ def build() -> None:
             chart.update()
 
         back_btn.on_click(back_to_current)
-        open_btn.on_click(lambda: open_path(view["dir"], view["dir"]) if view["dir"] else None)
+        open_btn.on_click(lambda: open_path(view["dir"], None) if view["dir"] else None)
         stop_btn.on_click(stop)
         tick()
         ui.timer(1.0, tick)

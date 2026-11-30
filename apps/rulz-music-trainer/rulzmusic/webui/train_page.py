@@ -6,10 +6,10 @@ from pathlib import Path
 
 from nicegui import ui
 
-from . import dataset, state
+from . import dataset, settings, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
-from .license_dialog import ensure_sa3_license, license_info
+from .license_dialog import ensure_sa3_license, license_info, open_license_dialog
 from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, FAMILY_LABELS,
                         PROBE_DEVICES, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, run_config_fields, sa3_adapters,
@@ -61,7 +61,12 @@ def build() -> None:
     if form.get("race_setting") not in race_settings:
         form["race_setting"] = default_race_setting
     syncing = {"busy": False}
-    with frame("train"):
+    with frame("train") as look:
+        vast_ui = getattr(look, "vast_ui", None)
+
+        def is_remote() -> bool:
+            return vast_ui is not None and vast_ui.run_on == "vast"
+
         page_title("Train", "Check the settings, then start. The trainer runs as its own process: closing this page does not stop it.")
         banner = ui.column().classes("w-full gap-1")
         if "samples" not in run_config_fields():
@@ -148,7 +153,10 @@ def build() -> None:
             show_banner_errors(errors)
             busy = st.jobs.is_running() or st.prep.is_running() or is_race_running()
             probes_on = bool(form.get("probes_enabled", True))
-            start.set_enabled(not errors and not busy)
+            remote = is_remote()
+            start.set_text("Send to vast.ai" if remote else "Start training")
+            start.props(f"icon={'cloud_upload' if remote else 'play_arrow'}")
+            start.set_enabled(not errors if remote else (not errors and not busy))
             start_race_btn.set_enabled(probes_on and not errors and not busy)
             race_probes_hint.set_visibility(not probes_on)
             cur_setting = str(form.get("race_setting") or default_race_setting)
@@ -236,12 +244,17 @@ def build() -> None:
                     sa3_license_link = ui.link(lic_init["name"], lic_init["license_url"], new_tab=True) \
                         .classes("rz-link text-xs").mark("sa3-model-license-link")
                 sa3_license_row.set_visibility(False)
-                variant_sel = select("Variant", "variant", dict(TRAIN_VARIANT_LABELS), "base is the one to train")
+                is_sa3_init = str(form.get("family") or "acestep15") == "stableaudio3"
+                init_variants = ({v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_variants()}
+                                 if is_sa3_init else dict(TRAIN_VARIANT_LABELS))
+                init_adapters = ({a: SA3_ADAPTER_LABELS.get(a, a) for a in sa3_adapters()}
+                                 if is_sa3_init else dict(ADAPTER_LABELS))
+                variant_sel = select("Variant", "variant", init_variants, "base is the one to train")
                 variant_sel.mark("variant")
                 xl_hint = ui.label("XL: about 4B parameters, about 20 GB download") \
                     .classes("rz-hint rz-faint").mark("xl-hint")
                 with ui.row().classes("w-full no-wrap gap-3 items-center"):
-                    adapter_sel = select("Adapter", "adapter", dict(ADAPTER_LABELS))
+                    adapter_sel = select("Adapter", "adapter", init_adapters)
                     adapter_sel.mark("adapter")
                     dora_chk = ui.checkbox("DoRA", value=bool(form.get("dora", False)),
                                            on_change=lambda e: (form.__setitem__("dora", bool(e.value)), refresh()))
@@ -398,6 +411,8 @@ def build() -> None:
             yaml_view = ui.code("", language="yaml").classes("w-full")
 
         with ui.row().classes("w-full items-center gap-3"):
+            if vast_ui is not None:
+                vast_ui.build_run_on()
             start = button("Start training", icon="play_arrow", kind="primary", large=True)
             running_note = ui.label("").classes("text-sm rz-warn")
 
@@ -498,6 +513,29 @@ def build() -> None:
             st.monitor_job = ""
             ui.navigate.to("/monitor")
 
+        async def send_training() -> None:
+            if vast_ui is None or vast_ui.sending_busy:
+                return
+            errors, cfg = validate(form, st.settings.hf_cache_dir)
+            if errors or cfg is None:
+                notify_error("Fix the settings first.")
+                return
+            if str(form.get("family") or "acestep15") == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
+                await open_license_dialog(st)
+                refresh()
+                return
+            vast_ui.sending_busy = True
+            try:
+                await vast_ui.open_send(cfg, str(form["name"]), root=settings.app_dir(), held=True)
+            finally:
+                vast_ui.sending_busy = False
+
+        async def start_or_send() -> None:
+            if is_remote():
+                await send_training()
+            else:
+                await start_training()
+
         def watch_running() -> None:
             running = st.jobs.is_running()
             preparing = st.prep.is_running()
@@ -508,10 +546,13 @@ def build() -> None:
                 "A dataset preparation job is running: wait for it to end or stop it on the Dataset page." if preparing else ""
             )
             if running or preparing or racing:
-                start.disable()
+                if not is_remote():
+                    start.disable()
                 start_race_btn.disable()
 
-        start.on_click(start_training)
+        if vast_ui is not None:
+            vast_ui.on_run_on(lambda _: (refresh(), watch_running()))
+        start.on_click(start_or_send)
         start_race_btn.on_click(start_race)
         refresh()
         watch_running()

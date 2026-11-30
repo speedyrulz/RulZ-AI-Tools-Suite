@@ -11,13 +11,15 @@ from pathlib import Path
 
 from nicegui import ui
 
-from . import APP_NAME, state
+from . import APP_NAME, state, vastui
+from .app import make_vast_ui
 from .jobs import ACTIVE_STATES, display_state
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
 
 PAGES = (("Wizard", "auto_fix_high", "/wizard", "wizard"), ("Dataset", "library_music", "/dataset", "dataset"),
          ("Train", "tune", "/train", "train"), ("Monitor", "insights", "/monitor", "monitor"),
-         ("Compare", "compare", "/compare", "compare"), ("Settings", "settings", "/settings", "settings"))
+         ("Compare", "compare", "/compare", "compare"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
+         ("Settings", "settings", "/settings", "settings"))
 
 # state -> (word, icon, tone). Status is always a word plus an icon, never colour alone.
 STATUS = {
@@ -106,6 +108,8 @@ def running_badge_state() -> str:
 def frame(active: str = "") -> Iterator[PageLook]:
     """The top bar and the content column of one page. Yields the tab's look (dark or light)."""
     look = PageLook()
+    vast_ui = make_vast_ui(active)
+    look.vast_ui = vast_ui  # type: ignore[attr-defined]
     ui.page_title(APP_NAME)
     with ui.header().classes("rz-header"):
         with ui.row().classes("rz-header-row items-center gap-2 no-wrap"):
@@ -115,11 +119,18 @@ def frame(active: str = "") -> Iterator[PageLook]:
                 ui.label("MUSIC TRAINER").classes("rz-wordmark gt-xs")
             ui.element("div").classes("w-3")
             for label, icon, target, key in PAGES:
+                if key == "rent" and vast_ui is None:
+                    continue
                 btn = ui.button(label, icon=icon, on_click=lambda t=target: ui.navigate.to(t), color=None) \
                     .props("flat no-caps dense").classes("rz-nav-btn")
                 if key == active:
                     btn.classes("rz-on")
             ui.space()
+            if vast_ui is not None:
+                vast_ui.build_chip()
+                vast_ui.paint_chip(vast_ui.watch.snapshot())
+                ui.timer(1.0, vast_ui.kit.while_connected(vast_ui.tick))
+                ui.timer(0.05, vast_ui.restore_run_on, once=True)
             badge_holder = ui.row().classes("items-center")
             with badge_holder:
                 badge = StatusBadge("none")

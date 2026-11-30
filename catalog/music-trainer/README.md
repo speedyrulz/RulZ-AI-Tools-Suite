@@ -3,11 +3,12 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.7 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
+Version 0.8 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
 music, Small sound effects and Medium; Stability AI Community License) with LoRA or DoRA: you give it a folder of
 songs, it writes the lyrics, captions, BPM and key that are missing, splits songs into vocal and instrumental stems,
 finds near-duplicate songs, renders and scores probe songs while it trains, lets you compare checkpoints by ear (blind
-if you like) and race settings against each other, and exports a LoRA that loads in ComfyUI. More models
+if you like) and race settings against each other, and exports a LoRA that loads in ComfyUI. It trains on this PC's
+GPU or on one rented from vast.ai. More models
 (MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
@@ -245,6 +246,41 @@ The runs train one after another, each for the full steps (a race of 3 takes abo
 follows the current run and shows the race's progress; **Stop** ends the current run (it saves and exports as usual)
 and cancels the rest. Only one job uses the GPU at a time: training, a race, preparation or encoding.
 
+## Training on vast.ai
+
+The app can train on a GPU rented from [vast.ai](https://vast.ai) instead of this PC. The PC keeps the dataset, the
+settings and the results; the instance only trains. Everything goes over ssh, so you need a vast.ai account with
+credit, its API key stored on this PC with `vastai set api-key <key>` (the Rent GPUs page shows how) and an ssh key on
+that account (the app offers to add this PC's key). Set
+`RULZMUSIC_VAST_KEY` to the private key's path if ssh's own choice is not the right one.
+
+- **Rent GPUs** lists offers with their hourly price, rents one from a confirmed click, and starts, stops or destroys
+  this app's own instances. Before renting it reads the price again and refuses if it went up by more than 0.5%.
+  Instances bill while they sit idle, and a stopped one still bills for its disk.
+- **Send to vast.ai** (Train page, or the wizard's vast.ai switch) sends one run to an instance: one you pick or a new
+  rental. The dialog shows what goes up (the dataset, with its stems in `.rulz_stems/`; the encode cache stays here),
+  which settings change for the instance (paths become instance paths; the rights note and the held-out songs are
+  pinned so they stay as on this PC), what happens after the run (stop the instance, destroy it, or leave it running)
+  and what it costs. An optional safety stop on the instance itself stops it after a number of idle minutes in case
+  this PC is off. After-run stop or destroy waits until every result is downloaded.
+- **Install:** an instance without the Music Trainer gets it installed first (about 10 minutes, after a confirm), into
+  `/workspace/RulzMusicTrainer` with its own Python environment. Rentals from this app use the RulZ Music Trainer
+  template, which installs it on first boot.
+- **Results:** the instance's run shows on the Monitor and its samples and scores on the Compare page while it trains.
+  Logs, samples, the exported LoRA and checkpoints download into `<output folder>/<run name>/`, the same folder a run
+  on this PC would use. **Stop** on the Monitor stops that run on the instance (it saves and exports first).
+- **Stable Audio 3:** a send carries your licence acceptance from this PC (the dialog says so); the instance downloads
+  the gated weights with the `HF_TOKEN` from your vast.ai account's environment variables.
+- One send runs per instance at a time, and races cannot be sent yet. The Fleet tab, a queue over several instances
+  and rendering on this PC come in 0.9.
+
+**RulZ AI Trainer on the same account.** The two apps keep their state apart (`~/.rulz_music_vast` and RulZ AI
+Trainer's `~/.rulz_vast`) and never take each other's instances: this app's rentals are labelled `rulz-music-...`,
+and RulZ AI Trainer 4.12.2 and newer skip them. The Music Trainer can install beside RulZ AI Trainer on one of its
+instances; it then always leaves that instance running after the run, never relabels it, and does not start a run while
+RulZ AI Trainer is training there. An unlabelled instance that belongs to neither app gets a `rulz-music-...` label
+after the install.
+
 ## Rights
 
 Train only on music you have the rights to use: your own work, music licensed to you for this, or public-domain
@@ -262,7 +298,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 `configs/acestep15-example.yaml` lists the settings; `configs/stableaudio3-example.yaml` does the same for Stable
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences).
 
-## Status of version 0.7
+## Status of version 0.8
 
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its
@@ -279,6 +315,12 @@ Audio 3 (it downloads nothing until you set `license_accepted: true` after accep
 - The Compare page was checked in a browser (synced playback, the A/B switch, blind mode and votes) with test runs.
 - A two-run race, a race stopped during its first run, and Keep this one were run on a rented RTX 5090: the kept LoRA
   matched the run's own export exactly. Each kept checkpoint (one per scored step) takes about 66 MB of disk.
+- vast.ai: sends were checked from the WebUI on a rented RTX 5090 that RulZ AI Trainer's template had set up: the
+  install beside RulZ AI Trainer (which stayed untouched and unlabelled), an ACE-Step run to the end with its files
+  downloaded and shown on the Monitor and Compare pages, an instrumental-stems run with stems made on this PC and
+  stopped from the Monitor (its LoRA exported and downloaded), and a Stable Audio 3 Small run to the end with the
+  licence acceptance carried over (exports, licence and notice files downloaded). Not checked: renting from the app, this app's own template and first boot,
+  labelling an instance of neither app, the after-run stop or destroy, and the safety stop on the instance.
 
 ## Run the tests
 

@@ -5,11 +5,11 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from . import dataset, state
+from . import dataset, settings, state
 from .frame import frame, notify_error
 from .jobs import suggest_free_name
-from .license_dialog import ensure_sa3_license, license_info
-from .runconfig import FAMILY_LABELS, SA3_VARIANT_LABELS, TRAIN_VARIANTS, recommend, sa3_variants
+from .license_dialog import ensure_sa3_license, license_info, open_license_dialog
+from .runconfig import FAMILY_LABELS, SA3_VARIANT_LABELS, TRAIN_VARIANTS, recommend, sa3_variants, validate
 from .theme import button
 from .train_page import SA3_HINT
 from .widgets import card, folder_input, page_title
@@ -36,7 +36,12 @@ def settings_summary(rec: dict) -> str:
 def build() -> None:
     st = state.get()
     info: dict = {"songs": 0, "minutes": 0.0}
-    with frame("wizard"):
+    with frame("wizard") as look:
+        vast_ui = getattr(look, "vast_ui", None)
+
+        def is_remote() -> bool:
+            return vast_ui is not None and vast_ui.run_on == "vast"
+
         page_title("Wizard", "Four steps to a first style LoRA. Nothing is written until you press Create run.")
 
         with card("1  Dataset", "library_music", "A folder of songs. Sidecar files next to a song hold its caption and lyrics."):
@@ -113,9 +118,20 @@ def build() -> None:
                         ui.label(note).classes("rz-hint")
 
         with ui.row().classes("w-full items-center gap-3"):
-            create = button("Create run", icon="arrow_forward", kind="primary", large=True)
+            if vast_ui is not None:
+                vast_ui.build_run_on()
+            create = button("Send to vast.ai" if is_remote() else "Create run",
+                            icon="cloud_upload" if is_remote() else "arrow_forward", kind="primary", large=True)
             create.disable()
             preview = ui.label("").classes("text-sm rulz-muted flex-1")
+
+        def sync_run_on(_: str = "") -> None:
+            remote = is_remote()
+            create.set_text("Send to vast.ai" if remote else "Create run")
+            create.props(f"icon={'cloud_upload' if remote else 'arrow_forward'}")
+
+        if vast_ui is not None:
+            vast_ui.on_run_on(sync_run_on)
 
         syncing = {"busy": False}
 
@@ -193,11 +209,7 @@ def build() -> None:
             gpu_label.classes(add="" if st.gpu else "rz-warn", remove="rz-warn" if st.gpu else "")
             update_preview()
 
-        def make_run() -> None:
-            path = (folder.value or "").strip()
-            if not info["songs"] or not Path(path).is_dir():
-                notify_error("Choose a dataset folder with songs first.")
-                return
+        def _apply_wizard_form(path: str) -> str:
             out = st.output_root()
             chosen_family = str(family_toggle.value or "acestep15")
             st.form.update(recommend(st.gpu["gb"] if st.gpu else None, info["songs"], variant.value,
@@ -207,7 +219,34 @@ def build() -> None:
             if chosen_family == "stableaudio3":
                 st.form["license_accepted"] = bool(st.settings.sa3_license_accepted)
             st.dataset_dir = path
+            return chosen_family
+
+        async def _send_wizard_run(chosen_family: str) -> None:
+            if vast_ui is None or vast_ui.sending_busy:
+                return
+            if chosen_family == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
+                await open_license_dialog(st)
+                return
+            errors, cfg = validate(st.form, st.settings.hf_cache_dir)
+            if errors or cfg is None:
+                notify_error("Fix the settings first.")
+                return
+            vast_ui.sending_busy = True
+            try:
+                await vast_ui.open_send(cfg, str(st.form["name"]), root=settings.app_dir(), held=True)
+            finally:
+                vast_ui.sending_busy = False
+
+        def make_run():
+            path = (folder.value or "").strip()
+            if not info["songs"] or not Path(path).is_dir():
+                notify_error("Choose a dataset folder with songs first.")
+                return None
+            chosen_family = _apply_wizard_form(path)
+            if is_remote() and vast_ui is not None:
+                return _send_wizard_run(chosen_family)
             ui.navigate.to("/train")
+            return None
 
         folder.on("keydown.enter", scan)
         folder.on("blur", scan)

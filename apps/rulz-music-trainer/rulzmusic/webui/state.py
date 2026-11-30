@@ -71,6 +71,7 @@ class AppState:
     form: dict[str, Any] = field(default_factory=dict)
     dataset_dir: str = ""
     monitor_job: str = ""  # the run folder the Monitor shows ("" = the current or last job)
+    run_on: str = "pc"  # "pc" | "vast" (shared by the Train page and the Wizard)
     host: str = "127.0.0.1"
     port: int = 7880
     gpu_loaded: bool = False

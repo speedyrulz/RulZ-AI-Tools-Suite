@@ -57,6 +57,7 @@ MODELS: dict[str, dict] = {
         "weights": [[1., 1., 1., 1.]],
     },
 }
+COPY_MTIME_SLACK_NS = 2_000_000_000  # stems_current: how far a copied audio file's mtime may differ from the recorded one
 SEPARATOR_DOWNLOAD_MB = 337  # four checkpoints of about 84 MB (htdemucs_ft); for the WebUI's downloads note
 _SIZE_HINT_MB = {"htdemucs_ft": 337, "htdemucs": 84}
 
@@ -94,7 +95,8 @@ def stems_info_path(dataset: str | Path, audio: str | Path) -> Path:
 
 def stems_current(dataset: str | Path, audio: str | Path) -> bool:
     """True when the info file names `SEPARATOR_MODEL` and the audio's current size and mtime_ns, and both stem
-    files exist."""
+    files exist. After a copy (tar keeps whole and fractional seconds of a file's time, but not its nanoseconds) the
+    size must match and the mtime may differ by at most `COPY_MTIME_SLACK_NS` (2 s)."""
     try:
         info = json.loads(stems_info_path(dataset, audio).read_text(encoding="utf-8"))
         stat = Path(audio).stat()
@@ -103,8 +105,15 @@ def stems_current(dataset: str | Path, audio: str | Path) -> bool:
         return False
     if not isinstance(info, dict) or info.get("model") != SEPARATOR_MODEL:
         return False
-    if info.get("size") != stat.st_size or info.get("mtime_ns") != stat.st_mtime_ns:
+    if info.get("size") != stat.st_size:
         return False
+    recorded = info.get("mtime_ns")
+    if recorded != stat.st_mtime_ns:
+        # the copy rule: the same size and a time within 2 s (a file sent to another machine keeps its time to the
+        # second or so, not to the nanosecond)
+        if (not isinstance(recorded, int) or isinstance(recorded, bool)
+                or abs(recorded - stat.st_mtime_ns) > COPY_MTIME_SLACK_NS):
+            return False
     return all(p.is_file() for p in files)
 
 

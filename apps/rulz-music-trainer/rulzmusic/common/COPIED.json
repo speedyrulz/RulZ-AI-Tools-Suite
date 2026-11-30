@@ -31,7 +31,7 @@
     "file": "rulzmusic/common/machine.py",
     "source": "apps/RulzTrainer/rulztrainer/machine.py",
     "source_version": "4.9.0",
-    "status": "same",
+    "status": "adapted",
     "source_sha256": "ab6d3ebfe50a3973981d2f5a02c592f03643195c5819d1d80263d00d3586a496"
   },
   {
