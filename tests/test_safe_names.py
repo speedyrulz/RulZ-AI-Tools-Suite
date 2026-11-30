@@ -114,6 +114,39 @@ def test_a_tar_member_the_listing_did_not_name_is_not_written(tmp_path):
     assert (dest / "run" / "status.json").read_bytes() == b"{}"
 
 
+def tar_of(*members) -> io.BytesIO:
+    """members: (name, data) for a file, (name, None, type, linkname) for a link."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for m in members:
+            info = tarfile.TarInfo(m[0])
+            if m[1] is None:
+                info.type, info.linkname = m[2], m[3]
+                tar.addfile(info)
+            else:
+                info.size = len(m[1])
+                tar.addfile(info, io.BytesIO(m[1]))
+    out.seek(0)
+    return out
+
+
+def test_listed_links_and_repeats_cannot_write_elsewhere(tmp_path):
+    allowed = ["run/a.png", "run/b.png"]
+    for stream in (tar_of(("run/a.png", None, tarfile.SYMTYPE, "b.png")),  # a symlink, even to a listed file
+                   tar_of(("run/a.png", None, tarfile.LNKTYPE, "run/b.png")),  # a hard link to a file not yet written
+                   tar_of(("run/b.png", b"1"), ("run/a.png", None, tarfile.LNKTYPE, "run/b.png"),
+                          ("run/a.png", b"2"))):  # a second copy of a name would write through the link
+        with pytest.raises(tarfile.TarError):
+            remote.extract(stream, tmp_path / "d", allowed=allowed)
+    assert not (tmp_path / "d" / "run" / "b.png").exists() or (tmp_path / "d" / "run" / "b.png").read_bytes() == b"1"
+
+
+def test_a_hard_link_to_a_file_already_written_lands(tmp_path):
+    remote.extract(tar_of(("run/b.png", b"1"), ("run/a.png", None, tarfile.LNKTYPE, "run/b.png")), tmp_path / "d",
+                   allowed=["run/a.png", "run/b.png"])
+    assert (tmp_path / "d" / "run" / "a.png").read_bytes() == b"1"
+
+
 def test_fetch_gives_extract_the_listed_files(tmp_path, monkeypatch):
     seen = {}
 
