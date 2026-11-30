@@ -407,6 +407,54 @@ def main(argv: list[str] | None = None) -> int:
     stage.release_encoders()
     free()
 
+    # 5. encoding a full-length song: chunked (the app, as the official pretransform) vs whole (pre_encode_dataset)
+    print("== 5. encoding a full-length song (SAME, float32)")
+    full_seconds = st.variant_max_seconds(args.variant) if not args.tiny else 30.0
+    if args.tiny:
+        song = torch.randn(2, int(full_seconds * st.SAMPLE_RATE)) * 0.1
+    else:
+        song = st.load_audio_stereo(args.song, st.SAMPLE_RATE, full_seconds)
+    encodes, latents = {}, {}
+    enc_codec = StableAudio3Codec(files.config_path, files.ckpt_path, device=str(device))
+    # mask_noise off for this comparison only, so the difference is the chunking alone (memory and time do not
+    # depend on it)
+    noise_blocks = [b for b in enc_codec.autoencoder.encoder.layers if hasattr(b, "mask_noise")]
+    saved_noise = [b.mask_noise for b in noise_blocks]
+    for b in noise_blocks:
+        b.mask_noise = 0.0
+    for label, chunked in (("chunked", True), ("whole", False)):
+        try:
+            free()
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+                base = torch.cuda.memory_allocated(device)
+            sync(device)
+            t_start = time.time()
+            with torch.no_grad():
+                latents[label] = enc_codec.encode(song, chunked=chunked)
+            sync(device)
+            encodes[label] = {"seconds": round(time.time() - t_start, 2), "frames": int(latents[label].shape[1])}
+            if device.type == "cuda":
+                encodes[label]["peak_gb"] = round(torch.cuda.max_memory_allocated(device) / 2 ** 30, 2)
+                encodes[label]["peak_above_weights_gb"] = round(
+                    (torch.cuda.max_memory_allocated(device) - base) / 2 ** 30, 2)
+        except Exception as e:  # running out of memory on the whole song is a result
+            encodes[label] = {"error": f"{type(e).__name__}: {e}"[:300]}
+        print(f"  {label}: {json.dumps(encodes[label])}")
+    for b, value in zip(noise_blocks, saved_noise):
+        b.mask_noise = value
+    if "chunked" in latents and "whole" in latents:
+        encodes["chunked_vs_whole_rel"] = rel(latents["chunked"], latents["whole"])
+        diff = (latents["chunked"] - latents["whole"]).abs().amax(dim=2)[0]
+        encodes["chunked_vs_whole_mean_abs"] = float((latents["chunked"] - latents["whole"]).abs().mean())
+        encodes["worst_frames"] = [int(i) for i in diff.topk(min(5, diff.numel())).indices]
+        print(f"  chunked vs whole (mask_noise off): relative {encodes['chunked_vs_whole_rel']:.3e}, mean abs "
+              f"{encodes['chunked_vs_whole_mean_abs']:.3e}, worst frames {encodes['worst_frames']} (chunks of 128 "
+              f"frames overlapping by 32)")
+    summary["full_song_encode"] = {"song_seconds": round(song.shape[-1] / st.SAMPLE_RATE, 1), **encodes}
+    del enc_codec, latents
+    free()
+
     # 4. one training step at full length and at 30 s
     if not args.skip_train:
         print("== 4. training step (LoRA rank 16, bfloat16 base)")

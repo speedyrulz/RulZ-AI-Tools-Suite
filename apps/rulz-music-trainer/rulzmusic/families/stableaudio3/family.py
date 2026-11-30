@@ -90,7 +90,9 @@ class StableAudio3Codec:
         if chunked is None and self.config_path is not None and self.config_path.is_file():
             config = json.loads(self.config_path.read_text(encoding="utf-8"))
             chunked = bool(config["model"]["pretransform"].get("chunked", False))
-        self.chunked = bool(chunked)  # the config's pretransform "chunked": how the official sampler decodes
+        # the config's pretransform "chunked" (true for all three base models): how the official AutoencoderPretransform
+        # encodes the training audio of train_lora.py --data_dir, and how the official sampler decodes
+        self.chunked = bool(chunked)
 
     @property
     def autoencoder(self) -> torch.nn.Module:
@@ -109,14 +111,20 @@ class StableAudio3Codec:
             self._autoencoder = None
 
     @torch.no_grad()
-    def encode(self, wave: torch.Tensor) -> torch.Tensor:
-        """Audio [C, S] or [B, C, S] at 44.1 kHz -> latents [B, T, 256] float32 on the CPU, T = ceil(S / 4096) (the
-        official AutoencoderModel.encode: padded with silence to whole frames, not chunked)."""
+    def encode(self, wave: torch.Tensor, chunked: bool | None = None) -> torch.Tensor:
+        """Audio [C, S] or [B, C, S] at 44.1 kHz -> latents [B, T, 256] float32 on the CPU, T = ceil(S / 4096): padded
+        with silence to whole frames (preprocess_audio_list_for_encoder), then encoded as the official
+        AutoencoderPretransform.encode does for training audio: chunked (128 frames, 32 overlapping, the last chunk
+        anchored to the end) when the model config says so, which keeps memory flat whatever the song's length. The
+        official pre_encode_dataset.py encodes whole songs instead (`chunked=False`), which needs memory growing with
+        the length (about 27 GB for 4 minutes with SAME-L). Songs shorter than one chunk are encoded whole either way.
+        SAME's encoder adds mask_noise * randn to its new tokens (SAME-L 0.001), so each encode is one random draw."""
         ae = self.autoencoder
         param = next(ae.parameters())
         audio = list(wave) if wave.ndim == 3 else [wave]
         batch = ae.preprocess_audio_list_for_encoder([a.float() for a in audio], [SAMPLE_RATE] * len(audio))
-        latents = ae.encode_audio(batch.to(param.device, param.dtype))
+        latents = ae.encode_audio(batch.to(param.device, param.dtype), chunked=self.chunked if chunked is None
+                                  else bool(chunked))
         return latents.float().cpu().transpose(1, 2)
 
     @torch.no_grad()

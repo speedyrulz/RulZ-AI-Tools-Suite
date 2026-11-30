@@ -319,7 +319,18 @@ class StableAudio3Stage(Stage):
         """Stage settings that change what an encoded item holds; the CLI folds them into each entry's item key."""
         s = self.settings
         return {"prompt_format": PROMPT_FORMAT, "loudness_lufs": s.loudness_lufs, "audio_source": s.audio_source,
-                "silence_frames": SILENCE_FRAMES, "codec_dtype": "float32"}
+                "silence_frames": SILENCE_FRAMES, "codec_dtype": "float32", "codec_chunked": self.codec_chunked()}
+
+    def codec_chunked(self) -> bool:
+        """Whether SAME encodes in chunks: the model config's pretransform "chunked" (the codec's own flag when one
+        was passed in)."""
+        flag = getattr(self.codec, "chunked", None)
+        if flag is not None:
+            return bool(flag)
+        try:
+            return bool(self.model_config()["model"]["pretransform"].get("chunked", False))
+        except RuntimeError:
+            return False
 
     def cache_fields(self) -> list[CacheField]:
         fp = self.fingerprints()
@@ -395,12 +406,22 @@ class StableAudio3Stage(Stage):
             if self.files is None:
                 raise RuntimeError("no files: pass `files` (Family.resolve) or a tokenizer and text_encoder")
             from transformers import AutoConfig, AutoTokenizer, T5GemmaEncoderModel
+            from transformers.utils import logging as hf_logging
 
             folder = str(self.files.text_encoder_dir)
+            log.info("loading the T5Gemma text encoder from %s", folder)
             self._tokenizer = AutoTokenizer.from_pretrained(folder)
             config = AutoConfig.from_pretrained(folder)
             config.is_encoder_decoder = False  # as the official T5GemmaConditioner loads it
-            self._text_encoder = T5GemmaEncoderModel.from_pretrained(folder, config=config).eval().requires_grad_(False)
+            # the folder holds the whole encoder-decoder: the decoder weights are expected to be left out, so the
+            # load report listing them is silenced, as the official conditioner silences it
+            previous = hf_logging.get_verbosity()
+            hf_logging.set_verbosity_error()
+            try:
+                model = T5GemmaEncoderModel.from_pretrained(folder, config=config)
+            finally:
+                hf_logging.set_verbosity(previous)
+            self._text_encoder = model.eval().requires_grad_(False)
         self._text_encoder.to(device)
         return self._tokenizer, self._text_encoder
 
