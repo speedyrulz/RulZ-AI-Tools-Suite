@@ -112,6 +112,14 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   result shows in the chat. **Done** lists every RE session the Suite knows (its own chats and other apps' tasks) with
   its grade. With **Record for training** on (the default), these tasks are recorded in the Suite even when the
   setting above is off, and practice tasks are graded there automatically. Needs RulZ LLM Suite 0.15.0 or later.
+  **Skills**: RulZ LLM Suite 0.44.0 and later has written methods for kinds of RE work (22 bundled REAP skills plus the
+  ones in your own skills folder). A task with skills gets them listed in its system prompt and a `load_skill` tool that
+  returns one skill's text; it never asks for approval, since it only returns text. Analyse and clone tasks get skills
+  when the Suite's **Offer skills to the model** is on. Practice tasks and batch runs are measured, so they get skills
+  only when you turn the **Skills** switch on (default off, so results stay comparable with earlier runs); a run with
+  skills shows a "skills" badge on the scoreboard, and one that asks for skills the Suite cannot give is refused
+  instead of running without them. Whether a task has skills is decided when it starts and kept, also when it is run
+  again. With an older Suite the switch is off and says to update.
 - **Switch models from the top bar**: click the model name to pick another model (not during a task).
   **Settings → Model settings** has two parts. **How it writes** sets temperature, top P, top K, repeat penalty,
   the longest answer and thinking (on/off, reasoning effort, thinking budget and its message), saved per model; empty

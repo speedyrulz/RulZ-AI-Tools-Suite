@@ -3,7 +3,11 @@ import { cloudOf, isCloudCode, parseModelModes, pickDefaultModel as pickDefault,
 import type { AgentMode, ConnectionInfo, LoadSettings, ModelInfo, ModelLoadInfo, ModelModes, ReKind, ReOutcome, ReOverview, WireMessage, WireToolCall } from '@shared/types'
 import { noDraftMsPerToken } from './draft'
 import { errorCodeFromBody, errorFromBody, type GenTimings, interpretChunk, SseParser, ToolCallAccumulator } from './sse'
+import { parseReSkill, parseReSkills, type ReSkillList, type ReSkillText, SKILL_NAME } from './skills'
 import { jsonifyToolCallArgs, templateStringifiesArgs, validToolCallArgs } from './toolArgs'
+
+/** The sentence for a 404 on the skills list: an LLM Suite older than 0.44.0. */
+export const SKILLS_OLD_SUITE = 'Update RulZ LLM Suite to 0.44.0 or later to use skills.'
 
 export interface ServerConfig {
   url: string
@@ -421,7 +425,8 @@ export class RulzClient {
     }
   }
 
-  private async reJson<T>(path: string, body?: unknown, timeoutMs = 15000): Promise<T> {
+  /** `notFound`: the sentence for a 404 (default: needs 0.15.0); null keeps the server's own answer (a skill that is not there). */
+  private async reJson<T>(path: string, body?: unknown, timeoutMs = 15000, notFound?: string | null): Promise<T> {
     const { url, apiKey } = this.config()
     const res = await fetch(`${url}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
@@ -429,7 +434,7 @@ export class RulzClient {
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(timeoutMs)
     })
-    if (res.status === 404) throw new ServerError('This needs RulZ LLM Suite 0.15.0 or later. Update RulZ LLM Suite and try again.', 404)
+    if (res.status === 404 && notFound !== null) throw new ServerError(notFound ?? 'This needs RulZ LLM Suite 0.15.0 or later. Update RulZ LLM Suite and try again.', 404)
     if (!res.ok) throw new ServerError(errorFromBody(res.status, await res.text()), res.status)
     return (await res.json()) as T
   }
@@ -437,6 +442,17 @@ export class RulzClient {
   /** RE sessions, practice tasks and prompt templates from RulZ LLM Suite. With `model` the practice counts are for that model (0.35). */
   reOverview(model?: string): Promise<ReOverview> {
     return this.reJson<ReOverview>(`/v1/re/overview${model ? `?model=${encodeURIComponent(model)}` : ''}`)
+  }
+
+  /** The skills of RE tasks (LLM Suite 0.44.0). A 404 means an older LLM Suite. */
+  async reSkills(): Promise<ReSkillList> {
+    return parseReSkills(await this.reJson<unknown>('/v1/re/skills', undefined, 15000, SKILLS_OLD_SUITE))
+  }
+
+  /** One skill's text. A 404 is a skill that is not there: its message lists the skills there are. */
+  async reSkill(name: string): Promise<ReSkillText> {
+    if (!SKILL_NAME.test(name)) throw new ServerError(`"${name.slice(0, 80)}" is not a valid skill name (lower-case letters, digits and hyphens, at most 64 characters).`, 400)
+    return parseReSkill(await this.reJson<unknown>(`/v1/re/skills/${encodeURIComponent(name)}`, undefined, 15000, null), name)
   }
 
   /** Changes RulZ LLM Suite's practice kit folder (one folder for both apps) and returns the kit's tasks. */
