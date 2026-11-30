@@ -283,10 +283,58 @@ def main(argv: list[str] | None = None) -> int:
     else:
         audio = st.load_audio_stereo(args.song, st.SAMPLE_RATE, 6.0)
     ae = official.pretransform.model
+    import stable_audio_3.models.transformer as official_transformer
+    from contextlib import ExitStack, contextmanager
+
+    @contextmanager
+    def attention_path(path: str):
+        """Force one attention path in both copies of the transformer module (the SAME-L encoder and decoder use a
+        sliding window): "default" (compiled flex_attention when it works), "flex_eager" (uncompiled
+        flex_attention), "chunked_sdpa" (no flex: the chunked-halo SDPA fallback), "math_sdpa" (chunked-halo with
+        the math SDPA kernel)."""
+        modules = (vendored_transformer, official_transformer)
+        saved = [(m, m.flex_attention_compiled, m.flex_attention_available) for m in modules]
+        with ExitStack() as stack:
+            for m in modules:
+                if path == "flex_eager":
+                    m.flex_attention_compiled = m.flex_attention
+                elif path in ("chunked_sdpa", "math_sdpa"):
+                    m.flex_attention_compiled, m.flex_attention_available = None, False
+            if path == "math_sdpa":
+                stack.enter_context(sdpa_kernel([SDPBackend.MATH]))
+            try:
+                yield
+            finally:
+                for m, compiled, available in saved:
+                    m.flex_attention_compiled, m.flex_attention_available = compiled, available
+
+    def seeded(fn, seed=4321):
+        torch.manual_seed(seed)  # SAME's encoder adds mask_noise * randn to its new tokens (0.001 in SAME-L)
+        return fn()
+
+    codec.autoencoder  # load SAME first: building it draws random initial weights, which would move the seed
     with torch.no_grad():
-        ref_lat = ae.encode_audio(ae.preprocess_audio_for_encoder(audio.to(device), st.SAMPLE_RATE))
-        app_lat = codec.encode(audio)
+        prepared = ae.preprocess_audio_for_encoder(audio.to(device), st.SAMPLE_RATE)
+        ref_lat = seeded(lambda: ae.encode_audio(prepared))
+        app_lat = seeded(lambda: codec.encode(audio))
         check("same_encode_rel", rel(app_lat, ref_lat.transpose(1, 2)), TOL["same"])
+        unseeded = [ae.encode_audio(prepared) for _ in range(2)]
+        summary["same_encode_unseeded_two_draws_rel"] = rel(unseeded[0], unseeded[1])
+        print(f"  SAME encode, the same official model twice without a seed: "
+              f"{summary['same_encode_unseeded_two_draws_rel']:.3e} (encoder mask_noise "
+              f"{[b.mask_noise for b in ae.encoder.layers if hasattr(b, 'mask_noise')]})")
+        per_path = {}
+        for path in ("default", "flex_eager", "chunked_sdpa", "math_sdpa"):
+            try:
+                with attention_path(path):
+                    off_p = seeded(lambda: ae.encode_audio(prepared)).transpose(1, 2)
+                    app_p = seeded(lambda: codec.encode(audio))
+                per_path[path] = {"official_vs_app": rel(app_p, off_p), "app_vs_app_default": rel(app_p, app_lat),
+                                  "official_vs_official_default": rel(off_p, ref_lat.transpose(1, 2))}
+            except Exception as e:
+                per_path[path] = {"error": f"{type(e).__name__}: {e}"[:200]}
+            print(f"  SAME encode with {path}: {json.dumps(per_path[path])}")
+        summary["same_encode_per_attention_path"] = per_path
         # SAME's decoder draws noise: decode both with the same seed (unseeded, two decodes differ by a few %)
         torch.manual_seed(1234)
         ref_wave = official.pretransform.decode(ref_lat).float().clamp(-1, 1)
@@ -294,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         app_wave = codec.decode(ref_lat.transpose(1, 2).cpu())
         check("same_decode_rel", rel(app_wave, ref_wave), TOL["same"])
         with sdpa_kernel([SDPBackend.MATH]):
-            plain_lat = codec.encode(audio)
+            plain_lat = seeded(lambda: codec.encode(audio))
         summary["same_encode_plain_math_sdpa_rel"] = rel(plain_lat, app_lat)
     print(f"  SAME encode, default vs math SDPA forced: {summary['same_encode_plain_math_sdpa_rel']:.3e}")
 
