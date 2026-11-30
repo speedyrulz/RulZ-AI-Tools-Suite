@@ -2,7 +2,8 @@
 // need DOM types: this file is typechecked by tsconfig.web.json, not tsconfig.node.json.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryEntry } from '../src/shared/history'
-import type { QuantJob, QuantProbe, QuantSourceInfo } from '../src/shared/quant'
+import type { GridTemplateInfo } from '../src/shared/grid'
+import type { QuantJob, QuantMeasureCheck, QuantMeasureJob, QuantMix, QuantProbe, QuantReport, QuantReportMeta, QuantSourceInfo } from '../src/shared/quant'
 
 const probe = (over: Partial<QuantProbe> = {}): QuantProbe => ({
   ok: true,
@@ -70,7 +71,9 @@ async function freshStore() {
   const { useQuant } = await import('../src/renderer/src/stores/quant')
   const { useApp } = await import('../src/renderer/src/stores/app')
   const { useHistory } = await import('../src/renderer/src/stores/history')
-  return { useQuant, useApp, useHistory }
+  const { useMeasure } = await import('../src/renderer/src/stores/quantMeasure')
+  const { useMix } = await import('../src/renderer/src/stores/quantMix')
+  return { useQuant, useApp, useHistory, useMeasure, useMix }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -200,5 +203,671 @@ describe('quant store', () => {
     await useHistory.getState().remove(entry)
     expect(invoke).toHaveBeenCalledWith('history:remove', 'quantize', 'h')
     expect(useHistory.getState().entries).toHaveLength(0)
+  })
+})
+
+// ---- Q2: measuring ----
+
+const workflow = (over: Partial<GridTemplateInfo> = {}): GridTemplateInfo => ({
+  path: 'C:\\w\\flow.json',
+  name: 'flow.json',
+  error: null,
+  warnings: [],
+  modelLoader: { id: '1', classType: 'UNETLoader' },
+  promptInput: { id: '2', input: 'text', classType: 'CLIPTextEncode' },
+  seedInputs: [{ id: '3', input: 'seed' }],
+  imageOutputs: ['9'],
+  defaultPrompt: 'a red fox',
+  ...over
+})
+const clean: QuantMeasureCheck = { issues: [], extraFiles: [], workflowWarnings: [], runs: 1 }
+const measureJob = (id: string, status: QuantMeasureJob['status'], createdAt = 1, over: Partial<QuantMeasureJob> = {}): QuantMeasureJob => ({
+  id,
+  kind: 'measure',
+  request: {
+    source: 'm/x.safetensors',
+    workflowPath: 'C:\\w\\flow.json',
+    prompts: ['a red fox'],
+    seeds: [1],
+    steps: 8,
+    timestepSamples: 4,
+    maxTokensPerLayer: 512,
+    benchmark: true,
+    device: { kind: 'gpu', index: 1 },
+    maxRamGb: null,
+    minFreeRamGb: null,
+    memCapGb: 48,
+    confirmed: []
+  },
+  status,
+  stage: 'calibrate',
+  createdAt,
+  finishedAt: status === 'running' ? null : createdAt + 5,
+  progress: null,
+  error: null,
+  runDir: null,
+  captureBytes: null,
+  reportId: null,
+  ...over
+})
+
+describe('measure store', () => {
+  /** A Measure page that is ready except for the check: engine ok, source read, workflow chosen, GPU 1 picked. */
+  async function ready(check: QuantMeasureCheck = clean) {
+    const stores = await freshStore()
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:loadWorkflow') return workflow()
+      if (ch === 'quant:checkMeasure') return check
+      if (ch === 'quant:startMeasure') return measureJob('mj1', 'running', 9)
+      if (ch === 'quant:inspect') return info()
+      return undefined
+    })
+    stores.useQuant.setState({ probe: probe(), source: 'm/x.safetensors', info: info() })
+    await stores.useMeasure.getState().chooseWorkflow()
+    stores.useMeasure.getState().patchForm({ device: { kind: 'gpu', index: 1 } })
+    stores.useMeasure.getState().scheduleCheck(0)
+    await flush()
+    return stores
+  }
+
+  it('choosing a workflow fills the first prompt with its own, keeps typed prompts, and remembers the path', async () => {
+    const { useMeasure } = await freshStore()
+    invoke.mockResolvedValue(workflow())
+    await useMeasure.getState().chooseWorkflow()
+    expect(useMeasure.getState().form.prompts).toEqual(['a red fox'])
+    expect(useMeasure.getState().form.workflowPath).toBe('C:\\w\\flow.json')
+    useMeasure.getState().setPrompt(0, 'my own')
+    invoke.mockResolvedValue(workflow({ defaultPrompt: 'other' }))
+    await useMeasure.getState().chooseWorkflow()
+    expect(useMeasure.getState().form.prompts).toEqual(['my own'])
+  })
+
+  it('no check runs while an input is missing, and the button says which', async () => {
+    const { useMeasure, useQuant } = await freshStore()
+    invoke.mockResolvedValue(undefined)
+    useQuant.setState({ probe: probe(), source: 'm/x.safetensors', info: info() })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(invoke).not.toHaveBeenCalledWith('quant:checkMeasure', expect.anything())
+    expect(useMeasure.getState().check).toBeNull()
+    expect(useMeasure.getState().checking).toBe(false)
+    expect(useMeasure.getState().startReason()).toBe('Choose a workflow.')
+  })
+
+  it('checks once the inputs are complete, then Measure is allowed', async () => {
+    const { useMeasure } = await ready()
+    expect(invoke).toHaveBeenCalledWith('quant:checkMeasure', expect.objectContaining({ source: 'm/x.safetensors', device: { kind: 'gpu', index: 1 }, confirmed: [] }))
+    expect(useMeasure.getState().check?.runs).toBe(1)
+    expect(useMeasure.getState().startReason()).toBeNull()
+  })
+
+  it('the check follows the inputs after a pause and stale answers are dropped', async () => {
+    vi.useFakeTimers()
+    try {
+      const { useMeasure, useQuant } = await freshStore()
+      let answer: (c: QuantMeasureCheck) => void = () => undefined
+      invoke.mockImplementation((ch: string) => {
+        if (ch === 'quant:checkMeasure') return new Promise((res) => (answer = res))
+        return Promise.resolve(workflow())
+      })
+      useQuant.setState({ probe: probe(), source: 'm/x.safetensors', info: info() })
+      await useMeasure.getState().chooseWorkflow()
+      useMeasure.getState().patchForm({ device: { kind: 'cpu' } })
+      useMeasure.getState().patchForm({ steps: 9 })
+      expect(useMeasure.getState().checking).toBe(true)
+      await vi.advanceTimersByTimeAsync(399)
+      expect(invoke).not.toHaveBeenCalledWith('quant:checkMeasure', expect.anything())
+      await vi.advanceTimersByTimeAsync(2)
+      expect(invoke.mock.calls.filter((c) => c[0] === 'quant:checkMeasure')).toHaveLength(1)
+      const first = answer
+      // The user changes something while the first check is out: its answer must not be shown.
+      useMeasure.getState().patchForm({ steps: 10 })
+      await vi.advanceTimersByTimeAsync(401)
+      first({ ...clean, runs: 99 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useMeasure.getState().check).toBeNull()
+      answer({ ...clean, runs: 2 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useMeasure.getState().check?.runs).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a block issue stops the button with its message; a confirm issue needs its box ticked and goes into the request', async () => {
+    const blocked = await ready({ ...clean, issues: [{ level: 'block', code: 'no-gpu', message: 'GPU 1 does not exist.' }] })
+    expect(blocked.useMeasure.getState().startReason()).toBe('GPU 1 does not exist.')
+
+    const { useMeasure } = await ready({ ...clean, issues: [{ level: 'confirm', code: 'same-gpu', message: 'Your server uses this GPU.' }] })
+    expect(useMeasure.getState().startReason()).toContain('Tick')
+    await useMeasure.getState().start()
+    expect(invoke).not.toHaveBeenCalledWith('quant:startMeasure', expect.anything())
+    useMeasure.getState().setConfirmed('same-gpu', true)
+    expect(useMeasure.getState().startReason()).toBeNull()
+    await useMeasure.getState().start()
+    expect(invoke).toHaveBeenCalledWith('quant:startMeasure', expect.objectContaining({ confirmed: ['same-gpu'] }))
+    expect(useMeasure.getState().jobs.map((j) => j.id)).toEqual(['mj1'])
+    expect(useMeasure.getState().starting).toBe(false)
+  })
+
+  it('a quantize run or an engine problem also blocks the button', async () => {
+    const { useMeasure, useQuant } = await ready()
+    useQuant.setState({ jobs: [job('q', 'running')] })
+    expect(useMeasure.getState().startReason()).toContain('run is going')
+    useQuant.setState({ jobs: [], probe: probe({ ok: false, problems: ['No ComfyUI folder.'] }) })
+    expect(useMeasure.getState().startReason()).toBe('No ComfyUI folder.')
+  })
+
+  it('measure job events update the list, cancel and delete captures replace the job, a finished job stays finished', async () => {
+    const { useMeasure } = await freshStore()
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:measureJobs') return [measureJob('a', 'running', 1)]
+      if (ch === 'quant:cancelMeasure') return measureJob('a', 'cancelled', 1)
+      if (ch === 'quant:deleteCaptures') return measureJob('b', 'done', 2, { captureBytes: 0, reportId: 'r1' })
+      return undefined
+    })
+    const off = useMeasure.getState().init()
+    await flush()
+    expect(useMeasure.getState().jobs.map((j) => j.id)).toEqual(['a'])
+    handlers.get('quant:measureJob')?.(measureJob('b', 'done', 2, { captureBytes: 5 * 1024 ** 3, reportId: 'r1' }))
+    expect(useMeasure.getState().jobs.map((j) => j.id)).toEqual(['b', 'a'])
+    handlers.get('quant:measureJob')?.(measureJob('b', 'running', 2))
+    expect(useMeasure.getState().jobs[0].status).toBe('done')
+    await useMeasure.getState().cancel('a')
+    expect(useMeasure.getState().jobs[1].status).toBe('cancelled')
+    await useMeasure.getState().deleteCaptures('b')
+    expect(invoke).toHaveBeenCalledWith('quant:deleteCaptures', 'b')
+    expect(useMeasure.getState().jobs[0].captureBytes).toBe(0)
+    expect(useMeasure.getState().deleting).toEqual([])
+    off()
+  })
+
+  it('a measurement log is fetched on init and joins the Quantize logs', async () => {
+    const { useQuant } = await freshStore()
+    invoke.mockImplementation(async (ch: string, id?: string) => {
+      if (ch === 'quant:jobs') return []
+      if (ch === 'quant:measureJobs') return [measureJob('mj', 'running', 1)]
+      if (ch === 'quant:log') return id === 'mj' ? '[mqo] calibration run 1/2\n' : ''
+      return undefined
+    })
+    useQuant.getState().init()
+    await flush()
+    await flush()
+    expect(useQuant.getState().logs.mj).toBe('[mqo] calibration run 1/2\n')
+  })
+
+  it('History > Reopen fills the Measure section (not the confirmations) and loads the workflow again', async () => {
+    const { useMeasure, useQuant, useApp, useHistory } = await freshStore()
+    invoke.mockImplementation(async (ch: string) => (ch === 'quant:loadWorkflow' ? workflow() : ch === 'quant:inspect' ? info({ name: 'm/x.safetensors' }) : undefined))
+    const j = measureJob('h', 'done', 1)
+    j.request = { ...j.request, prompts: ['p1', 'p2'], seeds: [7, 8], confirmed: ['same-gpu'] }
+    await useHistory.getState().reopen({ kind: 'quantMeasure', job: j })
+    expect(useApp.getState().page).toBe('quantize')
+    expect(useQuant.getState().section).toBe('measure')
+    expect(useQuant.getState().source).toBe('m/x.safetensors')
+    expect(invoke).toHaveBeenCalledWith('quant:loadWorkflow', 'C:\\w\\flow.json')
+    const f = useMeasure.getState().form
+    expect([f.prompts, f.seedsText, f.device]).toEqual([['p1', 'p2'], '7, 8', { kind: 'gpu', index: 1 }])
+    expect(useMeasure.getState().confirmed).toEqual([])
+  })
+
+  it('Re-run starts with the same checks, and stops with the reason when a confirm needs a tick', async () => {
+    const calls: string[] = []
+    const run = async (check: QuantMeasureCheck) => {
+      const { useQuant, useHistory } = await freshStore()
+      invoke.mockImplementation(async (ch: string) => {
+        calls.push(ch)
+        if (ch === 'quant:loadWorkflow') return workflow()
+        if (ch === 'quant:inspect') return info({ name: 'm/x.safetensors' })
+        if (ch === 'quant:probe') return probe()
+        if (ch === 'quant:checkMeasure') return check
+        if (ch === 'quant:startMeasure') return measureJob('n', 'running', 9)
+        return undefined
+      })
+      useQuant.setState({ probe: probe() })
+      await useHistory.getState().rerun({ kind: 'quantMeasure', job: measureJob('h', 'done', 1) })
+    }
+    await run(clean)
+    expect(calls).toContain('quant:startMeasure')
+    calls.length = 0
+    await run({ ...clean, issues: [{ level: 'confirm', code: 'same-gpu', message: 'x' }] })
+    expect(calls).toContain('quant:checkMeasure')
+    expect(calls).not.toContain('quant:startMeasure')
+    calls.length = 0
+    await run({ ...clean, issues: [{ level: 'block', code: 'b', message: 'x' }] })
+    expect(calls).not.toContain('quant:startMeasure')
+  })
+
+  it('Remove calls history:remove with the quantMeasure kind', async () => {
+    const { useHistory } = await freshStore()
+    const entry: HistoryEntry = { kind: 'quantMeasure', job: measureJob('h', 'done') }
+    useHistory.setState({ entries: [entry] })
+    invoke.mockResolvedValue(undefined)
+    await useHistory.getState().remove(entry)
+    expect(invoke).toHaveBeenCalledWith('history:remove', 'quantMeasure', 'h')
+    expect(useHistory.getState().entries).toHaveLength(0)
+  })
+})
+
+// ---- Q3: mixes ----
+
+const mixLayer = (name: string, block: string, bf16: number, e8: number, e4: number): QuantReport['layers'][number] => ({
+  name,
+  block,
+  kind: 'attn',
+  shape: [64, 64],
+  params: 4096,
+  allowed: ['bf16', 'int8_convrot', 'nvfp4'],
+  bytes: { bf16, int8_convrot: Math.round(bf16 / 2), nvfp4: Math.round(bf16 / 4) },
+  error: { int8_convrot: { rel_mse: e8 }, nvfp4: { rel_mse: e4 } },
+  time_ms: { bf16: 4, int8_convrot: 2, nvfp4: 1 }
+})
+const mixReport: QuantReport = {
+  schema: 'mqo/1',
+  kind: 'report',
+  model: { name: 'm', sha256: 'f'.repeat(64) },
+  non_quantizable_bytes: 1000,
+  baseline_step_ms: 100,
+  layers: [mixLayer('a.q', 'blocks.0', 8000, 1e-5, 1e-3), mixLayer('a.k', 'blocks.0', 8000, 1e-4, 1e-2), mixLayer('b.q', 'blocks.1', 8000, 1e-3, 1e-1)]
+}
+const reportMeta = (over: Partial<QuantReportMeta> = {}): QuantReportMeta => ({
+  id: 'r1',
+  name: 'm 2026-11-30',
+  origin: 'measured',
+  source: 'flux/m.safetensors',
+  modelName: 'm',
+  modelSha256: 'f'.repeat(64),
+  reportSha256: 'a'.repeat(64),
+  createdAt: 1,
+  layers: 3,
+  hasTiming: true,
+  measureJobId: null,
+  ...over
+})
+
+describe('mix store', () => {
+  async function opened(meta: QuantReportMeta = reportMeta(), mixes: QuantMix[] = []) {
+    const stores = await freshStore()
+    invoke.mockImplementation(async (ch: string, ...args: unknown[]) => {
+      if (ch === 'quant:report') return { meta, report: mixReport, mixes }
+      if (ch === 'quant:reports') return [meta]
+      if (ch === 'quant:saveMixes') return args[1]
+      if (ch === 'quant:setReportSource') return { ...meta, source: args[1] as string }
+      if (ch === 'quant:buildMix') return { ...job('bj', 'running', 7), kind: 'mix', recipe: { source: meta.source ?? '', format: 'mix', outputName: (args[0] as { outputName: string }).outputName } }
+      return undefined
+    })
+    await stores.useMix.getState().selectReport('r1')
+    return stores
+  }
+
+  it('opening a report reads it and computes the first assignment with the real optimizer', async () => {
+    const { useMix } = await opened()
+    const s = useMix.getState()
+    expect(s.meta?.id).toBe('r1')
+    expect(s.report?.layers).toHaveLength(3)
+    expect(s.computeError).toBeNull()
+    expect(Object.keys(s.computed?.assignment.assignments ?? {})).toEqual(['a.q', 'a.k', 'b.q'])
+    expect(s.computed?.estimate.bf16Bytes).toBe(1000 + 24000)
+  })
+
+  it('a changed slider recomputes on the next frame and not before', async () => {
+    const { useMix } = await opened()
+    const before = useMix.getState().computed
+    useMix.getState().patchSettings({ mode: 'error_budget', budget: 0.0005 })
+    expect(useMix.getState().settings.budget).toBe(0.0005)
+    expect(useMix.getState().computed).toBe(before)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(useMix.getState().computed).not.toBe(before)
+    // Pinning a layer to nvfp4 changes the estimate: it shows up in the next computation.
+    useMix.getState().patchSettings({ budget: 0.0005, pins: { 'b.q': 'nvfp4' } })
+    useMix.getState().recomputeNow()
+    expect(useMix.getState().computed?.assignment.assignments['b.q']).toBe('nvfp4')
+  })
+
+  it('a vram target with no target starts at the all-int8 size', async () => {
+    const { useMix } = await opened()
+    // A realistic size: the target is kept in GB with two decimals.
+    const big = { ...mixReport, non_quantizable_bytes: 1e9, layers: mixReport.layers.map((l) => ({ ...l, bytes: { bf16: 8e9, int8_convrot: 4e9, nvfp4: 2e9 } })) }
+    useMix.setState({ report: big })
+    useMix.getState().setMode('vram_target')
+    expect(useMix.getState().settings.targetGb).toBe(13)
+  })
+
+  it('clicking a cell cycles its pin; release pins clears them all', async () => {
+    const { useMix } = await opened()
+    const pin = () => useMix.getState().settings.pins['a.q']
+    useMix.getState().cyclePin('a.q')
+    expect(pin()).toBe('bf16')
+    useMix.getState().cyclePin('a.q')
+    expect(pin()).toBe('int8_convrot')
+    useMix.getState().cyclePin('a.q')
+    expect(pin()).toBe('nvfp4')
+    useMix.getState().cyclePin('a.q')
+    expect(pin()).toBeUndefined()
+    useMix.getState().setPin('a.k', 'bf16')
+    useMix.getState().setPin('b.q', 'nvfp4')
+    useMix.getState().releasePins()
+    expect(useMix.getState().settings.pins).toEqual({})
+    useMix.getState().cyclePin('does.not.exist')
+    expect(useMix.getState().settings.pins).toEqual({})
+  })
+
+  it('Save as mix adds a uniquely named mix and saves it after a pause; Saved shows when the main process answered', async () => {
+    vi.useFakeTimers()
+    try {
+      const { useMix } = await opened()
+      const mix = useMix.getState().saveAsMix()
+      expect(mix?.name).toBe('Mix 1')
+      expect(useMix.getState().loadedMixId).toBe(mix?.id)
+      expect(useMix.getState().saveState).toBe('saving')
+      expect(useMix.getState().saveAsMix('mix 1')).toBeNull() // taken, whatever the case
+      expect(invoke).not.toHaveBeenCalledWith('quant:saveMixes', expect.anything(), expect.anything())
+      await vi.advanceTimersByTimeAsync(700)
+      expect(invoke).toHaveBeenCalledWith('quant:saveMixes', 'r1', [expect.objectContaining({ name: 'Mix 1' })])
+      expect(useMix.getState().saveState).toBe('saved')
+      expect(useMix.getState().saveAsMix()?.name).toBe('Mix 2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failed save keeps the edits, shows the error plainly, and the next flush tries again', async () => {
+    const { useMix } = await opened()
+    useMix.getState().saveAsMix()
+    invoke.mockRejectedValueOnce(new Error("Error invoking remote method 'quant:saveMixes': Error: Names must be unique."))
+    await useMix.getState().flushSave()
+    expect(useMix.getState().saveState).toBe('error')
+    expect(useMix.getState().saveError).toBe('Names must be unique.')
+    expect(useMix.getState().mixes).toHaveLength(1)
+    await useMix.getState().flushSave()
+    expect(useMix.getState().saveState).toBe('saved')
+  })
+
+  it('Load puts the mix settings into the controls, dropping pins the report cannot honour; Update mix stores the working settings', async () => {
+    const saved: QuantMix = {
+      id: 'm1',
+      name: 'Safe',
+      createdAt: 1,
+      updatedAt: 1,
+      settings: { mode: 'error_budget', budget: 0.01, targetGb: 0, speedWeight: 0.1, int8Threshold: 0.002, pins: { 'a.q': 'nvfp4', gone: 'bf16' } }
+    }
+    const { useMix } = await opened(reportMeta(), [saved])
+    useMix.getState().loadMix('m1')
+    const s = useMix.getState()
+    expect(s.loadedMixId).toBe('m1')
+    expect(s.settings.budget).toBe(0.01)
+    expect(s.settings.pins).toEqual({ 'a.q': 'nvfp4' })
+    useMix.getState().patchSettings({ budget: 0.2 })
+    useMix.getState().updateMix('m1')
+    expect(useMix.getState().mixes[0].settings.budget).toBe(0.2)
+    expect(useMix.getState().mixes[0].settings.pins).toEqual({ 'a.q': 'nvfp4' })
+  })
+
+  it('rename, duplicate and delete keep names unique and clear the loaded mix on delete', async () => {
+    const { useMix } = await opened()
+    const a = useMix.getState().saveAsMix('A')
+    useMix.getState().saveAsMix('B')
+    expect(useMix.getState().renameMix(a?.id ?? '', 'b')).toBe('Another mix already has this name.')
+    expect(useMix.getState().renameMix(a?.id ?? '', 'Alpha')).toBeNull()
+    useMix.getState().duplicateMix(a?.id ?? '')
+    expect(useMix.getState().mixes.map((m) => m.name)).toEqual(['Alpha', 'B', 'Alpha copy'])
+    useMix.getState().deleteMix(a?.id ?? '')
+    expect(useMix.getState().mixes.map((m) => m.name)).toEqual(['B', 'Alpha copy'])
+    expect(useMix.getState().loadedMixId).not.toBe(a?.id)
+  })
+
+  it('Build: the default output name follows the source and mix name; disabled without a source; sends a mix job into the Run card', async () => {
+    const noSource = await opened(reportMeta({ source: null }))
+    const mixA = noSource.useMix.getState().saveAsMix()
+    expect(noSource.useMix.getState().buildReason(mixA?.id ?? '')).toContain('source file of this report')
+    await noSource.useMix.getState().setReportSource('flux/m.safetensors')
+    expect(invoke).toHaveBeenCalledWith('quant:setReportSource', 'r1', 'flux/m.safetensors')
+    expect(noSource.useMix.getState().meta?.source).toBe('flux/m.safetensors')
+
+    const { useMix, useQuant } = await opened()
+    useQuant.setState({ probe: probe() })
+    const mix = useMix.getState().saveAsMix()
+    const id = mix?.id ?? ''
+    expect(useMix.getState().outputNameFor(id)).toBe('m_mix-1')
+    expect(useMix.getState().buildReason(id)).toBeNull()
+    useMix.getState().setOutputName(id, 'my build')
+    await useMix.getState().build(id)
+    // The stored mixes are brought up to date first, then the build starts.
+    const order = invoke.mock.calls.map((c) => c[0]).filter((c) => c === 'quant:saveMixes' || c === 'quant:buildMix')
+    expect(order).toEqual(['quant:saveMixes', 'quant:buildMix'])
+    expect(invoke).toHaveBeenCalledWith('quant:buildMix', { reportId: 'r1', mixId: id, outputName: 'my build' })
+    expect(useQuant.getState().jobs[0]).toMatchObject({ id: 'bj', kind: 'mix' })
+    expect(useMix.getState().building).toBe(false)
+    // While that build runs another one is refused with the reason.
+    expect(useMix.getState().buildReason(id)).toContain('run is going')
+  })
+
+  it('a failed set-source shows the main process message plainly and keeps the report without a source', async () => {
+    const { useMix } = await opened(reportMeta({ source: null }))
+    invoke.mockRejectedValueOnce(new Error("Error invoking remote method 'quant:setReportSource': Error: The file is not the model this report was measured from."))
+    await useMix.getState().setReportSource('other.safetensors')
+    expect(useMix.getState().sourceError).toBe('The file is not the model this report was measured from.')
+    expect(useMix.getState().meta?.source).toBeNull()
+  })
+
+  it('deleting the open report closes it and refreshes the list', async () => {
+    const { useMix } = await opened()
+    invoke.mockImplementation(async (ch: string) => (ch === 'quant:reports' ? [] : undefined))
+    await useMix.getState().deleteReport('r1')
+    expect(invoke).toHaveBeenCalledWith('quant:deleteReport', 'r1')
+    expect(useMix.getState().reportId).toBeNull()
+    expect(useMix.getState().report).toBeNull()
+    expect(useMix.getState().reports).toEqual([])
+  })
+
+  it('reportsChanged refreshes the list', async () => {
+    const { useMix } = await freshStore()
+    invoke.mockResolvedValue([reportMeta()])
+    const off = useMix.getState().init()
+    handlers.get('quant:reportsChanged')?.(null)
+    await flush()
+    expect(useMix.getState().reports.map((r) => r.id)).toEqual(['r1'])
+    off()
+  })
+
+  it('a mix build in History shows the Mixes section on its report and mix, and cannot be re-run', async () => {
+    const saved: QuantMix = { id: 'm1', name: 'Safe', createdAt: 1, updatedAt: 1, settings: { mode: 'error_budget', budget: 0.01, targetGb: 0, speedWeight: 0.1, int8Threshold: 0.002, pins: {} } }
+    const { useMix, useQuant, useApp, useHistory } = await opened(reportMeta(), [saved])
+    await useMix.getState().selectReport(null)
+    const entry: HistoryEntry = {
+      kind: 'quantize',
+      job: {
+        ...job('h', 'done'),
+        kind: 'mix',
+        mix: { reportId: 'r1', mixId: 'm1', mixName: 'Safe', estimate: { bytes: 1, stepMs: null, sumRelMse: 0 } },
+        recipe: { source: 'flux/m.safetensors', format: 'mix', outputName: 'm_safe' }
+      }
+    }
+    await useHistory.getState().reopen(entry)
+    expect(useQuant.getState().section).toBe('mixes')
+    expect(useApp.getState().page).toBe('quantize')
+    expect(useMix.getState().reportId).toBe('r1')
+    expect(useMix.getState().loadedMixId).toBe('m1')
+    invoke.mockClear()
+    await useHistory.getState().rerun(entry)
+    expect(invoke).not.toHaveBeenCalledWith('quant:start', expect.anything())
+    expect(invoke).not.toHaveBeenCalledWith('quant:buildMix', expect.anything())
+  })
+})
+
+describe('quant store: sections', () => {
+  it('remembers the chosen section and a mix recipe does not change the quick format', async () => {
+    const { useQuant } = await freshStore()
+    expect(useQuant.getState().section).toBe('quick')
+    useQuant.getState().setSection('mixes')
+    expect(useQuant.getState().section).toBe('mixes')
+    invoke.mockResolvedValue(info())
+    useQuant.getState().setFormat('nvfp4')
+    useQuant.getState().replaceRecipe({ source: 'a.safetensors', format: 'mix', outputName: 'a_mix' })
+    expect(useQuant.getState().format).toBe('nvfp4')
+  })
+})
+
+describe('mix store: saving while a save is out', () => {
+  /** saveMixes calls wait until released; every call's mixes are recorded. */
+  async function slowSaves() {
+    const stores = await freshStore()
+    const sent: QuantMix[][] = []
+    const release: Array<() => void> = []
+    const meta = reportMeta()
+    invoke.mockImplementation(async (ch: string, ...args: unknown[]) => {
+      if (ch === 'quant:report') return { meta, report: mixReport, mixes: [] }
+      if (ch === 'quant:saveMixes') {
+        const mixes = args[1] as QuantMix[]
+        sent.push(JSON.parse(JSON.stringify(mixes)))
+        await new Promise<void>((r) => release.push(r))
+        return mixes
+      }
+      if (ch === 'quant:buildMix') return { ...job('bj', 'running', 7), kind: 'mix', recipe: { source: 'flux/m.safetensors', format: 'mix', outputName: 'x' } }
+      return undefined
+    })
+    stores.useQuant.setState({ probe: probe() })
+    await stores.useMix.getState().selectReport('r1')
+    return { ...stores, sent, release }
+  }
+
+  it('an edit made while a save is out is not overwritten by its answer, and is saved afterwards', async () => {
+    const { useMix, sent, release } = await slowSaves()
+    const a = useMix.getState().saveAsMix('A')
+    const first = useMix.getState().flushSave()
+    await flush()
+    expect(sent).toHaveLength(1)
+    useMix.getState().renameMix(a?.id ?? '', 'Alpha')
+    // The old answer comes back with the old name.
+    release[0]()
+    await flush()
+    await flush()
+    expect(useMix.getState().mixes[0].name).toBe('Alpha')
+    // The edit is sent without anyone asking again.
+    expect(sent).toHaveLength(2)
+    expect(sent[1][0].name).toBe('Alpha')
+    release[1]()
+    await first
+    expect(useMix.getState().mixes[0].name).toBe('Alpha')
+    expect(useMix.getState().saveState).toBe('saved')
+  })
+
+  it('flushSave while a save is out waits for it and then sends the newer edit', async () => {
+    const { useMix, sent, release } = await slowSaves()
+    useMix.getState().saveAsMix('A')
+    void useMix.getState().flushSave()
+    await flush()
+    useMix.getState().saveAsMix('B')
+    let done = false
+    const second = useMix.getState().flushSave().then(() => (done = true))
+    await flush()
+    expect(done).toBe(false)
+    release[0]()
+    await flush()
+    await flush()
+    expect(sent.length).toBeGreaterThanOrEqual(2)
+    release[release.length - 1]()
+    await second
+    expect(sent[sent.length - 1].map((m) => m.name)).toEqual(['A', 'B'])
+  })
+
+  it('Build waits for the save that is out before it asks the main process to build', async () => {
+    const { useMix, release } = await slowSaves()
+    const m = useMix.getState().saveAsMix('A')
+    const id = m?.id ?? ''
+    void useMix.getState().flushSave()
+    await flush()
+    const building = useMix.getState().build(id)
+    await flush()
+    expect(invoke).not.toHaveBeenCalledWith('quant:buildMix', expect.anything())
+    release[0]()
+    await flush()
+    await flush()
+    expect(invoke).toHaveBeenCalledWith('quant:buildMix', expect.objectContaining({ mixId: id }))
+    await building
+  })
+
+  it('Export waits for the save that is out too', async () => {
+    const { useMix, release } = await slowSaves()
+    const m = useMix.getState().saveAsMix('A')
+    void useMix.getState().flushSave()
+    await flush()
+    const exporting = useMix.getState().exportRecipe(m?.id ?? '')
+    await flush()
+    expect(invoke).not.toHaveBeenCalledWith('quant:exportRecipe', expect.anything(), expect.anything())
+    release[0]()
+    await exporting
+    expect(invoke).toHaveBeenCalledWith('quant:exportRecipe', 'r1', m?.id)
+  })
+
+  it('switching reports waits for the save that is out', async () => {
+    const { useMix, release } = await slowSaves()
+    useMix.getState().saveAsMix('A')
+    void useMix.getState().flushSave()
+    await flush()
+    const switching = useMix.getState().selectReport(null)
+    await flush()
+    expect(useMix.getState().reportId).toBe('r1')
+    release[0]()
+    await switching
+    expect(useMix.getState().reportId).toBeNull()
+  })
+
+  it('Build is off for the loaded mix while the working settings differ from it, and says so', async () => {
+    const { useMix } = await slowSaves()
+    const m = useMix.getState().saveAsMix('A')
+    const id = m?.id ?? ''
+    expect(useMix.getState().buildReason(id)).toBeNull()
+    useMix.getState().patchSettings({ budget: 0.2 })
+    expect(useMix.getState().buildReason(id)).toBe('Update the mix first, or load it again: Build uses the saved mix.')
+    useMix.getState().loadMix(id)
+    expect(useMix.getState().buildReason(id)).toBeNull()
+  })
+})
+
+describe('measure store: replacing the request', () => {
+  it('a check that was out for the previous form is dropped, and Measure waits while the workflow loads', async () => {
+    const { useMeasure, useQuant } = await freshStore()
+    const answers: Array<(c: QuantMeasureCheck) => void> = []
+    let loading: (w: GridTemplateInfo) => void = () => undefined
+    invoke.mockImplementation((ch: string) => {
+      if (ch === 'quant:checkMeasure') return new Promise((res) => answers.push(res))
+      if (ch === 'quant:loadWorkflow') return new Promise((res) => (loading = res))
+      if (ch === 'quant:inspect') return Promise.resolve(info({ name: 'm/x.safetensors' }))
+      return Promise.resolve(undefined)
+    })
+    useQuant.setState({ probe: probe(), source: 'm/x.safetensors', info: info() })
+    // A first form with a check out.
+    useMeasure.setState({ workflow: workflow(), form: { ...useMeasure.getState().form, workflowPath: 'C:\\w\\flow.json', prompts: ['one'], device: { kind: 'cpu' } } })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(answers).toHaveLength(1)
+    // History reopens another request: the old check must not land.
+    const other = measureJob('o', 'done', 2).request
+    const replacing = useMeasure.getState().replaceRequest({ ...other, prompts: ['two'], device: { kind: 'cpu' } })
+    await flush()
+    answers[0]({ ...clean, runs: 77 })
+    await flush()
+    expect(useMeasure.getState().check).toBeNull()
+    expect(useMeasure.getState().loadingWorkflow).toBe(true)
+    expect(useMeasure.getState().startReason()).toBe('The workflow is loading.')
+    loading(workflow())
+    await replacing
+    expect(useMeasure.getState().loadingWorkflow).toBe(false)
+  })
+
+  it('an answer for inputs that changed since the check was sent is ignored', async () => {
+    const { useMeasure, useQuant } = await freshStore()
+    const answers: Array<(c: QuantMeasureCheck) => void> = []
+    invoke.mockImplementation((ch: string) => (ch === 'quant:checkMeasure' ? new Promise((res) => answers.push(res)) : Promise.resolve(undefined)))
+    useQuant.setState({ probe: probe(), source: 'm/x.safetensors', info: info() })
+    useMeasure.setState({ workflow: workflow(), form: { ...useMeasure.getState().form, workflowPath: 'C:\\w\\flow.json', prompts: ['one'], device: { kind: 'cpu' } } })
+    void useMeasure.getState().runCheck()
+    await flush()
+    // Change the form without going through scheduleCheck (so the sequence number does not move).
+    useMeasure.setState({ form: { ...useMeasure.getState().form, steps: 12 } })
+    answers[0]({ ...clean, runs: 5 })
+    await flush()
+    expect(useMeasure.getState().check).toBeNull()
   })
 })

@@ -10,6 +10,9 @@ import { useGrid } from './grid'
 import { useLoraMerge } from './loraMerge'
 import { useMerge } from './merge'
 import { blockState, useQuant } from './quant'
+import { useMeasure } from './quantMeasure'
+import { useMix } from './quantMix'
+import { measureJobIsActive } from '../lib/quantMeasure'
 import { quantBlockReason } from '../lib/quant'
 
 interface HistoryStore {
@@ -113,8 +116,20 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       return true
     }
     if (e.kind === 'quantize') {
+      if (e.job.recipe.format === 'mix') {
+        // A mix build has no quick recipe to fill: open the Mixes section on its report and mix.
+        useQuant.getState().setSection('mixes')
+        openPage('quantize')
+        if (e.job.mix) await useMix.getState().openMix(e.job.mix.reportId, e.job.mix.mixId)
+        return true
+      }
+      useQuant.getState().setSection('quick')
       useQuant.getState().replaceRecipe(e.job.recipe)
       openPage('quantize')
+      return true
+    }
+    if (e.kind === 'quantMeasure') {
+      await useMeasure.getState().replaceRequest(e.job.request)
       return true
     }
     openPage('sweep')
@@ -126,16 +141,21 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       connected: connected(),
       merges: useMerge.getState().jobs,
       loraMerges: useLoraMerge.getState().jobs,
-      quantizes: useQuant.getState().jobs
+      quantizes: useQuant.getState().jobs,
+      measures: useMeasure.getState().jobs
     })
     if (blocked) {
       toast.error(blocked)
       return
     }
+    if (e.kind === 'quantMeasure') {
+      await useMeasure.getState().rerun(e.job.request)
+      return
+    }
     const ok = await get().reopen(e)
     if (e.kind === 'quantize') {
       await useQuant.getState().ensureReady()
-      const reason = quantBlockReason(blockState(useQuant.getState()))
+      const reason = quantBlockReason({ ...blockState(useQuant.getState()), measureBusy: useMeasure.getState().jobs.some((j) => measureJobIsActive(j.status)) })
       if (reason) {
         toast.error(`Re-run did not start: ${reason}`)
         return

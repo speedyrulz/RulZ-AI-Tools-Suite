@@ -18,7 +18,7 @@ function versions(p: QuantProbe): string {
 }
 
 /** Result of the engine check in WSL. */
-export function EngineCard() {
+export function EngineCard({ compact = false }: { compact?: boolean }) {
   const probe = useQuant((s) => s.probe)
   const probing = useQuant((s) => s.probing)
   const probeError = useQuant((s) => s.probeError)
@@ -37,7 +37,7 @@ export function EngineCard() {
   return (
     <Card
       title="Engine"
-      description="Quantizing runs in WSL with your ComfyUI Python, on the CPU. The first check copies the bundled engine in."
+      description={compact ? undefined : 'Quantizing runs in WSL with your ComfyUI Python, on the CPU. The first check copies the bundled engine in.'}
       actions={
         <Button size="sm" disabled={probing} onClick={() => void runProbe()}>
           <RefreshCw size={14} className={probing ? 'animate-spin' : undefined} />
@@ -48,7 +48,7 @@ export function EngineCard() {
       <div className="space-y-2">
         <StatusChip tone={status.tone} label={status.label} busy={status.busy} />
         {probeError && <p className="text-[13px] break-words text-danger-text">{probeError}</p>}
-        {probe && <p className="text-xs text-faint tabular-nums">{versions(probe) || 'No versions reported.'}</p>}
+        {probe && !compact && <p className="text-xs text-faint tabular-nums">{versions(probe) || 'No versions reported.'}</p>}
         {probe?.problems.map((p) => (
           <p key={p} className="text-[13px] break-words text-danger-text">
             {p}

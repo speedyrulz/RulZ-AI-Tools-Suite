@@ -5,7 +5,12 @@ import { call, errText, invoke } from '../lib/api'
 import { appendLog, buildQuantRecipe, defaultOutputName, mergeSnapshot, quantBlockReason, upsertQuantJob, type QuantBlockState } from '../lib/quant'
 import { useApp } from './app'
 
+/** The three parts of the Quantize page. */
+export type QuantSection = 'quick' | 'measure' | 'mixes'
+
 interface QuantStore {
+  section: QuantSection
+  setSection: (s: QuantSection) => void
   probe: QuantProbe | null
   probing: boolean
   probeError: string | null
@@ -77,6 +82,7 @@ export const blockState = (s: QuantStore): QuantBlockState => ({
 })
 
 export const useQuant = create<QuantStore>((set, get) => ({
+  section: 'quick',
   probe: null,
   probing: false,
   probeError: null,
@@ -93,6 +99,8 @@ export const useQuant = create<QuantStore>((set, get) => ({
   jobs: [],
   starting: false,
   logs: {},
+
+  setSection: (section) => set({ section }),
 
   runProbe: async () => {
     const seq = ++probeSeq
@@ -169,7 +177,8 @@ export const useQuant = create<QuantStore>((set, get) => ({
   },
 
   replaceRecipe: (recipe) => {
-    set({ format: recipe.format, outputName: recipe.outputName, nameTouched: true, source: recipe.source, info: null, inspectError: null })
+    // A mix build has no quick format: the form keeps its own.
+    set({ format: recipe.format === 'mix' ? get().format : recipe.format, outputName: recipe.outputName, nameTouched: true, source: recipe.source, info: null, inspectError: null })
     void get().inspect()
   },
 
@@ -216,8 +225,9 @@ export const useQuant = create<QuantStore>((set, get) => ({
       let next = get().jobs
       for (const j of jobs) next = upsertQuantJob(next, j)
       set({ jobs: next })
-      // A page opened after a run started: fill in what was logged before.
-      for (const j of jobs) {
+      // A page opened after a run started: fill in what was logged before (measurements log here too).
+      const measures = (await call('quant:measureJobs')) ?? []
+      for (const j of [...jobs, ...measures]) {
         fetching.set(j.id, '')
         const snapshot = await call('quant:log', j.id)
         const live = fetching.get(j.id) ?? ''
