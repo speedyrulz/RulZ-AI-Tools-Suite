@@ -409,6 +409,41 @@ async def test_reboot_update_and_clear_confirm_first(env):
 
 
 @pytest.mark.anyio
+async def test_removing_one_queue_entry_confirms_first(env):
+    """Review 0.9.0: removing a waiting run frees its reserved folders, so it asks first; Cancel does nothing."""
+    queue = {"paused": False, "starting": [], "recent": [], "waiting": [{"id": "w1", "job": "later"}]}
+    fleet = Holder.fleet = FakeFleet([inst(5)], [], queue, env.tmp)
+    async with simulate() as user:
+        await open_fleet(user)
+        await user.should_see(marker="fleet-queue-remove-w1", retries=30)
+        Holder.answer = False
+        user.find(marker="fleet-queue-remove-w1").click()
+        assert await wait_until(lambda: Holder.confirms)
+        await asyncio.sleep(0.3)
+        assert not fleet.calls("queue_edit")
+        assert "later" in Holder.confirms[0][0]
+        Holder.answer = True
+        user.find(marker="fleet-queue-remove-w1").click()
+        assert await wait_until(lambda: fleet.calls("queue_edit"))
+        assert fleet.calls("queue_edit")[0][1:3] == ("remove", "w1")
+
+
+def test_without_the_send_planner_nothing_is_queued(monkeypatch):
+    """Review 0.9.0: no music_plan at all -> refused (never the raw config without instance paths and pins)."""
+    import importlib as _il
+    real = _il.import_module
+
+    def no_planner(name, *a, **k):
+        if name == "music_plan":
+            raise ImportError("gone")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(fleet_page.importlib, "import_module", no_planner)
+    out = fleet_page._fallback_plan_queue({"family": "acestep15", "dataset": "C:/x"}, Path("."))
+    assert out["refused"] and "planner" in out["refused"] and out["push"] == []
+
+
+@pytest.mark.anyio
 async def test_clear_queue_cancel_in_the_real_dialog_does_nothing(env):
     queue = {"paused": False, "starting": [], "recent": [], "waiting": [{"id": "w1", "job": "later"}]}
     fleet = Holder.fleet = FakeFleet([], [], queue, env.tmp)

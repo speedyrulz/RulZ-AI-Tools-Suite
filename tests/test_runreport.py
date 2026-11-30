@@ -159,6 +159,24 @@ def test_pdf_says_so_when_dataset_is_not_on_this_pc(tmp_path, monkeypatch):
     assert any("instance 7" in p for p in seen["para"])
 
 
+def test_a_remote_runs_relative_dataset_is_never_read_from_this_pc(tmp_path, monkeypatch):
+    """Review 0.9.0: a same-named folder in the working directory (or beside the run) must not get into the report."""
+    folder = tmp_path / "out" / "run"
+    folder.parent.mkdir()
+    _run(folder, dataset="datasets/mine")
+    (folder / "remote.json").write_text(json.dumps({"instance": 7}), encoding="utf-8")
+    for base in (tmp_path, tmp_path / "out"):  # the working directory and the output root's parent
+        unrelated = base / "datasets" / "mine"
+        unrelated.mkdir(parents=True, exist_ok=True)
+        (unrelated / "secret.wav").write_bytes(b"x")
+        (unrelated / "secret.caption.txt").write_text("private caption", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    seen = _capture(monkeypatch)
+    make_report(folder, png=False)
+    assert not any(cols[0][0] == "Song" for cols, _ in seen["rows"])
+    assert not any("private caption" in p for p in seen["para"])
+
+
 def test_pdf_log_keeps_last_50_problems_and_every_score(tmp_path, monkeypatch):
     folder = tmp_path / "run"
     _run(folder)

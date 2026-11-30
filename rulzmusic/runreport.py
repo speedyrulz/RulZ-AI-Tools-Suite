@@ -585,19 +585,19 @@ def _overview(plt, height, folder, infos, race, sections=None):
 
 
 def _dataset_folder(folder, config):
-    """The dataset folder named in the config when it exists on this PC (as given, or beside the run's output root)."""
+    """The dataset folder named in the config, only when it is an absolute path on this PC and the run was trained here.
+    A remote run's config holds the instance's relative path (datasets/<name>), which says nothing about this PC: it
+    is never looked up here, so an unrelated folder of the same name can never get into a report (review 0.9.0)."""
     name = config.get("dataset")
-    if not name or not isinstance(name, str):
+    if not name or not isinstance(name, str) or (folder / "remote.json").exists():
         return None
     given = Path(name)
-    bases = [Path.cwd(), folder.parent.parent, folder.parent, folder]
-    for candidate in ([given] if given.is_absolute() else [b / given for b in bases]):
-        try:
-            if candidate.is_dir():
-                return candidate
-        except OSError:
-            pass
-    return None
+    if not given.is_absolute():
+        return None
+    try:
+        return given if given.is_dir() else None
+    except OSError:
+        return None
 
 
 def _read_songs(root):
