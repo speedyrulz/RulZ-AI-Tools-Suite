@@ -378,3 +378,17 @@ def test_a_missing_copy_detector_is_said_not_silent(dataset, monkeypatch):
     assert report["duplicates"]["available"] is False and report["duplicates"]["groups"] == []
     assert any("near-identical photo check was skipped" in w for w in report["warnings"])
     assert report["faces"]["pose"]["frontal"] == 6  # faces still ran
+
+
+def test_a_report_naming_files_outside_the_dataset_is_ignored(tmp_path):
+    import json
+    from rulztrainer import datacheck as dc
+    cache = tmp_path / dc.CACHE_DIR
+    cache.mkdir()
+    for bad in (r"..\secret.png", r"C:\Windows\win.ini", r"\\server\share\x.png", "../up.png", "/etc/passwd"):
+        report = {"version": dc.VERSION, "stamps": {}, "duplicates": {"groups": [{"files": ["a.png", bad]}]}}
+        (cache / dc.REPORT_FILE).write_text(json.dumps(report), encoding="utf-8")
+        assert dc.load_report(tmp_path) is None, bad
+    ok = {"version": dc.VERSION, "stamps": {}, "duplicates": {"groups": [{"files": ["a.png", "sub/b.png"]}]}}
+    (cache / dc.REPORT_FILE).write_text(json.dumps(ok), encoding="utf-8")
+    assert dc.load_report(tmp_path) is not None
