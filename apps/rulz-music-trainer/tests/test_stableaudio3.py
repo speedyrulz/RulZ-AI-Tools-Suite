@@ -620,3 +620,106 @@ def test_build_with_local_files_loads_the_weights_from_model_safetensors(tmp_pat
     for key, value in loaded.items():
         assert torch.equal(value, source[key]), key
     assert stage.license_file() == folder / "LICENSE.md"
+
+
+# ---- ComfyUI DoRA scale and the all-or-nothing install
+
+def _comfy_weight(base: torch.Tensor, comfy: dict, stem: str) -> torch.Tensor:
+    """ComfyUI's LoRA / DoRA math (comfy/weight_adapter: LoRAAdapter.calculate_weight, base.weight_decompose)."""
+    w = base.float().clone()
+    up, down = comfy[f"{stem}.lora_B.weight"].float(), comfy[f"{stem}.lora_A.weight"].float()
+    alpha = float(comfy[f"{stem}.alpha"]) / down.shape[0]
+    diff = torch.mm(up.flatten(1), down.flatten(1)).reshape(w.shape)
+    scale = comfy.get(f"{stem}.dora_scale")
+    if scale is None:
+        return w + alpha * diff
+    calc = w + alpha * diff
+    assert scale.shape[0] == w.shape[0] and scale.ndim == w.ndim  # the output (row) axis
+    norm = w.reshape(w.shape[0], -1).norm(dim=1, keepdim=True).reshape(w.shape[0], *[1] * (w.dim() - 1))
+    return calc * (scale.float() / (norm + torch.finfo(w.dtype).eps))
+
+
+@pytest.mark.parametrize("adapter,medium", [("lora", False), ("dora-rows", True)])
+def test_comfyui_math_gives_the_adapted_weight(tmp_path, adapter, medium):
+    stage, model, _ = make_stage(adapter, medium, tmp_path=tmp_path)
+    stage.load_trainable({})
+    with torch.no_grad():
+        for _, p in stage.lora_layers:
+            p.lora_A.copy_(p.lora_A.half().float())
+            p.lora_B.copy_((torch.randn(p.lora_B.shape) * 0.1).half().float())
+            if hasattr(p, "magnitude"):
+                p.magnitude.mul_(1 + 0.2 * torch.randn(p.magnitude.shape))
+    comfy = load_file(str(stage.export_run(tmp_path / "out", "c", {"steps": 1})["lora"]))
+    worst = 0.0
+    for name, module in model.model.named_modules():
+        params = getattr(module, "parametrizations", None)
+        if params is None or not hasattr(params, "weight"):
+            continue
+        stem = "diffusion_model." + name[len("model."):]
+        got = _comfy_weight(params.weight.original.detach(), comfy, stem)
+        worst = max(worst, float((got - module.weight.detach()).abs().max()))
+    assert worst < 1e-5
+
+
+def _fail_on_nth_replace(monkeypatch, n: int):
+    real = export.os.replace
+    calls = {"n": 0}
+
+    def flaky(src, dst):
+        if Path(src).parent.name.startswith(".export-") and not Path(dst).parent.name.startswith(".export-"):
+            # a new file moved from the staging folder to its final name (not a temporary file or a backup)
+            calls["n"] += 1
+            if calls["n"] == n:
+                raise PermissionError("file in use")
+        return real(src, dst)
+
+    monkeypatch.setattr(export.os, "replace", flaky)
+
+
+def test_live_export_failure_leaves_the_earlier_set(tmp_path, monkeypatch):
+    stage, _, _ = make_stage("dora-rows", True, tmp_path=tmp_path)
+    stage.load_trainable({})
+    out = tmp_path / "out"
+    first = stage.export_run(out, "x", {"steps": 1})
+    before = {k: p.read_bytes() for k, p in first.items()}
+    with torch.no_grad():
+        for _, p in stage.lora_layers:
+            p.lora_B.add_(0.5)
+    _fail_on_nth_replace(monkeypatch, 3)  # the third new file cannot be moved in
+    with pytest.raises(PermissionError):
+        stage.export_run(out, "x", {"steps": 2})
+    assert {k: p.read_bytes() for k, p in first.items()} == before
+    assert sorted(p.name for p in out.iterdir()) == sorted(p.name for p in first.values())  # no staging or backups
+    monkeypatch.undo()
+    second = stage.export_run(out, "x", {"steps": 2})
+    assert second["lora"].read_bytes() != before["lora"]
+    assert sorted(p.name for p in out.iterdir()) == sorted(p.name for p in first.values())
+
+
+def test_keep_failure_leaves_the_earlier_keep(tmp_path, monkeypatch):
+    from rulzmusic.train import RunConfig
+
+    stage, model, cfg = make_stage("dora-rows", True, tmp_path=tmp_path)
+    model_dir = write_model_dir(tmp_path / "model", model, cfg, tmp_path / "LICENSE.md")
+    nets = stage.load_trainable({})
+    run = tmp_path / "run"
+    for step in (1, 2):
+        with torch.no_grad():
+            for _, p in stage.lora_layers:
+                p.lora_B.add_(0.1 * step)
+        ck = run / "checkpoints" / f"checkpoint-{step:06d}"
+        ck.mkdir(parents=True)
+        save_file({k: v.detach().contiguous() for k, v in trainable_parameters(nets).items()},
+                  str(ck / "trainable.safetensors"))
+        (ck / "state.json").write_text(json.dumps({"format": 1, "step": step}), encoding="utf-8")
+    cfg_run = RunConfig.from_dict({
+        "family": "stableaudio3", "dataset": str(tmp_path), "output_dir": str(run), "name": "song",
+        "model": {"variant": "medium-base", "adapter": "dora-rows", "model_dtype": "float32", "max_seconds": 8.0,
+                  "model_dir": str(model_dir)}})
+    kept = keep.export_from_checkpoint(run, 1, "pick", cfg_run)
+    before = {k: Path(v).read_bytes() for k, v in kept.items() if k != "step"}
+    _fail_on_nth_replace(monkeypatch, 2)
+    with pytest.raises(PermissionError):
+        keep.export_from_checkpoint(run, 2, "pick", cfg_run)
+    assert {k: Path(v).read_bytes() for k, v in kept.items() if k != "step"} == before
+    assert not [p for p in run.iterdir() if p.name.startswith(".")]

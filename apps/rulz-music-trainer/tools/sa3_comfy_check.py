@@ -11,8 +11,9 @@ For each adapter subfolder (lora, dora-rows):
 2. The ComfyUI file is loaded with `comfy.lora.load_lora` onto ComfyUI's generic key map (`diffusion_model.<module>`
    for every weight of that model, as `model_lora_keys_unet` builds it), and each patch is applied with
    `comfy.lora.calculate_weight` to the saved base weight.
-3. The result is compared with this app's adapted weights: LoRA should match to float rounding; DoRA-rows is
-   reported (ComfyUI divides by the base weight's row norm, the official forward by the adapted weight's).
+3. The result is compared with this app's adapted weights: both must match to float rounding (1e-5). For DoRA-rows
+   the file's dora_scale already carries ||W0||_row / ||W0 + s B A||_row, which undoes ComfyUI's division by the base
+   weight's row norm; the eps ComfyUI adds to that norm (of the weight's dtype) is the remaining difference.
 """
 from __future__ import annotations
 
@@ -100,9 +101,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  max |ComfyUI weight - this app's adapted weight| = {worst:.3e} (relative to the weight {rel:.3e})")
         for p in problems:
             print(f"  PROBLEM: {p}")
-        if problems or (adapter == "lora" and not worst <= 1e-5):
+        if problems or not worst <= 1e-5:
             failed = True
-    print("FAILED" if failed else "LoRA exact; DoRA-rows difference reported above")
+    print("FAILED" if failed else "LoRA and DoRA-rows match this app's adapted weights (to ComfyUI's eps and rounding)")
     return 1 if failed else 0
 
 

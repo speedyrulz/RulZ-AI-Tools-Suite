@@ -8,9 +8,6 @@ variant's model.safetensors, one key at a time on the CPU (never the whole model
 from __future__ import annotations
 
 import dataclasses
-import os
-import shutil
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -98,8 +95,8 @@ def baked_norms(tensors: dict[str, torch.Tensor], weights: dict[str, torch.Tenso
 
 def export_from_checkpoint(run: str | Path, step: int, name: str | None, cfg: Any) -> dict:
     """Write the four export files of `checkpoint-<step>` into the run folder; returns {"lora", "sa3_lora",
-    "notice", "license", "step"}. The four files are written to a staging folder first and then moved in, so a
-    failed export leaves an earlier Keep of the same name as it was."""
+    "notice", "license", "step"}. The four files are installed as one set (export.write_exports), so a failed export
+    leaves an earlier Keep of the same name as it was."""
     from ...train import resolve_rights
     from .family import local_files
 
@@ -118,19 +115,14 @@ def export_from_checkpoint(run: str | Path, step: int, name: str | None, cfg: An
     modules = sorted({export.split_key(k)[0] for k in tensors})
     baked: dict[str, torch.Tensor] = {}
     ndims: dict[str, int] = {}
+    row_norms: dict[str, torch.Tensor] = {}
     if settings.adapter == "dora-rows":
         weights = base_weights(files.ckpt_path, modules, torch_dtype(settings.model_dtype))
         baked = baked_norms(tensors, weights, settings)
         ndims = {m: int(w.ndim) for m, w in weights.items()}
+        row_norms = {m: export.row_norm(w) for m, w in weights.items()}
     rights = resolve_rights(cfg)
     meta = {"trainer": export.TRAINER_NAME, "steps": step, "rights_source": rights["source"],
             "rights_note": rights["note"], "chosen_step": step}
-    staging = run / f".keep-{uuid.uuid4().hex[:8]}"
-    try:
-        written = export.write_exports(staging, name, tensors, baked, ndims, settings, meta, files.license_path)
-        final = {key: run / path.name for key, path in written.items()}
-        for key, path in written.items():
-            os.replace(path, final[key])
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+    final = export.write_exports(run, name, tensors, baked, ndims, settings, meta, files.license_path, row_norms)
     return {**{k: str(v) for k, v in final.items()}, "step": step}
