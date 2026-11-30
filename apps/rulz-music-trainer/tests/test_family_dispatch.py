@@ -93,3 +93,29 @@ def test_no_lyrics_prompts_and_scorer(tmp_path):
     scorer = Scorer(tmp_path, settings, train_rels=[], held_out=[], supports_lyrics=False,
                     factories={"lyrics": lambda device: pytest.fail("lyric scorer constructed")})
     assert scorer._score_lyrics({}, {}, None, None, "words") is None
+
+
+@pytest.mark.parametrize("given, expected", [
+    ({"steps": 1}, ("reference", 0.1, 0.0)),
+    ({"steps": 1, "timestep_mode": "uniform", "caption_dropout": 0.0, "max_grad_norm": 1.0}, ("uniform", 0.0, 1.0)),
+])
+def test_stableaudio3_loop_defaults_fill_only_missing_keys(monkeypatch, tmp_path, given, expected):
+    seen = {}
+
+    class Captured(Exception):
+        pass
+
+    def fake_train(stage, items, loop_cfg, **kw):
+        seen["cfg"] = loop_cfg
+        raise Captured
+
+    monkeypatch.setattr(cli, "train", fake_train)
+    data = tmp_path / "data"
+    _song(data, "song")
+    cfg = cli.RunConfig.from_dict({"family": "stableaudio3", "dataset": str(data), "output_dir": str(tmp_path / "out"),
+                                   "name": "test", "train": given})
+    family = SimpleNamespace(settings=SimpleNamespace(variant="v1"))
+    with pytest.raises(Captured):
+        cli.run(cfg, family_factory=lambda cfg: (family, CliFakeStage()), job_dir=tmp_path / "job")
+    loop_cfg = seen["cfg"]
+    assert (loop_cfg.timestep_mode, loop_cfg.caption_dropout, loop_cfg.max_grad_norm) == expected
