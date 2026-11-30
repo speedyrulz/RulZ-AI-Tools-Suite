@@ -672,8 +672,9 @@ class StableAudio3Stage(Stage):
         tensors = export.live_state_dict(self.model, settings)
         baked = export.live_baked_norms(self.model, settings)
         shapes = export.live_weight_ndims(self.model)
+        norms = export.live_row_norms(self.model) if settings.adapter == "dora-rows" else None
         return export.write_exports(Path(out_dir), name, tensors, baked, shapes, settings, meta,
-                                    self.license_file())
+                                    self.license_file(), norms)
 
     def license_file(self) -> Path:
         path = self.license_path if self.license_path is not None else (

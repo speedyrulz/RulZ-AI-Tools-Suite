@@ -18,7 +18,7 @@ from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
 
 SA3_HINT = ("Stable Audio 3 makes instrumental music and sound effects; lyrics are not used. "
-            "DoRA files load in ComfyUI only approximately.")
+            "In ComfyUI, DoRA files load exactly on the base model they were trained on and closely on the tuned models.")
 
 _FALLBACK_RACE_SETTINGS: dict[str, dict[str, str]] = {
     "rank": {"label": "Rank", "type": "int",

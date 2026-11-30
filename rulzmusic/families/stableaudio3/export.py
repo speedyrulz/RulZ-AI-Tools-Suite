@@ -5,8 +5,12 @@
   `.alpha` (the LoRA alpha; ComfyUI scales by alpha / rank) and, for DoRA-rows, `.dora_scale` [out, 1] (Conv1d
   [out, 1, 1]) in float32, the shape that makes ComfyUI's weight_decompose use the output (row) axis. `<module>` is the
   module path inside the official DiffusionTransformer (for example `transformer.layers.0.self_attn.to_qkv`).
-  ComfyUI's DoRA normalises by the base weight's row norm where the official forward uses the adapted weight's, so a
-  DoRA file is only close there; plain LoRA is exact. Conditioner adapters have no ComfyUI key and are left out.
+  ComfyUI's weight_decompose computes (W0 + s B A) * dora_scale / (||W0||_row + eps), dividing by the base weight's
+  row norm, where the official DoRA forward divides by the adapted weight's, ||W0 + s B A||_row. So the file's
+  dora_scale is magnitude * ||W0||_row / ||W0 + s B A||_row (the official baked norm), which makes ComfyUI give the
+  official adapted weight on the base model it was trained on; what is left is ComfyUI's eps (of the weight's dtype)
+  and float rounding. On another model (a tuned one) both norms differ, and DoRA is close rather than exact there.
+  Plain LoRA is exact. Conditioner adapters have no ComfyUI key and are left out.
 - `<name>_sa3.safetensors`, the official layout (stable_audio_3 save_lora_safetensors): the keys
   `model.<module>.parametrizations.weight.0.lora_A` / `lora_B` / `magnitude` (and `conditioners.<module>...` for the
   conditioner) in float16, the DoRA row norms `...baked_vnorm_row` in float32, and `lora_config` in the metadata.
@@ -14,12 +18,17 @@
   changed) and `<name>.LICENSE.md` (a copy of the base model's LICENSE.md), which the licence requires beside a
   shared derivative.
 
-Both weight files carry the licence and notice in their metadata too.
+Both weight files carry the licence and notice in their metadata too. The four files are written to a staging folder
+first and then moved into place together: an earlier export of the same name is moved aside and put back if any step
+fails, so a failed export leaves the earlier set as it was.
 """
 from __future__ import annotations
 
 import json
 import logging
+import os
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +93,24 @@ def live_weight_ndims(model: nn.Module) -> dict[str, int]:
     return out
 
 
+def live_row_norms(model: nn.Module) -> dict[str, torch.Tensor]:
+    """The row norms ||W0||_row of each adapted base weight (float32, from the weight as training holds it), by
+    official module key: the ComfyUI dora_scale needs them."""
+    out: dict[str, torch.Tensor] = {}
+    for root in (model.model, model.conditioner):
+        for name, module in root.named_modules():
+            params = getattr(module, "parametrizations", None)
+            if params is not None and hasattr(params, "weight"):
+                out[name] = row_norm(params.weight.original)
+    return out
+
+
+def row_norm(weight: torch.Tensor) -> torch.Tensor:
+    """||W0||_row in float32, on the CPU."""
+    w0 = weight.detach().reshape(weight.shape[0], -1).to(torch.float32)
+    return torch.linalg.norm(w0, dim=1).cpu()
+
+
 def baked_norm(weight: torch.Tensor, lora_a: torch.Tensor, lora_b: torch.Tensor, scaling: float) -> torch.Tensor:
     """LoRAParametrization.baked_vnorm_row from loose tensors: the row norms of W0 + scaling * (B @ A), in float32."""
     w0 = weight.detach().reshape(weight.shape[0], -1).to(torch.float32)
@@ -132,9 +159,18 @@ def metadata(settings: SA3Settings, meta: dict, layout: str) -> dict[str, str]:
     return out
 
 
-def comfy_state_dict(tensors: dict[str, torch.Tensor], settings: SA3Settings,
-                     ndims: dict[str, int]) -> dict[str, torch.Tensor]:
-    """The ComfyUI layout of the official adapter tensors (see the module docstring)."""
+def comfy_dora_scale(magnitude: torch.Tensor, base_norm: torch.Tensor, adapted_norm: torch.Tensor) -> torch.Tensor:
+    """The ComfyUI dora_scale [out] of a DoRA-rows layer: magnitude * ||W0||_row / ||W0 + s B A||_row, in float32.
+    ComfyUI multiplies W0 + s B A by dora_scale / ||W0||_row, so this gives magnitude * (W0 + s B A) /
+    ||W0 + s B A||_row, the official adapted weight."""
+    return magnitude.float().cpu() * base_norm.float().cpu() / adapted_norm.float().cpu()
+
+
+def comfy_state_dict(tensors: dict[str, torch.Tensor], settings: SA3Settings, ndims: dict[str, int],
+                     baked: dict[str, torch.Tensor] | None = None,
+                     row_norms: dict[str, torch.Tensor] | None = None) -> dict[str, torch.Tensor]:
+    """The ComfyUI layout of the official adapter tensors (see the module docstring). DoRA-rows needs the baked norms
+    and the base row norms of the adapted layers."""
     out: dict[str, torch.Tensor] = {}
     skipped: set[str] = set()
     for key, value in tensors.items():
@@ -152,8 +188,13 @@ def comfy_state_dict(tensors: dict[str, torch.Tensor], settings: SA3Settings,
         elif part == "lora_B":
             out[f"{stem}.lora_B.weight"] = value.reshape(value.shape[0], -1).to(torch.float16).contiguous()
         else:  # magnitude [out]: ComfyUI reads the row axis from a scale shaped like the weight's first axis
+            adapted = (baked or {}).get(f"{module}{PARAM_INFIX}{BAKED_SUFFIX}")
+            base = (row_norms or {}).get(module)
+            if adapted is None or base is None:
+                raise ValueError(f"the ComfyUI DoRA scale of {module} needs its baked norm and base row norm")
             extra = max(1, ndims.get(module, 2) - 1)
-            out[f"{stem}.dora_scale"] = value.reshape(-1, *([1] * extra)).to(torch.float32).contiguous()
+            scale = comfy_dora_scale(value, base, adapted)
+            out[f"{stem}.dora_scale"] = scale.reshape(-1, *([1] * extra)).to(torch.float32).contiguous()
     if skipped:
         log.info("ComfyUI file: %d conditioner adapter(s) have no ComfyUI key and are left out (%s)", len(skipped),
                  ", ".join(sorted(skipped)[:3]))
@@ -167,25 +208,62 @@ def official_state_dict(tensors: dict[str, torch.Tensor], baked: dict[str, torch
     return out
 
 
+def install(staged: dict[str, Path], final: dict[str, Path]) -> None:
+    """Move every staged file to its final path as one set. Existing final files are first moved to backups; if any
+    move fails, the files already placed are removed and the backups put back, so the earlier set stays as it was.
+    The backups are deleted only after every new file is in place."""
+    tag = uuid.uuid4().hex[:8]
+    moved: list[tuple[Path, Path]] = []  # (backup, final) of earlier files moved aside
+    placed: list[Path] = []
+    try:
+        for target in final.values():
+            if target.exists():
+                backup = target.with_name(f".{target.name}.old-{tag}")
+                os.replace(target, backup)
+                moved.append((backup, target))
+        for key, target in final.items():
+            os.replace(staged[key], target)
+            placed.append(target)
+    except BaseException:
+        for target in placed:
+            target.unlink(missing_ok=True)
+        for backup, target in moved:
+            if backup.exists() and not target.exists():
+                os.replace(backup, target)
+        raise
+    for backup, _ in moved:
+        backup.unlink(missing_ok=True)
+
+
 def write_exports(out_dir: Path, name: str, tensors: dict[str, torch.Tensor], baked: dict[str, torch.Tensor],
-                  ndims: dict[str, int], settings: SA3Settings, meta: dict, license_path: Path) -> dict[str, Path]:
-    """Write the four files of an export into `out_dir`; returns {"lora", "sa3_lora", "notice", "license"}."""
+                  ndims: dict[str, int], settings: SA3Settings, meta: dict, license_path: Path,
+                  row_norms: dict[str, torch.Tensor] | None = None) -> dict[str, Path]:
+    """Write the four files of an export into `out_dir` as one set (see the module docstring); returns {"lora",
+    "sa3_lora", "notice", "license"}. `row_norms` (the base weights' row norms) are needed for DoRA-rows."""
     if not any(split_key(k) for k in tensors):
         raise ValueError("nothing to export: no adapter tensors")
     if name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
         raise ValueError("name must be a file name")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    paths = {"lora": out_dir / f"{name}.safetensors", "sa3_lora": out_dir / f"{name}_sa3.safetensors",
-             "notice": out_dir / f"{name}.NOTICE.txt", "license": out_dir / f"{name}.LICENSE.md"}
+    names = {"lora": f"{name}.safetensors", "sa3_lora": f"{name}_sa3.safetensors",
+             "notice": f"{name}.NOTICE.txt", "license": f"{name}.LICENSE.md"}
     license_bytes = Path(license_path).read_bytes()
-    official_meta = metadata(settings, meta, "stable-audio-3")
-    official_meta["lora_config"] = json.dumps(official_lora_config(settings, baked))
-    save_safetensors(official_state_dict(tensors, baked), paths["sa3_lora"], metadata=official_meta)
-    comfy = comfy_state_dict(tensors, settings, ndims)
+    comfy = comfy_state_dict(tensors, settings, ndims, baked, row_norms)
     if not comfy:
         raise ValueError("no DiT adapter to write in the ComfyUI layout")
-    save_safetensors(comfy, paths["lora"], metadata=metadata(settings, meta, "comfyui"))
-    atomic_write_bytes(paths["notice"], notice_text().encode("utf-8"))
-    atomic_write_bytes(paths["license"], license_bytes)
-    return paths
+    staging = out_dir / f".export-{uuid.uuid4().hex[:8]}"
+    staging.mkdir()
+    try:
+        staged = {key: staging / n for key, n in names.items()}
+        official_meta = metadata(settings, meta, "stable-audio-3")
+        official_meta["lora_config"] = json.dumps(official_lora_config(settings, baked))
+        save_safetensors(official_state_dict(tensors, baked), staged["sa3_lora"], metadata=official_meta)
+        save_safetensors(comfy, staged["lora"], metadata=metadata(settings, meta, "comfyui"))
+        atomic_write_bytes(staged["notice"], notice_text().encode("utf-8"))
+        atomic_write_bytes(staged["license"], license_bytes)
+        final = {key: out_dir / n for key, n in names.items()}
+        install(staged, final)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return final

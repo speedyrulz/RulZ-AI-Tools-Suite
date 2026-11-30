@@ -440,7 +440,7 @@ async def test_train_page_sa3_license_dialog_cancel_and_accept_and_model_card(en
         await user.should_see("Powered by Stability AI", retries=30)
         await user.should_see(
             "Stable Audio 3 makes instrumental music and sound effects; lyrics are not used. "
-            "DoRA files load in ComfyUI only approximately."
+            "In ComfyUI, DoRA files load exactly on the base model they were trained on and closely on the tuned models."
         )
         model_lic_link = next(iter(user.find(marker="sa3-model-license-link").elements))
         assert model_lic_link._props.get("href") == "https://stability.ai/license"
