@@ -43,7 +43,7 @@ CONFIG_KEYS = ("job_name", "preset", "network_type", "lora_rank", "lokr_factor",
                "body_scale_span", "body_scale_curve", "probe_face_prompt", "probe_body_prompt", "probe_seed",
                "probe_seeds", "probe_size", "probe_steps", "probe_cfg", "turbo_lora", "resolutions",
                "reward_steps", "body_align", "selftrain", "probe_ema", "body_score", "face_model", "lora_plus_ratio", "race_follow",
-               "race_patience_rising", "race_pick")
+               "race_patience_rising", "race_pick", "seed")
 
 
 def history_dir() -> Path:
@@ -387,6 +387,7 @@ def build_record(cfg: dict, arch: str, run_id: str, started: float, status: dict
             "started": started, "updated": updated or time.time(), "state": state,
             "step": status.get("step") or 0, "total": status.get("total") or cfg.get("steps") or 0,
             "config": {k: cfg[k] for k in CONFIG_KEYS if k in cfg},
+            "config_all": dict(cfg),  # the whole config, for Run again and Compare settings
             "identity": identity_series(status.get("face_scores") or []),
             "probes": probe_series(status.get("probes") or [], race_names(status)),
             "probe_raw": probe_raw(status),
@@ -403,6 +404,28 @@ def build_record(cfg: dict, arch: str, run_id: str, started: float, status: dict
     return record
 
 
+def full_config(record: dict, job_dir=None, all_keys=None) -> tuple[dict, list[str]]:
+    """The settings of a run: (config, keys not recorded). The record's config_all when it has one, else the
+    config.yaml in job_dir (the caller passes it only while that folder still holds this run), else the subset
+    CONFIG_KEYS kept ("config"), where the keys not recorded are those of all_keys (every TrainConfig key, from the
+    caller) that the subset lacks. A full config has no missing keys."""
+    full = record.get("config_all")
+    if isinstance(full, dict) and full:
+        return dict(full), []
+    if job_dir is not None:
+        path = Path(job_dir) / "config.yaml"
+        try:
+            import yaml
+
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - missing or unreadable: the subset
+            loaded = None
+        if isinstance(loaded, dict) and loaded:
+            return loaded, []
+    subset = dict(record.get("config") or {})
+    return subset, sorted(k for k in (all_keys or ()) if k not in subset)
+
+
 def has_data(record: dict) -> bool:
     return any(record["identity"].get(k) for k in ("face", "body")) or any(
         record["probes"].get(k) for k in ("face", "body", "combined"))
@@ -414,10 +437,10 @@ FLEET_RUNS_DIR = Path(os.environ.get("RULZ_VAST_HOME") or Path.home() / ".rulz_v
 # the Fleet's run state -> the history's
 VAST_STATES = {"done": "finished", "error": "error", "ended": "stopped", "running": "running"}
 # the shape of an imported vast.ai record, kept in its stamp: raise it whenever import_fleet_runs starts keeping
-# something new (2: sweeps and maps, 3.47.0), so the runs imported before that are imported once more. Without it a
+# something new (2: sweeps and maps, 3.47.0; 4: the full config, config_all), so the runs imported before that are imported once more. Without it a
 # finished run's stamp never changes and its record never gets the new fields (3.47.0 left the runs imported under
 # 3.46.0 without region sweeps on Previous Runs).
-VAST_IMPORT_VERSION = 3
+VAST_IMPORT_VERSION = 4
 
 REPLACE_TRIES = 6  # on Windows a reader (the Previous Runs poll, a scan) can briefly hold the target open
 
@@ -583,7 +606,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     unsplit = {r["job"]: r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]}
     incomplete: dict[str, list[dict]] = {}  # without probe images or raw scores; a job name can have several runs
     for r in runs:
-        if "probe_images" not in r or "probe_raw" not in r or "sweeps" not in r or "maps" not in r:
+        if ("probe_images" not in r or "probe_raw" not in r or "sweeps" not in r or "maps" not in r
+                or "config_all" not in r):
             incomplete.setdefault(r["job"], []).append(r)
     added = 0
     for status_path in status_files(output) if output.is_dir() else []:
@@ -623,6 +647,9 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
                 changed = True
             if "maps" not in rec and keep_maps(rec["id"], job_dir, root):
                 rec["maps"] = True
+                changed = True
+            if "config_all" not in rec and cfg:
+                rec["config_all"] = cfg
                 changed = True
         if changed:
             _write(root / f"{rec['id']}.json", rec)
