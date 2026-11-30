@@ -223,6 +223,12 @@ export interface ReSettings {
   recordApi: boolean
   /** Rounds of tool calls a clone session may make (rebuilding takes far more than answering). */
   cloneMaxToolRounds: number
+  /** Offer skills (a list in the system prompt and the rulz__load_skill tool) in interactive RE and clone sessions. */
+  skills: boolean
+  /** Folder with the user's own skills (`<name>/SKILL.md`); theirs win over the bundled ones. Empty = none. */
+  skillsDir: string
+  /** The Practice tasks panel's "Start next task" offers skills (batch runs have their own switch). */
+  practiceSkills: boolean
 }
 
 /** A clone session rebuilds part or all of the target as new source code in `outputDir`. */
@@ -257,6 +263,17 @@ export interface ReSession {
   practice?: { taskId: string; family: string; tier: string; answer?: string; expected?: string; kitDir?: string }
   /** Set for a clone session. */
   clone?: ReClone
+  /** The session's system prompt lists skills and it has the rulz__load_skill tool. Absent = no skills (older sessions). */
+  skills?: boolean
+}
+
+/** What the skill library holds, for the system prompt and the settings line. */
+export interface ReSkillsInfo {
+  /** The system prompt section; '' when there are no skills. */
+  section: string
+  count: number
+  bundled: number
+  user: number
 }
 
 /** One RE session's recorded data, as listed on the Reverse Engineering page. */
@@ -471,6 +488,8 @@ export interface ToolRequest {
   files?: FileToolScope
   /** Practice sessions: leave out the built-in tools they never get (read_pdf). */
   practice?: boolean
+  /** RE sessions with skills on: offer the rulz__load_skill tool. */
+  skills?: boolean
 }
 
 /** Where the built-in write_file and read_file tools may work (clone sessions only). */
@@ -659,6 +678,8 @@ export interface ModelEntry {
   modifiedAt: number
   /** Runs on a vast.ai rental (docs/vast-design.md); path, files and sidecars then describe the source, not files to load here. */
   remote?: boolean
+  /** A remote Hugging Face model's architecture and name, read from the start of its file; `info` stays null for it. */
+  remoteArch?: { architecture: string; name?: string }
   /** An OpenRouter model (docs/cloud-design.md): not a file, no load settings; never set together with `remote`. */
   cloud?: CloudModelTag
 }

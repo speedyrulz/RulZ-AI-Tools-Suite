@@ -391,6 +391,25 @@ describe('InstanceManager with rentals', () => {
     await r.mgr.unloadAll()
     expect(timer()).toBeNull()
   })
+
+  it('sets the default adapter strengths on a rental through its tunnel port, and keeps the adapters for requests', async () => {
+    const posted: { url: string; body: unknown }[] = []
+    vi.stubGlobal('fetch', async (url: string, init?: { method?: string; body?: string }) => {
+      if (String(url).endsWith('/lora-adapters')) {
+        posted.push({ url: String(url), body: JSON.parse(init?.body ?? 'null') })
+        return new Response('{}', { status: 200 })
+      }
+      if (String(url).endsWith('/health')) return new Response('{}', { status: 200 })
+      return new Response('{"default_generation_settings":{"n_ctx":4096}}', { status: 200 })
+    })
+    const adapter = { id: 'a.gguf', name: 'a', path: 'C:\LLM\a.gguf', sizeBytes: 1, architecture: 'llama', info: null, modifiedAt: 0 }
+    const r = rig({ getAdapter: (id) => (id === 'a.gguf' ? adapter : undefined) })
+    const inst = await r.mgr.load('vast/m', { ...DEFAULT_LOAD_CONFIG, adapters: [{ id: 'a.gguf', scale: 0.5 }] }, hostA)
+    expect(posted).toEqual([{ url: 'http://127.0.0.1:40000/lora-adapters', body: [{ id: 0, scale: 0.5 }] }])
+    expect(r.starts[0].launch.adapters).toEqual([{ id: 'a.gguf', name: 'a', path: 'C:\LLM\a.gguf', scale: 0.5 }])
+    expect(inst.adapters).toEqual([{ id: 'a.gguf', name: 'a', path: 'C:\LLM\a.gguf', scale: 0.5 }])
+    await r.mgr.unloadAll()
+  })
 })
 
 describe('ChatService on a rental', () => {

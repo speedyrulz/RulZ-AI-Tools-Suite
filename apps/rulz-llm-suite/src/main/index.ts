@@ -30,9 +30,10 @@ import { SettingsStore } from './settings/store'
 import { FILE_TOOLS_SERVER } from './files/fileTools'
 import { PdfWorkerReader } from './pdf/reader'
 import { readPdfAttachment } from './pdf/tool'
-import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS } from '@shared/re'
+import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from '@shared/re'
 import { BatchStore } from './re/batches'
 import { PracticePool, type PoolHost } from './re/pool'
+import { SkillLibrary } from './re/skills'
 import { poolHandlers } from './re/poolIpc'
 import { createRemoteService } from './remote/service'
 import { BenchmarkRunner } from './bench/runner'
@@ -177,11 +178,11 @@ async function main(): Promise<void> {
     (adapters) => broadcast('adapters:changed', adapters)
   )
 
-  const freeMemory = (cfg: LoadConfig): FreeMemory => {
+  const freeMemory = (cfg: LoadConfig, kept: readonly string[] = []): FreeMemory => {
     const snap = hardware.snapshot()
-    // Models that will be unloaded first give their memory back.
+    // Models that will be unloaded first give their memory back; models the load keeps (a practice run's other models) do not.
     // Models on rentals and at OpenRouter use no memory here and are not unloaded by a load here.
-    const unloading = settings.get().unloadPreviousOnLoad ? instances.list().filter(isLocalInstance) : []
+    const unloading = settings.get().unloadPreviousOnLoad ? instances.list().filter((i) => isLocalInstance(i) && !kept.includes(i.modelId)) : []
     const freed = (index: number): number =>
       unloading.reduce((sum, i) => sum + (i.estimate?.perGpu?.find((g) => g.index === index)?.bytes ?? 0), 0)
     const all = [...snap.gpus]
@@ -202,8 +203,8 @@ async function main(): Promise<void> {
   // Adapter files the load would pass to llama-server (same filter as the load itself), for the estimate.
   const adapterBytes = (cfg: LoadConfig): number =>
     resolveAdapters(cfg.adapters ?? [], (id) => library.getAdapter(id)).loaded.reduce((sum, a) => sum + (library.getAdapter(a.id)?.sizeBytes ?? 0), 0)
-  const estimate = (model: ModelEntry, cfg: LoadConfig) =>
-    estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg), adapterBytes(cfg))
+  const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
+    estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept), adapterBytes(cfg))
 
   // The model's default load settings, or the ones of a mode that has its own.
   const getDefaults = (id: string, mode?: AppMode): LoadConfig => settings.loadFor(id, mode)
@@ -280,7 +281,7 @@ async function main(): Promise<void> {
     getDefaults,
     unloadPreviousOnLoad: () => settings.get().unloadPreviousOnLoad,
     estimate,
-    gpus: (cfg) => freeMemory(cfg).gpus ?? [],
+    gpus: (cfg, kept) => freeMemory(cfg, kept).gpus ?? [],
     getAdapter: (id) => library.getAdapter(id),
     pidFile: join(userData, 'running-pids.json'),
     onChange: (list) => broadcast('instances:changed', list),
@@ -294,7 +295,9 @@ async function main(): Promise<void> {
     getModelsDir: () => settings.get().modelsDir,
     findPython,
     onLog: (line) => broadcast('adapters:convertLog', line),
-    onConverted: () => void library.scan()
+    onConverted: () => void library.scan(),
+    fetch: (...a) => fetch(...a),
+    hfToken: () => remote.hfToken()
   })
 
   const mcpConfigPath = join(userData, 'mcp.json')
@@ -307,6 +310,12 @@ async function main(): Promise<void> {
     workerPath: join(__dirname, 'pdfWorker.js'),
     cmapDir: () => (app.isPackaged ? join(process.resourcesPath, 'pdfjs-cmaps') : join(__dirname, '../../node_modules/pdfjs-dist/cmaps'))
   })
+  // Skills for RE sessions: the copy that ships with the app, and the user's own folder from the settings.
+  const skillLibrary = new SkillLibrary({
+    bundledDir: () => (app.isPackaged ? join(process.resourcesPath, 're-skills') : join(__dirname, '../../resources/re-skills')),
+    userDir: () => settings.get().re.skillsDir ?? '',
+    warn: (message) => console.warn(message)
+  })
   const mcp = new McpManager(
     mcpConfigPath,
     (s) => broadcast('mcp:changed', s),
@@ -314,7 +323,8 @@ async function main(): Promise<void> {
     (): Record<string, McpServerConfig> =>
       python ? { calc: { command: python.command, args: [...python.args, '-I', calcScript] } } : {},
     () => broadcast('mcp:reaTaken', undefined),
-    pdfReader
+    pdfReader,
+    skillLibrary
   )
   void findPython()
     .then((p) => {
@@ -439,6 +449,8 @@ async function main(): Promise<void> {
     if (!req.files) for (const n of CLONE_FILE_TOOLS) disabled.add(n)
     // Practice sessions keep the tools and prompts their recorded data was made with.
     if (req.practice) for (const n of PRACTICE_HIDDEN_TOOLS) disabled.add(n)
+    // The skill tool belongs to RE sessions that have skills on.
+    if (!req.skills) disabled.add(SKILL_TOOL)
     if (req.mode === 'all') return { defs: mcp.toolDefinitions(disabled) }
     // On demand: the three loader tools, the loaded tools' full descriptions, and a name catalog.
     const available = mcp.availableTools(disabled)
@@ -635,6 +647,10 @@ async function main(): Promise<void> {
     await fs.mkdir(dir, { recursive: true })
     return dir
   })
+  handle('re:skills', async (reload) => {
+    if (reload) skillLibrary.reload()
+    return skillLibrary.info()
+  })
   handle('re:calcStatus', () => ({ available: !!python, python: python ? `${python.command} ${python.version}` : null }))
   handle('re:export', async (opts) => {
     const sessions: ExportSession[] = []
@@ -723,7 +739,12 @@ async function main(): Promise<void> {
       // A model here that is in use: a reply, a tool round or an API request.
       return instances.list().some((i) => isLocalInstance(i) && i.status === 'ready' && instances.idleSince(i.instanceId) === null) ? 'A reply is still being written on this PC. Wait for it or stop it first.' : null
     },
-    prepareHosts: (target, modelId, load) =>
+    // `keep`: a run with several models on this PC; loading one of them never unloads the others.
+    modelInfo: (id) => {
+      const m = catalog.get(id)
+      return m ? { name: m.name, kind: m.cloud ? 'cloud' : m.remote ? 'remote' : 'local' } : undefined
+    },
+    prepareHosts: (target, modelId, load, keep) =>
       Promise.all(
         target.hosts.map(async (h): Promise<PoolHost> => {
           const model = catalog.get(modelId)
@@ -737,9 +758,10 @@ async function main(): Promise<void> {
           }
           if (h.kind === 'local') {
             if (model.remote) throw new Error(`${model.name} runs on a vast.ai rental, not on this PC.`)
+            const opts = keep ? { keep } : undefined
             const inst = load
-              ? await instances.load(modelId, { ...getDefaults(modelId, 're'), ...load })
-              : (instances.readyFor(modelId) ?? (await instances.ensure(modelId, 're')).instance)
+              ? await instances.load(modelId, { ...getDefaults(modelId, 're'), ...load }, undefined, undefined, opts)
+              : (instances.readyFor(modelId) ?? (await instances.ensure(modelId, 're', opts)).instance)
             return poolHost(inst, 0)
           }
           if (!model.remote) throw new Error(`${model.name} runs on this PC. Choose a vast.ai model to run on a rental.`)
@@ -781,6 +803,7 @@ async function main(): Promise<void> {
     prepare: practicePrepare,
     grade: practiceGrade,
     modeDefaults: (id) => settings.modeDefaults(id),
+    skillsSection: () => skillLibrary.section(),
     onEnded: (_run, rentalIds) => {
       if (rentalIds.length) remote.rentals.stopAfterRun(rentalIds)
     },

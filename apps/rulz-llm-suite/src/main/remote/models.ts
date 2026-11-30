@@ -2,7 +2,7 @@
 // turned into the list of files a rental needs.
 import { statSync } from 'node:fs'
 import { basename } from 'node:path'
-import { isRemoteModelId, REMOTE_MODEL_PREFIX, REMOTE_SLUG, type RemoteModelDef, type RemoteModelSource } from '@shared/remote'
+import { isRemoteModelId, REMOTE_MODEL_PREFIX, REMOTE_SLUG, type RemoteModelArch, type RemoteModelDef, type RemoteModelSource } from '@shared/remote'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { FILE_NAME_RE } from './ssh'
@@ -54,6 +54,21 @@ export function validateSource(raw: unknown): RemoteModelSource {
   throw new Error('The model source must be a library model or a Hugging Face file.')
 }
 
+/** What a read architecture belongs to: the file it was read from. Same key = the same bytes, so the read still holds. */
+export function archSourceKey(src: RemoteModelSource): string {
+  return src.kind === 'hf' ? JSON.stringify([src.repo, src.bucket, src.revision, src.file]) : ''
+}
+
+/** A stored architecture, or undefined when it does not look like one. */
+export function cleanArch(raw: unknown): RemoteModelArch | undefined {
+  const r = (raw ?? {}) as Record<string, unknown>
+  const architecture = typeof r.architecture === 'string' ? r.architecture.trim() : ''
+  // llama.cpp names: lower case letters, digits, dot, dash, underscore.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(architecture)) return undefined
+  const name = typeof r.name === 'string' ? r.name.trim().slice(0, 200) : ''
+  return name ? { architecture, name } : { architecture }
+}
+
 /** A folder name from a model name: lower case, [a-z0-9._-], at most 60 characters, unique among `taken`. */
 export function makeSlug(name: string, taken: ReadonlySet<string>): string {
   let base = name
@@ -84,6 +99,14 @@ interface StoreFile {
 export class RemoteModelStore {
   private defs: RemoteModelDef[] = []
   private loading: Promise<void> | null = null
+  /** Changes run one after another, so a background architecture read never writes over a save or delete (or the reverse). */
+  private chain: Promise<unknown> = Promise.resolve()
+
+  private serial<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(job)
+    this.chain = run.catch(() => undefined)
+    return run
+  }
 
   constructor(
     private readonly path: string,
@@ -129,14 +152,21 @@ export class RemoteModelStore {
       id = REMOTE_MODEL_PREFIX + makeSlug(name, taken)
     }
     const when = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : createdAt
-    return { id, name, source, createdAt: when }
+    const arch = source.kind === 'hf' ? cleanArch(r.arch) : undefined
+    return arch ? { id, name, source, createdAt: when, arch } : { id, name, source, createdAt: when }
   }
 
-  async save(input: RemoteModelInput): Promise<RemoteModelDef> {
+  save(input: RemoteModelInput): Promise<RemoteModelDef> {
+    return this.serial(() => this.saveNow(input))
+  }
+
+  private async saveNow(input: RemoteModelInput): Promise<RemoteModelDef> {
     await this.load()
     const existing = input.id ? this.defs.find((d) => d.id === input.id) : undefined
     const others = new Set(this.defs.filter((d) => d !== existing).map((d) => d.id))
-    const def = this.normalize({ ...input, createdAt: existing?.createdAt }, others)
+    // The architecture is never taken from the caller: it stays only while the file it was read from is the same.
+    const keep = existing && existing.arch && archSourceKey(existing.source) === archSourceKey(validateSource(input.source)) ? existing.arch : undefined
+    const def = this.normalize({ ...input, arch: keep, createdAt: existing?.createdAt }, others)
     if (!existing && this.defs.some((d) => d.id === def.id)) throw new Error('A remote model with this id exists already.')
     const next = existing ? this.defs.map((d) => (d === existing ? def : d)) : [...this.defs, def]
     await this.persist(next)
@@ -144,7 +174,27 @@ export class RemoteModelStore {
     return structuredClone(def)
   }
 
-  async delete(id: string): Promise<boolean> {
+  /** Stores the architecture read for a model, unless it was changed or removed while the read ran (`key` = archSourceKey at the start). */
+  setArch(id: string, key: string, arch: RemoteModelArch): Promise<boolean> {
+    return this.serial(() => this.setArchNow(id, key, arch))
+  }
+
+  private async setArchNow(id: string, key: string, arch: RemoteModelArch): Promise<boolean> {
+    await this.load()
+    const existing = this.defs.find((d) => d.id === id)
+    const clean = cleanArch(arch)
+    if (!existing || !clean || existing.source.kind !== 'hf' || archSourceKey(existing.source) !== key) return false
+    const next = this.defs.map((d) => (d === existing ? { ...d, arch: clean } : d))
+    await this.persist(next)
+    this.defs = next
+    return true
+  }
+
+  delete(id: string): Promise<boolean> {
+    return this.serial(() => this.deleteNow(id))
+  }
+
+  private async deleteNow(id: string): Promise<boolean> {
     await this.load()
     if (!this.defs.some((d) => d.id === id)) return false
     const next = this.defs.filter((d) => d.id !== id)
@@ -178,7 +228,7 @@ export function toModelEntry(def: RemoteModelDef, getModel: (id: string) => Mode
     // The projector is listed (size unknown) so that --mmproj is passed and the model shows as a vision model. Nothing on
     // this PC opens the path: it only names the file.
     const mmproj = def.source.mmproj ? { path: `hf:${def.source.repo}/${def.source.mmproj}`, sizeBytes: 0 } : undefined
-    return { ...base, path: `hf:${def.source.repo}/${def.source.file}`, mmproj }
+    return { ...base, path: `hf:${def.source.repo}/${def.source.file}`, mmproj, ...(def.arch ? { remoteArch: { ...def.arch } } : {}) }
   }
   const src = getModel(def.source.modelId)
   if (!src) {

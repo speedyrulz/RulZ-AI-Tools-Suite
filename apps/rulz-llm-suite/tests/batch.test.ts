@@ -3,8 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  backToPending,
   batchAdapters,
   cleanBatchRun,
+  MAX_BATCH_MODELS,
+  multiModelProblem,
+  planMultiBatch,
+  summarizeByModel,
   DEFAULT_BATCH_OPTIONS,
   isRemoteDenial,
   isScored,
@@ -110,6 +115,15 @@ describe('tools a session nobody watches would refuse', () => {
     expect(runsWithoutAsking(s({ allowedTools: ['rea__start_gdb_session'] }), t('rea', 'start_gdb_session'), false)).toBe(true)
     expect(runsWithoutAsking(s({ confirmToolCalls: false }), t('rea', 'start_gdb_session'), false)).toBe(true)
     expect(runsWithoutAsking(s({ autoApproveStatic: false }), t('rea', 'xrefs'), true)).toBe(false)
+  })
+
+  it('never asks for the skill tool in an RE session, so a batch run with skills on can use it', () => {
+    const skill = t('rulz', 'load_skill')
+    expect(runsWithoutAsking(s({ autoApproveStatic: false }), skill, true)).toBe(true)
+    // Outside RE it follows the normal rule (it is not offered there anyway).
+    expect(runsWithoutAsking(s({ autoApproveStatic: false }), skill, false)).toBe(false)
+    // Inside the remote fence too (a model on a rental or OpenRouter).
+    expect(runsWithoutAsking(s({ autoApproveStatic: false }), skill, true, { roots: [] } as never)).toBe(true)
   })
 
   it('lists the starter tools that would ask, and only those that exist', () => {
@@ -426,5 +440,98 @@ describe('tool calls of a model on a rented instance', () => {
     expect(remoteRoots({ target: 'C:\\dl\\a.exe' })).toEqual(['C:\\dl\\a.exe'])
     expect(remoteRoots({ target: '"C:\\work\\t\\1\\a.exe"', practice })).toEqual(['C:\\work\\t\\1\\a.exe', 'C:\\work\\t\\1'])
     expect(remoteRoots(undefined)).toEqual([])
+  })
+})
+
+describe('runs with several models', () => {
+  const t = (id: string, family = 'xor'): RePracticeTask => ({ id, family, tier: 'easy', binary: '', prompt: '', set: 'original' })
+  const list = [t('t1'), t('t2'), t('t3')]
+
+  it('planMultiBatch repeats the plan per model in all, with each model its own solved tasks', () => {
+    const o = { ...DEFAULT_BATCH_OPTIONS, onlyUnsolved: true }
+    const items = planMultiBatch(list, o, [{ modelId: 'a', solved: new Set(['t1']) }, { modelId: 'b', solved: new Set(['t2']) }], 'all')
+    expect(items.map((i) => `${i.modelId}:${i.taskId}`)).toEqual(['a:t2', 'a:t3', 'b:t1', 'b:t3'])
+    // share: one list, untagged; only a task every model solved is left out.
+    const shared = planMultiBatch(list, o, [{ modelId: 'a', solved: new Set(['t1', 't2']) }, { modelId: 'b', solved: new Set(['t2']) }], 'share')
+    expect(shared.map((i) => i.taskId)).toEqual(['t1', 't3'])
+    expect(shared.every((i) => i.modelId === undefined)).toBe(true)
+  })
+
+  it('multiModelProblem allows several models on this PC alone, within the limits', () => {
+    expect(multiModelProblem([{ kind: 'vast' }], 1)).toBeNull()
+    expect(multiModelProblem([{ kind: 'local' }], 2, 8)).toBeNull()
+    expect(multiModelProblem([{ kind: 'local' }, { kind: 'vast' }], 2)).toMatch(/only run on this PC/)
+    expect(multiModelProblem([{ kind: 'cloud' }], 2)).toMatch(/only run on this PC/)
+    expect(multiModelProblem([{ kind: 'local' }], 3, 8)).toMatch(/At most 16 tasks/)
+    expect(multiModelProblem([{ kind: 'local' }], MAX_BATCH_MODELS + 1)).toMatch(/at most 4 models/)
+  })
+
+  it('backToPending clears the stamp in share only', () => {
+    const item = { taskId: 't1', family: 'xor', tier: 'easy', attempt: 1, status: 'running' as const, startedAt: 5, modelId: 'a' }
+    expect(backToPending(item, 'share')).toEqual({ taskId: 't1', family: 'xor', tier: 'easy', attempt: 1, status: 'pending', startedAt: undefined })
+    expect(backToPending(item, 'all')).toMatchObject({ status: 'pending', modelId: 'a' })
+    expect(backToPending({ ...item, modelId: undefined }, undefined)).toMatchObject({ status: 'pending' })
+    // The chat of the unfinished try stays with its model: dropped in share, kept in all and in single-model runs.
+    const tried = { ...item, conversationId: 'c-a' }
+    expect(backToPending(tried, 'share').conversationId).toBeUndefined()
+    expect(backToPending(tried, 'all')).toMatchObject({ modelId: 'a', conversationId: 'c-a' })
+    expect(backToPending({ ...tried, modelId: undefined }, undefined).conversationId).toBe('c-a')
+  })
+
+  it('cleanBatchRun keeps the models, the split and the item tags only as a whole', () => {
+    const base = {
+      id: 'r1',
+      items: [
+        { taskId: 't1', status: 'solved', modelId: 'a' },
+        { taskId: 't1', status: 'running', modelId: 'b' }
+      ],
+      models: [
+        { modelId: 'a', modelName: 'A', contextLength: 4096, junk: 1 },
+        { modelId: 'b', modelName: 'B', contextLength: null },
+        { modelId: 'a', modelName: 'again' }
+      ],
+      split: 'share'
+    }
+    const run = cleanBatchRun(base)!
+    expect(run.models).toEqual([
+      { modelId: 'a', modelName: 'A', contextLength: 4096 },
+      { modelId: 'b', modelName: 'B', contextLength: null }
+    ])
+    expect(run.split).toBe('share')
+    expect(run.items.map((i) => i.modelId)).toEqual(['a', 'b'])
+    // A bad split or a single model: read as a single-model run, its tags dropped.
+    for (const bad of [{ ...base, split: 'half' }, { ...base, models: [base.models[0]] }]) {
+      const r = cleanBatchRun(bad)!
+      expect(r.models).toBeUndefined()
+      expect(r.split).toBeUndefined()
+      expect(r.items.every((i) => i.modelId === undefined)).toBe(true)
+    }
+    // A run left running by a closed app: in share its running item goes back to pending without its stamp.
+    const settled = settleRun({ ...run, status: 'running' })
+    expect(settled.items[1]).toMatchObject({ status: 'pending' })
+    expect(settled.items[1].modelId).toBeUndefined()
+    expect(settleRun({ ...run, status: 'running', split: 'all' }).items[1].modelId).toBe('b')
+  })
+
+  it('summarizeByModel counts each item for its model', () => {
+    const run = cleanBatchRun({
+      id: 'r2',
+      items: [
+        { taskId: 't1', status: 'solved', modelId: 'a' },
+        { taskId: 't2', status: 'wrong', modelId: 'a' },
+        { taskId: 't1', status: 'solved', modelId: 'b' },
+        { taskId: 't2', status: 'pending' }
+      ],
+      models: [
+        { modelId: 'a', modelName: 'A' },
+        { modelId: 'b', modelName: 'B' }
+      ],
+      split: 'share'
+    })!
+    expect(summarizeByModel(run).map((m) => [m.modelName, m.summary.solved, m.summary.scored, m.summary.total])).toEqual([
+      ['A', 1, 2, 2],
+      ['B', 1, 1, 1]
+    ])
+    expect(summarizeByModel({ items: run.items })).toEqual([])
   })
 })

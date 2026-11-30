@@ -90,6 +90,36 @@ describe('InstanceManager.load', () => {
     await mgr.unloadAll()
   })
 
+  it('a load that keeps the run\'s other models never unloads them, even with "unload the previous model" on', async () => {
+    const events: string[] = []
+    const kept: (readonly string[] | undefined)[] = []
+    const mgr = manager(events, {
+      gpus: (_cfg, k) => {
+        kept.push(k)
+        return []
+      }
+    })
+    mgr.load('a', null, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    // Model B of the same run: A stays.
+    mgr.load('b', { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b']))
+    expect(mgr.list().map((i) => i.modelName).sort()).toEqual(['a', 'b'])
+    // Reloading B with other settings replaces B only.
+    mgr.load('b', { ...DEFAULT_LOAD_CONFIG, parallel: 3 }, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b', 'kill b', 'spawn b']))
+    expect(mgr.list().map((i) => i.modelName).sort()).toEqual(['a', 'b'])
+    // ensure() keeps them too, and so does the free-memory reading (the other model is not counted as freed).
+    mgr.ensure('c', 're', { keep: ['a', 'b', 'c'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b', 'kill b', 'spawn b', 'spawn c']))
+    expect(mgr.list().map((i) => i.modelName).sort()).toEqual(['a', 'b', 'c'])
+    expect(kept.at(-1)).toEqual(['a', 'b'])
+    // Without keep, the setting applies as before: everything else on this PC goes.
+    mgr.load('d', null).catch(() => undefined)
+    await vi.waitFor(() => expect(mgr.list().map((i) => i.modelName)).toEqual(['d']))
+    await mgr.unloadAll()
+  })
+
   it('a failed start does not block the next load', async () => {
     const events: string[] = []
     const mgr = manager(events, { getModel: (id) => (id === 'missing' ? undefined : { ...model, id, name: id }) })

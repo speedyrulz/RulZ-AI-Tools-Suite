@@ -27,12 +27,22 @@ export type RemoteModelSource =
   /** `repo` is "owner/name" of a model repo, or of a bucket when `bucket` is set. `file` may be the first part of a split GGUF. */
   | { kind: 'hf'; repo: string; bucket: boolean; revision: string; file: string; mmproj: string }
 
+/** What was read from the start of a Hugging Face model's GGUF: enough to offer matching LoRA adapters. */
+export interface RemoteModelArch {
+  /** general.architecture */
+  architecture: string
+  /** general.name, when the file has it near the start. */
+  name?: string
+}
+
 export interface RemoteModelDef {
   /** REMOTE_MODEL_PREFIX + slug. */
   id: string
   name: string
   source: RemoteModelSource
   createdAt: number
+  /** Hugging Face sources only; read over HTTP from the first bytes of the file, absent until known (or when it cannot be read). */
+  arch?: RemoteModelArch
 }
 
 // ---------- Offers ----------

@@ -53,6 +53,15 @@ const hostKey = (host?: RemoteHost): string => (host ? `${host.kind}:${host.rent
 /** The host key of a running instance: OpenRouter is a host of its own, so it never counts as "this PC". */
 const runKey = (r: { host?: RemoteHost; cloud?: boolean }): string => (r.cloud ? 'cloud' : hostKey(r.host))
 
+/** How a load treats the other models of its host. */
+export interface LoadOptions {
+  /**
+   * Model ids that stay loaded whatever "unload the previous model" says (a practice run with several models keeps
+   * its other models). The model being loaded is never kept from its own reload.
+   */
+  keep?: readonly string[]
+}
+
 export interface InstanceManagerDeps {
   engine: EngineService
   getModel: (id: string) => ModelEntry | undefined
@@ -61,9 +70,10 @@ export interface InstanceManagerDeps {
   /** The load settings of a model, for a mode when given (that mode's own, else the model's defaults). */
   getDefaults: (id: string, mode?: AppMode) => LoadConfig
   unloadPreviousOnLoad: () => boolean
-  estimate: (model: ModelEntry, config: LoadConfig) => MemoryEstimate | null
+  /** `kept`: models a load keeps loaded (they free no memory), see LoadOptions. */
+  estimate: (model: ModelEntry, config: LoadConfig, kept?: readonly string[]) => MemoryEstimate | null
   /** This PC's GPUs with their free memory, for splits LLM Suite works out itself (Inkling loop models). */
-  gpus?: (config: LoadConfig) => { index: number; freeBytes: number }[]
+  gpus?: (config: LoadConfig, kept?: readonly string[]) => { index: number; freeBytes: number }[]
   /** An adapter file by id, for the adapters a load config names. */
   getAdapter?: (id: string) => AdapterEntry | undefined
   pidFile: string
@@ -226,8 +236,8 @@ export class InstanceManager {
    * Loads a model. A remote model is loaded on `host`; without one, an instance of it that already exists is
    * reloaded on its own host, and when there is none the call fails (this never starts or rents anything).
    */
-  load(modelId: string, config: LoadConfig | null, host?: RemoteHost, refuse?: () => string | null): Promise<LoadedInstance> {
-    return this.queueLoad(modelId, config, false, host, undefined, refuse).then((r) => r.instance)
+  load(modelId: string, config: LoadConfig | null, host?: RemoteHost, refuse?: () => string | null, opts?: LoadOptions): Promise<LoadedInstance> {
+    return this.queueLoad(modelId, config, false, host, undefined, refuse, opts).then((r) => r.instance)
   }
 
   /**
@@ -236,8 +246,8 @@ export class InstanceManager {
    * a load the UI has already queued is found rather than replaced. A remote model with no instance is an
    * error: only a click on the vast.ai page starts one. A new instance gets the settings of `mode` when it has some.
    */
-  ensure(modelId: string, mode?: AppMode): Promise<{ instance: LoadedInstance; started: boolean }> {
-    return this.queueLoad(modelId, null, true, undefined, mode)
+  ensure(modelId: string, mode?: AppMode, opts?: LoadOptions): Promise<{ instance: LoadedInstance; started: boolean }> {
+    return this.queueLoad(modelId, null, true, undefined, mode, undefined, opts)
   }
 
   /** The host a load goes to: this PC (undefined) or a rental. Throws the sentence for a request that cannot be placed. */
@@ -267,7 +277,8 @@ export class InstanceManager {
     reuseAny: boolean,
     host?: RemoteHost,
     mode?: AppMode,
-    refuse?: () => string | null
+    refuse?: () => string | null,
+    opts?: LoadOptions
   ): Promise<{ instance: LoadedInstance; started: boolean }> {
     let target: RemoteHost | undefined
     try {
@@ -279,7 +290,7 @@ export class InstanceManager {
     const key = this.deps.getModel(modelId)?.cloud ? 'cloud' : hostKey(target)
     const entry = { modelId, host: target }
     this.pending.push(entry)
-    const started = (this.loadQueues.get(key) ?? Promise.resolve()).then(() => this.startLoad(modelId, config, reuseAny, target, mode, refuse))
+    const started = (this.loadQueues.get(key) ?? Promise.resolve()).then(() => this.startLoad(modelId, config, reuseAny, target, mode, refuse, opts))
     // The queue only waits for the start; a failed start must not block the next load.
     this.loadQueues.set(key, started.catch(() => undefined))
     const done = (): void => {
@@ -346,7 +357,8 @@ export class InstanceManager {
     reuseAny: boolean,
     host: RemoteHost | undefined,
     mode?: AppMode,
-    refuse?: () => string | null
+    refuse?: () => string | null,
+    opts?: LoadOptions
   ): Promise<{ ready: Promise<LoadedInstance>; started: boolean }> {
     this.checkDisposed()
     const found = this.deps.getModel(modelId)
@@ -369,12 +381,15 @@ export class InstanceManager {
     // at once, not one after another.
     const why = refuse?.()
     if (why) throw new Error(why)
-    if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere((r) => runKey(r) === key)
+    // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
+    const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
+    const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)
+    if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     // Quitting during any of these waits must not leave a llama-server running after the app is gone.
     else if (existing) await this.unload(existing.info.instanceId)
     this.checkDisposed()
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
-    if (this.deps.unloadPreviousOnLoad()) await this.unloadWhere((r) => runKey(r) === key)
+    if (this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     this.checkDisposed()
     if (found.remote) return this.startRemote(model, cfg, host!)
     const exe = await this.deps.engine.resolveExe()
@@ -383,7 +398,7 @@ export class InstanceManager {
     this.checkDisposed()
     const instanceId = randomUUID()
     const { loaded: adapters, notes: adapterNotes } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
-    const args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg) })
+    const args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept) })
     const handle = startLocalServer({
       exe,
       args,
@@ -407,7 +422,7 @@ export class InstanceManager {
       contextLength: null,
       hasVision: false,
       adapters,
-      estimate: this.deps.estimate(model, cfg)
+      estimate: this.deps.estimate(model, cfg, kept)
     }
     const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...adapterNotes])
     this.running.set(instanceId, run)

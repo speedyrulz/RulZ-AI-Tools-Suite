@@ -1,7 +1,7 @@
 // Single source of truth for IPC channels between the renderer and the main process.
 import type { AllModeDefaults, AppMode, ModeDefaults } from './modes'
 import type { AdventureDesktopInvoke, AdventureIpcEvents, AdventureIpcInvoke } from './adventure'
-import type { BatchOptions, BatchRun } from './batch'
+import type { BatchOptions, BatchRun, BatchSplit } from './batch'
 import type { BenchmarkRequest, BenchmarkRun } from './benchmark'
 import type { CloudIpcEvents, CloudIpcInvoke } from './cloud'
 import type { NovelIpcEvents, NovelIpcInvoke } from './novel'
@@ -37,6 +37,7 @@ import type {
   ReGenerateProgress,
   ReGenerateRequest,
   RePracticeInfo,
+  ReSkillsInfo,
   RePracticeTask,
   ReTraceInfo,
   StreamEvent,
@@ -59,6 +60,13 @@ export interface BatchStartRequest {
   /** Tasks the model solved before (for `onlyUnsolved`). */
   solved: string[]
   target: BatchTarget
+  /**
+   * More models on this PC in the same run, besides `modelId` (each with the tasks it solved before, for
+   * `onlyUnsolved`). Only with this PC as the run's only host. Absent or empty = a single-model run.
+   */
+  moreModels?: { modelId: string; solved: string[] }[]
+  /** With `moreModels`: 'all' every model runs every task, 'share' one list for all. Default 'all'. */
+  split?: BatchSplit
 }
 
 export interface AppInfo {
@@ -161,6 +169,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   're:dataFolder': () => string
   /** Whether the built-in calc server can run (it needs Python 3). */
   're:calcStatus': () => { available: boolean; python: string | null }
+  /** The skill library: the system prompt section and the counts. `reload` re-reads both folders. */
+  're:skills': (reload?: boolean) => ReSkillsInfo
   're:practiceList': (kitDir: string) => RePracticeInfo
   /** Copies a practice task's binary into a fresh work folder. */
   're:practicePrepare': (kitDir: string, taskId: string) => { target: string; prompt: string; family: string; tier: string }

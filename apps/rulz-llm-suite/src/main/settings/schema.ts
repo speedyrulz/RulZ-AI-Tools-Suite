@@ -159,7 +159,10 @@ export const settingsSchema = z.object({
       maxToolRounds: z.number().int().min(1).max(500).catch(D.re.maxToolRounds),
       toolBudgetTokens: z.number().int().min(500).max(200000).catch(D.re.toolBudgetTokens),
       recordApi: z.boolean().catch(D.re.recordApi),
-      cloneMaxToolRounds: z.number().int().min(1).max(2000).catch(D.re.cloneMaxToolRounds)
+      cloneMaxToolRounds: z.number().int().min(1).max(2000).catch(D.re.cloneMaxToolRounds),
+      skills: z.boolean().catch(D.re.skills),
+      skillsDir: z.string().catch(D.re.skillsDir),
+      practiceSkills: z.boolean().catch(D.re.practiceSkills)
     })
     .catch(D.re)
 })

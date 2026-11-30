@@ -10,8 +10,23 @@ import { readJson, writeJsonAtomic } from '../util/jsonFile'
 export function cleanRun(raw: unknown): BatchRun | null {
   const run = cleanBatchRun(raw)
   if (!run) return null
-  const list = (raw as { adapters?: unknown }).adapters
-  const adapters = Array.isArray(list)
+  const adapters = cleanAdapters((raw as { adapters?: unknown }).adapters)
+  const out = adapters.length ? { ...run, adapters } : run
+  if (!out.models) return out
+  // A run with several models records each model's adapters the same way.
+  const rawModels = (raw as { models?: unknown }).models
+  const list = Array.isArray(rawModels) ? (rawModels as ({ modelId?: unknown; adapters?: unknown } | null)[]) : []
+  return {
+    ...out,
+    models: out.models.map((m) => {
+      const own = cleanAdapters(list.find((x) => x?.modelId === m.modelId)?.adapters)
+      return own.length ? { ...m, adapters: own } : m
+    })
+  }
+}
+
+function cleanAdapters(list: unknown): { name: string; scale: number }[] {
+  return Array.isArray(list)
     ? list
         .flatMap((a: { name?: unknown; scale?: unknown } | null) =>
           typeof a?.name === 'string' && a.name && typeof a.scale === 'number' && Number.isFinite(a.scale)
@@ -20,7 +35,6 @@ export function cleanRun(raw: unknown): BatchRun | null {
         )
         .slice(0, 16)
     : []
-  return adapters.length ? { ...run, adapters } : run
 }
 
 /** Older runs beyond this are dropped when a new one is saved. */

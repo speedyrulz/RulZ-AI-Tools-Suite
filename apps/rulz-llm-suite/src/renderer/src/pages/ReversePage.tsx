@@ -2,7 +2,7 @@ import { Download, FileSearch, FolderOpen, GraduationCap, LoaderCircle, MessageS
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CLONE_LANGUAGES, CLONE_PIECES, outputInsideTarget, RE_DEFAULT_MODEL_ID, RE_GOALS } from '@shared/re'
-import type { ReClone, ReOutcome, RePracticeInfo, ReSettings, ReTraceInfo } from '@shared/types'
+import type { ReClone, ReOutcome, RePracticeInfo, ReSettings, ReSkillsInfo, ReTraceInfo } from '@shared/types'
 import { OutcomeButtons } from '../components/chat/ReBanner'
 import { ModeReloadBar } from '../components/models/ModeReloadBar'
 import { BatchResults, BatchStart } from '../components/re/BatchRuns'
@@ -96,10 +96,63 @@ export function ReversePage() {
               <NumberInput value={re.toolBudgetTokens} min={500} max={200000} onChange={(v) => setRe('toolBudgetTokens', v ?? 16000)} />
             </div>
           </Field>
+          <SkillsOptions re={re} setRe={setRe} />
         </Card>
       </div>
     </div>
     </div>
+  )
+}
+
+/** Skills for RE sessions: the switch, the user's own folder, and what the library holds. */
+function SkillsOptions({ re, setRe }: { re: ReSettings; setRe: <K extends keyof ReSettings>(key: K, value: ReSettings[K]) => void }) {
+  const [info, setInfo] = useState<ReSkillsInfo | null>(null)
+  const [dirDraft, setDirDraft] = useState(re.skillsDir)
+  useEffect(() => setDirDraft(re.skillsDir), [re.skillsDir])
+  // Re-read when the folder changes; the settings save reaches main before this asks.
+  useEffect(() => {
+    let live = true
+    void invoke('re:skills', true).then((i) => live && setInfo(i)).catch(() => live && setInfo(null))
+    return () => {
+      live = false
+    }
+  }, [re.skillsDir])
+  return (
+    <>
+      <Field
+        inline
+        label="Offer skills to the model"
+        hint="The system prompt of interactive and clone sessions lists the skills, and the model loads one with rulz__load_skill when the task needs it. Practice tasks and batch runs have their own switch."
+      >
+        <Switch checked={re.skills} onCheckedChange={(v) => setRe('skills', v)} />
+      </Field>
+      <Field label="Your skills folder (optional)" hint="A folder with one subfolder per skill, each holding a SKILL.md with a name and description at its top. Your skills replace bundled ones of the same name.">
+        <div className="flex gap-2">
+          <Input
+            className="font-mono text-xs"
+            value={dirDraft}
+            placeholder="No folder"
+            onChange={(e) => setDirDraft(e.target.value)}
+            onBlur={() => dirDraft.trim() !== re.skillsDir && setRe('skillsDir', dirDraft.trim())}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          />
+          <Button
+            onClick={async () => {
+              const p = await invoke('dialog:pickFolder', { title: 'Your skills folder', defaultPath: re.skillsDir || undefined })
+              if (p) setRe('skillsDir', p)
+            }}
+          >
+            <FolderOpen size={14} />
+          </Button>
+        </div>
+      </Field>
+      <div className="text-xs text-muted">
+        {info ? `${info.count} skill${info.count === 1 ? '' : 's'} (${info.bundled} bundled, ${info.user} yours)` : 'Reading skills…'}. The bundled skills come from REAP, REA Investigation Prompts (MIT licence):{' '}
+        <a className="text-accent underline" href="https://github.com/JoasASantos/REA-Prompts" target="_blank" rel="noreferrer">
+          github.com/JoasASantos/REA-Prompts
+        </a>
+      </div>
+    </>
   )
 }
 
@@ -422,7 +475,8 @@ function Practice({ re, setRe }: { re: ReSettings; setRe: <K extends keyof ReSet
         collect: re.collect,
         modelId: re.modelId || null,
         title: `Practice: ${next.id}`,
-        practice: { taskId: next.id, family: p.family, tier: p.tier, kitDir: re.kitDir }
+        practice: { taskId: next.id, family: p.family, tier: p.tier, kitDir: re.kitDir },
+        skills: re.practiceSkills === true
       })
     } catch (e) {
       toast.error(errorMessage(e))
@@ -493,9 +547,16 @@ function Practice({ re, setRe }: { re: ReSettings; setRe: <K extends keyof ReSet
               {family && ` · only ${family}`}
               {modelName ? ` · results of ${modelName}` : ' · results of all models'}
             </div>
-            <Button variant="primary" disabled={!setTasks.length || busy || starting || batchActive} onClick={() => void startNext()}>
-              {starting ? <LoaderCircle size={14} className="animate-spin" /> : <Play size={14} />} Start next task
-            </Button>
+            <div className="flex items-center gap-3">
+              <Tooltip content="The model's system prompt lists the RE skills and it can load them with rulz__load_skill. Off by default, so tasks stay comparable with earlier ones.">
+                <label className="flex items-center gap-1.5 text-[12.5px]">
+                  <Switch checked={re.practiceSkills === true} onCheckedChange={(v) => setRe('practiceSkills', v)} /> Skills
+                </label>
+              </Tooltip>
+              <Button variant="primary" disabled={!setTasks.length || busy || starting || batchActive} onClick={() => void startNext()}>
+                {starting ? <LoaderCircle size={14} className="animate-spin" /> : <Play size={14} />} Start next task
+              </Button>
+            </div>
           </div>
           {!!setTasks.length && <BatchStart tasks={setTasks} family={family} kitDir={re.kitDir} />}
         </>
