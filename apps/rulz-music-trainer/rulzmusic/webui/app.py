@@ -73,7 +73,10 @@ def build_kit(active: str = "", local: bool | None = None) -> SimpleNamespace:
     from . import license_dialog, theme, widgets
 
     if local is None:
-        req = getattr(getattr(ui.context, "client", None), "request", None)
+        try:  # Client.request raises RuntimeError (not AttributeError) when the page has no request (a test page)
+            req = getattr(ui.context, "client", None).request
+        except (AttributeError, RuntimeError):
+            req = None
         if req is None or (getattr(req, "client", None) and getattr(req.client, "host", "") == "testclient"):
             local = True
         else:
@@ -88,6 +91,7 @@ def build_kit(active: str = "", local: bool | None = None) -> SimpleNamespace:
         current_tab=lambda: _page_label(active),
         current_page=lambda: active,
         root=settings.app_dir(),
+        output_root=lambda: state.get().settings.effective_output_dir(),  # MT: where the WebUI's run folders are
         version=WEBUI_VERSION,
         while_connected=_while_connected,
         local=bool(local),

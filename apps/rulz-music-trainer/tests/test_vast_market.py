@@ -1449,3 +1449,24 @@ def test_recognition_does_not_cross_with_rulz_trainer():
     finally:
         sys.path[:] = saved_path
         sys.modules.pop("rt_rulz_market_for_mt", None)
+
+
+def test_the_conftest_guard_records_a_refusal_even_when_code_catches_it(request):
+    """Ported from RulZ AI Trainer's tests/test_vast_send.py: the autouse guard in conftest.py fails a test that
+    reached the real vast.ai API, also when the code under test swallowed the refusal."""
+    refused = request.getfixturevalue("_no_real_vast_or_hugging_face")
+    try:
+        mk.Api(key="k").get("/x")
+    except Exception:  # noqa: BLE001  (what code that catches everything does)
+        pass
+    assert refused
+    refused.clear()  # so that this test itself does not fail in the fixture's teardown
+
+
+def test_the_conftest_guard_removes_keys_and_moves_the_home_and_state_folders(monkeypatch):
+    import os
+
+    for name in ("VAST_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "RULZ_VAST_KEY", "RULZMUSIC_VAST_KEY"):
+        assert name not in os.environ
+    assert os.environ["USERPROFILE"] == os.environ["HOME"] and list(Path(os.environ["HOME"]).iterdir()) == []
+    assert Path(os.environ["RULZMUSIC_VAST_HOME"]).is_dir()

@@ -2475,7 +2475,7 @@ class SendDialog:
                 self.spin.visible = False
                 self.cancel_btn = ui.button("Cancel", on_click=lambda: self.dlg.submit(None), color=None) \
                     .props("flat no-caps")
-                self.go_btn = ui.button("Send", icon="cloud_upload", on_click=self.go).props("unelevated no-caps")
+                self.go_btn = ui.button("Send", icon="cloud_upload", on_click=self.go).props("unelevated no-caps").mark("vast-send")
         self.go_btn.set_enabled(False)
         self.paint_where()
         self.paint_after()
@@ -2547,7 +2547,7 @@ class SendDialog:
                 starts = ok and _is_stopped(row) and not self.vast.local  # starting one bills: only from this computer
                 ok = ok and not starts
                 on = self.selected_id() == row.get("id")
-                with ui.element("div").classes("rz-vast-pick" + (" on" if on else "") + ("" if ok else " off")) as el:
+                with ui.element("div").classes("rz-vast-pick" + (" on" if on else "") + ("" if ok else " off")).mark(f"vast-instance-{row.get('id')}") as el:
                     ui.icon("radio_button_checked" if on else "radio_button_unchecked" if ok else "block") \
                         .classes("rz-rs-icon " + ("ok" if on else "muted"))
                     with ui.column().classes("gap-0 min-w-0 flex-1"):
@@ -2943,6 +2943,16 @@ class SendDialog:
             self.error.text = LOCAL_ONLY
             self.error.visible = True
             return
+        installs = t["kind"] == "instance" and instance_needs_install(t["row"]) and accepts(manager.create, "install")
+        if installs:  # MT: amendment 5: install=True only after the user said yes to this, in words
+            ask = getattr(self.kit, "confirm", None)
+            if callable(ask):
+                yes = await ask(f"Install {APP} on instance #{t['row'].get('id')}?", INSTALL_NOTE,
+                                ok_label="Install and send")
+                if not yes or not self.live():
+                    return
+            else:
+                return  # no way to ask: nothing is installed
         self.busy = True
         self.spin.visible = True
         self.error.visible = False
@@ -2986,13 +2996,15 @@ class SendDialog:
         else:
             kw["instance"] = t["row"]["id"]
             kw["start"] = _is_stopped(t["row"])
-            if instance_needs_install(t["row"]) and accepts(manager.create, "install"):  # MT: amendment 5
+            if installs:  # MT: amendment 5 (confirmed above)
                 kw["install"] = True
             if shown is not None and accepts(manager.create, "shown"):
                 kw["shown"] = shown  # the manager refuses a start whose price rose more than 0.5%
-        out_dir = self.config.get("output_dir") if isinstance(self.config, dict) else None  # MT: amendment 8
-        if out_dir and accepts(manager.create, "output_root"):
-            kw["output_root"] = Path(str(out_dir)).parent
+        # MT: amendment 8: the WebUI's output folder (settings), not the parent of whatever run folder the config names
+        out_root = getattr(self.kit, "output_root", None)
+        out_root = out_root() if callable(out_root) else out_root
+        if out_root and accepts(manager.create, "output_root"):
+            kw["output_root"] = Path(str(out_root))
         try:
             await run.io_bound(functools.partial(self.vast.services.get_market().set_prefs, after=self.after,
                                                  idle_minutes=self.idle))

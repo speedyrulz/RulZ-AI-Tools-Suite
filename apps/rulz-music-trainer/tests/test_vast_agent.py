@@ -32,6 +32,20 @@ RT_SNAPSHOT_KEYS = {"root", "webui_running", "gpus", "disk_free_gb", "disk_total
                     "job_running", "queue", "trainer", "booted", "now", "jobs", "tests_running", "watchdog", "autostop"}
 RT_JOB_KEYS = {"job", "running", "step", "total", "avg_loss", "elapsed", "run_id", "state", "modified"}
 
+@pytest.fixture(autouse=True)
+def _restore_import_state():
+    """agent.main() puts the install folder (a temporary one here, with a fake rulzmusic package) at the front of
+    sys.path, and code it runs may import `rulzmusic` from there: put sys.path and the rulzmusic modules back after
+    each test, so that the test files that run later still import the real package."""
+    path = list(sys.path)
+    saved = {n: m for n, m in sys.modules.items() if n == "rulzmusic" or n.startswith("rulzmusic.")}
+    yield
+    sys.path[:] = path
+    for n in [n for n in sys.modules if n == "rulzmusic" or n.startswith("rulzmusic.")]:
+        del sys.modules[n]
+    sys.modules.update(saved)
+
+
 
 @pytest.fixture
 def install(tmp_path, monkeypatch):
