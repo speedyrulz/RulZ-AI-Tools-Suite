@@ -4462,6 +4462,13 @@ class JobFiles:
             self.one = ui.button("Download", icon="download", on_click=self.download_one, color=None) \
                 .props("flat no-caps").classes("rz-file-btn") \
                 .tooltip("Save the picked LoRA to this computer (useful when the WebUI runs remotely)")
+            self.comfy_copy = self.comfy_gear = None
+            if VAST_INSTANCE is None:  # a vast.ai instance has no ComfyUI beside it
+                self.comfy_copy = ui.button("Copy to ComfyUI", icon="content_copy", on_click=self.copy_to_comfy,
+                                            color=None).props("flat no-caps").classes("rz-file-btn") \
+                    .tooltip("Copy the picked LoRA into your ComfyUI models/loras folder")
+                self.comfy_gear = ui.button(icon="settings", on_click=self.open_comfy_settings, color=None) \
+                    .props("flat dense round").tooltip("ComfyUI LoRA folder")
             self.all = ui.button("All LoRAs (.zip)", icon="folder_zip", on_click=lambda: self.download_zip("loras"),
                                  color=None).props("flat no-caps").classes("rz-file-btn") \
                 .tooltip("Every LoRA file in the job folder in one archive")
@@ -4492,8 +4499,9 @@ class JobFiles:
         options = {str(p): f"{p.name}  ({size_text(size)})" for p, size in loras}
         self.pick.set_options(options, value=self.pick.value if self.pick.value in options else
                               (next(iter(options)) if options else None))
-        for btn in (self.one, self.all):
-            btn.enabled = bool(loras)
+        for btn in (self.one, self.all, self.comfy_copy):
+            if btn is not None:
+                btn.enabled = bool(loras)
         self.logs.enabled = has_logs
         for kind, btn in self.images.items():
             btn.enabled = images[kind] > 0
@@ -4504,6 +4512,142 @@ class JobFiles:
     def download_one(self):
         if self.pick.value:
             ui.download(lora_url(self.pick.value), Path(self.pick.value).name)
+
+    @staticmethod
+    def comfy_settings_path() -> Path:
+        return ROOT / ".rulz_settings.json"
+
+    @staticmethod
+    def launcher_config_path() -> Path:
+        return Path(os.environ.get("APPDATA") or Path.home()) / "RulZ ComfyUI Launcher" / "config.json"
+
+    @staticmethod
+    def wsl_user(distro: str) -> str | None:
+        """The default user of a WSL distro (`wsl -d <distro> whoami`), None when it cannot be read."""
+        try:
+            proc = subprocess.run(["wsl", "-d", distro, "whoami"], capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        name = proc.stdout.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else ""
+        return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else None
+
+    def job_family(self) -> str:
+        """The model family of this job's config.yaml ("" when it cannot be read)."""
+        from rulztrainer.config import TrainConfig
+
+        try:
+            return TrainConfig.load(self.job_dir / "config.yaml").arch_name()
+        except Exception:
+            return ""
+
+    async def copy_to_comfy(self):
+        from rulztrainer import comfycopy
+
+        if self.job_dir is None or not self.pick.value:
+            return
+        settings = comfycopy.load_settings(self.comfy_settings_path())
+        folder = settings["comfy_loras"].strip()
+        if not folder:
+            self.open_comfy_settings()
+            return
+        if not Path(folder).is_dir():
+            ui.notify(f"Not a folder: {folder}. Set the ComfyUI LoRA folder again.", type="warning")
+            return
+        src = Path(self.pick.value)
+        arch = self.job_family()
+        target = comfycopy.target_path(folder, arch, src.name, settings["comfy_subfolders"])
+        try:
+            result = await run.io_bound(comfycopy.copy_lora, src, target)
+        except FileExistsError:
+            self.ask_replace(src, target, arch)
+            return
+        except OSError as e:
+            ui.notify(f"Could not copy {src.name}: {e}", type="negative")
+            return
+        self.report_copy(result, target, arch)
+
+    def report_copy(self, result: str, target: Path, arch: str) -> None:
+        from rulztrainer import comfycopy
+
+        if result == "same":
+            ui.notify(f"Already in ComfyUI: {target}", type="info")
+        else:
+            ui.notify(f"Copied {target.name} to {target.parent}", type="positive")
+        note = comfycopy.family_note(arch)
+        if note:
+            ui.notify(note, type="info")
+
+    def ask_replace(self, src: Path, target: Path, arch: str) -> None:
+        with ui.dialog() as dlg, ui.card().classes("w-[28rem] max-w-full gap-3"):
+            ui.label("A different file is already there").classes("rz-setting-title")
+            hint(f"{target.name} in {target.parent} has other contents than the LoRA you picked. Replace it, keep "
+                 "both (the new copy gets a number), or cancel.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
+                ui.button("Keep both", on_click=lambda: self.finish_copy(dlg, src, target, arch, "both")) \
+                    .props("flat no-caps")
+                ui.button("Replace", on_click=lambda: self.finish_copy(dlg, src, target, arch, "replace")) \
+                    .props("flat no-caps")
+        dlg.open()
+
+    async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str):
+        """Keep both or Replace (awaited by the click handler, so its notices reach this page)."""
+        from rulztrainer import comfycopy
+
+        dlg.close()
+        try:
+            if how == "both":
+                target = comfycopy.free_name(target)
+            result = await run.io_bound(comfycopy.copy_lora, src, target, how == "replace")
+        except OSError as e:
+            ui.notify(f"Could not copy {src.name}: {e}", type="negative")
+            return
+        self.report_copy(result, target, arch)
+
+    def open_comfy_settings(self):
+        from rulztrainer import comfycopy
+
+        settings = comfycopy.load_settings(self.comfy_settings_path())
+        with ui.dialog() as dlg, ui.card().classes("w-[36rem] max-w-full gap-3"):
+            ui.label("ComfyUI LoRA folder").classes("rz-setting-title")
+            hint("The models/loras folder of your ComfyUI, for example \\\\wsl.localhost\\Ubuntu-24.04\\home\\you\\ComfyUI"
+                 "\\models\\loras")
+            folder = ui.input("Folder", value=settings["comfy_loras"]).classes("w-full")
+            subs = ui.switch("Put each model family in its own subfolder", value=settings["comfy_subfolders"])
+            with ui.row().classes("w-full justify-between items-center gap-2"):
+                ui.button("Detect", icon="search", color=None,
+                          on_click=lambda: self.detect_comfy(folder)) \
+                    .props("flat no-caps").tooltip("Find ComfyUI through the RulZ ComfyUI Launcher")
+                with ui.row().classes("gap-2"):
+                    ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
+                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs)) \
+                        .props("flat no-caps")
+        dlg.open()
+
+    async def detect_comfy(self, folder_input):
+        from rulztrainer import comfycopy
+
+        found = await run.io_bound(comfycopy.detect, self.launcher_config_path(), self.wsl_user)
+        if found:
+            folder_input.value = found[0]
+        else:
+            ui.notify("No ComfyUI found through the RulZ ComfyUI Launcher; type the folder.", type="warning")
+
+    def save_comfy_settings(self, dlg, folder_input, subs_switch):
+        from rulztrainer import comfycopy
+
+        folder = (folder_input.value or "").strip()
+        if folder and not Path(folder).is_dir():
+            ui.notify(f"Not a folder: {folder}. Nothing was saved.", type="warning")
+            return
+        try:
+            comfycopy.save_settings(self.comfy_settings_path(),
+                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value)})
+        except OSError as e:
+            ui.notify(f"Could not save the settings: {e}", type="negative")
+            return
+        dlg.close()
+        ui.notify("ComfyUI LoRA folder saved", type="positive")
 
     def download_zip(self, kind: str):
         from urllib.parse import quote
@@ -20014,6 +20158,10 @@ data parallel, torch.compile, the weight average, training states or the region 
 ## Using in ComfyUI
 ComfyUI supports MOSS-Image natively. Copy the `.safetensors` to `ComfyUI/models/loras/` and use the standard
 **Load LoRA** node after *Load Diffusion Model*.
+**Copy to ComfyUI** (Monitor > Log & files, or Previous Runs > Saved files) copies the picked LoRA into your ComfyUI
+`models/loras` folder, in a subfolder per model family unless you switch that off. The gear button sets the folder;
+**Detect** finds ComfyUI through the RulZ ComfyUI Launcher. A file with the same name and content is reported as
+already there; a different one asks whether to replace it or keep both.
 
 ## FIBO 2.0 (Bria)
 
