@@ -138,6 +138,26 @@ def is_rulztrainer(inst: dict) -> bool:
     return "rulztrainer" in marks.lower() or "RULZ_" in marks
 
 
+# RulZ Music Trainer's instances, which this app never adopts or picks. The same two values as LABEL_PREFIX and
+# ENV_PREFIX in apps/rulz-music-trainer/scripts/vast/music_identity.py (not imported: the apps stay apart).
+MUSIC_LABEL_PREFIX = "rulz-music-"
+MUSIC_ENV_PREFIX = "RULZMUSIC_"
+
+
+def is_music_trainer(inst: dict) -> bool:
+    """An instance of RulZ Music Trainer: its label starts "rulz-music-" or one of its env names starts "RULZMUSIC_"."""
+    if str(inst.get("label") or "").startswith(MUSIC_LABEL_PREFIX):
+        return True
+    env = inst.get("extra_env")
+    if isinstance(env, dict):
+        names = [str(k) for k in env]
+    elif isinstance(env, list):
+        names = [str(e[0]) if isinstance(e, (list, tuple)) and e else str(e) for e in env]
+    else:  # vast's text form: "-e NAME=value -p ..."
+        return MUSIC_ENV_PREFIX in str(env or "")
+    return any(n.startswith(MUSIC_ENV_PREFIX) for n in names)
+
+
 def pick_instance(instances: list[dict], wanted: int | None = None) -> dict:
     """The instance to use: the one named, else the only running RulzTrainer instance, else the only running one."""
     if wanted is not None:
@@ -151,7 +171,11 @@ def pick_instance(instances: list[dict], wanted: int | None = None) -> dict:
     if not running:
         states = ", ".join(f"{i.get('id')}: {i.get('actual_status')}" for i in instances) or "none rented"
         raise Unreachable(f"No running instance ({states}).")
-    pool = [i for i in running if is_rulztrainer(i)] or running
+    ours = [i for i in running if not is_music_trainer(i)]  # never a Music Trainer instance, not even as the only one
+    if not ours:
+        states = ", ".join(f"{i.get('id')}: {i.get('actual_status')}" for i in instances)
+        raise Unreachable(f"No running RulZ AI Trainer instance ({states}).")
+    pool = [i for i in ours if is_rulztrainer(i)] or ours
     if len(pool) > 1:
         listing = ", ".join(f"{i.get('id')} ({i.get('gpu_name')})" for i in pool)
         raise Unreachable(f"Several instances are running, pick one with --instance: {listing}")

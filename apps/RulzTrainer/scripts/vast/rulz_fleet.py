@@ -729,6 +729,7 @@ class Fleet:
                 st["discover_error"] = str(e)
             return str(e)
         running = [i for i in listed.values() if i.get("actual_status") == "running" and not self._held_back(i)]
+        running = [i for i in running if not remote.is_music_trainer(i)]  # RulZ Music Trainer's are never adopted
         joining = {str(i["id"]) for i in ([i for i in running if remote.is_rulztrainer(i)] or running)}
         with self.edit() as st:
             st["discovered"] = self.now()
