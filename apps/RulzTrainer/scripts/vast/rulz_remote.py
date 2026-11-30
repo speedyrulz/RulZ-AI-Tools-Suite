@@ -448,15 +448,30 @@ def safe_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
 def only_listed(allowed):
     """safe_member, also refusing any member that is not one of the `allowed` files (the checked listing) or a folder
     on the way to one: the tar stream comes from the instance as much as the listing does, so a member the listing
-    did not name (another run's folder under the same instance folder, say) is never written."""
+    did not name (another run's folder under the same instance folder, say) is never written. Links: a run holds no
+    symlinks, so one is refused; a hard link (GNU tar sends a second name of the same file as one: remote render
+    links a picture where copying would double it) only to a listed file this stream already wrote. A name sent twice
+    is refused, so nothing is written through a link made earlier in the stream."""
     files = {PureWindowsPath(name).as_posix() for name in allowed}
     folders = {parent.as_posix() for name in files for parent in PurePosixPath(name).parents if parent.parts}
+    written: set[str] = set()
 
     def check(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
         member = safe_member(member, path)
         name = PureWindowsPath(member.name.rstrip("/")).as_posix()
-        if name not in files and not (member.isdir() and name in folders):
+        if member.isdir():
+            if name not in folders:
+                raise UnsafeMember(f"the instance sent a folder it did not list: {name[:120]!r}")
+            return member
+        if name not in files:
             raise UnsafeMember(f"the instance sent a file it did not list: {name[:120]!r}")
+        if name in written:
+            raise UnsafeMember(f"the instance sent a file twice: {name[:120]!r}")
+        if member.issym() or (member.islnk() and PureWindowsPath(member.linkname).as_posix() not in written):
+            raise UnsafeMember(f"the instance sent a link it may not: {name[:120]!r}")
+        if not (member.isfile() or member.islnk()):
+            raise UnsafeMember(f"the instance sent something that is not a file: {name[:120]!r}")
+        written.add(name)
         return member
 
     return check
