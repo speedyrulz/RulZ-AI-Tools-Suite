@@ -4,7 +4,7 @@ import type { BatchItem, BatchItemStatus, BatchOptions, BatchRun, RePracticeTask
 
 export const BATCH_ITEM_STATUSES: readonly BatchItemStatus[] = ['pending', 'running', 'solved', 'wrong', 'no-answer', 'timeout', 'error', 'stopped']
 
-export const DEFAULT_BATCH_OPTIONS: BatchOptions = { family: '', onlyUnsolved: false, maxTasks: 0, attempts: 1, minutesPerTask: 30 }
+export const DEFAULT_BATCH_OPTIONS: BatchOptions = { family: '', onlyUnsolved: false, maxTasks: 0, attempts: 1, minutesPerTask: 30, skills: false }
 
 /** Tool replies to approval questions in a batch task: nobody is watching, so they are approved. */
 export const BATCH_APPROVAL_NOTE = 'Approved automatically: this task is part of a batch run.'
@@ -21,7 +21,8 @@ export function cleanBatchOptions(o: Partial<BatchOptions> | null | undefined): 
     onlyUnsolved: typeof o?.onlyUnsolved === 'boolean' ? o.onlyUnsolved : d.onlyUnsolved,
     maxTasks: clampInt(o?.maxTasks, 0, 100000, d.maxTasks),
     attempts: clampInt(o?.attempts, 1, 10, d.attempts),
-    minutesPerTask: clampInt(o?.minutesPerTask, 0, 1440, d.minutesPerTask)
+    minutesPerTask: clampInt(o?.minutesPerTask, 0, 1440, d.minutesPerTask),
+    skills: typeof o?.skills === 'boolean' ? o.skills : d.skills
   }
 }
 
