@@ -1,0 +1,422 @@
+"""Notifications: a run finishing, failing or being stopped, Fleet (vast.ai) events and the queue running empty can
+send a message to ntfy, a Discord webhook or a generic JSON webhook.
+
+Standard library only (scripts/vast/ import it too). The settings live in the app root's .rulz_settings.json under the
+"notify" key; every other key of that file is kept when this module writes. A channel's URL is a secret: it is
+never printed or logged in full (mask())."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Callable
+from urllib.parse import urlsplit
+
+from rulztrainer.train_queue import QueueLock  # standard library only
+
+CHANNEL_KINDS = {"ntfy": "ntfy", "discord": "Discord webhook", "webhook": "Generic JSON webhook"}
+
+# What a channel can be told about. A Fleet event's key is "fleet_" + its kind, so "run_failed" (this PC) and
+# "fleet_run_failed" (a vast.ai instance) are two choices.
+LOCAL_KINDS = {
+    "run_finished": "A run on this PC finished",
+    "run_failed": "A run on this PC failed",
+    "run_stopped": "A run on this PC was stopped",
+    "queue_empty": "The queue is empty",
+}
+FLEET_KINDS = {
+    "fleet_run_done": "A vast.ai run finished",
+    "fleet_run_failed": "A vast.ai run failed",
+    "fleet_run_lost": "A vast.ai run was lost",
+    "fleet_dispatch_failed": "A vast.ai run could not be started",
+    "fleet_instance_down": "A vast.ai instance went down",
+    "fleet_watch": "A watch you set went off",
+    "fleet_send_alert": "A send to vast.ai needs you",
+}
+EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS}
+DEFAULT_EVENTS = ["run_finished", "run_failed", "fleet_run_done", "fleet_run_failed", "fleet_run_lost",
+                  "queue_empty", "fleet_watch"]
+
+DEFAULTS = {"channels": [], "fleet_cursor_owner": ""}
+RETRIES = 2  # after the first try
+DISCORD_LIMIT = 1900  # Discord refuses a message over 2000 characters
+
+
+# ---- secrets
+
+def mask(url: str) -> str:
+    """A URL for the screen: scheme and host, then an ellipsis for the rest (the path and token are the secret)."""
+    try:
+        parts = urlsplit(str(url or "").strip())
+    except ValueError:
+        return "…" if url else ""
+    if not parts.scheme or not parts.netloc:
+        return "…" if url else ""
+    host = parts.hostname or ""
+    if parts.port:
+        host += f":{parts.port}"
+    rest = parts.path.strip("/") or parts.query
+    return f"{parts.scheme}://{host}" + ("/…" if rest else "")
+
+
+def _redact(text: str, url: str) -> str:
+    out = str(text)
+    if url:
+        out = out.replace(url, mask(url))
+    return out
+
+
+# ---- settings
+
+def new_channel(kind: str = "ntfy") -> dict:
+    return {"id": uuid.uuid4().hex[:8], "kind": kind if kind in CHANNEL_KINDS else "ntfy", "url": "",
+            "enabled": True, "events": list(DEFAULT_EVENTS), "pictures": False}
+
+
+def _clean_channel(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get("kind") if raw.get("kind") in CHANNEL_KINDS else "ntfy"
+    events = raw.get("events")
+    events = [e for e in events if e in EVENT_LABELS] if isinstance(events, list) else list(DEFAULT_EVENTS)
+    return {"id": str(raw.get("id") or uuid.uuid4().hex[:8]), "kind": kind, "url": str(raw.get("url") or "").strip(),
+            "enabled": bool(raw.get("enabled", True)), "events": list(dict.fromkeys(events)),
+            "pictures": bool(raw.get("pictures", False))}
+
+
+def normalize(data) -> dict:
+    out = {"channels": [], "fleet_cursor_owner": ""}
+    if not isinstance(data, dict):
+        return out
+    seen = set()
+    for raw in data.get("channels") if isinstance(data.get("channels"), list) else []:
+        ch = _clean_channel(raw)
+        if ch is not None and ch["id"] not in seen:
+            seen.add(ch["id"])
+            out["channels"].append(ch)
+    out["fleet_cursor_owner"] = str(data.get("fleet_cursor_owner") or "")
+    return out
+
+
+def read_key(path, key: str):
+    """One key of the settings file; None when the file is missing, broken or has no such key."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data.get(key) if isinstance(data, dict) else None
+
+
+def write_key(path, key: str, value) -> None:
+    """Set one key of the settings file and keep every other key. Written whole or not at all (temporary file, then
+    os.replace). Raises OSError on failure."""
+    path = Path(path)
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        existing = {}
+    payload = dict(existing) if isinstance(existing, dict) else {}
+    payload[key] = value
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def load(path) -> dict:
+    """The saved notification settings; a missing or broken file reads as no channels."""
+    return normalize(read_key(path, "notify"))
+
+
+def save(path, data: dict) -> None:
+    write_key(path, "notify", normalize(data))
+
+
+# ---- the words
+
+_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|/)(?:[^\s\"'\\/]+[\\/])+([^\s\"'\\/]*)")
+
+
+def _plain(text) -> str:
+    """A line with every folder path cut down to its last name (no local paths leave this PC)."""
+    return _PATH.sub(lambda m: m.group(1), str(text or "")).strip()
+
+
+def _step(value) -> str:
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def message(event: dict) -> tuple[str, str]:
+    """(title, text) for an event: plain sentences with job names, steps and instance numbers, no paths."""
+    kind = str(event.get("kind") or "")
+    fleet = event.get("source") == "fleet"
+    job = _plain(event.get("job")) or "(no job name)"
+    step = _step(event.get("step"))
+    at = f" at step {step}" if step else ""
+    inst = event.get("instance")
+    on = f" on instance {inst}" if inst not in (None, "") else ""
+    extra = _plain(event.get("message"))
+    if not fleet:
+        if kind == "run_finished":
+            return "Run finished", f"Run {job} finished{at}"
+        if kind == "run_failed":
+            return "Run failed", f"Run {job} failed{at}"
+        if kind == "run_stopped":
+            return "Run stopped", f"Run {job} was stopped{at}"
+        if kind == "queue_empty":
+            more = f". {_plain(event.get('countdown'))} (cancel it on the Monitor)" if event.get("countdown") else ""
+            return "Queue empty", "The queue is empty: every run has ended and nothing is waiting" + more
+        if kind == "test":
+            return "Test message", "This is a test message from RulZ AI Trainer"
+        return "RulZ AI Trainer", extra or kind.replace("_", " ")
+    if kind == "run_done":
+        return "Run finished", f"Run {job}{on} finished{at}"
+    if kind == "run_failed":
+        return "Run failed", f"Run {job}{on} failed{at}"
+    if kind == "run_lost":
+        return "Run lost", f"Run {job}{on} was lost"
+    if kind == "run_ended":
+        return "Run ended early", f"Run {job}{on} ended early{at}"
+    if kind == "dispatch_failed":
+        return "Run not started", f"Run {job} could not be started{on}" + (f": {extra}" if extra else "")
+    if kind == "instance_down":
+        return "Instance down", f"Instance {inst} is down" if inst not in (None, "") else "An instance is down"
+    if kind == "watch":
+        return "Watch went off", extra or f"A watch went off{on}"
+    if kind == "send_alert":
+        return "Send needs you", extra or "A send to vast.ai needs your attention"
+    return "RulZ AI Trainer", extra or kind.replace("_", " ")
+
+
+def run_end_event(job: str, status: dict | None, killed: bool = False) -> dict:
+    """The event for a run this WebUI watched end, from its status.json: an error is a failure; done without an
+    error is finished when it reached its last step, else stopped; a run that never said it was done died
+    (failed), unless you killed it (stopped)."""
+    status = status if isinstance(status, dict) else {}
+    try:
+        step, total = int(status.get("step") or 0), int(status.get("total") or 0)
+    except (TypeError, ValueError):
+        step, total = 0, 0
+    if status.get("error"):
+        kind = "run_failed"
+    elif status.get("done"):
+        kind = "run_finished" if total and step >= total else "run_stopped"
+    else:
+        kind = "run_stopped" if killed else "run_failed"
+    return {"kind": kind, "source": "local", "job": str(job), "step": step, "total": total}
+
+
+def event_key(event: dict) -> str:
+    """The key a channel's events list uses for this event."""
+    kind = str(event.get("kind") or "")
+    return f"fleet_{kind}" if event.get("source") == "fleet" else kind
+
+
+# ---- sending
+
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "replace").decode("ascii")
+
+
+def _request(channel: dict, title: str, text: str, event: dict | None) -> urllib.request.Request:
+    url, kind = channel["url"], channel["kind"]
+    if kind == "ntfy":
+        return urllib.request.Request(url, data=text.encode("utf-8"), method="POST",
+                                      headers={"Title": _ascii(title), "Content-Type": "text/plain; charset=utf-8"})
+    if kind == "discord":
+        body = {"content": f"**{title}**\n{text}"[:DISCORD_LIMIT]}
+    else:
+        body = {"title": title, "text": text, "event": event or {}}
+    return urllib.request.Request(url, data=json.dumps(body, default=str).encode("utf-8"), method="POST",
+                                  headers={"Content-Type": "application/json"})
+
+
+def send(channel: dict, title: str, text: str, picture=None, opener: Callable = urllib.request.urlopen,
+         timeout: float = 10, event: dict | None = None, sleep: Callable = time.sleep) -> tuple[bool, str]:
+    """Post one message to a channel. Retries twice on a network error, never raises, returns (ok, error text).
+    The error text never holds the URL. Pictures are not sent yet (picture is accepted and ignored)."""
+    url = str(channel.get("url") or "").strip()
+    if not url:
+        return False, "This channel has no URL."
+    if urlsplit(url).scheme not in ("http", "https"):
+        return False, "The URL must start with http:// or https://."
+    channel = {**channel, "url": url, "kind": channel.get("kind") if channel.get("kind") in CHANNEL_KINDS else "ntfy"}
+    last = ""
+    for attempt in range(RETRIES + 1):
+        try:
+            req = _request(channel, title, text, event)
+            resp = opener(req, timeout=timeout)
+            try:
+                status = int(getattr(resp, "status", None) or getattr(resp, "code", None) or 200)
+            finally:
+                with contextlib.suppress(Exception):
+                    resp.close()
+            if status < 400:
+                return True, ""
+            last = f"The service answered HTTP {status}."
+            if status < 500 and status != 429:
+                return False, last  # a wrong URL or a refusal does not get better by asking again
+        except urllib.error.HTTPError as e:
+            last = f"The service answered HTTP {e.code}."
+            if e.code < 500 and e.code != 429:
+                return False, last
+        except Exception as e:  # noqa: BLE001  (never raises)
+            reason = getattr(e, "reason", None) or str(e) or type(e).__name__
+            last = _redact(f"{type(e).__name__}: {reason}", url)
+        if attempt < RETRIES:
+            with contextlib.suppress(Exception):
+                sleep(0.5 * (attempt + 1))
+    return False, last
+
+
+class Notifier:
+    """Sends events to the channels that asked for them, each send in its own daemon thread. get_settings() returns
+    the normalized settings (the caller may cache); the last error per channel id is kept for the settings dialog."""
+
+    def __init__(self, get_settings: Callable[[], dict], opener: Callable = urllib.request.urlopen,
+                 threaded: bool = True, sleep: Callable = time.sleep):
+        self.get_settings, self.opener, self.threaded, self.sleep = get_settings, opener, threaded, sleep
+        self._lock = threading.Lock()
+        self._errors: dict[str, str] = {}
+        self._threads: list[threading.Thread] = []
+
+    def channels_for(self, event: dict) -> list[dict]:
+        key = event_key(event)
+        return [c for c in self.get_settings().get("channels", []) if c.get("enabled") and key in c.get("events", [])]
+
+    def wants(self, key: str) -> bool:
+        return any(c.get("enabled") and key in c.get("events", []) for c in self.get_settings().get("channels", []))
+
+    def wants_fleet(self) -> bool:
+        return any(c.get("enabled") and any(e.startswith("fleet_") for e in c.get("events", []))
+                   for c in self.get_settings().get("channels", []))
+
+    def _deliver(self, channel: dict, title: str, text: str, event: dict) -> tuple[bool, str]:
+        ok, err = send(channel, title, text, opener=self.opener, event=event, sleep=self.sleep)
+        with self._lock:
+            if ok:
+                self._errors.pop(channel["id"], None)
+            else:
+                self._errors[channel["id"]] = err
+        return ok, err
+
+    def post(self, event: dict) -> list[str]:
+        """Send an event to every channel that wants it. Returns the ids it went to. Never raises."""
+        try:
+            targets = self.channels_for(event)
+            if not targets:
+                return []
+            title, text = message(event)
+        except Exception:  # noqa: BLE001
+            return []
+        for ch in targets:
+            if self.threaded:
+                t = threading.Thread(target=self._deliver, args=(ch, title, text, event), daemon=True,
+                                     name="rulz-notify")
+                with self._lock:
+                    self._threads = [x for x in self._threads if x.is_alive()] + [t]
+                t.start()
+            else:
+                self._deliver(ch, title, text, event)
+        return [c["id"] for c in targets]
+
+    def send_test(self, channel: dict) -> tuple[bool, str]:
+        """A test message to one channel (the dialog's Send a test), whether or not it is enabled. Blocks."""
+        event = {"kind": "test", "source": "local"}
+        title, text = message(event)
+        return self._deliver(_clean_channel(channel) or channel, title, text, event)
+
+    def last_errors(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._errors)
+
+    def join(self, timeout: float = 5.0) -> None:
+        with self._lock:
+            threads = list(self._threads)
+        for t in threads:
+            t.join(timeout)
+
+
+# ---- Fleet events
+
+class FleetEventReader:
+    """New lines of <fleet_home>/events.jsonl behind a cursor kept in <fleet_home>/notify_cursor.json, read and moved
+    under notify.lock, so two processes (the WebUI and a daemon) never send the same event. With no cursor yet it
+    starts at the last event: history is not replayed."""
+
+    def __init__(self, fleet_home):
+        self.home = Path(fleet_home)
+        self.events_file = self.home / "events.jsonl"
+        self.cursor_file = self.home / "notify_cursor.json"
+        self.lock = QueueLock(self.home / "notify.lock")
+        self._seen_stat = None
+
+    def _events(self) -> list[dict]:
+        try:
+            lines = self.events_file.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("seq"), int):
+                out.append(entry)
+        return out
+
+    def _cursor(self) -> int | None:
+        try:
+            data = json.loads(self.cursor_file.read_text(encoding="utf-8"))
+            return int(data["seq"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _set_cursor(self, seq: int) -> None:
+        tmp = self.cursor_file.with_name(f"{self.cursor_file.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps({"seq": int(seq)}) + "\n", encoding="utf-8")
+            os.replace(tmp, self.cursor_file)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+
+    def poll(self) -> list[dict]:
+        """The events since the last poll (any process), oldest first, each with "source": "fleet". Never raises."""
+        try:
+            st = self.events_file.stat()
+            stamp = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
+        if stamp is not None and stamp == self._seen_stat and self.cursor_file.exists():
+            return []  # the file has not changed since a poll that left the cursor at its end
+        try:
+            with self.lock:
+                events = self._events()
+                last = max((e["seq"] for e in events), default=0)
+                cursor = self._cursor()
+                if cursor is None or cursor > last:  # first run (or an events file started again): no replay
+                    self._set_cursor(last)
+                    self._seen_stat = stamp
+                    return []
+                new = [{**e, "source": "fleet"} for e in events if e["seq"] > cursor]
+                if new:
+                    self._set_cursor(last)
+                self._seen_stat = stamp
+                return new
+        except Exception:  # noqa: BLE001
+            return []
