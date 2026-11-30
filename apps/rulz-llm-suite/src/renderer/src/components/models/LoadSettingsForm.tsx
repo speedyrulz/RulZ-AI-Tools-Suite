@@ -324,7 +324,7 @@ export function LoadSettingsForm({
         </div>
       )}
 
-      {model && !remote && <AdapterPicker model={model} adapters={config.adapters ?? []} onChange={(a) => set('adapters', a)} />}
+      {model && <AdapterPicker model={model} adapters={config.adapters ?? []} onChange={(a) => set('adapters', a)} remote={remote} />}
 
       {!hideApiSampling && (
         <Collapsible.Root open={samplingOpen} onOpenChange={setSamplingOpen}>

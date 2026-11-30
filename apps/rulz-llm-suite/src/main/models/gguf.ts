@@ -217,6 +217,49 @@ export async function readGgufHeaderAsync(path: string, firstRead = ASYNC_FIRST_
   }
 }
 
+/**
+ * Reads the leading keys of a GGUF from its first bytes only (a ranged download of the start of a file whose size is not
+ * known here). Stops once `general.architecture` is found and `general.name` follows it or has been seen; when the
+ * bytes end after the architecture is known, what was read is returned. Returns null when the bytes end before the
+ * architecture (read more and call again). Throws when the bytes are not a GGUF.
+ */
+export function readGgufArchitecture(bytes: Buffer): { architecture: string; name?: string } | null {
+  const load: Loader = (pos, want, need) => {
+    if (pos + need > bytes.length) throw new NeedMoreBytes()
+    return bytes.subarray(pos, Math.min(pos + want, bytes.length))
+  }
+  // The real size is unknown: any bound beyond the bytes read makes the loader ask for more instead of failing.
+  const r = new Reader(load, Number.MAX_SAFE_INTEGER)
+  const kv: Record<string, unknown> = {}
+  const result = (): { architecture: string; name?: string } | null => {
+    const arch = kv['general.architecture']
+    if (typeof arch !== 'string' || !arch) return null
+    const name = kv['general.name']
+    return typeof name === 'string' && name ? { architecture: arch, name } : { architecture: arch }
+  }
+  try {
+    if (r.u32() !== 0x46554747) throw new Error('Not a GGUF file')
+    const version = r.u32()
+    if (version < 2 || version > 3) throw new Error(`Unsupported GGUF version ${version}`)
+    r.u64()
+    const kvCount = r.u64()
+    let after = 0
+    for (let i = 0; i < kvCount; i++) {
+      const key = r.str()
+      const value = readValue(r, r.u32())
+      kv[key] = value === undefined ? null : value
+      if (typeof kv['general.architecture'] === 'string') {
+        // The name sits right after the architecture in files made by llama.cpp; do not read on for it for long.
+        if (typeof kv['general.name'] === 'string' || ++after > 6) break
+      }
+    }
+  } catch (err) {
+    if (err instanceof NeedMoreBytes) return result()
+    throw err
+  }
+  return result()
+}
+
 // llama_ftype → quantization name
 const FILE_TYPES: Record<number, string> = {
   0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 7: 'Q8_0', 8: 'Q5_0', 9: 'Q5_1', 10: 'Q2_K', 11: 'Q3_K_S',

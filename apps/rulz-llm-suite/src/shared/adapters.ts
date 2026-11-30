@@ -11,7 +11,7 @@ export function clampScale(v: unknown, fallback = 1): number {
 
 /** Adapters offered for a model: the same architecture, anywhere in the models folder. */
 export function adapterChoices(model: ModelEntry, adapters: AdapterEntry[]): AdapterEntry[] {
-  const arch = model.info?.architecture
+  const arch = model.info ? model.info.architecture : model.remoteArch?.architecture
   if (!arch || arch === 'unknown') return []
   return adapters.filter((a) => a.architecture === arch)
 }
@@ -26,7 +26,7 @@ const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '')
 export function adapterBaseMatch(adapter: AdapterEntry, model: ModelEntry): 'match' | 'mismatch' | 'unknown' {
   const base = norm(adapter.info?.baseModelName ?? '')
   if (!base) return 'unknown'
-  const names = [model.info?.name ?? '', model.name].map(norm).filter(Boolean)
+  const names = [model.info ? (model.info.name ?? '') : (model.remoteArch?.name ?? ''), model.name].map(norm).filter(Boolean)
   return names.some((n) => n.includes(base) || base.includes(n)) ? 'match' : 'mismatch'
 }
 

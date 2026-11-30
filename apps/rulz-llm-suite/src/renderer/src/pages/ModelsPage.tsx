@@ -132,7 +132,7 @@ export function ModelsPage() {
               <tbody>
                 {ordered.map((m, idx) => {
                   const inst = instances.find((i) => i.modelId === m.id)
-                  const fits = m.remote || m.cloud ? [] : adapterChoices(m, adapters)
+                  const fits = m.cloud ? [] : adapterChoices(m, adapters)
                   const firstCloud = !!m.cloud && ordered.findIndex((x) => x.cloud) === idx
                   return (
                     <Fragment key={m.id}>
