@@ -14,7 +14,9 @@ import dataclasses
 import json
 import math
 import os
+import random
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -35,7 +37,7 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, apply_preset, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, facesim, history, lookfilter, loratest, machine,
-                         oom_recovery, promptcheck, safenames, storage, trainclock)
+                         oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
 from rulztrainer import notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
@@ -4373,6 +4375,57 @@ def _serve_image(path: str):
     if p.suffix.lower() not in IMAGE_EXTS or not p.is_file():
         raise HTTPException(status_code=404, detail="Not Found")
     return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
+
+
+class BlindTokens:
+    """Opaque tokens for the Blind compare dialogs' pictures: /rz-image?path= shows the file path, which names the run,
+    so the blind dialog gets a random token that maps to the path only here, in memory. A token expires after `ttl`
+    seconds and at most `cap` live at once (the oldest is dropped). `clock` is injectable for tests."""
+
+    def __init__(self, ttl: float = 2 * 3600, cap: int = 2000, clock=time.time):
+        self.ttl, self.cap, self.clock = ttl, cap, clock
+        self._items: dict[str, tuple[float, Path]] = {}  # insertion order = issue order
+        self._lock = threading.Lock()
+
+    def _purge(self, now: float) -> None:
+        for tok in [t for t, (born, _) in self._items.items() if now - born > self.ttl]:
+            del self._items[tok]
+
+    def issue(self, path) -> str:
+        token = secrets.token_urlsafe(16)
+        with self._lock:
+            now = self.clock()
+            self._purge(now)
+            self._items[token] = (now, Path(path))
+            while len(self._items) > self.cap:
+                del self._items[next(iter(self._items))]
+        return token
+
+    def lookup(self, token: str) -> Path | None:
+        with self._lock:
+            self._purge(self.clock())
+            hit = self._items.get(token)
+        return hit[1] if hit else None
+
+
+BLIND_TOKENS = BlindTokens()
+
+
+def blind_url(path) -> str:
+    """A picture's URL for the Blind compare dialogs: an opaque token, nothing of the path or the run in it."""
+    return f"/rz-blind/{BLIND_TOKENS.issue(Path(path).resolve())}"
+
+
+@app.get("/rz-blind/{token}")
+def _serve_blind(token: str):
+    """A picture a Blind compare dialog asked for by its token (blind_url). Image files only."""
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+
+    p = BLIND_TOKENS.lookup(token)
+    if p is None or p.suffix.lower() not in IMAGE_EXTS or not p.is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(p, headers={"Cache-Control": "private, max-age=7200"})
 
 
 @app.get("/rz-lora")
@@ -10229,7 +10282,256 @@ def probe_compare(groups, step: int, kind: str) -> tuple[list[str], list[tuple[s
                      for seed in sorted(by_seed) for label, e, note in by_seed[seed]]
 
 
-SWEEP_REGIONS = ("subject", "face", "hair", "skin", "clothes", "background")
+# ---------------------------------------------------------------- Blind compare (votes)
+
+
+def blind_coin() -> bool:
+    """Whether the pair's second picture is shown as X (tests replace this)."""
+    return random.random() < 0.5
+
+
+BLIND_REVEAL_SECONDS = 1.6  # how long "X was ..." shows after a vote before the next pair
+
+
+def _blind_scores(entry: dict) -> dict:
+    return {k: entry.get(k) for k in votes.SCORERS}
+
+
+def blind_steps(rec: dict) -> list[int]:
+    """The steps a run has kept probe images at, ascending."""
+    return sorted({int(e["step"]) for e in rec.get("probe_images") or [] if isinstance(e.get("step"), int)})
+
+
+def default_blind_step(rec: dict) -> int | None:
+    """The step a run is compared at by default: its best (the step of the highest smoothed combined probe score),
+    snapped to the nearest step that has probe images (the lower one when two are as near); with no combined score, its
+    last step with images. None: the run has no probe images."""
+    steps = blind_steps(rec)
+    if not steps:
+        return None
+    pts = [p for p in ((rec.get("probes") or {}).get("combined") or [])
+           if isinstance(p, (list, tuple)) and len(p) == 2 and isinstance(p[1], (int, float))]
+    if not pts:
+        return steps[-1]
+    best = max(pts, key=lambda p: p[1])[0]
+    return min(steps, key=lambda s: (abs(s - best), s))
+
+
+def _probe_images_at(rec: dict, step: int) -> dict:
+    """{(kind, seed): kept image entry} of a run at exactly `step`. A race keeps one set per configuration plus the
+    winner's after it (racer ""): the winner's set is used, else the first configuration's."""
+    out: dict = {}
+    entries = [e for e in rec.get("probe_images") or [] if e.get("step") == step and e.get("file")]
+    for e in sorted(entries, key=lambda e: e.get("racer", "") != ""):  # racer "" first
+        out.setdefault((e.get("kind"), e.get("seed")), e)
+    return out
+
+
+def blind_pairs_from_history(rec_a: dict, step_a: int, rec_b: dict, step_b: int, root=None) -> list[dict]:
+    """The pairs of kept probe images two runs (or two steps of one run) can be compared on: every (kind, seed) both
+    have an image of at those steps, whose files are there. Each pair is {"a": side, "b": side, "prompt": kind,
+    "seed"} with side = {"item": votes.probe_item, "label": "<run> step N", "path", "scores"}. The same run at the same
+    step gives no pairs."""
+    if rec_a.get("id") == rec_b.get("id") and step_a == step_b:
+        return []
+    root = Path(root) if root is not None else history.history_dir()
+    ia, ib = _probe_images_at(rec_a, step_a), _probe_images_at(rec_b, step_b)
+
+    def sort_key(k):
+        return (str(k[0]), k[1] if isinstance(k[1], (int, float)) else -1)
+
+    pairs = []
+    for key in sorted(set(ia) & set(ib), key=sort_key):
+        pa, pb = root / ia[key]["file"], root / ib[key]["file"]
+        if not pa.is_file() or not pb.is_file():
+            continue
+        pairs.append({"a": {"item": votes.probe_item(rec_a["id"], step_a),
+                            "label": f"{history_label(rec_a)} step {step_a:,}", "path": pa,
+                            "scores": _blind_scores(ia[key])},
+                      "b": {"item": votes.probe_item(rec_b["id"], step_b),
+                            "label": f"{history_label(rec_b)} step {step_b:,}", "path": pb,
+                            "scores": _blind_scores(ib[key])},
+                      "prompt": str(key[0]), "seed": key[1]})
+    return pairs
+
+
+def blind_pairs_from_test(results: dict, col_a: dict, col_b: dict, test_dir) -> list[dict]:
+    """The pairs two Test LoRAs columns ({"contestant", "strength"}) can be compared on: the cells of the two columns
+    with the same prompt and seed whose pictures (cell["image"], under the test folder) are there. Same shape as
+    blind_pairs_from_history. The same column twice gives no pairs."""
+    test_dir = Path(test_dir)
+    key = lambda s: f"{float(s):.2f}"  # noqa: E731
+    ca, cb = (col_a["contestant"], key(col_a["strength"])), (col_b["contestant"], key(col_b["strength"]))
+    if ca == cb:
+        return []
+    labels = {c["id"]: c.get("label") or c["id"] for c in results.get("contestants") or []}
+    cells: dict = {ca: {}, cb: {}}
+    for c in results.get("cells") or []:
+        try:
+            k = (c["contestant"], key(c["strength"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if k in cells and c.get("image") and (test_dir / c["image"]).is_file():
+            cells[k][(c.get("prompt"), c.get("seed"))] = c
+    tid = test_dir.name
+
+    def side(col, k, cell):
+        return {"item": votes.test_item(tid, col["contestant"], col["strength"]),
+                "label": f"{labels.get(col['contestant'], col['contestant'])} at strength {float(col['strength']):.2f}",
+                "path": test_dir / cell["image"], "scores": _blind_scores(cell)}
+
+    pairs = []
+    for pk in cells[ca]:
+        if pk in cells[cb]:
+            pairs.append({"a": side(col_a, ca, cells[ca][pk]), "b": side(col_b, cb, cells[cb][pk]),
+                          "prompt": str(pk[0]), "seed": pk[1]})
+    return pairs
+
+
+async def open_blind_dialog(pairs: list[dict], *, on_vote=None, reveal_seconds: float = BLIND_REVEAL_SECONDS) -> int:
+    """The Blind compare dialog (maximized) over `pairs` (blind_pairs_from_*), into the current NiceGUI context: two
+    pictures side by side as X and Y, in a coin-flipped order per pair, from blind_url only, with nothing that names
+    the run or step. X is better / Y is better / Same (keys 1, 2, 3) save a vote, then "X was ..." shows for a moment
+    and the next pair comes. Skip leaves a pair unvoted, Stop closes. The Show names switch shows the names from the
+    start and saves the votes as not blind, which the tally does not count. on_vote() runs after each saved vote.
+    Returns when the dialog is closed, with the number of votes saved."""
+    st = {"i": -1, "flip": False, "voted": False, "done": False, "seq": 0, "count": 0}
+    n = len(pairs)
+
+    def slots() -> tuple[str, str]:
+        return ("b", "a") if st["flip"] else ("a", "b")
+
+    def paint_names() -> None:
+        if st["done"] or st["i"] < 0:
+            return
+        show = bool(names_switch.value) or st["voted"]
+        for tag, slot, lab in zip("XY", slots(), names):
+            lab.text = f"{tag} was {pairs[st['i']][slot]['label']}" if show else ""
+
+    def paint() -> None:
+        st["seq"] += 1
+        st["voted"] = False
+        if st["i"] >= n:
+            st["done"] = True
+            progress.text = f"Done: {st['count']} vote{'s' if st['count'] != 1 else ''} saved this round."
+            for img, lab, head in zip(imgs, names, heads):
+                img.set_source("")
+                lab.text = head.text = ""
+            for b in vote_buttons:
+                b.disable()
+            skip_btn.disable()
+            return
+        st["flip"] = bool(blind_coin())
+        pair = pairs[st["i"]]
+        progress.text = f"Pair {st['i'] + 1} of {n}"
+        for img, slot in zip(imgs, slots()):
+            img.set_source(blind_url(pair[slot]["path"]))
+        paint_names()
+
+    def skip() -> None:
+        if not st["done"]:
+            st["i"] += 1
+            paint()
+
+    async def vote(which: str) -> None:
+        if st["done"] or st["voted"] or st["i"] < 0 or which not in ("x", "y", "same"):
+            return
+        st["voted"] = True
+        pair = pairs[st["i"]]
+        winner = "tie" if which == "same" else slots()[0 if which == "x" else 1]
+        seq = st["seq"]
+        try:
+            await run.io_bound(votes.record, pair["a"]["item"], pair["b"]["item"], pair["prompt"], pair["seed"],
+                               winner, not names_switch.value,
+                               {"a": pair["a"].get("scores"), "b": pair["b"].get("scores")})
+        except Exception as e:  # noqa: BLE001 - a read-only folder and the like: say so, keep the pair
+            st["voted"] = False
+            ui.notify(f"The vote could not be saved: {e}", type="negative")
+            return
+        st["count"] += 1
+        paint_names()
+        if on_vote is not None:
+            try:
+                on_vote()
+            except Exception:  # noqa: BLE001 - a panel that cannot refresh never stops the voting
+                pass
+        await asyncio.sleep(reveal_seconds)
+        if st["seq"] == seq and not st["done"] and dlg.value:
+            st["i"] += 1
+            paint()
+
+    async def key(e) -> None:
+        if not dlg.value or not e.action.keydown:
+            return
+        name = e.key.name
+        if name in ("1", "2", "3"):
+            await vote({"1": "x", "2": "y", "3": "same"}[name])
+
+    with ui.dialog().props("maximized") as dlg, ui.card().tight().classes("w-full h-full bg-black"):
+        with ui.row().classes("w-full items-center no-wrap gap-3 px-3 py-1"):
+            progress = ui.label("").classes("text-sm text-white flex-1")
+            names_switch = ui.switch("Show names", on_change=lambda _: paint_names()).props("dark dense") \
+                .tooltip("Shows which run and step each picture is from, and saves the votes as not blind: "
+                         "they are not counted in your tally.")
+            skip_btn = ui.button("Skip", icon="skip_next", on_click=lambda: skip()).props("flat dense no-caps color=white")
+            ui.button("Stop", icon="close", on_click=dlg.close).props("flat dense no-caps color=white")
+        with ui.row().classes("w-full no-wrap gap-2 px-2 rz-compare"):  # one above the other on a phone
+            imgs, heads, names = [], [], []
+            for tag in "XY":
+                with ui.column().classes("items-center gap-1 rz-compare-half"):
+                    heads.append(ui.label(tag).classes("text-h6 text-white"))
+                    imgs.append(ui.image("").props("fit=contain").classes("w-full rz-compare-img"))
+                    names.append(ui.label("").classes("text-xs text-white text-center"))
+        with ui.row().classes("w-full items-center justify-center gap-2 px-3 py-2"):
+            vote_buttons = [
+                ui.button("X is better", icon="looks_one", on_click=lambda: vote("x")).props("outline dense no-caps color=white"),
+                ui.button("Y is better", icon="looks_two", on_click=lambda: vote("y")).props("outline dense no-caps color=white"),
+                ui.button("Same", icon="drag_handle", on_click=lambda: vote("same")).props("outline dense no-caps color=white")]
+        ui.label("Keys 1, 2 and 3 do the same. Names stay hidden until you vote.") \
+            .classes("text-xs text-grey-5 text-center w-full")
+        ui.keyboard(on_key=key, ignore=["input", "select", "textarea"])
+    skip()
+    dlg.open()
+    await dlg
+    dlg.delete()
+    return st["count"]
+
+
+async def blind_test_compare(test_dir, results: dict, cols: list[dict], on_vote=None) -> None:
+    """Test LoRAs > Blind compare: pick two columns (LoRA at a strength) of the test, then the blind dialog over the
+    pictures they share a prompt and seed on."""
+    if len(cols) < 2:
+        ui.notify("This test has fewer than two columns to compare.", type="warning")
+        return
+    options = {i: f"{c['label']} at strength {c['strength']:.2f}" for i, c in enumerate(cols)}
+    with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
+        ui.label("Blind compare").classes("rz-setting-title")
+        hint("Pick two columns. You then see their pictures of the same prompt and seed side by side, in a random "
+             "order with the names hidden, and vote for the better one.")
+        pick_a = ui.select(options, value=0, label="First column").props("dense options-dense outlined").classes("w-full")
+        pick_b = ui.select(options, value=1, label="Second column").props("dense options-dense outlined").classes("w-full")
+        msg = hint("", warn=True)
+
+        def start() -> None:
+            if pick_a.value == pick_b.value:
+                msg.text = "Pick two different columns."
+                return
+            pairs = blind_pairs_from_test(results, cols[pick_a.value], cols[pick_b.value], test_dir)
+            if not pairs:
+                msg.text = "These two columns have no picture of the same prompt and seed in common."
+                return
+            dlg.submit(pairs)
+
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
+            ui.button("Start", on_click=lambda: start()).props("unelevated")
+    pairs = await dlg
+    dlg.delete()
+    if pairs:
+        await open_blind_dialog(pairs, on_vote=on_vote)
+
+
+SWEEP_REGIONS =("subject", "face", "hair", "skin", "clothes", "background")
 # the region sweep's two sets of pictures: (key in a sweep row, the chip's name, the line's name, line style)
 SWEEP_SETS = (("train", "Training pictures", "training", {}), ("held", "Held-out pictures", "held-out", {"type": "dashed"}))
 
@@ -11399,7 +11701,7 @@ def lt_test_url(test_id: str, rel: str, instance=None) -> str:
 
 
 def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=None, export: bool = True,
-                        instance=None) -> None:
+                        instance=None, on_blind=None) -> None:
     """The results of one test folder (spec.json + results.json) into the current NiceGUI context: the grid, the column
     table, the best strength per LoRA, the winner and the scale note. The seam for other sources of a test folder
     (a test downloaded from a vast.ai instance): pass image_url(rel) -> the URL of a picture under images/ and leave
@@ -11409,7 +11711,8 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
     instance, to <Fleet downloads>/<instance>/_tests/) by /rz-test-image.
     instance: the vast.ai instance id of a downloaded test, None for a test of this PC.
     on_pick(contestant id, strength): the Pick button of a column (None: no Pick buttons).
-    open_image(url, title): a click on a picture (None: no zoom)."""
+    open_image(url, title): a click on a picture (None: no zoom).
+    on_blind(test_dir, results, columns): the Blind compare button (None: no button); it may be async."""
     from urllib.parse import quote
 
     test_dir = Path(test_dir)
@@ -11457,6 +11760,13 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
                                                  ("n", "n"), ("result", ""))]
     ui.table(columns=columns, rows=table_rows, row_key="key", pagination={"rowsPerPage": 0}) \
         .props("flat dense hide-pagination").classes("w-full")
+
+    if on_blind is not None and len(cols) >= 2:
+        with ui.row().classes("items-center gap-2"):
+            ui.button("Blind compare", icon="visibility_off", color=None,
+                      on_click=lambda: on_blind(test_dir, results, cols)).props("outline dense no-caps") \
+                .tooltip("Compare two columns' pictures of the same prompt and seed with the order shuffled and the "
+                         "names hidden, and vote. Your votes are tallied on the Previous Runs tab.")
 
     if export:
         with ui.row().classes("items-center gap-2"):
@@ -12127,7 +12437,8 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             results_box.clear()
             with results_box:
                 if mtime is not None:
-                    render_test_results(d, on_pick=on_pick, open_image=open_image, instance=inst)
+                    render_test_results(d, on_pick=on_pick, open_image=open_image, instance=inst,
+                                        on_blind=blind_test_compare)
                 elif state in ("done", "stopped") and not waiting:
                     hint("This test has no results file.")
 
@@ -12204,7 +12515,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
 
     def refresh_again_buttons(count: int) -> None:
         for key, (button, _) in again_btns.items():
-            ok = count == 1 if key == "open" else 2 <= count <= 4 if key == "compare" else count >= 1
+            ok = (count == 1 if key == "open" else 2 <= count <= 4 if key == "compare" else
+                  1 <= count <= 2 if key == "blind" else count >= 1)
             button.set_enabled(ok and (key != "open" or (f is not None and goto is not None)))
 
     def selected_runs() -> list[dict]:
@@ -12257,6 +12569,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         draw_sweeps()
         draw_maps()
         draw_probes()
+        refresh_votes()
 
     def draw_sweeps(*_):
         picked = selected_runs()
@@ -12622,6 +12935,11 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             again_btns["compare"] = (ui.button("Compare settings", icon="difference", on_click=lambda: compare_settings())
                                      .props("flat dense")
                                      .tooltip("Lists the settings that differ between two to four ticked runs."), 2)
+            again_btns["blind"] = (ui.button("Blind compare", icon="visibility_off", on_click=lambda: blind_compare())
+                                   .props("flat dense")
+                                   .tooltip("Compare the kept probe images of two ticked runs (or two steps of one) "
+                                            "with the order shuffled and the names hidden, and vote for the better "
+                                            "one. Your votes are tallied under Your votes."), 1)
             refresh_again_buttons(0)
             ui.button("Remove from history", icon="delete", on_click=delete).props("flat dense color=negative")
             ui.button("Clear ticks", icon="deselect",
@@ -12964,6 +13282,155 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         finally:
             exp["loading"] = False
 
+    async def blind_compare():
+        """Blind compare of the one or two ticked runs: pick the steps, then vote on their kept probe images."""
+        picked = selected_runs()
+        if not 1 <= len(picked) <= 2:
+            ui.notify("Tick one or two runs to compare blind.", type="warning")
+            return
+        none = [history_label(r) for r in picked if not blind_steps(r)]
+        if none:
+            ui.notify(f"No kept probe images for {', '.join(none)}.", type="warning")
+            return
+        with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
+            ui.label("Blind compare").classes("rz-setting-title")
+            if len(picked) == 2:
+                hint("Pick the step to compare of each run. The default is each run's best step.")
+                specs = [(r, history_label(r), default_blind_step(r)) for r in picked]
+            else:
+                hint("Pick two steps of this run to compare. The first is its best step, the second its last (or "
+                     "its first when the best is the last).")
+                steps = blind_steps(picked[0])
+                best = default_blind_step(picked[0])
+                other = steps[-1] if steps[-1] != best else steps[0]
+                specs = [(picked[0], "First step", best), (picked[0], "Second step", other)]
+            sels = [ui.select({s: f"Step {s:,}" for s in blind_steps(r)}, value=v, label=lab)
+                    .props("dense options-dense outlined").classes("w-full") for r, lab, v in specs]
+            msg = hint("", warn=True)
+
+            def start() -> None:
+                (ra, _, _), (rb, _, _) = specs
+                sa, sb = sels[0].value, sels[1].value
+                if ra["id"] == rb["id"] and sa == sb:
+                    msg.text = "Pick two different steps."
+                    return
+                pairs = blind_pairs_from_history(ra, sa, rb, sb)
+                if not pairs:
+                    msg.text = ("These two have no probe image of the same kind and seed in common (or their files "
+                                "are gone).")
+                    return
+                dlg.submit(pairs)
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
+                ui.button("Start", on_click=lambda: start()).props("unelevated")
+        pairs = await dlg
+        dlg.delete()
+        if pairs:
+            await open_blind_dialog(pairs, on_vote=lambda: refresh_votes(True))
+            refresh_votes(True)
+
+    vt = {"sig": None}
+    with section("Your votes", "What you chose in Blind compare, and how often the automatic scores agreed with you",
+                 "how_to_vote"):
+        votes_note = hint("")
+        votes_table = ui.table(
+            columns=[{"name": k, "label": lbl, "field": k, "align": "left" if k == "item" else "right"}
+                     for k, lbl in (("item", "Compared"), ("wins", "Wins"), ("losses", "Losses"), ("ties", "Ties"),
+                                    ("share", "Win share"))],
+            rows=[], row_key="key", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
+            .classes("w-full rz-compare-table")
+        votes_agree = hint("")
+        agree_table = ui.table(
+            columns=[{"name": k, "label": lbl, "field": k, "align": "left" if k == "scorer" else "right"}
+                     for k, lbl in (("scorer", "Automatic score"), ("n", "Votes compared"), ("agree", "Agreed with you"),
+                                    ("share", "Share"))],
+            rows=[], row_key="scorer", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
+            .classes("w-full rz-compare-table")
+        hint("Only blind votes count, and only your latest vote on each comparison. A tie counts for both sides. "
+             f"Votes are kept in {votes.VOTES_FILE} in the history folder.")
+        ui.button("Forget all votes", icon="delete_sweep", on_click=lambda: forget_votes(), color=None) \
+            .props("flat dense no-caps")
+
+    def vote_item_text(item: dict, names: dict) -> str:
+        if item.get("kind") == "test":
+            return f"Test {item.get('test')} · {item.get('contestant')} at strength {float(item.get('strength', 0)):.2f}"
+        return f"{names.get(item.get('run'), 'a removed run')} step {int(item.get('step', 0)):,}"
+
+    def refresh_votes(force: bool = False) -> None:
+        """Your votes: the tally of the votes that involve the ticked runs (all of them when none is ticked) and how
+        often each automatic score agreed with them. Redrawn when the votes file, the ticks or the history changed."""
+        picked = selected_runs()
+        try:
+            stat = votes.votes_path().stat()
+            file_sig = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            file_sig = None
+        sig = (str(votes.votes_path()), file_sig, tuple(r["id"] for r in picked), state["sig"])
+        if sig == vt["sig"] and not force:
+            return
+        vt["sig"] = sig
+        ids = {r["id"] for r in picked}
+
+        def mine(item: dict) -> bool:
+            return item.get("kind") == "probe" and item.get("run") in ids
+
+        everything = votes.load()
+        shown = [v for v in everything if mine(v.get("a") or {}) or mine(v.get("b") or {})] if picked else everything
+        names = {r["id"]: history_label(r) for r in state["runs"]}
+        tally = votes.tally(shown)
+        rows = []
+        for key, t in tally.items():
+            if picked and not mine(t["item"]):
+                continue
+            total = t["wins"] + t["losses"] + t["ties"]
+            rows.append({"key": key, "item": vote_item_text(t["item"], names), "wins": t["wins"], "losses": t["losses"],
+                         "ties": t["ties"], "share": f"{t['wins'] / total:.0%}" if total else "-"})
+        rows.sort(key=lambda r: (-(r["wins"] - r["losses"]), -r["wins"], r["item"]))
+        votes_table.rows = rows
+        votes_table.update()
+        votes_table.visible = bool(rows)
+        counted = len(votes.latest_blind(shown))
+        unblind = sum(1 for v in shown if v.get("blind") is not True)
+        votes_note.text = (
+            ("No blind votes yet. " if not counted else f"{counted} blind vote{'s' if counted != 1 else ''} counted. ")
+            + ("Showing the votes that involve the ticked runs. " if picked else "Showing all your votes. ")
+            + (f"{unblind} vote{'s' if unblind != 1 else ''} with the names shown {'is' if unblind == 1 else 'are'} "
+               "not counted. " if unblind else "")
+            + ("" if everything else "Tick one or two runs above and press Blind compare to start."))
+        agree = votes.agreement(shown)
+        label = {"face": "Face", "body": "Body", "gold": "Gold", "combined": "Combined"}
+        agree_rows = [{"scorer": label[k], "n": a["n"], "agree": a["agree"],
+                       "share": "-" if a["share"] is None else f"{a['share']:.0%}"}
+                      for k, a in agree.items() if a["n"]]
+        agree_table.rows = agree_rows
+        agree_table.update()
+        agree_table.visible = bool(agree_rows)
+        comb = agree["combined"]
+        votes_agree.text = (f"Combined agreed with you on {comb['agree']} of {comb['n']} votes ({comb['share']:.0%})."
+                            if comb["n"] else
+                            "Once you have voted, this says how often each automatic score picked the same winner as "
+                            "you." if not agree_rows else "")
+        votes_agree.visible = bool(votes_agree.text)
+
+    async def forget_votes():
+        n = len(votes.load())
+        if not n:
+            ui.notify("You have no votes to forget.", type="info")
+            return
+        with ui.dialog() as dlg, ui.card():
+            ui.label(f"Forget all {n} of your votes, blind or not, for every run and test? This cannot be undone.") \
+                .classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+                ui.button("Forget all votes", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")
+        ok = await dlg
+        dlg.delete()
+        if ok:
+            votes.clear()
+            refresh_votes(True)
+            ui.notify("Your votes are forgotten.", type="info")
+
     with section("Saved files", "Download a ticked run's LoRAs, logs, settings and images", "download"):
         files_run = ui.select({}, label="Run", on_change=lambda _: refresh_files()).classes("w-full max-w-[30rem]")
         files_note = hint("")
@@ -13181,6 +13648,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
     sync_fleet(True)  # the Fleet's vast.ai runs, once; reload() then follows the Fleet's changes
     reload(True)
     ui.timer(4.0, while_connected(reload))
+    ui.timer(4.0, while_connected(refresh_votes))  # votes saved from the Test LoRAs tab; skips when nothing changed
 
 
 # ---------------------------------------------------------------- page
@@ -20681,6 +21149,8 @@ them too. Runs saved before v2.4.0 get theirs from *Import old runs* while their
 **Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
 
 **Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
+
+**Blind compare** (since 4.17.0). Which setup looks better is your call, so you can vote on it without knowing which is which. Tick one or two runs and press **Blind compare**: pick a step for each run (default: its best step), or two steps of one run, and you see the kept probe images of the same kind and seed side by side as X and Y, in a random order, with no names. Press **X is better**, **Y is better** or **Same** (keys 1, 2, 3); the names show for a moment, then the next pair comes. **Skip** leaves a pair unvoted and **Stop** ends the round. On the Test LoRAs tab, **Blind compare** does the same with two columns (a LoRA at a strength) of a test. **Show names** turns blinding off for a round: those votes are saved but not counted. **Your votes**, below Experiments, tallies wins, losses and ties per run and step (or per test column) from your blind votes, the latest vote on each comparison, and says how often each automatic score (face, body, gold, combined) picked the same winner as you, so you can see whether to trust a score. Votes are kept in `_votes.json` in the history folder; **Forget all votes** deletes them.
 
 ## Identity training (character LoRAs)
 The **Identity training preset** switch (top of the Train tab, or *Character / person* in the Wizard) applies the
