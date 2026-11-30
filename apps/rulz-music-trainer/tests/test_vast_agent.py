@@ -699,6 +699,19 @@ def test_proc_stat_and_pid_alive_without_psutil_read_proc(tmp_path, monkeypatch)
     assert list(agent.process_cmdlines()) is not None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the Windows path of pid_alive")
+def test_pid_alive_never_sends_ctrl_c_on_windows(tmp_path, monkeypatch):
+    """CI 2026-11-30: os.kill(pid, 0) is CTRL_C_EVENT on Windows and interrupted the whole pytest run."""
+    def no_kill(*a, **k):
+        raise AssertionError("os.kill called on Windows")
+
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    monkeypatch.setattr(os, "kill", no_kill)
+    none = str(tmp_path / "no-proc")
+    assert watch.pid_alive(os.getpid(), None, 1.0, none) is True
+    assert watch.pid_alive(999999999, None, 1.0, none) is False
+
+
 def test_the_agent_as_it_is_piped_finds_its_identity_in_the_install_and_says_when_it_is_not_one(tmp_path):
     source = (APP / "scripts" / "vast" / "rulz_agent.py").read_bytes()
     install = tmp_path / "install"
