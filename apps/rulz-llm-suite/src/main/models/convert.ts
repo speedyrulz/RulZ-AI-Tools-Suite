@@ -74,6 +74,13 @@ export interface ConverterDeps {
 
 const fail = (error: string, logTail: string[] = []): AdapterConvertResult => ({ ok: false, error, logTail })
 
+/** A path on a local drive (`C:\...`, or `/...` outside Windows); never a UNC or device path. */
+export function isLocalDrivePath(p: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (/^[\\/]{2}/.test(p)) return false
+  if (platform === 'win32') return /^[A-Za-z]:[\\/]/.test(p)
+  return p.startsWith('/')
+}
+
 /** Cuts a stream into lines; flush() gives the last, unterminated one. */
 function lineSplitter(push: (line: string) => void): { feed: (chunk: Buffer | string) => void; flush: () => void } {
   let pending = ''
@@ -202,7 +209,13 @@ export class AdapterConverter {
         }
       }
       // A local base folder named by the adapter is used like a chosen base folder when it holds an Inkling 2 config.
+      // The name comes from the adapter's own file, so only a drive path is opened: a UNC or device path (\\host\share,
+      // //host, \\?\, \\.\) would make Windows sign in to that host and hand it the user's NTLM hash.
       if (named && isAbsolute(named)) {
+        if (!isLocalDrivePath(named)) {
+          push('The base model named in adapter_config.json is not on a local drive, so it is not read.')
+          return { req }
+        }
         let localType = ''
         try {
           localType = configModelType(await fs.readFile(join(named, 'config.json'), 'utf8'))

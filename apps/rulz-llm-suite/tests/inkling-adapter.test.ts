@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AdapterConvertRequest } from '@shared/types'
-import { AdapterConverter } from '../src/main/models/convert'
+import { AdapterConverter, isLocalDrivePath } from '../src/main/models/convert'
 import {
   buildRenamedHeader,
   fetchHfConfig,
@@ -302,6 +302,25 @@ describe('AdapterConverter with Inkling 2', () => {
     const local = setup({ fetchFn: okFetch('{"model_type":"inkling2_loop"}', urls), adapterBase: 'C:\\models\\inkling' })
     await local.conv.convert(request(local.peft, { baseModelId: '' }))
     expect(urls).toHaveLength(1)
+  })
+
+  it('never opens a UNC or device path named by the adapter', async () => {
+    expect(isLocalDrivePath('C:\\models\\inkling', 'win32')).toBe(true)
+    expect(isLocalDrivePath('\\\\attacker\\share\\x', 'win32')).toBe(false)
+    expect(isLocalDrivePath('//attacker/share', 'win32')).toBe(false)
+    expect(isLocalDrivePath('\\\\?\\C:\\x', 'win32')).toBe(false)
+    expect(isLocalDrivePath('\\\\.\\pipe\\x', 'win32')).toBe(false)
+    expect(isLocalDrivePath('\\models', 'win32')).toBe(false)
+    expect(isLocalDrivePath('/home/x', 'linux')).toBe(true)
+    expect(isLocalDrivePath('//host/x', 'linux')).toBe(false)
+    const urls: string[] = []
+    const s = setup({ fetchFn: okFetch('{"model_type":"inkling2_loop"}', urls) })
+    writeFileSync(join(s.peft, 'adapter_config.json'), JSON.stringify({ base_model_name_or_path: '\\\\attacker\\share\\inkling', target_modules: [] }))
+    const r = await s.conv.convert(request(s.peft, { baseModelId: '' }))
+    expect(r.ok).toBe(true)
+    expect(urls).toEqual([])
+    expect(s.calls[0].args).not.toContain('--base')
+    expect(s.logs.some((l) => l.includes('not on a local drive'))).toBe(true)
   })
 
   it('uses a local Inkling 2 base folder named by the adapter as the base folder, without fetching', async () => {
