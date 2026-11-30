@@ -582,7 +582,8 @@ def test_a_probe_run_leaves_out_the_held_out_song_renders_each_seed_and_scores(s
     assert row["path"] == "samples/step-000004/neutral_s42.wav" and row["from_start"] is not None
     assert set(row) == {"step", "probe", "seed", "path", "style_train", "style_held_out", "prompt_match", "from_start",
                         "melody", "melody_track", "lyrics", "lyrics_track", "flagged", "wer", "aesthetics", "transcript",
-                        "probe_id"}
+                        "probe_id", "rendered_on"}  # 0.10.0: where the row's song was rendered
+    assert row["rendered_on"] == "instance"
     s0, s4 = status["probe_summary"][0], status["probe_summary"][-1]
     assert s0["step"] == 0 and s0["drift"] == 0.0 and s4["step"] == 4 and s4["drift"] > 0
     assert s4["wer_change"] == pytest.approx(-0.04) and s4["pq"] == pytest.approx(6.4)
