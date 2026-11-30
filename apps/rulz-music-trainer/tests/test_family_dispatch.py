@@ -119,3 +119,17 @@ def test_stableaudio3_loop_defaults_fill_only_missing_keys(monkeypatch, tmp_path
         cli.run(cfg, family_factory=lambda cfg: (family, CliFakeStage()), job_dir=tmp_path / "job")
     loop_cfg = seen["cfg"]
     assert (loop_cfg.timestep_mode, loop_cfg.caption_dropout, loop_cfg.max_grad_norm) == expected
+
+
+def test_stableaudio3_example_config_validates_and_waits_for_the_licence():
+    import yaml
+
+    from rulzmusic.families.stableaudio3.family import LicenseNotAccepted
+    from rulzmusic.webui import runconfig
+
+    path = Path(__file__).resolve().parents[1] / "configs" / "stableaudio3-example.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["model"]["license_accepted"] is False and data["model"]["max_seconds"] is None
+    assert runconfig.validate_config(data) == []
+    with pytest.raises(LicenseNotAccepted):
+        cli.build_family(cli.RunConfig.from_dict(data))

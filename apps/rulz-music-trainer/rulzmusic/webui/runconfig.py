@@ -380,7 +380,9 @@ def _validate_sa3_model(model: dict[str, Any]) -> None:
         raise ValueError(f"alpha must be > 0, not {alpha!r}")
     max_sec = model.get("max_seconds", 30.0)
     limit = sa3_max_seconds(str(variant))
-    if isinstance(max_sec, bool) or not isinstance(max_sec, (int, float)) or float(max_sec) <= 0 or float(max_sec) > limit:
+    if max_sec is None:  # the stage's default: the variant's maximum
+        pass
+    elif isinstance(max_sec, bool) or not isinstance(max_sec, (int, float)) or float(max_sec) <= 0 or float(max_sec) > limit:
         raise ValueError(f"max_seconds for {variant} must be between 0 and {limit:g} s, not {max_sec!r}")
     audio_source = model.get("audio_source", "mix")
     if audio_source not in AUDIO_SOURCES:

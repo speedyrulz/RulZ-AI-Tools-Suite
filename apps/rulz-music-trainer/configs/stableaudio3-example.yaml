@@ -1,0 +1,46 @@
+# Stable Audio 3 LoRA. Run: python -m rulzmusic.train configs/stableaudio3-example.yaml
+# The weights are under the Stability AI Community License (https://stability.ai/community-license) and the text
+# encoder under the Gemma Terms of Use (https://ai.google.dev/gemma/terms). Read them; set license_accepted to true
+# only if you accept them. Nothing is downloaded while it is false.
+family: stableaudio3
+dataset: D:/music/my-style        # audio files with a caption each: song.mp3 + song.caption.txt (lyrics are not used)
+output_dir: D:/runs/my-style
+name: my-style
+
+model:
+  variant: small-music-base       # small-music-base, small-sfx-base or medium-base
+  adapter: lora                   # lora or dora-rows
+  rank: 16
+  alpha: 16
+  max_seconds: null               # crop length; null = the variant's maximum (120.7 s Small, 380.4 s Medium)
+  audio_source: mix
+  loudness_lufs: null
+  license_accepted: false         # true only after you have read and accepted both licences
+
+train:
+  steps: 800
+  lr: 1.0e-4
+  lr_scheduler: cosine
+  warmup_steps: 40
+  batch_size: 1                   # must stay 1 for Stable Audio 3; use grad_accum for a larger batch
+  grad_accum: 4
+  timestep_mode: reference        # the official sampler (truncated logit-normal, shifted by song length)
+  caption_dropout: 0.1            # the official 10% of steps without the caption
+  save_every: 200
+  seed: 0
+
+samples:                          # sample renders during training (needed for probes)
+  every: 200
+  at_start: true
+  seconds: 30
+  steps: 50
+  guidance: 7.0
+  seed: 42
+  prompts: []                     # empty: the first song's caption
+
+probes:                           # scored probe renders at each sample step; leave the section out to turn them off
+  seeds: [42, 7, 1234, 99]
+  held_out: null                  # null: one song in eight picked automatically (folders of 6 or more)
+  neutral: acoustic folk song with a solo singer and guitar
+  scores: [clap, memorization, aesthetics]
+  device: auto
