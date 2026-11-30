@@ -3587,6 +3587,32 @@ On a real 60-photo set with three front-facing baselines, the scan took about a 
 0.60 and the fence 0.36. It flagged an extreme close-up with the eyes cropped off and a small, distant face turned away:
 real shots, just unusual.
 
+**Check dataset** (since 4.18.0), in the opened dataset: finds what is known to hurt a character LoRA before you train.
+It runs on the CPU (no GPU), reads every picture once and reports in plain sentences; it changes nothing by itself.
+- **Near-identical photos.** SSCD, the copy detector of the trainer's copy check, compares every pair. Pairs above the
+  copy limit (0.50, or the set's own typical best match plus 0.10 when the whole set already looks alike) are joined
+  into groups, so three shots of one pose are one group. Each group shows its thumbnails with a *Keep* choice;
+  *Move the others out* puts the rest and their captions into `excluded_by_look/` (never trained; *Move all back*, in
+  the Look consistency filter above, restores them).
+- **Faces.** InsightFace (the likeness probes' detector) lists the photos with no face, with several faces of similar
+  size, with a face under 48 px, or with the face cut off by the frame, the largest face's size as a share of the
+  picture, and the spread of head poses. The pose is a rough guess from the five face keypoints: frontal up to 20
+  degrees of turn, profile from 60, three-quarter between.
+- **Framing.** Headshot, waist-up and full body per photo, by the prompt check's rules (face height share, hips in the
+  frame from the pose model), so a set of close-ups is not asked for full-body probes.
+- **Resolution.** The photos that would be upscaled by more than 1.25x in area at the largest of the Train tab's
+  *Training resolutions* (1 MP when none is picked), and how many aspect buckets the set makes.
+- **Warnings** come first: for example "38 of 40 photos are frontal: add three-quarter and profile views", or "Only 1 of
+  20 photos shows the full body". The thresholds are starting values (named constants in `rulztrainer/datacheck.py`).
+  When the report is current, its first warning is also listed with the start warnings of the Train tab and the wizard
+  ("Dataset check: ... (see the Dataset page)"); starting never runs the check.
+- **Where it lives.** Inside the dataset, in `.rulz_cache/`: `sscd.npz` (descriptors), `datacheck_items.json` (faces and
+  poses) and `check.json` (the last report). They are keyed by each picture's path, time and size, so the next Check
+  only reads pictures that changed, and a report is shown as out of date once a picture is added, removed or changed.
+- **Speed.** On this PC's CPU, 20 photos of about 3000-3800 x 4000-5100 px took 31 s the first time and 5 s again; 62 photos of 784 x
+  1168 took 31 s and 5 s again (most of the first run is loading the three models).
+  On the 20-photo set the check found the two known near-duplicate pairs (0.72 and 0.53) and a third pair from one kitchen shoot (0.69).
+
 **Warm up look outliers** (`look_warmup`, Train tab, Per-image loss watch section; off by default) is for such shots when
 you keep them. The pictures under the scan's fence start at a loss weight of `look_warmup_start` (0.4) and reach full
 weight after `look_warmup_epochs` (4) epochs of their dataset, while the identity forms from the typical pictures. It

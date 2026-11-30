@@ -36,7 +36,7 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, apply_preset, mp_to_side, side_to_mp)
-from rulztrainer import (__version__, blockaudit, bodysim, capabilities, facesim, history, lookfilter, loratest, machine,
+from rulztrainer import (__version__, blockaudit, bodysim, capabilities, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
 from rulztrainer import notify as rulz_notify, power as rulz_power
@@ -5845,6 +5845,7 @@ def build_dataset_tab(f: Form):
             return self.by_kind[kind]
 
     look = LookState()
+    chk = {"busy": False, "cancel": False, "report": None, "progress": (0.0, ""), "keep": {}}  # Check dataset
     native = _native_dialogs
     show_full = image_viewer()
     root_label = _relative(str(DATASETS_ROOT))
@@ -5955,6 +5956,23 @@ def build_dataset_tab(f: Form):
                 ui.button("Cancel", on_click=look_move_dlg.close).props("flat")
                 ui.button("Move them out", icon="drive_file_move", color="negative",
                           on_click=lambda: look_move()).props("unelevated")
+        with section("Check dataset", "Find problems that hurt character LoRAs before you train", "fact_check",
+                     open_=False):
+            hint("Check reads every picture on the CPU (no GPU) and tells you what is known to hurt a character LoRA: "
+                 "near-identical photos (a LoRA copies a photo it sees twice), photos with no face, several faces of "
+                 "similar size or a face that is too small or cut off, a set of nothing but frontal faces, too few "
+                 "full-body or close face photos, and photos that would be upscaled at your training resolution. It "
+                 "saves what it found in the dataset (.rulz_cache/check.json), and the next Check only reads "
+                 "pictures that changed. It changes nothing by itself: you decide what to move out.")
+            with ui.row().classes("w-full items-center gap-2"):
+                chk_btn = ui.button("Check", icon="fact_check", on_click=lambda: chk_run()).props("unelevated")
+                chk_cancel = ui.button("Cancel", icon="close", on_click=lambda: chk_cancel_run()).props("flat")
+                chk_cancel.visible = False
+                ui.space()
+                chk_info = ui.label("").classes("text-sm")
+            chk_bar = ui.linear_progress(value=0, show_value=False, size="6px").classes("w-full")
+            chk_bar.visible = False
+            chk_body = ui.column().classes("w-full gap-3")
         with ui.row().classes("w-full items-center gap-3"):
             # files go one at a time in pieces (UPLOAD_HEAD's script, /rz-upload): a dropped connection costs a
             # piece, not the whole selection. data-token, set when a dataset opens, names the folder.
@@ -6257,6 +6275,205 @@ def build_dataset_tab(f: Form):
         ui.notify(f"Moved {len(moved)} picture(s) back" + (f"; {len(errors)} failed: {errors[0]}" if errors else ""),
                   type="warning" if errors else "positive", multi_line=True)
 
+    # ---------------------------------------------------------------- check dataset
+    def chk_load(path: str):
+        chk["report"] = datacheck.load_report(path)
+        chk["keep"] = {}
+
+    def chk_status():
+        frac, text = chk["progress"]
+        chk_btn.enabled = not chk["busy"]
+        chk_cancel.visible = chk["busy"]
+        chk_bar.visible = chk["busy"]
+        if chk["busy"]:
+            chk_bar.value = frac
+            chk_info.text = text
+
+    def chk_cancel_run():
+        chk["cancel"] = True
+        chk["progress"] = (chk["progress"][0], "Cancelling after the current picture...")
+
+    async def chk_run():
+        if chk["busy"] or state["open"] is None:
+            return
+        folder = state["open"]
+        try:
+            resolutions = sorted(float(x) for x in (f.w["resolutions"].value or [1.0]))
+        except (KeyError, TypeError, ValueError):
+            resolutions = [1.0]
+        chk.update(busy=True, cancel=False, progress=(0.0, "Starting..."))
+        chk_status()
+
+        def progress(frac, text):
+            chk["progress"] = (frac, text)
+
+        def work():
+            return datacheck.run_check(folder, resolutions=resolutions, progress=progress, device="cpu",
+                                       models_dir="models", cancel=lambda: chk["cancel"])
+
+        timer = ui.timer(0.5, chk_status)
+        try:
+            report = await run.io_bound(work)
+        except datacheck.CheckCancelled:
+            chk["busy"] = False
+            timer.cancel()
+            chk_status()
+            await chk_render()
+            ui.notify("Check cancelled; the pictures it had read are kept for the next Check", type="info")
+            return
+        except Exception as e:  # noqa: BLE001
+            chk["busy"] = False
+            timer.cancel()
+            chk_status()
+            await chk_render()
+            ui.notify(f"Check failed: {e}", type="negative", multi_line=True)
+            return
+        chk["busy"] = False
+        timer.cancel()
+        chk_status()
+        if state["open"] != folder:  # another dataset was opened meanwhile: the report was saved in the checked one
+            ui.notify(f"Checked {Path(folder).name}; the report is saved there (you opened another dataset)",
+                      type="info")
+            return
+        report["stale"] = False
+        chk.update(report=report, keep={})
+        await chk_render()
+        ui.notify(f"Checked {report['count']} pictures in {report['seconds']:g} s", type="positive")
+
+    async def chk_move_extra_copies():
+        folder, rep = state["open"], chk["report"]
+        if folder is None or not rep:
+            return
+        root = Path(folder)
+        others = []
+        for i, g in enumerate(rep["duplicates"]["groups"]):
+            keep = chk["keep"].get(i, g["files"][0])
+            others += [str(root / n) for n in g["files"] if n != keep]
+        moved, errors = await run.io_bound(lookfilter.move_out, folder, others)
+        for p in moved:  # a reference that left the dataset stops being one
+            for key in ("face_refs", "body_refs"):
+                toggle_ref(key, Path(p), False)
+        look["excluded"] = len(await run.io_bound(lookfilter.excluded_images, folder))
+        rep["stale"] = True  # the pictures changed: the report no longer matches the folder
+        chk["keep"] = {}
+        await refresh()
+        await refresh_cards()
+        await chk_render()
+        ui.notify(f"Moved {len(moved)} picture(s) to {lookfilter.EXCLUDED_DIR}/; Move all back (Look consistency "
+                  "filter) restores them" + (f"; {len(errors)} failed: {errors[0]}" if errors else ""),
+                  type="warning" if errors else "positive", multi_line=True)
+
+    def chk_files(names, root: Path):
+        """Clickable picture names: a click opens the picture full size."""
+        with ui.row().classes("w-full gap-1"):
+            for n in names:
+                ui.button(Path(n).name, on_click=lambda _, q=root / n: show_full(q)) \
+                    .props("flat dense no-caps").classes("text-xs")
+
+    def chk_list(title: str, names, root: Path):
+        if not names:
+            ui.label(f"{title}: none").classes("text-sm")
+            return
+        with ui.expansion(f"{title}: {len(names)}").classes("w-full").props("dense"):
+            chk_files(names, root)
+
+    async def chk_render():
+        chk_status()
+        rep, folder = chk["report"], state["open"]
+        chk_body.clear()
+        if folder is None:
+            return
+        if rep is None:
+            if not chk["busy"]:
+                chk_info.text = ""
+            with chk_body:
+                hint("No check yet: press Check.")
+            return
+        root = Path(folder)
+        if not chk["busy"]:
+            chk_info.text = f"Checked {rep.get('created', '')} in {rep.get('seconds', 0):g} s, {rep.get('count', 0)} pictures"
+        groups = rep["duplicates"]["groups"]
+        thumbs = {}
+        names = [n for g in groups for n in g["files"]]
+        if names:
+            made = await run.io_bound(make_thumbs, [root / n for n in names], root)
+            thumbs = dict(zip(names, made))
+        faces, framing, res = rep["faces"], rep["framing"], rep["resolution"]
+        with chk_body:
+            if rep.get("stale"):
+                hint("This report is out of date: pictures were added, removed or changed since it was made. Press "
+                     "Check to make it again.", warn=True)
+            if rep["warnings"]:
+                for w in rep["warnings"]:
+                    hint(w, warn=True)
+            else:
+                hint("Nothing to warn about: no near-identical photos and no problem the check knows.")
+            with card():
+                ui.label("Near-identical photos").classes("rz-setting-title")
+                if groups:
+                    hint(f"Photos that match each other above {rep['duplicates']['limit']:.2f} (SSCD copy score; "
+                         "0.50 is the usual partial-copy limit, raised when the whole set already looks alike). "
+                         "Pick the one to keep in each group, then move the others out.")
+                    for i, g in enumerate(groups):
+                        keep = chk["keep"].setdefault(i, g["files"][0])
+                        with ui.row().classes("w-full items-start gap-3"):
+                            for n in g["files"]:
+                                with ui.column().classes("gap-1 w-36"):
+                                    ui.image(image_url(thumbs.get(n, root / n))).props("fit=cover ratio=1") \
+                                        .classes("w-full cursor-pointer rounded") \
+                                        .on("click", lambda _, q=root / n: show_full(q)) \
+                                        .tooltip("Click to view full size")
+                                    ui.label(Path(n).name).classes("text-xs truncate w-full")
+                        ui.radio({n: f"Keep {Path(n).name}" for n in g["files"]}, value=keep,
+                                 on_change=lambda e, k=i: chk["keep"].__setitem__(k, e.value)).props("dense")
+                        ui.label("Scores: " + ", ".join(f"{p[2]:.2f}" for p in g["pairs"])).classes("text-xs rz-hint")
+                    with ui.row().classes("w-full items-center gap-2"):
+                        ui.button("Move the others out", icon="drive_file_move",
+                                  on_click=lambda: chk_move_extra_copies()).props("flat")
+                        hint("They go into excluded_by_look/ with their captions; Move all back (Look consistency "
+                             "filter, above) restores them.")
+                else:
+                    ui.label("None found.").classes("text-sm")
+            with card():
+                ui.label("Faces").classes("rz-setting-title")
+                if not faces.get("available", True):
+                    hint("The face check was skipped (see the warnings).", warn=True)
+                else:
+                    chk_list("No face found", faces["no_face"], root)
+                    chk_list("Several faces of similar size", faces["ambiguous"], root)
+                    chk_list(f"Face under {facesim.MIN_FACE_PX} px", faces["too_small"], root)
+                    chk_list("Face cut off by the frame", faces["cut_off"], root)
+                    pose = faces["pose"]
+                    ui.label(f"Head pose: {pose['frontal']} frontal, {pose['three_quarter']} three-quarter, "
+                             f"{pose['profile']} profile").classes("text-sm")
+                    bins, counts = faces["size_share"]["bins"], faces["size_share"]["counts"]
+                    ui.label("Largest face's height, share of the picture: " + ", ".join(
+                        f"{round(bins[i] * 100)}-{round(bins[i + 1] * 100)}%: {c}" for i, c in enumerate(counts))) \
+                        .classes("text-sm")
+                    hint("Pose is a rough guess from the five face keypoints: frontal up to 20 degrees of turn, "
+                         "profile from 60, three-quarter between.")
+            with card():
+                ui.label("Framing").classes("rz-setting-title")
+                total = max(1, rep["count"])
+                for key, label in (("headshot", "Headshot"), ("upper", "Waist-up"), ("full", "Full body"),
+                                   ("unknown", "Unclear")):
+                    with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                        ui.label(label).classes("text-sm w-24")
+                        ui.linear_progress(value=framing[key] / total, show_value=False, size="8px").classes("flex-1")
+                        ui.label(str(framing[key])).classes("text-sm w-8 text-right")
+                    mine = [n for n, v in framing["files"].items() if v == key]
+                    if mine and key in ("full", "unknown"):
+                        with ui.expansion(f"{label} pictures").classes("w-full").props("dense"):
+                            chk_files(mine, root)
+                hint("Headshot: the face fills a third of the picture's height or more. Full body: a small face "
+                     "with the hips in the picture. Unclear: no face and no body found.")
+            with card():
+                ui.label("Resolution").classes("rz-setting-title")
+                ui.label(f"Training at {res['target_mp']:g} MP; the set makes {res['buckets']} size bucket(s).") \
+                    .classes("text-sm")
+                chk_list(f"Upscaled more than {datacheck.UPSCALE_AREA:g}x in area",
+                         [n for n, _ in res["upscaled"]], root)
+
     async def refresh():
         if state["busy"] or state["open"] is None:
             return
@@ -6268,6 +6485,9 @@ def build_dataset_tab(f: Form):
                          else "No images yet: upload some, or copy a folder.")
             await render()
             await look_render()
+            if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
+                chk["report"]["stale"] = await run.io_bound(datacheck.is_stale, chk["report"], state["open"])
+            await chk_render()
         finally:
             state["busy"] = False
 
@@ -6320,6 +6540,7 @@ def build_dataset_tab(f: Form):
         editor.visible = True
         await run.io_bound(clean_upload_parts, path)
         await run.io_bound(look_load, path)
+        await run.io_bound(chk_load, path)
         await refresh()
         await refresh_cards()
 
@@ -8045,6 +8266,17 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         out.append(f"{doubled} of {images} captions already hold the trigger word ({', '.join(sorted(doubled_words))}). "
                    "RulZ AI Trainer puts it at the start of every caption, so those captions have it twice: take it "
                    "out of the caption files, or clear the trigger word.")
+    specs = cfg.dataset_specs()
+    for sp in specs:  # Check dataset (Dataset tab): its saved report is read here, never made
+        if not sp.path or not Path(sp.path).is_dir():
+            continue
+        try:
+            checked = datacheck.load_report(sp.path)
+        except Exception:  # noqa: BLE001  (a report that cannot be read is no reason to refuse a run)
+            checked = None
+        if checked and not checked.get("stale") and checked.get("warnings"):
+            of = f" of {Path(sp.path).name}" if len(specs) > 1 else ""
+            out.append(f"Dataset check{of}: {checked['warnings'][0]} (see the Dataset page)")
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
     if kind and cfg.optimizer not in AUTOMAGIC and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
@@ -20876,6 +21108,12 @@ new ones) and folders elsewhere added with *Add a folder*. Click one to open it.
 machine that is a plain copy; a file with the same name is replaced). *Copy from a folder* copies the images and
 captions of a folder on that machine (sub-folders kept, files the dataset already has left alone). Each picture has
 its caption and the Face ref / Body ref ticks, and *Train on this dataset* ticks it for training.
+*Check dataset* (in an opened dataset, under the Look consistency filter) reads the pictures on the CPU and reports what
+hurts character LoRAs: near-identical photos (pick one to keep per group; *Move the others out* sends the rest to
+`excluded_by_look/`, and *Move all back* restores them), photos with no face, several faces, a face that is too small or
+cut off, a set that is nearly all frontal, too few full-body or close face photos, and photos that would be upscaled at
+your training resolution. It saves its report in the dataset (`.rulz_cache/check.json`) and a later Check only reads
+changed pictures. A current report's first warning also shows with the start warnings.
 On the Train tab (Dataset section) tick the datasets a run trains on. Each can have its own resolutions (none
 picked: the Training resolutions) and *Repeats*: how many times each of its images comes up per epoch, so a dataset
 at 2 counts twice as much as one at 1. Each dataset caches its latents in its own `.rulz_cache`, so it trains again
