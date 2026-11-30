@@ -43,7 +43,7 @@ CONFIG_KEYS = ("job_name", "preset", "network_type", "lora_rank", "lokr_factor",
                "body_scale_span", "body_scale_curve", "probe_face_prompt", "probe_body_prompt", "probe_seed",
                "probe_seeds", "probe_size", "probe_steps", "probe_cfg", "turbo_lora", "resolutions",
                "reward_steps", "body_align", "selftrain", "probe_ema", "body_score", "face_model", "lora_plus_ratio", "race_follow",
-               "race_patience_rising", "race_pick", "seed")
+               "race_patience_rising", "race_pick", "seed", "experiment", "experiment_arm")
 
 
 def history_dir() -> Path:
@@ -513,6 +513,49 @@ def list_runs(root: Path | None = None) -> list[dict]:
         except (OSError, ValueError):
             continue
     return sorted(runs, key=lambda r: r.get("started") or 0, reverse=True)
+
+
+def experiment_of(record: dict) -> tuple[str, str]:
+    """(experiment, arm) a run was tagged with: its full config (config_all) first, else the kept subset (config);
+    ("", "") for a run that was not tagged."""
+    for key in ("config_all", "config"):
+        cfg = record.get(key)
+        if isinstance(cfg, dict) and (cfg.get("experiment") or cfg.get("experiment_arm")):
+            return str(cfg.get("experiment") or "").strip(), str(cfg.get("experiment_arm") or "").strip()
+    return "", ""
+
+
+EXPERIMENTS_FILE = "_experiments.json"  # beside the runs; the leading _ keeps list_runs and signature off it
+EXPERIMENT_CHOICE_KEYS = ("metric", "start", "how", "baseline_arm")
+
+
+def load_experiments(root: Path | None = None) -> dict:
+    """{experiment name: {"metric", "start", "how", "baseline_arm"}}, the panel choices kept per experiment. Runs link
+    to an experiment by their own config keys, so this holds nothing else; a missing or broken file reads as empty."""
+    root = history_dir() if root is None else root
+    try:
+        data = json.loads((root / EXPERIMENTS_FILE).read_text(encoding="utf-8"))
+        found = data.get("experiments") if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {str(name): dict(choices) for name, choices in found.items() if isinstance(choices, dict)}
+
+
+def save_experiment(name: str, choices: dict, root: Path | None = None) -> bool:
+    """Keep one experiment's panel choices (written whole, atomically). False when the history cannot be written now."""
+    root = history_dir() if root is None else root
+    name = str(name or "").strip()
+    if not name or not _can_write(root):
+        return False
+    everything = load_experiments(root)
+    everything[name] = {k: choices[k] for k in EXPERIMENT_CHOICE_KEYS if k in choices}
+    try:
+        _write(root / EXPERIMENTS_FILE, {"version": 1, "experiments": everything})
+    except OSError:  # the folder went away or the file is held open: the choices stay as they are on the page
+        return False
+    return True
 
 
 def signature(root: Path | None = None) -> tuple:

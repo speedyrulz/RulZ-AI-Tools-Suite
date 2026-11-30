@@ -801,6 +801,8 @@ class TrainConfig:
     job_name: str = "my_lora"
     output_dir: str = "output"
     seed: int = 42
+    experiment: str = ""  # a name that groups runs on Previous Runs > Experiments; a tag only, no effect on training
+    experiment_arm: str = ""  # the configuration this run is one of (its arm) in that experiment; a tag only
 
     # --- model ---
     model_arch: str = "auto"  # auto | moss_image | fibo2 | krea2 | qwen_image21 (auto: the model's transformer config,
@@ -1668,6 +1670,11 @@ class TrainConfig:
                              f"a batch of stills can only train layers the LoRA has (add them to lora_targets)")
 
     def validate(self) -> None:
+        for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table
+            value = str(getattr(self, key) or "").strip()
+            if len(value) > 80:
+                raise ValueError(f"{key} can be at most 80 characters, got {len(value)}")
+            setattr(self, key, value)
         if min(self.sample_frames, self.probe_frames, self.train_frames) < 1:
             raise ValueError("sample_frames, probe_frames and train_frames must be 1 (a still) or more")
         for msg in _capabilities.violations(self.arch_name(), self, keys=FRAME_KEYS).values():
