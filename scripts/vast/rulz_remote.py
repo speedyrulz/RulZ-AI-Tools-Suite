@@ -445,9 +445,26 @@ def safe_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
     return tarfile.data_filter(member, path)
 
 
-def extract(stream, dest: Path, *, progress=None) -> None:
+def only_listed(allowed):
+    """safe_member, also refusing any member that is not one of the `allowed` files (the checked listing) or a folder
+    on the way to one: the tar stream comes from the instance as much as the listing does, so a member the listing
+    did not name (another run's folder under the same instance folder, say) is never written."""
+    files = {PureWindowsPath(name).as_posix() for name in allowed}
+    folders = {parent.as_posix() for name in files for parent in PurePosixPath(name).parents if parent.parts}
+
+    def check(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
+        member = safe_member(member, path)
+        name = PureWindowsPath(member.name.rstrip("/")).as_posix()
+        if name not in files and not (member.isdir() and name in folders):
+            raise UnsafeMember(f"the instance sent a file it did not list: {name[:120]!r}")
+        return member
+
+    return check
+
+
+def extract(stream, dest: Path, *, progress=None, allowed=None) -> None:
     """Unpack a tar stream from the instance. safe_member refuses names Windows would not treat as plain files and
-    paths that would land outside dest."""
+    paths that would land outside dest; with `allowed` (the listed files), anything else is refused too."""
     dest.mkdir(parents=True, exist_ok=True)
     class CountingReader:
         def read(self, size):
@@ -462,7 +479,8 @@ def extract(stream, dest: Path, *, progress=None) -> None:
                 if member.isfile():
                     progress(0, 1)
 
-        tar.extractall(dest, members=members() if progress else None, filter=safe_member)
+        tar.extractall(dest, members=members() if progress else None,
+                       filter=safe_member if allowed is None else only_listed(allowed))
 
 
 def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=None) -> None:
@@ -475,7 +493,7 @@ def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=N
 
     threading.Thread(target=feed, daemon=True).start()
     try:
-        extract(proc.stdout, dest, progress=progress)
+        extract(proc.stdout, dest, progress=progress, allowed=files)  # only what was listed (and checked)
     finally:  # also when the stream broke (a dropped ssh): no process or pipe is left behind
         try:
             proc.stdout.close()

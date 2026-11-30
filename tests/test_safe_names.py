@@ -103,6 +103,32 @@ def test_a_plain_tar_member_still_lands(tmp_path):
     assert (tmp_path / "d" / "run" / "samples" / "a.png").read_bytes() == b"png"
 
 
+def test_a_tar_member_the_listing_did_not_name_is_not_written(tmp_path):
+    """The tar stream comes from the instance too: with the checked listing given (fetch gives it), a member it did
+    not name, such as another run's file under the same instance folder, is refused."""
+    dest = tmp_path / "d"
+    with pytest.raises(tarfile.TarError):
+        remote.extract(tar_stream("other/status.json"), dest, allowed=["run/status.json"])
+    assert not (dest / "other").exists()
+    remote.extract(tar_stream("run/status.json", b"{}"), dest, allowed=["run\\status.json"])
+    assert (dest / "run" / "status.json").read_bytes() == b"{}"
+
+
+def test_fetch_gives_extract_the_listed_files(tmp_path, monkeypatch):
+    seen = {}
+
+    class Proc:
+        stdin, stdout, returncode = io.BytesIO(), io.BytesIO(), 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(remote.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(remote, "extract", lambda stream, dest, progress=None, allowed=None: seen.update(a=allowed))
+    remote.fetch(SimpleNamespace(command=lambda *a, **k: ["true"]), "/out", ["run/a.png"], tmp_path)
+    assert seen["a"] == ["run/a.png"]
+
+
 class ListingRemote:
     def __init__(self, files):
         self.files, self.conn = files, {"id": 7}
