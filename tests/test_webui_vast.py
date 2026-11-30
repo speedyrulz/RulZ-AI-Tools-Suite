@@ -1358,8 +1358,10 @@ async def test_send_dialog_installs_only_after_the_user_confirms_and_sends_into_
             return {}
 
         def set_prefs(self, **kw):
+            saved.append(kw)
             return {}
 
+    saved: list[dict] = []
     v.SERVICES.install(market=FakeMkt(), manager=FakeMgr(), has_key=True)
     async with simulate() as user:
         await user.open("/train")
@@ -1388,4 +1390,6 @@ async def test_send_dialog_installs_only_after_the_user_confirms_and_sends_into_
     else:
         assert asked == []  # nothing to install: no question
     assert calls[0]["install"] is needs and calls[0]["instance"] == 77 and calls[0]["job"] == "inst-send"
+    # not this app's instance and the choice untouched: its "leave" default is not remembered (GPU check 2026-11-30)
+    assert saved and all("after" not in kw for kw in saved)
     assert Path(calls[0]["output_root"]) == out_root

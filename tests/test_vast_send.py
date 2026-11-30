@@ -115,7 +115,7 @@ class Machine:
                           "temperature": 60}],
                 "job_running": self.running is not None,
                 "queue": {"paused": False, "waiting": list(self.queue_waiting), "recent": []}, "jobs": jobs,
-                "trainer": {"version": self.version}, "tests_running": self.tests, "watchdog": dict(self.watchdog),
+                "trainer": {"version": self.version, "provisioned": self.provisioned}, "tests_running": self.tests, "watchdog": dict(self.watchdog),
                 "autostop": {"armed": self.autostop}, "busy": {"busy": self.busy, "what": []},
                 "arriving": self.arriving}
         if self.jobs:
@@ -2541,6 +2541,12 @@ def test_a_rulz_trainer_instance_is_installed_beside_and_only_ever_left_running(
     done = world.run_to_end(send["id"])
     assert done["state"] == "done" and world.market.of("stop") == [] and world.market.of("set_label") == []
     assert world.market.rows[2]["label"] == "rulz-trainer-00000002"  # never relabelled
+    # GPU check 2026-11-30: once installed, the Fleet's look says so: no "Install" offer and no install flag needed
+    world.mgr.fleet.tick()
+    row = next(r for r in world.mgr.instances() if r["id"] == 2)
+    assert row["rt"] and not row["install"] and row["selectable"]
+    again = world.create(job="b", instance=2, after="stop")
+    assert again["after"] == "leave" and world.mgr._raw(again["id"])["install"] is False
 
 
 def test_a_failed_setup_on_a_rulz_trainer_instance_never_stops_it(world):  # review F2a
