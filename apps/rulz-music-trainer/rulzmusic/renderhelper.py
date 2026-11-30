@@ -92,6 +92,8 @@ MAX_GUIDANCE = 100.0
 MAX_TEXT = 20000  # characters of a caption or of lyrics
 MAX_REFS_BYTES = 1024 ** 3  # refs.npz larger than this is refused
 MAX_REFS_JSON_BYTES = 64 * 1024 ** 2
+MAX_REPLY_HEADER = 16 * 1024 ** 2  # MT: a bridge reply's JSON header larger than this ends the connection
+MAX_REPLY_BODY = MAX_REFS_JSON_BYTES  # MT: the body of a reply other than a get
 MAX_SEEDS = 16
 ACE_MAX_RENDER_SECONDS = 600.0  # ACE-Step 1.5 renders up to ten minutes; Stable Audio 3 uses its variant's own limit
 SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,119}")  # (remoterender.safe_name allows 120; no leading dot here)
@@ -180,8 +182,11 @@ class Bridge:
             size -= len(chunk)
         return b"".join(chunks)
 
-    def call(self, op: str, body: bytes = b"", **fields) -> tuple[dict, bytes]:
-        """One request and its reply. BridgeError when the bridge refused, Disconnected when the line is gone."""
+    def call(self, op: str, body: bytes = b"", *, _limit: int | None = None, **fields) -> tuple[dict, bytes]:
+        """One request and its reply. BridgeError when the bridge refused, Disconnected when the line is gone.
+        MT (review fix): the reply's header and body lengths come from the instance, so both are capped before
+        anything is read (`_limit` for the body: what the caller asked for; small by default)."""
+        limit = MAX_REPLY_BODY if _limit is None else _limit
         header = json.dumps({"op": op, **fields}).encode("utf-8")
         with self.lock:
             try:
@@ -197,15 +202,22 @@ class Bridge:
                 raise Disconnected(f"could not send: {e}" + (f" ({tail})" if tail else "")) from e
             if self._read(4) != MAGIC:
                 raise Disconnected("the instance sent something that is not the bridge's reply")
-            reply = json.loads(self._read(struct.unpack(">I", self._read(4))[0]).decode("utf-8"))
-            data = self._read(struct.unpack(">Q", self._read(8))[0])
+            size = struct.unpack(">I", self._read(4))[0]
+            if size > MAX_REPLY_HEADER:
+                raise Disconnected(f"the instance sent a reply header of {size} bytes, over {MAX_REPLY_HEADER}")
+            reply = json.loads(self._read(size).decode("utf-8"))
+            size = struct.unpack(">Q", self._read(8))[0]
+            if size > limit:
+                raise Disconnected(f"the instance sent {size} bytes for {op}, over the {limit} asked for")
+            data = self._read(size)
         if not reply.get("ok"):
             raise BridgeError(str(reply.get("error") or f"{op} failed"))
         return reply, data
 
     def get(self, path: str, offset: int | None = None, length: int | None = None) -> bytes:
         fields = {} if offset is None and length is None else {"offset": offset, "length": length}
-        return self.call("get", path=path, **fields)[1]
+        cap = length if isinstance(length, int) and length >= 0 else max(MAX_LORA_BYTES, MAX_REFS_BYTES)
+        return self.call("get", path=path, _limit=cap, **fields)[1]
 
     def size(self, path: str) -> int:
         return self.call("size", path=path)[0]["size"]

@@ -187,8 +187,8 @@ def swapped_adapter(nets: dict, state: dict):
     from .core.loop import trainable_parameters
 
     params = trainable_parameters(nets)
-    with torch.no_grad():
-        live = {k: p.detach().clone() for k, p in params.items()}
+    with torch.no_grad():  # MT: the backup sits on the CPU, so a full GPU cannot fail the swap (review fix)
+        live = {k: p.detach().to("cpu", copy=True) for k, p in params.items()}
     try:
         load_adapter_state(nets, state)
         yield
@@ -273,9 +273,13 @@ def atomic_rename(src, dst) -> bool:
 
 
 def _number(v) -> float | None:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    return float(v)
+    try:
+        f = float(v)
+    except OverflowError:  # MT: a JSON integer too large for a float (review fix)
+        return None
+    return f if math.isfinite(f) else None
 
 
 def check_wav(path, rate: int | None, seconds: float) -> float:
@@ -605,11 +609,15 @@ class RemoteRenderer:
         tmp = self.root / "rounds" / f".tmp-{self.seq}"
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True, exist_ok=True)
-        (tmp / LORA_NAME).write_bytes(state_to_bytes(state))
-        write_json(tmp / "round.json", {"protocol": PROTOCOL, "run_token": self.run_token, "seq": self.seq,
-                                        "kind": kind, "step": int(step), "prompts": prompts,
-                                        "seconds": float(seconds), "steps": int(steps), "guidance": float(guidance),
-                                        "seed": int(seed), "deadline_s": deadline_s})
+        try:
+            (tmp / LORA_NAME).write_bytes(state_to_bytes(state))
+            write_json(tmp / "round.json", {"protocol": PROTOCOL, "run_token": self.run_token, "seq": self.seq,
+                                            "kind": kind, "step": int(step), "prompts": prompts,
+                                            "seconds": float(seconds), "steps": int(steps),
+                                            "guidance": float(guidance), "seed": int(seed), "deadline_s": deadline_s})
+        except BaseException:  # MT: a full disk leaves no half-written round behind (review fix)
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
         if not atomic_rename(tmp, round_path(self.root, "rounds", name)):
             shutil.rmtree(tmp, ignore_errors=True)
             raise RemoteRenderError(f"could not publish round {name}")
