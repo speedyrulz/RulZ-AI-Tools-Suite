@@ -1,6 +1,6 @@
 // Practice results per model: which RE practice tasks a model has tried and solved. Shared by the window and the
 // API server (GET /v1/re/overview?model=), so both count the same way. Models are told apart by name (modelKey).
-import { isScored, type BatchRun } from './batch'
+import { isScored, type BatchItem, type BatchRun } from './batch'
 import { isCloudModelId } from './cloud'
 import type { ReTraceInfo } from './types'
 
@@ -15,7 +15,7 @@ export interface PracticeRecord {
 export interface PracticeSources {
   summaries: { id: string; rePracticeTask?: string; reOutcome?: string; modelId?: string | null }[]
   traces: Pick<ReTraceInfo, 'conversationId' | 'api' | 'models'>[]
-  runs: Pick<BatchRun, 'modelId' | 'modelName' | 'items'>[]
+  runs: (Pick<BatchRun, 'modelId' | 'modelName' | 'items'> & Partial<Pick<BatchRun, 'models'>>)[]
   models: { id: string; name: string }[]
 }
 
@@ -39,6 +39,19 @@ export function keyOfModel(modelId: string, models: PracticeSources['models']): 
   return modelKey(models.find((m) => m.id === modelId)?.name ?? modelId)
 }
 
+/**
+ * The model a batch run's item counts for. A single-model run: the run's model, by its saved name. A run with several
+ * models: the item's own model (by the name the run saved for it); '' for an item no model took yet.
+ */
+export function batchItemKey(run: PracticeSources['runs'][number], item: Pick<BatchItem, 'modelId'>, models: PracticeSources['models']): string {
+  if (run.models?.length) {
+    if (!item.modelId) return ''
+    const m = run.models.find((x) => x.modelId === item.modelId)
+    return m?.modelName ? modelKey(m.modelName) : keyOfModel(item.modelId, models)
+  }
+  return run.modelName ? modelKey(run.modelName) : run.modelId ? keyOfModel(run.modelId, models) : ''
+}
+
 /** Tasks a practice session (here or in another app) has solved. */
 export function solvedTasks(records: PracticeRecord[]): Set<string> {
   const out = new Set<string>()
@@ -56,8 +69,8 @@ export function practiceRecords({ summaries, traces, runs, models }: PracticeSou
   // A batch run's chat counts for the run's model, whoever answered a follow-up question in it later.
   const runModel = new Map<string, string>()
   for (const run of runs) {
-    const key = run.modelName ? modelKey(run.modelName) : run.modelId ? keyOfModel(run.modelId, models) : ''
     for (const i of run.items) {
+      const key = batchItemKey(run, i, models)
       if (i.conversationId && key) runModel.set(i.conversationId, key)
       if (!isScored(i.status) || (i.conversationId && chatIds.has(i.conversationId))) continue
       out.push({ taskId: i.taskId, outcome: i.status === 'solved' ? 'solved' : 'failed', models: key ? [key] : [] })

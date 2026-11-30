@@ -1,6 +1,6 @@
 // The IPC handlers of the practice pool: input checked here, the work done by PracticePool. No electron import:
 // index.ts passes each entry to its `handle()`, and tests call them directly.
-import { cleanBatchOptions, type BatchRun } from '@shared/batch'
+import { cleanBatchOptions, multiModelProblem, type BatchRun, type BatchSplit } from '@shared/batch'
 import type { BatchStartRequest, IpcInvoke } from '@shared/ipc'
 import { cleanBatchTarget, type BatchTarget } from '@shared/remote'
 import type { Conversation, RePracticeTask } from '@shared/types'
@@ -35,7 +35,23 @@ export function cleanStartRequest(raw: unknown): BatchStartRequest {
   if (!kitDir?.trim()) throw new Error('The request has no practice kit folder.')
   const modelId = str(r.modelId, 500)
   if (!modelId) throw new Error('The request has no model.')
-  const solved = Array.isArray(r.solved) ? r.solved.flatMap((x) => (typeof x === 'string' && TASK_ID.test(x) ? [x] : [])).slice(0, MAX_START_TASKS) : []
+  const solvedOf = (v: unknown): string[] =>
+    Array.isArray(v) ? v.flatMap((x) => (typeof x === 'string' && TASK_ID.test(x) ? [x] : [])).slice(0, MAX_START_TASKS) : []
+  const solved = solvedOf(r.solved)
+  const target = cleanBatchTarget(r.target)
+  // More models on this PC: distinct ids, never the first model again.
+  const moreModels: { modelId: string; solved: string[] }[] = []
+  if (r.moreModels !== undefined && !Array.isArray(r.moreModels)) throw new Error('The request’s extra models are not a list.')
+  for (const x of (r.moreModels as unknown[] | undefined) ?? []) {
+    const m = x as { modelId?: unknown; solved?: unknown } | null
+    const id = str(m?.modelId, 500)
+    if (!id) throw new Error('An extra model of the request has no id.')
+    if (id === modelId || moreModels.some((y) => y.modelId === id)) continue
+    moreModels.push({ modelId: id, solved: solvedOf(m?.solved) })
+  }
+  const why = multiModelProblem(target.hosts, 1 + moreModels.length, target.sessionsPerHost)
+  if (why) throw new Error(why)
+  if (r.split !== undefined && r.split !== 'all' && r.split !== 'share') throw new Error('Split the tasks how? "all" or "share".')
   return {
     tasks,
     options: cleanBatchOptions(r.options as Partial<BatchRunOptions> | undefined),
@@ -43,7 +59,8 @@ export function cleanStartRequest(raw: unknown): BatchStartRequest {
     kitDir,
     modelId,
     solved,
-    target: cleanBatchTarget(r.target)
+    target,
+    ...(moreModels.length ? { moreModels, split: (r.split as BatchSplit | undefined) ?? 'all' } : {})
   }
 }
 type BatchRunOptions = BatchRun['options']

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { InstanceAdapter } from '../src/shared/types'
 import {
   batchAdapterLabel,
+  runAdapterLabel,
   batchAdapters,
   sameBatchAdapters,
   chatAdapters,
@@ -96,6 +97,19 @@ describe('batch run adapters', () => {
     expect(batchAdapterLabel([{ name: 'a', scale: 1 }, { name: 'b', scale: 0.35 }])).toBe('+ a x1, + b x0.35')
     expect(batchAdapterLabel(undefined)).toBe('')
     expect(batchAdapterLabel([])).toBe('')
+    // A run with several models names each model's adapters, or nothing when none had any.
+    const lora = [{ name: 'lora-x', scale: 1 }]
+    expect(runAdapterLabel({ adapters: lora })).toBe('+ lora-x x1')
+    expect(
+      runAdapterLabel({
+        adapters: lora,
+        models: [
+          { modelId: 'dir/a.gguf', modelName: 'A', adapters: lora },
+          { modelId: 'dir/b.gguf', modelName: '' }
+        ]
+      })
+    ).toBe('A: + lora-x x1 · b.gguf: none')
+    expect(runAdapterLabel({ models: [{ modelId: 'a', modelName: 'A' }, { modelId: 'b', modelName: 'B' }] })).toBe('')
     expect(formatScale(0.30000000000000004)).toBe('0.3')
   })
 })

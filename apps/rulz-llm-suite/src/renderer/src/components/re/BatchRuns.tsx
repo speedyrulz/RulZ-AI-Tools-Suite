@@ -1,22 +1,28 @@
-import { ChevronRight, ListChecks, LoaderCircle, MessageSquare, Play, SkipForward, Square, Trash2 } from 'lucide-react'
+import { ChevronRight, ListChecks, LoaderCircle, MessageSquare, Play, SkipForward, Square, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import {
   DEFAULT_BATCH_OPTIONS,
+  MAX_BATCH_MODELS,
   isFinished,
   planBatch,
+  planMultiBatch,
   summarize,
+  summarizeByModel,
   type BatchItem,
   type BatchItemStatus,
   type BatchOptions,
   type BatchRun,
-  type BatchScore
+  type BatchScore,
+  type BatchSplit
 } from '@shared/batch'
 import { starterToolsThatAsk } from '@shared/re'
 import { DEFAULT_BATCH_TARGET, type BatchTarget } from '@shared/remote'
-import type { RePracticeTask } from '@shared/types'
-import { batchAdapterLabel } from '../../lib/adapters'
+import type { LoadConfig, RePracticeTask } from '@shared/types'
+import { runAdapterLabel } from '../../lib/adapters'
+import { invoke } from '../../lib/api'
 import { cn, formatCompact, formatDuration, formatTokens, relativeTime } from '../../lib/format'
-import { batchModelId, costPerSolved, money, resumeTarget } from '../../lib/remote'
+import { modesFor } from '../../lib/modes'
+import { batchModelId, costPerSolved, extraModelChoices, gpuHint, money, resumeTarget, sameGpuWarning } from '../../lib/remote'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { useNow } from '../remote/useNow'
@@ -25,7 +31,7 @@ import { useBatch } from '../../stores/batch'
 import { practiceOf, solvedTasks, useReTraces } from '../../stores/reTraces'
 import { isChatBusy, useChat } from '../../stores/chat'
 import { availableTools, useMcp } from '../../stores/mcp'
-import { Badge, Button, Dialog, IconButton, Input, NumberInput, ProgressBar, Switch, Tooltip } from '../ui'
+import { Badge, Button, Dialog, IconButton, Input, NumberInput, ProgressBar, Select, Switch, Tooltip } from '../ui'
 
 const STATUS: Record<BatchItemStatus, { label: string; tone: 'neutral' | 'accent' | 'warn' | 'danger' | 'ok'; hint: string }> = {
   pending: { label: 'Not run', tone: 'neutral', hint: 'Not tried yet.' },
@@ -42,6 +48,56 @@ const STATUS: Record<BatchItemStatus, { label: string; tone: 'neutral' | 'accent
 const pct = (s: BatchScore): string => (s.rate === null ? '—' : `${Math.round(s.rate * 100)}%`)
 
 const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p
+
+/** The load settings each model of a run loads with on this PC: its Reverse engineering ones, else its defaults (null until read). */
+function useRunLoads(ids: string[]): Record<string, LoadConfig | null> {
+  const modeDefaults = useModels((s) => s.modeDefaults)
+  const [base, setBase] = useState<Record<string, LoadConfig>>({})
+  const key = ids.join('\n')
+  useEffect(() => {
+    let live = true
+    for (const id of key ? key.split('\n') : []) {
+      invoke('models:getDefaults', id)
+        .then((d) => live && setBase((b) => ({ ...b, [id]: d.config })))
+        .catch(() => undefined)
+    }
+    return () => {
+      live = false
+    }
+  }, [key])
+  return Object.fromEntries(ids.map((id) => [id, modesFor(modeDefaults, id)?.re?.load ?? base[id] ?? null]))
+}
+
+/** One line per model of a run with several models: its score and how far it got (empty for a single-model run). */
+function ModelScores({ run, className }: { run: BatchRun; className?: string }) {
+  const per = useMemo(() => summarizeByModel(run), [run])
+  if (!per.length) return null
+  return (
+    <div className={cn('flex flex-wrap gap-1.5 text-[11.5px]', className)}>
+      {per.map((m) => (
+        <Tooltip
+          key={m.modelId}
+          content={`${m.summary.solved} of ${m.summary.scored} tries solved by ${m.modelName || baseName(m.modelId)}. ${m.summary.finished} tasks run${
+            run.split === 'all' ? ` of ${m.summary.total}` : ''
+          }.${m.summary.medianRounds === null ? '' : ` Median ${Math.round(m.summary.medianRounds)} tool rounds of the solved tries.`}`}
+        >
+          <span className="rounded-md border border-border px-2 py-0.5 tabular-nums">
+            {m.modelName || baseName(m.modelId)} <span className="font-medium">{pct(m.summary)}</span>{' '}
+            <span className="text-faint">
+              {m.summary.solved}/{m.summary.scored}
+            </span>
+          </span>
+        </Tooltip>
+      ))}
+    </div>
+  )
+}
+
+/** The model an item of a run with several models belongs to, by the name the run saved; '' otherwise. */
+function itemModelName(run: BatchRun, item: BatchItem): string {
+  if (!run.models?.length || !item.modelId) return ''
+  return run.models.find((m) => m.modelId === item.modelId)?.modelName || baseName(item.modelId)
+}
 
 /** Options and the Start button for a batch run, and its progress while one runs. */
 export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[]; family: string; kitDir: string }) {
@@ -64,16 +120,35 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
   const models = useModels((s) => s.models)
   const activeModelId = useModels((s) => s.activeModelId)
   const runModelId = batchModelId(settings?.re.modelId, models, activeModelId)
-  const where = useTargetState(runModelId)
+  // More models on this PC in the same run (a model of this PC only), and how they split the tasks.
+  const [extra, setExtra] = useState<string[]>([])
+  const [split, setSplit] = useState<BatchSplit>('all')
+  const runModel = models.find((m) => m.id === runModelId)
+  const runIsLocal = !!runModel && extraModelChoices([runModel], null).length === 1
+  const choosable = useMemo(() => extraModelChoices(models, runModelId), [models, runModelId])
+  const extraIds = runIsLocal ? extra.filter((id) => choosable.some((m) => m.id === id)).slice(0, MAX_BATCH_MODELS - 1) : []
+  const where = useTargetState(runModelId, undefined, 1 + extraIds.length)
+  const localOnly = where.target.hosts.length === 1 && where.target.hosts[0].kind === 'local'
+  const runIds = runModelId ? [runModelId, ...extraIds] : []
+  const loads = useRunLoads(runIds)
 
   const options = useMemo(() => ({ ...opts, family }), [opts, family])
   const traces = useReTraces((s) => s.traces)
   useEffect(() => useReTraces.getState().init(), [])
-  const planned = useMemo(
-    () => planBatch(tasks, options, solvedTasks(practiceOf(runModelId, { summaries, traces, runs, models }))),
-    [tasks, options, summaries, traces, runs, models, runModelId]
-  )
-  const taskCount = options.attempts > 0 ? planned.length / options.attempts : 0
+  const extraKey = extraIds.join('\n')
+  const planned = useMemo(() => {
+    const sources = { summaries, traces, runs, models }
+    const solved = solvedTasks(practiceOf(runModelId, sources))
+    if (!runModelId || !extraIds.length) return planBatch(tasks, options, solved)
+    const each = [runModelId, ...extraIds].map((id) => ({ modelId: id, solved: id === runModelId ? solved : solvedTasks(practiceOf(id, sources)) }))
+    return planMultiBatch(tasks, options, each, split)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, options, summaries, traces, runs, models, runModelId, extraKey, split])
+  const copies = extraIds.length && split === 'all' ? 1 + extraIds.length : 1
+  // Distinct tasks: with "only unsolved" the models of an 'all' run may get different lists.
+  const taskCount = new Set(planned.map((i) => i.taskId)).size
+  const nameOf = (id: string): string => models.find((m) => m.id === id)?.name ?? baseName(id)
+  const gpuWarning = extraIds.length ? sameGpuWarning(runIds.map((id) => ({ name: nameOf(id), cfg: loads[id] }))) : null
   const set = <K extends keyof BatchOptions>(key: K, value: BatchOptions[K]): void => setOpts((o) => ({ ...o, [key]: value }))
 
   const active = runs.find((r) => r.id === activeId)
@@ -114,21 +189,94 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
             <NumberInput className="w-16" value={opts.minutesPerTask || null} placeholder="none" min={0} max={1440} onChange={(v) => set('minutesPerTask', Math.min(1440, Math.max(0, v ?? 0)))} />
           </span>
         </Tooltip>
-        <Tooltip content="Leaves out tasks this model has solved before; tasks it failed or never tried are run. Good for collecting training data; leave it off to compare models on the same tasks.">
+        <Tooltip
+          content={
+            extraIds.length && split === 'share'
+              ? 'Leaves out tasks every chosen model has solved before; a task any of them failed or never tried is run. Good for collecting training data; leave it off to compare models on the same tasks.'
+              : extraIds.length
+                ? 'Leaves out, for each model, the tasks it has solved before; tasks it failed or never tried are run. Good for collecting training data; leave it off to compare models on the same tasks.'
+                : 'Leaves out tasks this model has solved before; tasks it failed or never tried are run. Good for collecting training data; leave it off to compare models on the same tasks.'
+          }
+        >
           <label className="flex items-center gap-1.5">
             <Switch checked={opts.onlyUnsolved} onCheckedChange={(v) => set('onlyUnsolved', v)} /> Only unsolved
           </label>
         </Tooltip>
       </div>
       <div className="mt-3 border-t border-border/60 pt-3">{where.view}</div>
+      {runIsLocal && runModelId && (
+        <div className="mt-3 space-y-1.5 border-t border-border/60 pt-3 text-[12.5px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span className="text-muted">Models</span>
+            <span>
+              {nameOf(runModelId)} <span className="text-[11px] text-faint">· {gpuHint(loads[runModelId])}</span>
+            </span>
+            {extraIds.map((id) => (
+              <span key={id} className="flex items-center gap-1">
+                {nameOf(id)} <span className="text-[11px] text-faint">· {gpuHint(loads[id])}</span>
+                <IconButton size="sm" label="Leave this model out" onClick={() => setExtra(extraIds.filter((x) => x !== id))}>
+                  <X size={12} />
+                </IconButton>
+              </span>
+            ))}
+            {1 + extraIds.length < MAX_BATCH_MODELS && choosable.some((m) => !extraIds.includes(m.id)) && (
+              <Select
+                className="h-7 w-56 text-xs"
+                value=""
+                disabled={!localOnly}
+                aria-label="Add a model"
+                onChange={(e) => e.target.value && setExtra([...extraIds, e.target.value])}
+              >
+                <option value="">Add a model…</option>
+                {choosable
+                  .filter((m) => !extraIds.includes(m.id))
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+              </Select>
+            )}
+          </div>
+          <div className="text-[11.5px] text-faint">
+            {localOnly
+              ? 'More models of this PC can run in the same run, all at the same time. Each loads with its own load settings, so it keeps the GPU set there.'
+              : 'Several models run on this PC only. Leave out the rentals and OpenRouter to add a model.'}
+          </div>
+          {extraIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <span className="text-muted">Tasks</span>
+              <Tooltip content="Each model gets the whole task list. Use this to compare the models.">
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" name="batch-split" className="size-3.5 accent-[var(--accent)]" checked={split === 'all'} onChange={() => setSplit('all')} />
+                  Every model runs all tasks
+                </label>
+              </Tooltip>
+              <Tooltip content="One task list: whichever model is free takes the next task, so each task runs once.">
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" name="batch-split" className="size-3.5 accent-[var(--accent)]" checked={split === 'share'} onChange={() => setSplit('share')} />
+                  Share the tasks
+                </label>
+              </Tooltip>
+            </div>
+          )}
+          {gpuWarning && <div className="text-[11.5px] text-warn">{gpuWarning}</div>}
+        </div>
+      )}
       <div className="mt-3 flex items-center gap-3">
         <Input className="h-7.5 max-w-64 text-xs" value={label} maxLength={80} placeholder="Label, e.g. base or lora-v2 (optional)" onChange={(e) => setLabel(e.target.value)} />
         <div className="flex-1 text-right text-[11.5px] text-faint tabular-nums">
           {planned.length === 0
             ? 'No tasks in this selection'
-            : `${taskCount} task${taskCount === 1 ? '' : 's'}${options.attempts > 1 ? ` × ${options.attempts} tries = ${planned.length} sessions` : ''}${family ? ` · only ${family}` : ''}`}
+            : copies > 1
+              ? `${taskCount} task${taskCount === 1 ? '' : 's'} for ${copies} models: ${planned.length} sessions${family ? ` · only ${family}` : ''}`
+              : `${taskCount} task${taskCount === 1 ? '' : 's'}${options.attempts > 1 ? ` × ${options.attempts} tries = ${planned.length} sessions` : ''}${family ? ` · only ${family}` : ''}`}
         </div>
-        <Button variant="primary" disabled={!planned.length || chatBusy || starting || where.problems.length > 0} onClick={() => void start(tasks, options, label, kitDir, where.target)}>
+        <Button
+          variant="primary"
+          disabled={!planned.length || chatBusy || starting || where.problems.length > 0}
+          onClick={() => void start(tasks, options, label, kitDir, where.target, extraIds.length && localOnly ? { modelIds: extraIds, split } : undefined)}
+        >
           {starting ? <LoaderCircle size={14} className="animate-spin" /> : <Play size={14} />} Start batch run
         </Button>
       </div>
@@ -174,7 +322,7 @@ function ActiveRun({ run: active }: { run: BatchRun }) {
       <ul className="mt-2 space-y-1">
         {running.length === 0 && <li className="text-[11.5px] text-muted">Starting the next tasks…</li>}
         {running.map((i) => (
-          <li key={`${i.taskId}-${i.attempt}`} className="flex items-center gap-2 text-[11.5px] tabular-nums">
+          <li key={`${i.modelId ?? ''}-${i.taskId}-${i.attempt}`} className="flex items-center gap-2 text-[11.5px] tabular-nums">
             <span className="min-w-0 flex-1 truncate">
               <span className="font-mono">{i.taskId}</span>
               {active.options.attempts > 1 ? ` (try ${i.attempt})` : ''}
@@ -209,13 +357,17 @@ function ActiveRun({ run: active }: { run: BatchRun }) {
         </span>
         {t && (
           <span>
-            {t.sessionsPerHost} at once on each of {t.hosts.length} host{t.hosts.length === 1 ? '' : 's'}
+            {active.models?.length
+              ? `${t.sessionsPerHost} at once for each of ${active.models.length} models`
+              : `${t.sessionsPerHost} at once on each of ${t.hosts.length} host${t.hosts.length === 1 ? '' : 's'}`}
           </span>
         )}
+        {active.models?.length ? <span>{active.split === 'share' ? 'The models share the tasks' : 'Every model runs all tasks'}</span> : null}
         {active.cost !== undefined && <span>about {money(active.cost)} so far</span>}
         {t?.stopRentalsAfter && <span>Rentals stop when it ends</span>}
         {stopping && <span className="text-warn">{stopping === 'now' ? 'Stopping…' : 'Stopping after these tasks…'}</span>}
       </div>
+      <ModelScores run={active} className="mt-1.5" />
     </div>
   )
 }
@@ -255,7 +407,7 @@ function ItemRows({ run }: { run: BatchRun }) {
                   </div>
                   <div className="truncate text-[10.5px] text-faint">
                     {i.family} · {i.tier}
-                    {i.host ? ` · ${i.host}` : ''}
+                    {i.host ? ` · ${i.host}` : itemModelName(run, i) ? ` · ${itemModelName(run, i)}` : ''}
                   </div>
                 </td>
                 <td className="px-2 py-1">
@@ -304,9 +456,14 @@ function RunRow({ run }: { run: BatchRun }) {
   const choices = useHostChoices(run.modelId)
   const again = resumeTarget(run.target ?? DEFAULT_BATCH_TARGET, choices)
   const s = useMemo(() => summarize(run), [run])
+  const perModel = useMemo(() => summarizeByModel(run), [run])
   const running = activeId === run.id
   const left = s.counts.pending
   const o = run.options
+  // A run with several models is named by all of them.
+  const modelsName = run.models?.length
+    ? run.models.map((m) => baseName(m.modelName || m.modelId)).join(' + ')
+    : baseName(run.modelName || run.modelId || 'Unknown model')
   return (
     <>
       <tr className="border-t border-border/60 hover:bg-hover/40">
@@ -315,7 +472,7 @@ function RunRow({ run }: { run: BatchRun }) {
             <ChevronRight size={13} className={cn('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
             <span className="min-w-0">
               <span className="flex items-center gap-1.5">
-                <span className="truncate">{run.label || baseName(run.modelName || run.modelId || 'Unknown model')}</span>
+                <span className="truncate">{run.label || modelsName}</span>
                 {running ? <Badge tone="accent">running</Badge> : run.status === 'stopped' && (
                   <Tooltip content={run.stopReason ?? 'You stopped this run.'}>
                     <span>
@@ -325,13 +482,18 @@ function RunRow({ run }: { run: BatchRun }) {
                 )}
               </span>
               <span className="block truncate text-[10.5px] text-faint" title={run.modelId ?? ''}>
-                {run.label ? `${baseName(run.modelName || run.modelId || '')} · ` : ''}
-                {run.adapters?.length ? `${batchAdapterLabel(run.adapters)} · ` : ''}
+                {run.label ? `${modelsName} · ` : ''}
+                {runAdapterLabel(run) ? `${runAdapterLabel(run)} · ` : ''}
                 {run.contextLength ? `${formatTokens(run.contextLength)} context · ` : ''}
                 {run.hosts?.length ? `${run.hosts.map((h) => h.label).join(', ')} · ` : ''}
                 {run.target && run.target.sessionsPerHost > 1 ? `${run.target.sessionsPerHost} at once · ` : ''}
                 {relativeTime(run.createdAt)}
               </span>
+              {perModel.length > 0 && (
+                <span className="block truncate text-[10.5px] text-muted tabular-nums">
+                  {perModel.map((m) => `${baseName(m.modelName || m.modelId)} ${pct(m.summary)} ${m.summary.solved}/${m.summary.scored}`).join(' · ')}
+                </span>
+              )}
               {run.status === 'stopped' && run.stopReason && <span className="block truncate text-[10.5px] text-warn">Stopped itself: {run.stopReason}</span>}
             </span>
           </button>
@@ -381,6 +543,12 @@ function RunRow({ run }: { run: BatchRun }) {
       {open && (
         <tr className="border-t border-border/60">
           <td colSpan={7} className="space-y-2 bg-panel-2/40 px-3 py-2.5">
+            {run.models?.length ? (
+              <div className="space-y-1">
+                <div className="text-[11px] text-faint">Per model · {run.split === 'share' ? 'the models shared the tasks' : 'every model ran all tasks'}</div>
+                <ModelScores run={run} />
+              </div>
+            ) : null}
             <div className="flex flex-wrap gap-1.5 text-[11.5px]">
               {s.families.map((f) => (
                 <span key={f.family} className="rounded-md border border-border px-2 py-0.5 tabular-nums">
@@ -406,8 +574,8 @@ function RunRow({ run }: { run: BatchRun }) {
               {run.status === 'stopped' && run.stopReason && <span className="text-warn">Stopped itself: {run.stopReason}</span>}
               {run.target && (
                 <span>
-                  {run.target.sessionsPerHost} task{run.target.sessionsPerHost === 1 ? '' : 's'} at once on each of {run.target.hosts.length} host
-                  {run.target.hosts.length === 1 ? '' : 's'}
+                  {run.target.sessionsPerHost} task{run.target.sessionsPerHost === 1 ? '' : 's'} at once{' '}
+                  {run.models?.length ? `for each of ${run.models.length} models` : `on each of ${run.target.hosts.length} host${run.target.hosts.length === 1 ? '' : 's'}`}
                 </span>
               )}
               {o.family && <span>Only {o.family}</span>}
@@ -426,7 +594,7 @@ function RunRow({ run }: { run: BatchRun }) {
 /** Asks where to run the rest of a stopped run when where it ran before cannot run it now (a rental stopped, a model not set up). */
 function ResumeDialog({ run, onClose }: { run: BatchRun; onClose: () => void }) {
   const resume = useBatch((s) => s.resume)
-  const where = useTargetState(run.modelId, run.target as BatchTarget | undefined)
+  const where = useTargetState(run.modelId, run.target as BatchTarget | undefined, run.models?.length || 1)
   return (
     <Dialog
       open

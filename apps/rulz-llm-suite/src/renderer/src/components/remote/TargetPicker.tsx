@@ -1,5 +1,6 @@
 import { Cloud } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { multiModelProblem } from '@shared/batch'
 import { isRemoteModelId, type BatchHost, type BatchTarget } from '@shared/remote'
 import type { LoadConfig } from '@shared/types'
 import {
@@ -8,7 +9,7 @@ import {
   hostChoices,
   hostKey,
   knownReContext,
-  maxSessions,
+  maxSessionsFor,
   ramHint,
   targetFor,
   targetProblems,
@@ -48,7 +49,8 @@ export function useHostChoices(modelId: string | null): HostChoice[] {
   return useMemo(() => hostChoices(modelId, rentals ?? [], reStdio, cloud), [modelId, rentals, reStdio, cloud])
 }
 
-export function useTargetState(modelId: string | null, initial?: BatchTarget): TargetState {
+/** `modelCount`: models of the run (several only on this PC); each gets the tasks at once, within the lane limit. */
+export function useTargetState(modelId: string | null, initial?: BatchTarget, modelCount = 1): TargetState {
   const rentals = useRemote((s) => s.state?.rentals)
   const setPage = useApp((s) => s.setPage)
   const choices = useHostChoices(modelId)
@@ -78,11 +80,14 @@ export function useTargetState(modelId: string | null, initial?: BatchTarget): T
   // Nothing chosen (or what was chosen is gone): the first usable host is the default.
   const keys = chosen.length ? chosen : validKeys.slice(0, 1)
   const hosts = keys.map(keyToHost)
-  const base = targetFor(hosts, { sessionsPerHost: sessions, stopRentalsAfter: stopAfter }, known?.total)
+  const models = Math.max(1, modelCount)
+  // Capped by the hosts and by the models: adding a model lowers the most tasks at once, and the value follows.
+  const base = targetFor(hosts, { sessionsPerHost: sessions, stopRentalsAfter: stopAfter }, known?.total, models)
   const target: BatchTarget = { ...base, contextPerSession: ctx === undefined ? base.contextPerSession : ctx }
-  const problems = targetProblems(target, choices)
+  const most = maxSessionsFor(hosts.length, cloud, models)
+  const multiWhy = multiModelProblem(target.hosts, models, target.sessionsPerHost)
+  const problems = [...targetProblems(target, choices), ...(multiWhy ? [multiWhy] : [])]
   const ctxWarning = contextWarning(target)
-  const most = maxSessions(Math.max(1, hosts.length), cloud)
   const hasRental = hosts.some((h) => h.kind === 'vast')
   const whys = [...new Set(choices.filter((c) => !c.valid && c.host.kind !== 'local').map((c) => c.why))]
 
@@ -164,7 +169,7 @@ export function useTargetState(modelId: string | null, initial?: BatchTarget): T
         )}
       </div>
       {/* REA runs on this PC for every task, also when the model is on a rental. */}
-      <div className="text-[11.5px] text-faint tabular-nums">{ramHint(target.sessionsPerHost * Math.max(1, hosts.length))}</div>
+      <div className="text-[11.5px] text-faint tabular-nums">{ramHint(target.sessionsPerHost * Math.max(1, hosts.length) * models)}</div>
       {ctxWarning && <div className="text-[11.5px] text-warn">{ctxWarning}</div>}
       {problems.length > 0 && (
         <ul className="space-y-0.5 text-[11.5px] text-warn">

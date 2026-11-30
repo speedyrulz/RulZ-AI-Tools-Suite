@@ -1,6 +1,6 @@
 // What other apps (RulZ Coding Agent and its phone app) see of RE mode: every session with its
 // grade, the practice tasks with how often each was solved, and the prompt templates.
-import { keyOfModel, modelKey, practiceOf, type PracticeSources } from '@shared/practice'
+import { batchItemKey, keyOfModel, modelKey, practiceOf, type PracticeSources } from '@shared/practice'
 import { CLONE_LANGUAGES, CLONE_PIECES, RE_GOALS } from '@shared/re'
 import type { RePracticeInfo, ReKind, ReOverview, ReSession, ReSessionSummary, ReTraceInfo } from '@shared/types'
 
@@ -34,8 +34,10 @@ export function buildOverview(input: {
   // A batch run's chat counts for the run's model, as on the Reverse Engineering page.
   const runModel = new Map<string, string>()
   for (const run of input.runs ?? []) {
-    const key = run.modelName ? modelKey(run.modelName) : run.modelId ? keyOfModel(run.modelId, library) : ''
-    if (key) for (const i of run.items) if (i.conversationId) runModel.set(i.conversationId, key)
+    for (const i of run.items) {
+      const key = batchItemKey(run, i, library)
+      if (key && i.conversationId) runModel.set(i.conversationId, key)
+    }
   }
   const sessions: ReSessionSummary[] = []
   for (const c of input.chats) {

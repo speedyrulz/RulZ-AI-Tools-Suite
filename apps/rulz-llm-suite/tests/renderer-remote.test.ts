@@ -12,6 +12,10 @@ import {
   cleanAutoStop,
   cleanRemoteSource,
   costPerSolved,
+  extraModelChoices,
+  gpuHint,
+  maxSessionsFor,
+  sameGpuWarning,
   countdownSeconds,
   defaultModelName,
   destroyConfirmText,
@@ -499,5 +503,49 @@ describe('remote model definitions', () => {
     expect(defaultModelName({ kind: 'hf', repo: 'o/n', bucket: false, revision: 'main', file: 'dir/Model-Q4_K_M-00001-of-00003.gguf', mmproj: '' }, [])).toBe('Model-Q4_K_M')
     expect(defaultModelName({ kind: 'hf', repo: 'o/n', bucket: false, revision: 'main', file: 'Model-Q4.gguf', mmproj: '' }, [])).toBe('Model-Q4')
     expect(defaultModelName({ kind: 'local', modelId: 'dir/Big.gguf' }, [{ id: 'dir/Big.gguf', name: 'Big model' }] as never)).toBe('Big model')
+  })
+})
+
+describe('several models in one run', () => {
+  it('offers only local GGUF models, not the run model, rentals or OpenRouter', () => {
+    const models = [
+      { id: 'dir/a.gguf', name: 'A' },
+      { id: 'dir/b.gguf', name: 'B' },
+      { id: 'vast/c', name: 'C', remote: true },
+      { id: 'openrouter/d', name: 'D', cloud: { provider: 'openrouter', free: false } }
+    ] as never
+    expect(extraModelChoices(models, 'dir/a.gguf')).toEqual([{ id: 'dir/b.gguf', name: 'B' }])
+  })
+
+  it('caps the tasks at once by the models as well as the hosts', () => {
+    expect(maxSessionsFor(1, false, 1)).toBe(8)
+    expect(maxSessionsFor(1, false, 3)).toBe(5)
+    expect(maxSessionsFor(1, false, 4)).toBe(4)
+    // A value chosen before a model was added follows the new cap.
+    const local: BatchHost[] = [{ kind: 'local' }]
+    expect(targetFor(local, { sessionsPerHost: 8 }, null, 3).sessionsPerHost).toBe(5)
+    expect(targetFor(local, { sessionsPerHost: 8 }, null).sessionsPerHost).toBe(8)
+  })
+
+  it('shows each model its GPU setting and warns when two share one GPU', () => {
+    const single = (mainGpu: number): LoadConfig => ({ ...DEFAULT_LOAD_CONFIG, splitMode: 'single', mainGpu })
+    expect(gpuHint(single(1))).toBe('GPU 1')
+    expect(gpuHint({ ...DEFAULT_LOAD_CONFIG, splitMode: 'auto' })).toBe('all GPUs')
+    expect(gpuHint(null)).toBe('GPU setting not known')
+    expect(sameGpuWarning([{ name: 'A', cfg: single(0) }, { name: 'B', cfg: single(1) }])).toBeNull()
+    // A model on all GPUs shares them with the others.
+    expect(sameGpuWarning([{ name: 'A', cfg: single(0) }, { name: 'B', cfg: { ...DEFAULT_LOAD_CONFIG, splitMode: 'auto' } }])).toBe(
+      "B is set to all GPUs, so the models share all GPUs. To run them side by side, pick one GPU per model in each model's load settings."
+    )
+    expect(
+      sameGpuWarning([
+        { name: 'A', cfg: { ...DEFAULT_LOAD_CONFIG, splitMode: 'custom' } },
+        { name: 'B', cfg: { ...DEFAULT_LOAD_CONFIG, splitMode: 'auto' } }
+      ])
+    ).toMatch(/^A and B are set to all GPUs/)
+    // One model alone, or a setting not read yet, warns about nothing.
+    expect(sameGpuWarning([{ name: 'A', cfg: { ...DEFAULT_LOAD_CONFIG, splitMode: 'auto' } }])).toBeNull()
+    expect(sameGpuWarning([{ name: 'A', cfg: single(0) }, { name: 'B', cfg: null }])).toBeNull()
+    expect(sameGpuWarning([{ name: 'A', cfg: single(1) }, { name: 'B', cfg: single(1) }])).toBe('A and B are both set to GPU 1. They share its memory, which may not fit.')
   })
 })

@@ -1,11 +1,12 @@
 // The practice pool (src/main/re/pool.ts): lanes over hosts, claiming, stops, losses, cost and saving, with a
 // scripted session runner in place of runSession and fakes for everything the pool reaches.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_BATCH_OPTIONS, summarize, type BatchRun } from '@shared/batch'
+import { DEFAULT_BATCH_OPTIONS, settleRun, summarize, summarizeByModel, type BatchRun } from '@shared/batch'
 import { DEFAULT_BATCH_TARGET, type BatchTarget } from '@shared/remote'
 import type { BatchStartRequest } from '@shared/ipc'
 import type { Conversation, RePracticeTask } from '@shared/types'
 import { LANE_STAGGER_MS, PracticePool, type PoolDeps, type PoolHost, type PoolScope } from '../src/main/re/pool'
+import { cleanRun } from '../src/main/re/batches'
 import { poolHandlers } from '../src/main/re/poolIpc'
 import type { SessionDeps, SessionResult, SessionSpec } from '../src/main/re/session'
 
@@ -82,7 +83,7 @@ function make(o: Setup = {}) {
   const hosts = o.hosts ?? [host(0)]
   const clock = { t: 1_000_000 }
   const log = {
-    runs: [] as { taskId: string; instanceId: string; conversationId: string }[],
+    runs: [] as { taskId: string; instanceId: string; conversationId: string; modelId?: string | null }[],
     saves: [] as BatchRun[],
     changes: [] as { run: BatchRun; active: boolean; stopping: string | null }[],
     chats: [] as string[][],
@@ -97,7 +98,7 @@ function make(o: Setup = {}) {
     maxRunning: 0,
     maxPerHost: new Map<string, number>(),
     warn: [] as string[],
-    prepared: [] as { target: BatchTarget; load: unknown }[]
+    prepared: [] as { target: BatchTarget; load: unknown; modelId?: string; args?: number; keep?: string[] }[]
   }
   const running = new Map<string, number>()
   const stored = new Map<string, BatchRun>()
@@ -134,9 +135,10 @@ function make(o: Setup = {}) {
       conversationSaved: () => undefined
     },
     busy: () => o.busy ?? null,
-    prepareHosts: async (t, _model, load) => {
-      log.prepared.push({ target: t, load })
-      if (o.prepareHosts) return o.prepareHosts(t, _model, load)
+    prepareHosts: async (...args: Parameters<PoolDeps['prepareHosts']>) => {
+      const [t, model, load] = args
+      log.prepared.push({ target: t, load, modelId: model, args: args.length, keep: args[3] })
+      if (o.prepareHosts) return o.prepareHosts(...args)
       return hosts
     },
     useHost: (id) => {
@@ -164,7 +166,7 @@ function make(o: Setup = {}) {
     staggerMs: o.stagger === 'default' ? undefined : 0,
     runSession: async (_d: SessionDeps, spec: SessionSpec): Promise<SessionResult> => {
       const taskId = spec.practice.taskId
-      log.runs.push({ taskId, instanceId: spec.instanceId, conversationId: spec.conversationId })
+      log.runs.push({ taskId, instanceId: spec.instanceId, conversationId: spec.conversationId, modelId: spec.modelId })
       signals.set(spec.conversationId, spec.signal)
       running.set(spec.instanceId, (running.get(spec.instanceId) ?? 0) + 1)
       const total = [...running.values()].reduce((a, b) => a + b, 0)
@@ -901,5 +903,303 @@ describe('PracticePool', () => {
       expect(deleted).toEqual([run.id])
       expect(h['re:poolChats']()).toEqual([])
     })
+  })
+})
+
+// ---------- Several models on this PC in one run ----------
+
+/** This PC's instance of a model: its own id, a name from the id. */
+const modelHost = (modelId: string, o: Partial<PoolHost> = {}): PoolHost => host(0, { instanceId: `inst-${modelId}`, modelName: modelId.toUpperCase(), ...o })
+
+/** Models a and b on this PC, `sessions` lanes each. */
+const multiRequest = (n: number, split: 'all' | 'share', extra: Partial<BatchStartRequest> = {}, sessions = 1): BatchStartRequest =>
+  request(n, target([0], sessions), { modelId: 'a', moreModels: [{ modelId: 'b', solved: [] }], split, ...extra })
+
+function makeMulti(o: Setup = {}) {
+  const t = make({ prepareHosts: async (_t, id) => [modelHost(id)], ...o })
+  t.deps.modelInfo = (id) => (['a', 'b', 'c'].includes(id) ? { name: id.toUpperCase(), kind: 'local' } : undefined)
+  return t
+}
+
+/** The item a session's chat belongs to. */
+const itemOf = (run: BatchRun, conversationId: string) => run.items.find((i) => i.conversationId === conversationId)!
+
+describe('PracticePool with several models', () => {
+  it('holds a ready model while the next one loads, so idle-unload cannot take it', async () => {
+    const heldWhenLoading: Record<string, string[]> = {}
+    const t = makeMulti({
+      behave: () => 'hang',
+      prepareHosts: async (_t, id) => {
+        heldWhenLoading[id] = Object.keys(users).filter((k) => users[k] > 0)
+        return [modelHost(id)]
+      }
+    })
+    // Counted like InstanceManager.acquire (users++ / users--), not as a set.
+    const users: Record<string, number> = {}
+    t.deps.useHost = (id) => {
+      users[id] = (users[id] ?? 0) + 1
+      let done = false
+      return () => {
+        if (!done) users[id]--
+        done = true
+      }
+    }
+    await t.pool.start(multiRequest(2, 'all'))
+    expect(heldWhenLoading).toEqual({ a: [], b: ['inst-a'] })
+    // After the start only the run's own hold of each host is left.
+    expect(users).toEqual({ 'inst-a': 1, 'inst-b': 1 })
+    t.pool.stop('now')
+    await t.pool.whenIdle()
+    expect(users).toEqual({ 'inst-a': 0, 'inst-b': 0 })
+  })
+
+  it('all: every model runs every task, each lane only its own model, and the results are tagged', async () => {
+    const t = makeMulti({ delayMs: 2, behave: (_id, inst) => (inst === 'inst-b' ? 'wrong' : 'solved') })
+    const run = await t.pool.start(multiRequest(3, 'all'))
+    expect(run.models).toEqual([
+      { modelId: 'a', modelName: 'A', contextLength: 131072 },
+      { modelId: 'b', modelName: 'B', contextLength: 131072 }
+    ])
+    expect(run.split).toBe('all')
+    expect(run).toMatchObject({ modelId: 'a', modelName: 'A' })
+    expect(run.hosts).toEqual([
+      { label: 'This PC · A', dollarsPerHour: 0 },
+      { label: 'This PC · B', dollarsPerHour: 0 }
+    ])
+    // One load per model, one after another, each keeping only the models prepared before it.
+    expect(t.log.prepared.map((p) => [p.modelId, p.keep])).toEqual([
+      ['a', []],
+      ['b', ['a']]
+    ])
+    expect(t.log.scopesOpened).toBe(2)
+    await t.pool.whenIdle()
+    const final = t.stored.get(run.id)!
+    expect(final.status).toBe('done')
+    expect(final.items.map((i) => `${i.modelId}:${i.taskId}`)).toEqual(['a:t01', 'a:t02', 'a:t03', 'b:t01', 'b:t02', 'b:t03'])
+    expect(t.log.runs).toHaveLength(6)
+    for (const r of t.log.runs) {
+      const item = itemOf(final, r.conversationId)
+      // The lane of model X ran only X's items, with X as the session's model.
+      expect(r.instanceId).toBe(`inst-${item.modelId}`)
+      expect(r.modelId).toBe(item.modelId)
+      expect(item.host).toBe(`This PC · ${item.modelId!.toUpperCase()}`)
+    }
+    expect(summarizeByModel(final).map((m) => [m.modelId, m.summary.solved, m.summary.scored])).toEqual([
+      ['a', 3, 3],
+      ['b', 0, 3]
+    ])
+    expect(t.log.usedHosts.size).toBe(0)
+  })
+
+  it('share: each task runs once, stamped with the model that ran it', async () => {
+    const t = makeMulti({ delayMs: 3 })
+    const run = await t.pool.start(multiRequest(6, 'share'))
+    expect(run.items).toHaveLength(6)
+    await t.pool.whenIdle()
+    const final = t.stored.get(run.id)!
+    expect(final.status).toBe('done')
+    expect(t.log.runs).toHaveLength(6)
+    expect(new Set(t.log.runs.map((r) => r.taskId)).size).toBe(6)
+    for (const r of t.log.runs) {
+      const item = itemOf(final, r.conversationId)
+      expect(item.modelId).toBe(r.modelId)
+      expect(r.instanceId).toBe(`inst-${item.modelId}`)
+    }
+    // Both models took tasks.
+    expect(new Set(final.items.map((i) => i.modelId))).toEqual(new Set(['a', 'b']))
+    const per = summarizeByModel(final)
+    expect(per[0].summary.scored + per[1].summary.scored).toBe(6)
+  })
+
+  it('share: a task that goes back to pending is nobody\u2019s again; in all it stays with its model', async () => {
+    for (const split of ['share', 'all'] as const) {
+      const t = makeMulti({ behave: () => 'hang' })
+      const run = await t.pool.start(multiRequest(2, split))
+      await t.waitFor(() => t.log.runs.length === 2)
+      expect(t.pool.activeId).toBe(run.id)
+      t.pool.stop('now')
+      await t.pool.whenIdle()
+      const final = t.stored.get(run.id)!
+      expect(final.status).toBe('stopped')
+      expect(final.items.every((i) => i.status === 'pending')).toBe(true)
+      if (split === 'share') expect(final.items.map((i) => i.modelId)).toEqual([undefined, undefined])
+      else expect(final.items.map((i) => i.modelId)).toEqual(['a', 'a', 'b', 'b'])
+    }
+  })
+
+  it('share: a lost instance puts the task back without its stamp', async () => {
+    let lost = true
+    const t = makeMulti({
+      behave: (id) => {
+        if (id === 't01' && lost) {
+          lost = false
+          return 'lost'
+        }
+        return 'solved'
+      }
+    })
+    const run = await t.pool.start(multiRequest(1, 'share'))
+    await t.pool.whenIdle()
+    const saves = t.log.changes.map((c) => c.run).filter((s) => s.id === run.id)
+    // In between, the item was pending again with no model.
+    expect(saves.some((s) => s.items[0].status === 'pending' && s.items[0].lost === 1 && s.items[0].modelId === undefined)).toBe(true)
+    const final = t.stored.get(run.id)!
+    expect(final.items[0]).toMatchObject({ status: 'solved', lost: 1 })
+    expect(['a', 'b']).toContain(final.items[0].modelId)
+  })
+
+  it('all: only unsolved is per model; share leaves out a task only when every model solved it', async () => {
+    const t = makeMulti()
+    const run = await t.pool.start(
+      multiRequest(3, 'all', { options: { ...DEFAULT_BATCH_OPTIONS, onlyUnsolved: true }, solved: ['t01'], moreModels: [{ modelId: 'b', solved: ['t02', 't03'] }] })
+    )
+    expect(run.items.map((i) => `${i.modelId}:${i.taskId}`)).toEqual(['a:t02', 'a:t03', 'b:t01'])
+    await t.pool.whenIdle()
+    const t2 = makeMulti()
+    const r2 = await t2.pool.start(
+      multiRequest(3, 'share', { options: { ...DEFAULT_BATCH_OPTIONS, onlyUnsolved: true }, solved: ['t01', 't02'], moreModels: [{ modelId: 'b', solved: ['t02', 't03'] }] })
+    )
+    expect(r2.items.map((i) => i.taskId)).toEqual(['t01', 't03'])
+    await t2.pool.whenIdle()
+  })
+
+  it('each load keeps only the models prepared before it, so a later model may still make room', async () => {
+    const t = makeMulti()
+    const run = await t.pool.start(multiRequest(1, 'all', { moreModels: [{ modelId: 'b', solved: [] }, { modelId: 'c', solved: [] }] }))
+    expect(t.log.prepared.map((p) => [p.modelId, p.keep])).toEqual([
+      ['a', []],
+      ['b', ['a']],
+      ['c', ['a', 'b']]
+    ])
+    expect(run.models?.map((m) => m.modelId)).toEqual(['a', 'b', 'c'])
+    await t.pool.whenIdle()
+  })
+
+  it('refuses several models with a rental or OpenRouter, too many lanes, or a model not on this PC', async () => {
+    const t = makeMulti()
+    await expect(t.pool.start(multiRequest(2, 'all', { target: target([0, 1], 1) }))).rejects.toThrow('Several models can only run on this PC.')
+    await expect(t.pool.start(multiRequest(2, 'all', { target: cloudTarget(1) }))).rejects.toThrow('Several models can only run on this PC.')
+    await expect(t.pool.start(multiRequest(2, 'all', { moreModels: [{ modelId: 'b', solved: [] }, { modelId: 'c', solved: [] }] }, 8))).rejects.toThrow(/At most 16 tasks at once/)
+    t.deps.modelInfo = (id) => (id === 'b' ? { name: 'B', kind: 'remote' } : { name: id, kind: 'local' })
+    await expect(t.pool.start(multiRequest(2, 'all'))).rejects.toThrow('B does not run on this PC.')
+    expect(t.log.prepared).toEqual([])
+    expect(t.pool.busy).toBe(false)
+    // The IPC handler refuses it too, before the pool sees it.
+    const h = poolHandlers(t.pool, async () => undefined)
+    await expect(h['re:batchStart']({ ...multiRequest(2, 'all'), target: target([0, 2], 1) })).rejects.toThrow('Several models can only run on this PC.')
+    await expect(h['re:batchStart']({ ...multiRequest(2, 'all'), target: cloudTarget(1) })).rejects.toThrow('Several models can only run on this PC.')
+    await expect(h['re:batchStart']({ ...multiRequest(2, 'all'), split: 'half' as never })).rejects.toThrow(/Split the tasks how/)
+  })
+
+  it('a start through the IPC handler keeps the extra models and the split', async () => {
+    const t = makeMulti()
+    const h = poolHandlers(t.pool, async () => undefined)
+    // The first model repeated as an extra is dropped, not run twice.
+    const run = await h['re:batchStart']({ ...multiRequest(2, 'share'), moreModels: [{ modelId: 'a', solved: [] }, { modelId: 'b', solved: ['t01', 'bad id'] }] })
+    expect(run.models?.map((m) => m.modelId)).toEqual(['a', 'b'])
+    expect(run.split).toBe('share')
+    await t.pool.whenIdle()
+    // A request with one model only is a single-model run, as before.
+    const t2 = make()
+    const r2 = await poolHandlers(t2.pool, async () => undefined)['re:batchStart']({ ...request(1), moreModels: [] })
+    expect(r2.models).toBeUndefined()
+    expect(r2.split).toBeUndefined()
+    await t2.pool.whenIdle()
+  })
+
+  it('resumes a run with several models with the same models, after a round trip through the store', async () => {
+    let behave: Behavior = 'hang'
+    const t = makeMulti({ behave: () => behave })
+    const run = await t.pool.start(multiRequest(2, 'all'))
+    await t.waitFor(() => t.log.runs.length === 2)
+    t.pool.stop('now')
+    await t.pool.whenIdle()
+    // As read back from disk.
+    t.stored.set(run.id, cleanRun(JSON.parse(JSON.stringify(t.stored.get(run.id)))) as BatchRun)
+    expect(t.stored.get(run.id)!.models?.map((m) => m.modelId)).toEqual(['a', 'b'])
+    behave = 'solved'
+    t.log.prepared.length = 0
+    const resumed = await t.pool.resume(run.id, target([0], 1))
+    expect(t.log.prepared.map((p) => [p.modelId, p.keep])).toEqual([
+      ['a', []],
+      ['b', ['a']]
+    ])
+    expect(resumed.models?.map((m) => m.modelId)).toEqual(['a', 'b'])
+    await t.pool.whenIdle()
+    const final = t.stored.get(run.id)!
+    expect(final.status).toBe('done')
+    expect(final.items.map((i) => `${i.modelId}:${i.status}`)).toEqual(['a:solved', 'a:solved', 'b:solved', 'b:solved'])
+    for (const r of t.log.runs.slice(2)) expect(r.instanceId).toBe(`inst-${itemOf(final, r.conversationId).modelId}`)
+  })
+
+  it('refuses to resume when a model is gone, its adapters changed, or the target is not this PC alone', async () => {
+    let adapters: Record<string, PoolHost['adapters']> = { b: [{ name: 'lora', scale: 1 }] }
+    const t = make({ behave: () => 'hang', prepareHosts: async (_t, id) => [modelHost(id, { adapters: adapters[id] })] })
+    const run = await t.pool.start(multiRequest(1, 'all'))
+    expect(run.models?.[1].adapters).toEqual([{ name: 'lora', scale: 1 }])
+    await t.waitFor(() => t.log.runs.length === 2)
+    t.pool.stop('now')
+    await t.pool.whenIdle()
+    t.stored.set(run.id, cleanRun(JSON.parse(JSON.stringify(t.stored.get(run.id)))) as BatchRun)
+    expect(t.stored.get(run.id)!.models?.[1].adapters).toEqual([{ name: 'lora', scale: 1 }])
+
+    t.deps.modelInfo = (id) => (id === 'b' ? undefined : { name: id, kind: 'local' })
+    t.log.prepared.length = 0
+    await expect(t.pool.resume(run.id, target([0], 1))).rejects.toThrow('B is no longer in your models, so this run cannot use it.')
+    expect(t.log.prepared).toEqual([])
+    t.deps.modelInfo = (id) => ({ name: id, kind: 'local' })
+    await expect(t.pool.resume(run.id, target([0, 3], 1))).rejects.toThrow('Several models can only run on this PC.')
+    adapters = {}
+    await expect(t.pool.resume(run.id, target([0], 1))).rejects.toThrow('B used other adapters in this run (+ lora x1).')
+    expect(t.pool.busy).toBe(false)
+    adapters = { b: [{ name: 'lora', scale: 1 }] }
+    await t.pool.resume(run.id, target([0], 1))
+    t.pool.stop('now')
+    await t.pool.whenIdle()
+  })
+
+  it('an old saved run without the new fields loads and resumes as before', async () => {
+    const t = make()
+    const old = {
+      id: 'old-run',
+      label: 'base',
+      createdAt: 5,
+      status: 'running',
+      modelId: 'm/model.gguf',
+      modelName: 'model',
+      contextLength: 131072,
+      maxToolRounds: 80,
+      kitDir: 'C:\\kit',
+      options: DEFAULT_BATCH_OPTIONS,
+      items: [
+        { taskId: 't01', family: 'xor', tier: 'easy', attempt: 1, status: 'solved', conversationId: 'c1', host: 'This PC' },
+        { taskId: 't02', family: 'xor', tier: 'easy', attempt: 1, status: 'running', startedAt: 7 }
+      ],
+      target: DEFAULT_BATCH_TARGET,
+      hosts: [{ label: 'This PC', dollarsPerHour: 0 }]
+    }
+    const loaded = settleRun(cleanRun(old)!)
+    expect(loaded.models).toBeUndefined()
+    expect(loaded.split).toBeUndefined()
+    expect(loaded.items.map((i) => [i.status, i.modelId])).toEqual([
+      ['solved', undefined],
+      ['pending', undefined]
+    ])
+    expect(summarizeByModel(loaded)).toEqual([])
+    t.stored.set(old.id, loaded)
+    await t.pool.resume(old.id, DEFAULT_BATCH_TARGET)
+    await t.pool.whenIdle()
+    // Prepared exactly as before (no keep list), the session run as the run's model.
+    expect(t.log.prepared.map((p) => [p.modelId, p.args])).toEqual([['m/model.gguf', 3]])
+    expect(t.log.runs.map((r) => [r.taskId, r.modelId])).toEqual([['t02', 'm/model.gguf']])
+    const final = t.stored.get(old.id)!
+    expect(final.status).toBe('done')
+    expect(final.models).toBeUndefined()
+    expect(final.items.every((i) => i.modelId === undefined)).toBe(true)
+    // A single-model start passes no keep list either.
+    const t2 = make()
+    await t2.pool.start(request(1))
+    await t2.pool.whenIdle()
+    expect(t2.log.prepared[0].args).toBe(3)
   })
 })
