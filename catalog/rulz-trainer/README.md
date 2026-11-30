@@ -4845,6 +4845,13 @@ same node: see [SDXL](#sdxl)). Two exceptions:
   LoRAs in; use them in diffusers (see [FIBO 2.0](#fibo-20-bria-training-on-dev-using-the-lora-on-edit-turbo)).
 - **PAN 2**: stock ComfyUI does not know the model; use a build with PAN 2 support (see [PAN 2](#pan-2)).
 
+**Copy to ComfyUI** (Monitor > Log & files, or Previous Runs > Saved files) copies the picked LoRA into your ComfyUI
+`models/loras` folder, in a subfolder per model family unless you switch that off in the gear button's dialog. The gear
+button sets that folder, and **Detect** finds it through the RulZ ComfyUI Launcher (a ComfyUI in WSL is reached as
+`\\wsl.localhost\<distro>\...`). A file with the same name and content is reported as already there; a different one
+asks whether to replace it or keep both. The copy is written under a temporary name (`.part`) and renamed when complete.
+Since 4.14.0.
+
 Each model's own section gives its file layout and how to use the LoRA (steps, CFG, which checkpoint). The rest of
 this section is MOSS-Image's layout. ComfyUI runs it natively (`comfy/ldm/moss_image`, CLIP type `moss_image`).
 Both the unfused checkpoints and ComfyUI's repacked fused-qkv files work: ComfyUI maps the `proj.q/k/v` LoRA keys onto

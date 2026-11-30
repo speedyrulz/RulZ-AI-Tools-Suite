@@ -10,3 +10,4 @@ configs/*
 !configs/example.yaml
 .webui_job.json
 .webui_form.json
+.rulz_settings.json
