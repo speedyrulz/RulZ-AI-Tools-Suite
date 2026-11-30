@@ -208,4 +208,34 @@ describe('history store', () => {
     // A second store on the same folder sees them too.
     expect(await store().list()).toHaveLength(3)
   })
+
+  it('stores, lists and removes quantize entries', async () => {
+    const quantize = (id: string, status: 'running' | 'done' | 'error' = 'done'): StoredEntry => ({
+      kind: 'quantize',
+      job: {
+        id,
+        kind: 'quick',
+        recipe: { source: 'x.safetensors', format: 'nvfp4', outputName: 'out' },
+        status,
+        stage: 'build',
+        createdAt: 5,
+        finishedAt: 6,
+        progress: { done: 1, total: 2 },
+        error: null,
+        output: null,
+        runDir: '/home/x/.rulz-model-merger/quant/' + id
+      }
+    })
+    const s = store()
+    expect(await s.record(quantize('q1', 'running'))).toBe(false)
+    expect(await s.record(quantize('q1'))).toBe(true)
+    await s.record(merge('m1'))
+    const list = await s.list()
+    expect(list.map((e) => `${e.kind}:${e.job.id}`)).toEqual(['quantize:q1', 'merge:m1'])
+    expect(list[0].job.progress).toBeNull()
+    expect((await store().list()).map((e) => e.kind)).toEqual(['quantize', 'merge'])
+    await s.remove('quantize', 'q1')
+    expect((await s.list()).map((e) => e.kind)).toEqual(['merge'])
+    expect((await readFileJson()).entries).toHaveLength(1)
+  })
 })

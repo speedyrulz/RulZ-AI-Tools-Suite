@@ -1,5 +1,6 @@
 // Pure helpers for the History page (no React, no IPC): labels, summaries, filtering, and what Re-run checks.
 import { MAX_LORA_MERGE_INPUTS, type LoraMergeRecipe } from '@shared/loraMerge'
+import { QUICK_FORMAT_LABEL, QUANT_JOB_STATUS, quantJobIsActive, quantRecipeSummary, validQuantName } from './quant'
 import type { HistoryEntry } from '@shared/history'
 import type { MergeRecipe } from '@shared/merge'
 import { GRID_STATUS, formatDate, round4 } from './grid'
@@ -7,12 +8,13 @@ import { LORA_JOB_STATUS, loraJobIsActive, recipeSummary as loraRecipeSummary, v
 import { JOB_STATUS, jobIsActive, splitName, validOutputName } from './merge'
 import { gridRowKind, type GridJob, type GridRequest } from '@shared/grid'
 
-export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'grids'
+export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'quantize' | 'grids'
 
 export const HISTORY_FILTERS: Array<{ value: HistoryFilter; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'merges', label: 'Merges' },
   { value: 'loraMerges', label: 'LoRA merges' },
+  { value: 'quantize', label: 'Quantize' },
   { value: 'grids', label: 'Grids' }
 ]
 
@@ -28,7 +30,7 @@ function safe<T>(fn: () => T, fallback: T): T {
   }
 }
 
-const KINDS = ['merge', 'loraMerge', 'grid']
+const KINDS = ['merge', 'loraMerge', 'quantize', 'grid']
 
 /** True when the entry has the shape the page needs at all: a known kind and a job with an id. */
 export function entryReadable(e: HistoryEntry | null | undefined): boolean {
@@ -62,7 +64,7 @@ const MERGE_KIND_LABEL: Record<MergeRecipe['mode'], string> = {
 export function entryKindLabel(e: HistoryEntry): string {
   return safe(() => {
     if (e.kind === 'merge') return MERGE_KIND_LABEL[e.job.recipe.mode] ?? 'Merge'
-    return e.kind === 'loraMerge' ? 'LoRA merge' : e.kind === 'grid' ? 'Grid' : 'Entry'
+    return e.kind === 'loraMerge' ? 'LoRA merge' : e.kind === 'quantize' ? 'Quantize' : e.kind === 'grid' ? 'Grid' : 'Entry'
   }, 'Entry')
 }
 
@@ -72,6 +74,7 @@ export function entryStatus(e: HistoryEntry): { label: string; tone: 'ok' | 'war
   return safe(() => {
     if (e.kind === 'merge') return JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'loraMerge') return LORA_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
+    if (e.kind === 'quantize') return QUANT_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     return GRID_STATUS[e.job.status] ?? UNKNOWN_STATUS
   }, UNKNOWN_STATUS)
 }
@@ -131,6 +134,7 @@ export function entrySummary(e: HistoryEntry): string {
   return safe(() => {
     if (e.kind === 'merge') return mergeRecipeSummary(e.job.recipe)
     if (e.kind === 'loraMerge') return loraRecipeSummary(e.job.recipe)
+    if (e.kind === 'quantize') return quantEntrySummary(e.job)
     const req = e.job.request
     const values = asArr(req?.axis?.values)
     const rows = gridRows(req)
@@ -149,6 +153,7 @@ export function entryOutput(e: HistoryEntry): string | null {
       return o ? (o.movedTo ?? o.wslPath ?? o.relPath ?? null) : null
     }
     if (e.kind === 'loraMerge') return e.job.output?.wslPath ?? null
+    if (e.kind === 'quantize') return e.job.output?.wslPath ?? null
     const done = asArr(e.job.cells).filter((c) => c?.status === 'done').length
     if (done === 0) return null
     return `${asArr(e.job.request?.axis?.values).length} x ${gridRows(e.job.request)} grid, ${done} image${done === 1 ? '' : 's'}`
@@ -167,6 +172,8 @@ export function entrySearchText(e: HistoryEntry): string {
       parts.push(e.job.output?.relPath ?? '', e.job.output?.wslPath ?? '', e.job.output?.movedTo ?? '')
     } else if (e.kind === 'loraMerge') {
       parts.push(e.job.recipe?.outputName ?? '', ...asArr(e.job.recipe?.inputs).map((i) => i?.name ?? ''), e.job.output?.wslPath ?? '')
+    } else if (e.kind === 'quantize') {
+      parts.push(e.job.recipe?.source ?? '', e.job.recipe?.outputName ?? '', e.job.output?.modelName ?? '', e.job.output?.wslPath ?? '', QUICK_FORMAT_LABEL[e.job.recipe?.format] ?? '')
     } else {
       recipe(e.job.request?.recipe)
       parts.push(e.job.templateName ?? '')
@@ -180,6 +187,7 @@ export function matchesFilter(e: HistoryEntry, filter: HistoryFilter): boolean {
   if (filter === 'all') return true
   if (filter === 'merges') return e?.kind === 'merge'
   if (filter === 'loraMerges') return e?.kind === 'loraMerge'
+  if (filter === 'quantize') return e?.kind === 'quantize'
   return e?.kind === 'grid'
 }
 
@@ -271,11 +279,20 @@ export function mergeStartReason(s: MergeStartState): string | null {
   return null
 }
 
+/** Summary line of a quantize entry: its recipe, and the size of the file when it finished. */
+export function quantEntrySummary(job: Extract<HistoryEntry, { kind: 'quantize' }>['job']): string {
+  const base = quantRecipeSummary(job.recipe)
+  const out = job.output
+  return out && typeof out.sizeBytes === 'number' ? `${base}, ${(out.sizeBytes / 1024 ** 3).toFixed(1)} GiB` : base
+}
+
 export interface RerunContext {
   /** ComfyUI reachable and (own server, or shared queue accepted). */
   connected: boolean
   merges: Array<{ status: Parameters<typeof jobIsActive>[0] }>
   loraMerges: Array<{ status: Parameters<typeof loraJobIsActive>[0] }>
+  /** Quantize runs of this session (optional so older callers keep working). */
+  quantizes?: Array<{ status: Parameters<typeof quantJobIsActive>[0] }>
 }
 
 /** Why Re-run would be refused before the page's own start action is pressed, or null. Grids are checked on the Sweep
@@ -290,6 +307,11 @@ export function rerunBlockReason(e: HistoryEntry, ctx: RerunContext): string | n
   if (e.kind === 'loraMerge') {
     if (ctx.loraMerges.some((j) => loraJobIsActive(j.status))) return 'A LoRA merge is running.'
     if (!validLoraOutputName(e.job.recipe.outputName)) return 'The output name of this merge is not valid. Reopen it and give the output a valid name.'
+    return null
+  }
+  if (e.kind === 'quantize') {
+    if ((ctx.quantizes ?? []).some((j) => quantJobIsActive(j.status))) return 'A quantize run is going.'
+    if (!validQuantName(e.job.recipe.outputName)) return 'The output name of this run is not valid. Reopen it and give the output a valid name.'
     return null
   }
   return null

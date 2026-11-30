@@ -1,0 +1,256 @@
+"""Pure-Python port of the dashboard's ``vram_target`` mix optimizer.
+
+Headless machines can make a recipe from a report.json with the same result
+as the dashboard (no pins). Behaviour follows dashboard/index.html
+(scoreCandidates, getInitialUnpinnedFormat, computeAssignments,
+computeEstimates, normalizeReport) including JS number semantics.
+No torch, no third-party imports.
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+KNOWN_FORMATS = ("bf16", "int8_convrot", "nvfp4")
+
+__all__ = ["make_recipe", "assign", "estimate"]
+
+
+def _is_num(x: Any) -> bool:
+    """JS: typeof x === 'number' && isFinite(x)."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _to_fixed(x: float, digits: int) -> float:
+    """Number(x.toFixed(digits)): round half away from zero on the exact value."""
+    q = Decimal(1).scaleb(-digits)
+    return float(Decimal(x).quantize(q, rounding=ROUND_HALF_UP))
+
+
+def _js_round(x: float) -> int:
+    """Math.round: round half toward +infinity."""
+    return int(math.floor(x + 0.5))
+
+
+def _get(d: Any, key: str) -> Any:
+    return d.get(key) if isinstance(d, dict) else None
+
+
+def _norm_layers(report: Any) -> list[dict]:
+    """Validated, normalised view of report['layers'] (the report is not mutated)."""
+    layers = _get(report, "layers")
+    if not isinstance(layers, list) or not layers:
+        raise ValueError("report has no layers")
+    out: list[dict] = []
+    seen: set[str] = set()
+    for i, l in enumerate(layers):
+        name = _get(l, "name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"layer #{i + 1} has no name")
+        if name in seen:
+            raise ValueError(f"duplicate layer name {name!r}")
+        seen.add(name)
+        raw_allowed = l.get("allowed")
+        if not isinstance(raw_allowed, list):
+            raise ValueError(f"layer {name!r} has no allowed list")
+        allowed: list[str] = []
+        for a in raw_allowed:
+            if isinstance(a, str) and a in KNOWN_FORMATS and a not in allowed:
+                allowed.append(a)
+        if not allowed:
+            raise ValueError(f"layer {name!r} allows no known format")
+        calls = l.get("calls_per_step")
+        out.append({
+            "name": name,
+            "allowed": allowed,
+            "bytes": l.get("bytes") if isinstance(l.get("bytes"), dict) else {},
+            "error": l.get("error") if isinstance(l.get("error"), dict) else {},
+            "time_ms": l.get("time_ms") if isinstance(l.get("time_ms"), dict) else None,
+            "calls": float(calls) if _is_num(calls) else 1.0,
+        })
+    return out
+
+
+def _err(layer: dict, fmt: str) -> float:
+    if fmt == "bf16":
+        return 0.0
+    e = layer["error"].get(fmt)
+    if isinstance(e, dict) and _is_num(e.get("rel_mse")):
+        return float(e["rel_mse"])
+    return 0.0
+
+
+def _bytes(layer: dict, fmt: str) -> float:
+    b = layer["bytes"].get(fmt)
+    return float(b) if _is_num(b) else 0.0
+
+
+def _start_format(layer: dict) -> str:
+    allowed = layer["allowed"]
+    if "int8_convrot" in allowed:
+        return "int8_convrot"
+    if "bf16" in allowed:
+        return "bf16"
+    return allowed[0]
+
+
+def _non_quant(report: dict) -> float:
+    v = report.get("non_quantizable_bytes")
+    # JS: `x || 0` (NaN/0/null -> 0); non-numeric junk is treated as 0 here.
+    return float(v) if _is_num(v) else 0.0
+
+
+def _cmp(d: float) -> int:
+    if d != d:  # NaN comparator result counts as 0 in JS
+        return 0
+    return -1 if d < 0 else (1 if d > 0 else 0)
+
+
+def _validate_target(target_bytes: Any) -> float:
+    if not _is_num(target_bytes) or target_bytes <= 0:
+        raise ValueError("target_bytes must be a positive number")
+    return float(target_bytes)
+
+
+def _assign(report: dict, target_bytes: float, speed_weight: Any) -> tuple[dict, float]:
+    layers = _norm_layers(report)
+    target = _validate_target(target_bytes)
+
+    assignments: dict[str, str] = {}
+    current = _non_quant(report)
+    cands: list[dict] = []
+    for l in layers:
+        start = _start_format(l)
+        assignments[l["name"]] = start
+        start_bytes = _bytes(l, start)
+        current += start_bytes
+        if start != "nvfp4" and "nvfp4" in l["allowed"]:
+            saved = start_bytes - _bytes(l, "nvfp4")
+            err_added = _err(l, "nvfp4") - _err(l, start)
+            if saved > 0:
+                cands.append({"layer": l, "saved": saved, "err": max(0.0, err_added), "start": start})
+
+    # scoreCandidates
+    tot_bytes = tot_err = tot_time = 0.0
+    missing = 0
+    for c in cands:
+        tot_bytes += c["saved"]
+        tot_err += c["err"]
+        t = c["layer"]["time_ms"]
+        if t is None or not _is_num(t.get(c["start"])) or not _is_num(t.get("nvfp4")):
+            missing += 1
+            c["time_saved"] = 0.0
+        else:
+            c["time_saved"] = c["layer"]["calls"] * (float(t[c["start"]]) - float(t["nvfp4"]))
+            tot_time += abs(c["time_saved"])
+    sw = max(0.0, min(0.9, float(speed_weight))) if _is_num(speed_weight) else 0.0
+    weight = 0.0 if (missing or not tot_time) else sw
+    for c in cands:
+        if weight == 0:
+            c["score"] = c["err"] / c["saved"]
+        else:
+            cost = (1 - weight) * (c["err"] / tot_err if tot_err else 0.0) \
+                - weight * (c["time_saved"] / tot_time if tot_time else 0.0)
+            c["cost"] = cost
+            c["score"] = cost / c["saved"]
+    if weight == 0:
+        cands.sort(key=lambda c: c["score"])
+    else:
+        def order(a: dict, b: dict) -> int:
+            if (a["cost"] <= 0) != (b["cost"] <= 0):
+                return -1 if a["cost"] <= 0 else 1
+            return _cmp(a["cost"] - b["cost"]) if a["cost"] <= 0 else _cmp(a["score"] - b["score"])
+        cands.sort(key=functools.cmp_to_key(order))
+
+    for c in cands:
+        if current <= target:
+            break
+        assignments[c["layer"]["name"]] = "nvfp4"
+        current -= c["saved"]
+
+    if weight > 0:
+        moved = [c for c in cands if assignments[c["layer"]["name"]] == "nvfp4"]
+        moved.sort(key=functools.cmp_to_key(lambda a, b: _cmp(b["cost"] - a["cost"])))
+        for c in moved:
+            if c["cost"] > 0 and current + c["saved"] <= target:
+                assignments[c["layer"]["name"]] = c["start"]
+                current += c["saved"]
+
+    return assignments, weight
+
+
+def assign(report: dict, target_bytes: float, speed_weight: float = 0.25) -> dict:
+    """Format per layer for a vram_target mix (dashboard computeAssignments, no pins)."""
+    return _assign(report, target_bytes, speed_weight)[0]
+
+
+def estimate(report: dict, assignments: dict) -> dict:
+    """Mix totals (dashboard computeEstimates).
+
+    Returns bytes (rounded int), bf16_bytes, sum_rel_mse (unrounded), step_ms
+    (unrounded, or None), counts.
+    """
+    layers = _norm_layers(report)
+    non_quant = _non_quant(report)
+    mix = bf16 = non_quant
+    sum_mse = 0.0
+    time_saved = 0.0
+    has_timing = True
+    counts = {"bf16": 0, "int8_convrot": 0, "nvfp4": 0}
+    for l in layers:
+        fmt = assignments.get(l["name"]) or l["allowed"][0]
+        counts[fmt] = counts.get(fmt, 0) + 1
+        mix += _bytes(l, fmt)
+        bf16 += _bytes(l, "bf16")
+        sum_mse += _err(l, fmt)
+        if has_timing:
+            t = l["time_ms"]
+            if t is not None and _is_num(t.get("bf16")) and _is_num(t.get(fmt)):
+                time_saved += l["calls"] * (float(t["bf16"]) - float(t[fmt]))
+            else:
+                has_timing = False
+    base = report.get("baseline_step_ms")
+    has_base = _is_num(base) and base > 0
+    step = float(base) - time_saved if has_timing and has_base else None
+    return {
+        "bytes": _js_round(mix),
+        "bf16_bytes": _js_round(bf16),
+        "sum_rel_mse": sum_mse,
+        "step_ms": step if step is not None and step > 0 else None,
+        "counts": counts,
+    }
+
+
+def make_recipe(report: dict, *, target_bytes: float, speed_weight: float = 0.25,
+                output_name: str, report_sha256: str | None = None) -> dict:
+    """A recipe.json dict (docs/CONTRACTS.md) matching what the dashboard writes.
+
+    params.speed_weight is the weight actually used (0 when timing is missing),
+    as in the dashboard. Every layer is listed with its format.
+    """
+    assignments, weight = _assign(report, target_bytes, speed_weight)
+    est = estimate(report, assignments)
+    model = report.get("model") if isinstance(report.get("model"), dict) else {}
+    name = model.get("name")
+    rmodel: dict[str, Any] = {"name": name if isinstance(name, str) else ""}
+    if isinstance(model.get("sha256"), str) and model["sha256"]:
+        rmodel["sha256"] = model["sha256"]
+    tb = float(target_bytes)
+    recipe: dict[str, Any] = {"schema": "mqo/1", "kind": "recipe"}
+    if report_sha256:
+        recipe["report_sha256"] = report_sha256
+    recipe["model"] = rmodel
+    recipe["mode"] = "vram_target"
+    recipe["params"] = {"target_bytes": _js_round(tb), "speed_weight": _to_fixed(weight, 4)}
+    recipe["default_format"] = "bf16"
+    recipe["layers"] = dict(assignments)
+    recipe["output_name"] = output_name
+    recipe["estimate"] = {
+        "bytes": est["bytes"],
+        "step_ms": _to_fixed(est["step_ms"], 1) if est["step_ms"] is not None else None,
+        "sum_rel_mse": _to_fixed(est["sum_rel_mse"], 5),
+    }
+    return recipe

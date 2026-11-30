@@ -4,9 +4,9 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**Version 0.6 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, renders
-sweeps of a merge at several values with your own ComfyUI workflow, shows them on a Results page made for comparing,
-and keeps a history of everything you merged or rendered.**
+**Version 0.8 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
+diffusion models to int8 or nvfp4, renders sweeps of a merge at several values with your own ComfyUI workflow, shows
+them on a Results page made for comparing, and keeps a history of everything you merged, quantized or rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
 
@@ -110,6 +110,41 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   `\\wsl.localhost\`; use a hard link or a copy in the models folder.
 
 ![The LoRA merge page shrinking three LoRAs to rank 32 (made-up files)](docs/screenshots/06-lora-merge-dark.png)
+
+## Quantizing
+
+The **Quantize** page makes a smaller copy of a diffusion model that ComfyUI's own **Load Diffusion Model** node
+(UNETLoader) opens as it is. It uses the Model Quantization Optimizer ("mqo") engine, which comes with the app, and
+runs it in WSL with your ComfyUI's Python, on the CPU. ComfyUI does not need to be running, and your original file is
+never changed.
+
+| Format | What you get |
+| --- | --- |
+| int8 (`int8_convrot`) | Close to the original, about half the size of bf16. Runs on any recent NVIDIA card. |
+| nvfp4 | The smallest, about a quarter of bf16. Runs fast only on RTX 50-series (Blackwell) cards, with more quality loss. |
+
+- **Quick quantize** puts every layer that can be quantized into the chosen format. Layers that ComfyUI's own
+  quantizer leaves alone (embeddings, the final layer, very narrow layers) stay as stored; the page lists them with
+  the reason.
+- **Engine check.** The page checks the Python, torch, safetensors and comfy_kitchen of your ComfyUI environment.
+  On first use the app copies its engine into WSL (`~/.rulz-model-merger/mqo/`) and checks every file against its
+  checksum.
+- **Source check before building.** The app reads only the file header and shows the model type, stored precision,
+  size, the number of layers that can be quantized and the estimated size after int8 and after nvfp4. A file that is
+  already quantized (int8, nvfp4, mqo mixes) is blocked: quantize its bf16 or fp16 original instead. When the free
+  space in the models folder is below the estimate, the page warns.
+- **A run** hashes the source, builds the file in its own folder (`~/.rulz-model-merger/quant/<run>/`), then moves it
+  into `models/diffusion_models/quantized/`, where ComfyUI lists it. An existing file is never overwritten; the new
+  one gets `-2`, `-3`... instead. Next to it goes a `.recipe.json` with the source, its SHA-256, the format, the app
+  and engine versions and the engine's own recipe. **Cancel** stops the run and removes only its own unfinished file.
+- **Quantize this** on a finished merge opens this page with the merged file, once it has been moved into the models
+  folder. Merges save in model A's format, so only a merge of unquantized models can be quantized afterwards.
+- Quantize runs are listed on the **History** page, with **Reopen** and **Re-run**.
+- **Speed** (CPU, Qwen-Image 2.1 Turbo bf16, 14.2 GB, 192 layers): int8 in about 2 minutes (7.26 GB), nvfp4
+  in about 4 minutes (4.20 GB). The int8 file was byte for byte the same in its tensors as the one mqo's own command
+  line builds, and ComfyUI loaded both files; neither has been rendered with yet.
+
+![The Quantize page during an int8 run (made-up files)](docs/screenshots/07-quantize-dark.png)
 
 ## Sweeps
 
@@ -238,7 +273,9 @@ npm test
 | `src/main/comfy/` | ComfyUI client: HTTP, websocket events, parsing of `/system_stats` and `/object_info`. |
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files in WSL. |
 | `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
-| `src/main/history/` | `history.json`: finished merges, bakes and LoRA merges. |
+| `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges and quantize runs. |
+| `src/main/quant/` | Quantizing: installs the bundled engine in WSL, runs it, parses its output, moves the result. |
+| `engine/` | The bundled Model Quantization Optimizer (Python), an unchanged copy; `MQO_VERSION.json` names its commit and the checksum of every file. Update it with `node tools/sync-mqo.mjs <mqo checkout> <commit>`, never by hand. |
 | `src/main/models/` | Reads the header of a `.safetensors` file. |
 | `src/main/server/` | The own server: WSL scripts, start and stop, checks before starting, GPUs, ports. |
 | `src/shared/` | Types and IPC channels shared by both sides. |
@@ -254,3 +291,5 @@ npm test
 - The Results and History pages have been tried with made-up data in the built window, not yet with real renders.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
+- Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo). Measuring layers with your
+  own workflow and building mixed-format files (as mqo does) come in a later version.

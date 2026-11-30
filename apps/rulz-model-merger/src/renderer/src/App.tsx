@@ -6,6 +6,7 @@ import { TooltipProvider } from './components/ui'
 import { HistoryPage } from './pages/HistoryPage'
 import { LoraMergePage } from './pages/LoraMergePage'
 import { MergePage } from './pages/MergePage'
+import { QuantizePage } from './pages/QuantizePage'
 import { ResultsPage } from './pages/ResultsPage'
 import { ServerPage } from './pages/ServerPage'
 import { SettingsPage } from './pages/SettingsPage'
@@ -15,6 +16,7 @@ import { useGrid } from './stores/grid'
 import { useHistory } from './stores/history'
 import { useLoraMerge } from './stores/loraMerge'
 import { useMerge } from './stores/merge'
+import { useQuant } from './stores/quant'
 
 function CurrentPage({ page }: { page: Page }) {
   switch (page) {
@@ -22,6 +24,8 @@ function CurrentPage({ page }: { page: Page }) {
       return <MergePage />
     case 'loras':
       return <LoraMergePage />
+    case 'quantize':
+      return <QuantizePage />
     case 'sweep':
       return <SweepPage />
     case 'results':
@@ -46,6 +50,7 @@ export function App() {
   // Merge jobs are followed for the whole session, also while another page is open.
   useEffect(() => useMerge.getState().init(), [])
   useEffect(() => useLoraMerge.getState().init(), [])
+  useEffect(() => useQuant.getState().init(), [])
   useEffect(() => useGrid.getState().init(), [])
   useEffect(() => useHistory.getState().init(), [])
 

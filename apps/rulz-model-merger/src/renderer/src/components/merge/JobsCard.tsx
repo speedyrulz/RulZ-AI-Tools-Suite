@@ -1,4 +1,4 @@
-import { Copy, FolderInput, Square } from 'lucide-react'
+import { Copy, FolderInput, Shrink, Square } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { MergeJob } from '@shared/merge'
@@ -16,7 +16,9 @@ import {
   splitName,
   verifyText
 } from '../../lib/merge'
+import { quantizeThisState } from '../../lib/quant'
 import { useMerge } from '../../stores/merge'
+import { useQuant } from '../../stores/quant'
 import { Button, Card, IconButton, StatusChip } from '../ui'
 
 /** Current time, ticking every second while `active`. */
@@ -66,6 +68,10 @@ function JobRow({ job, now }: { job: MergeJob; now: number }) {
   const cancel = useMerge((s) => s.cancel)
   const moveToModels = useMerge((s) => s.moveToModels)
   const [moving, setMoving] = useState(false)
+  // The check on screen belongs to the recipe on screen; quantizeThisState compares its source A with this job's.
+  const checkedA = useMerge((s) => (s.check?.a ? s.recipe.a : null))
+  const checkedAQuantized = useMerge((s) => s.check?.a?.quantized === true)
+  const quantize = quantizeThisState(job, checkedA === null ? null : { name: checkedA, quantized: checkedAQuantized })
   const st = JOB_STATUS[job.status]
   const active = jobIsActive(job.status)
   const frac = progressFraction(job.progress)
@@ -153,6 +159,15 @@ function JobRow({ job, now }: { job: MergeJob; now: number }) {
                 Move into models
               </Button>
             )
+          )}
+          {quantize.show && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" disabled={quantize.disabled} onClick={() => quantize.name && useQuant.getState().openWithSource(quantize.name)}>
+                <Shrink size={14} />
+                Quantize this
+              </Button>
+              {quantize.reason && <span className="text-xs text-muted">{quantize.reason}</span>}
+            </div>
           )}
         </div>
       )}

@@ -1,0 +1,199 @@
+"""Command line: ``python -m mqo <command> ...``.
+
+Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``.
+Paths inside a job.json are relative to the job file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__
+
+
+def _print_json(obj) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def cmd_inspect(args) -> int:
+    from . import formats
+    from .inspect_model import list_layers
+
+    res = list_layers(args.model, strict=not args.all)
+    if args.json:
+        _print_json(res)
+        return 0
+    layers = res["layers"]
+    q = [l for l in layers if len(l["allowed"]) > 1]
+    print(f"{Path(args.model).name}: arch={res['arch']} dtype={res['orig_dtype']} "
+          f"params={res['total_params']:,} bytes={res['total_bytes']:,}")
+    print(f"{len(layers)} linear layers, {len(q)} quantizable; non-quantizable bytes {res['non_quantizable_bytes']:,}")
+    for n in res["notes"]:
+        print("note:", n)
+    for l in layers[: args.limit]:
+        b = l["bytes"]
+        sizes = " ".join(f"{k}={v:,}" for k, v in b.items())
+        tag = "" if len(l["allowed"]) > 1 else f"  [kept: {l['protected'] or 'no format fits'}]"
+        print(f"  {l['name']:60s} {l['kind']:9s} {l['shape'][0]}x{l['shape'][1]}  {sizes}{tag}")
+    if len(layers) > args.limit:
+        print(f"  ... {len(layers) - args.limit} more (use --limit or --json)")
+    totals = {f: sum(l["bytes"].get(f, l["bytes"][formats.BF16]) for l in q) for f in formats.QUANT_FORMATS}
+    print("quantizable weights if all in one format:",
+          ", ".join(f"{f}={v:,}" for f, v in totals.items()),
+          f", bf16={sum(l['bytes'][formats.BF16] for l in q):,}")
+    return 0
+
+
+def _load(args):
+    from .pipeline import load_job
+
+    return load_job(args.job)
+
+
+def cmd_calibrate(args) -> int:
+    from . import calibrate, pipeline
+    from .inspect_model import list_layers, quantizable, write_json
+
+    job, job_dir = _load(args)
+    files, out_dir = pipeline.prepare(job, job_dir, init_nodes=True)
+    insp = list_layers(files["model"])
+    write_json(out_dir / "inspect.json", {k: v for k, v in insp.items() if k != "metadata"})
+    meta = calibrate.run_calibration(job, job_dir, files, out_dir, quantizable(insp))
+    print(f"[mqo] calibration done: {len(meta['layers'])} layers, baseline_step_ms={meta['baseline_step_ms']}")
+    return 0
+
+
+def cmd_measure(args) -> int:
+    from . import measure, pipeline
+
+    job, job_dir = _load(args)
+    files, out_dir = pipeline.prepare(job, job_dir, init_nodes=False)
+    path = measure.run_measure(job, job_dir, files, out_dir)
+    print(f"[mqo] wrote {path}")
+    return 0
+
+
+def cmd_build(args) -> int:
+    from . import build, comfy_env
+
+    comfy_env.ensure()
+    summary = build.build_model(args.recipe, args.model, args.out, allow_unverified=args.allow_unverified,
+                                report_path=args.report,
+                                progress=lambda msg, **k: print(msg, file=sys.stderr, flush=True))
+    _print_json(summary)
+    return 0
+
+
+def cmd_verify(args) -> int:
+    from . import build, pipeline, verify
+
+    job, job_dir = _load(args)
+    files, out_dir = pipeline.prepare(job, job_dir, init_nodes=True)
+    recipe, target, refs = pipeline.build_all(job, job_dir, files, out_dir, Path(args.recipe))
+    path = verify.run_verify(job, job_dir, files, recipe, target, out_dir, references=refs)
+    print(f"[mqo] wrote {path}")
+    return 0
+
+
+def cmd_run(args) -> int:
+    from . import pipeline
+
+    job, job_dir = _load(args)
+    out_dir = pipeline.run_dir_for(job, job_dir)
+    if job.get("target") == "vast" and not args.force_local:
+        from .remote.vast import run_vast  # lazy: only for vast jobs
+
+        res = run_vast(Path(args.job).resolve(), job, out_dir, dry_run=args.dry_run)
+        print(f"[mqo] {res}")
+        return 0
+    if args.dry_run:
+        _print_json(pipeline.plan(job, job_dir))
+        return 0
+    out = pipeline.run_local(job, job_dir)
+    print(f"[mqo] done: {out}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="mqo", description="Model Quantization Optimizer")
+    p.add_argument("--version", action="version", version=f"mqo {__version__}")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("inspect", help="list the quantizable layers of a safetensors model")
+    s.add_argument("model")
+    s.add_argument("--json", action="store_true", help="print the full result as JSON")
+    s.add_argument("--all", action="store_true", help="do not protect layers ComfyUI's quantizer skips")
+    s.add_argument("--limit", type=int, default=40, help="layers to print (default 40)")
+    s.set_defaults(fn=cmd_inspect)
+
+    for name, fn, help_ in (("calibrate", cmd_calibrate, "run the workflow and capture layer inputs"),
+                            ("measure", cmd_measure, "measure per-layer error/speed and write report.json")):
+        s = sub.add_parser(name, help=help_)
+        s.add_argument("job")
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("build", help="apply a recipe.json to a model")
+    s.add_argument("recipe")
+    s.add_argument("--model", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--allow-unverified", action="store_true",
+                   help="build even if the recipe has no model.sha256 (off by default)")
+    s.add_argument("--report", default=None, help="report.json to check the recipe's report_sha256 against")
+    s.set_defaults(fn=cmd_build)
+
+    s = sub.add_parser("verify", help="render original vs mixed model and compare")
+    s.add_argument("job")
+    s.add_argument("--recipe", required=True)
+    s.set_defaults(fn=cmd_verify)
+
+    s = sub.add_parser("run", help="run the whole job (locally, or on vast.ai for target=vast)")
+    s.add_argument("job")
+    s.add_argument("--force-local", action="store_true", help="run locally even if target is vast")
+    s.add_argument("--dry-run", action="store_true", help="print the plan without loading models")
+    s.set_defaults(fn=cmd_run)
+    return p
+
+
+GUARDED = ("calibrate", "measure", "verify", "build", "run")
+
+
+def _start_ram_guard(args) -> None:
+    """Start the RAM guard for the commands that load models, unless the work is not local."""
+    if args.command not in GUARDED or getattr(args, "dry_run", False):
+        return
+    local = None
+    job_path = getattr(args, "job", None)
+    if job_path:
+        try:
+            job = json.loads(Path(job_path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return  # the command itself reports an unreadable job
+        if not isinstance(job, dict):
+            return
+        if args.command == "run" and job.get("target") == "vast" and not args.force_local:
+            return
+        local = job.get("local")
+        if local is not None and not isinstance(local, dict):
+            raise ValueError("job.local must be an object")
+    from . import ramguard
+
+    ramguard.start(local)
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        _start_ram_guard(args)
+        return int(args.fn(args) or 0)
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, FileNotFoundError, RuntimeError) as e:
+        print(f"mqo: error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

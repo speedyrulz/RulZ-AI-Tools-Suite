@@ -24,7 +24,7 @@ export function HistoryPage() {
   return (
     <div className="space-y-6">
       <PageTitle title="History">
-        Every merge, bake, LoRA merge and grid, kept after the app closes. Reopen fills its page with the recipe; Re-run reopens it and presses its start
+        Every merge, bake, LoRA merge, quantize run and grid, kept after the app closes. Reopen fills its page with the recipe; Re-run reopens it and presses its start
         button.
       </PageTitle>
       <Card>

@@ -1,4 +1,4 @@
-// History of finished merges, bakes and LoRA merges: <folder>/history.json (HistoryFile). Grids are not stored here.
+// History of finished merges, bakes, LoRA merges and quantize runs: <folder>/history.json (HistoryFile). Grids are not stored here.
 // Writes are atomic (temp file + rename) and serialised, so two jobs finishing at once cannot lose an entry.
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -17,7 +17,7 @@ export interface HistoryStoreDeps {
 function isEntry(v: unknown): v is StoredEntry {
   if (v === null || typeof v !== 'object') return false
   const e = v as { kind?: unknown; job?: unknown }
-  if (e.kind !== 'merge' && e.kind !== 'loraMerge') return false
+  if (e.kind !== 'merge' && e.kind !== 'loraMerge' && e.kind !== 'quantize') return false
   const job = e.job as { id?: unknown; recipe?: unknown; createdAt?: unknown } | null
   return (
     job !== null &&
@@ -107,7 +107,7 @@ export class HistoryStore {
     }
   }
 
-  /** Stores a merge or LoRA merge that reached a final status. Returns true only when the stored history changed;
+  /** Stores a merge, LoRA merge or quantize run that reached a final status. Returns true only when the stored history changed;
    *  false for a non-final entry or an update identical to what is stored. */
   record(entry: StoredEntry): Promise<boolean> {
     if (!isEntry(entry) || !FINAL.has(entry.job.status)) return Promise.resolve(false)
@@ -149,7 +149,7 @@ export class HistoryStore {
     })
   }
 
-  remove(kind: 'merge' | 'loraMerge', id: string): Promise<void> {
+  remove(kind: 'merge' | 'loraMerge' | 'quantize', id: string): Promise<void> {
     return this.enqueue(async () => {
       await this.load()
       this.assertWritable()

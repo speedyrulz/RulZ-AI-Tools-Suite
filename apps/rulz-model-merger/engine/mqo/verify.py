@@ -1,0 +1,241 @@
+"""Verify a mixed model: render the workflow with the original and the mixed model, compare.
+
+For each ``verify.seeds`` seed (with prompts taken in turn from ``calibration.prompts``) the
+workflow runs once per model through ComfyUI's executor. The first image of the workflow's
+output (the ``SaveImage``/``PreviewImage`` result) is copied to ``verify/<seed>_bf16.png`` and
+``verify/<seed>_mix.png`` in the run folder. Workflows must load the diffusion model through a
+node :func:`mqo.calibrate.find_model_loader` can patch. SSIM is computed in torch (Gaussian
+window 11, sigma 1.5, mean over channels); LPIPS (alex) only when ``import lpips`` and its
+weights are available, else ``null``. Peak VRAM is ``torch.cuda.max_memory_allocated`` over the whole
+workflow (null on the CPU); ``sampling_vram`` is measured per model evaluation (see
+:class:`mqo.calibrate.Collector`); step times come from the same ``apply_model`` probe calibration uses.
+``job.verify.references`` adds all-int8 / all-nvfp4 models (built beforehand by :mod:`mqo.pipeline`),
+rendered with the same seeds and compared with the original.
+"""
+
+from __future__ import annotations
+
+import gc
+import shutil
+from pathlib import Path
+
+import torch
+
+from . import SCHEMA, calibrate, comfy_env
+from .inspect_model import read_json, utc_now, write_json
+
+
+# --- image metrics ------------------------------------------------------------------------------
+def _gaussian_kernel(size: int, sigma: float, channels: int, dtype, device) -> torch.Tensor:
+    ax = torch.arange(size, dtype=torch.float64, device=device) - (size - 1) / 2.0
+    g = torch.exp(-(ax ** 2) / (2 * sigma ** 2))
+    g = g / g.sum()
+    k = (g[:, None] * g[None, :]).to(dtype)
+    return k.expand(channels, 1, size, size).contiguous()
+
+
+def ssim(a: torch.Tensor, b: torch.Tensor, data_range: float = 1.0) -> float:
+    """Structural similarity of two ``[C, H, W]`` (or ``[H, W]``) images with values in [0, data_range]."""
+    if a.shape != b.shape:
+        raise ValueError(f"image shapes differ: {tuple(a.shape)} vs {tuple(b.shape)}")
+    if a.dim() == 2:
+        a, b = a[None], b[None]
+    a = a.detach().double()[None]
+    b = b.detach().double()[None]
+    c = a.shape[1]
+    size = min(11, a.shape[-1], a.shape[-2])
+    if size % 2 == 0:
+        size -= 1
+    k = _gaussian_kernel(size, 1.5, c, a.dtype, a.device)
+    conv = lambda t: torch.nn.functional.conv2d(t, k, groups=c)  # noqa: E731
+    mu_a, mu_b = conv(a), conv(b)
+    saa = conv(a * a) - mu_a * mu_a
+    sbb = conv(b * b) - mu_b * mu_b
+    sab = conv(a * b) - mu_a * mu_b
+    c1, c2 = (0.01 * data_range) ** 2, (0.03 * data_range) ** 2
+    m = ((2 * mu_a * mu_b + c1) * (2 * sab + c2)) / ((mu_a * mu_a + mu_b * mu_b + c1) * (saa + sbb + c2))
+    return float(m.mean())
+
+
+def load_png(path) -> torch.Tensor:
+    """``[3, H, W]`` float tensor in [0, 1]."""
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(path) as im:
+        arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+    return torch.from_numpy(arr).permute(2, 0, 1).contiguous()
+
+
+def make_lpips():
+    """An LPIPS callable ``f(a, b) -> float`` on ``[3, H, W]`` images in [0, 1], or ``(None, reason)``."""
+    try:
+        import lpips  # type: ignore
+    except Exception as e:  # not installed
+        return None, f"lpips not available ({type(e).__name__})"
+    try:
+        net = lpips.LPIPS(net="alex", verbose=False).eval()
+    except Exception as e:  # weights missing / no network
+        return None, f"lpips could not be initialised ({type(e).__name__}: {e})"
+
+    def f(a, b):
+        with torch.no_grad():
+            return float(net(a[None] * 2 - 1, b[None] * 2 - 1).mean())
+
+    return f, None
+
+
+# --- rendering ----------------------------------------------------------------------------------
+def _first_image(runner_outputs: dict, comfy_dir: Path) -> Path:
+    import folder_paths
+
+    for nid in sorted(runner_outputs, key=lambda x: str(x)):
+        for img in runner_outputs[nid].get("images", []) or []:
+            base = folder_paths.get_output_directory() if img.get("type") == "output" else folder_paths.get_temp_directory()
+            p = Path(base) / img.get("subfolder", "") / img["filename"]
+            if p.is_file():
+                return p
+    raise RuntimeError("the workflow produced no image (it needs a SaveImage or PreviewImage node)")
+
+
+def _render_set(runner, workflow, job, model_path: Path, tag: str, seeds, prompts, steps, out_dir: Path):
+    calibrate.register_job_files({"model": model_path, "extra_files": []})
+    col = calibrate.Collector([], timestep_samples=1, steps=steps)
+    col.capture = []
+    col.track_vram = True
+    device = comfy_env.torch_device()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    calibrate.Probe.install()
+    calibrate.Probe.active = col
+    images = {}
+    ok = False
+    try:
+        for i, seed in enumerate(seeds):
+            prompt = prompts[i % len(prompts)]
+            wf, info = calibrate.patch_workflow(workflow, prompt=prompt, seed=seed, steps=steps,
+                                                model_name=model_path.name, model_node=job.get("model_node"))
+            print(f"[mqo] verify {tag} seed={seed}", flush=True)
+            outputs = calibrate.execute_run(runner, col, wf, info["model_node"], f"verify {tag} seed={seed}")
+            src = _first_image(outputs, out_dir)
+            name = f"{seed}_{tag}.png" if seeds.index(seed) == i else f"{seed}_{i}_{tag}.png"  # repeated seeds keep both
+            dst = out_dir / "verify" / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            images[i] = (prompt, dst)
+            del outputs
+            gc.collect()
+        peak = col.whole_peak(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else None
+        sampling = col.vram_summary()
+        step_ms = col.baseline_step_ms()
+        ok = True
+    finally:
+        # Also on failure: the model of this set must be gone before the next set loads its own,
+        # so the original and the mixed model are never in memory together. Strict only when no
+        # error is in flight.
+        calibrate.release_models(runner, col, strict=ok)
+    return images, step_ms, peak, sampling
+
+
+def _offload_note(label: str, r) -> str | None:
+    """A note when more than 1 % of a model's weights were not on the GPU while it sampled."""
+    if not isinstance(r, dict):
+        return None
+    off, size = r.get("offloaded_bytes"), r.get("model_bytes")
+    if off and size and off > 0.01 * size:
+        return (f"{label}: about {off / 1e9:.1f} GB of the model ({off / size:.0%}) did not fit on the GPU, so part of "
+                "its weights streamed from RAM; its sampling VRAM is not what holding it fully would need, "
+                "and its step time includes the streaming")
+    return None
+
+
+def _scores(a_path, b_path, lp):
+    a, b = load_png(a_path), load_png(b_path)
+    return round(ssim(a, b), 6), (round(lp(a, b), 6) if lp is not None else None)
+
+
+def _mean(vals, n):
+    vals = [v for v in vals if v is not None]
+    return round(sum(vals) / len(vals), 6) if vals and len(vals) == n else None
+
+
+def run_verify(job: dict, job_dir, files: dict, recipe: dict, mixed_path, out_dir, *, baseline_step_ms=None,
+               references=None) -> Path:
+    """Write ``verify.json`` (and PNGs under ``verify/``) in ``out_dir``; returns its path.
+
+    ``references``: ``[{"format", "path", "output_name", "layers"}]`` of already built reference models.
+    Render order: original, each reference, mix; one set's model is released before the next loads.
+    """
+    references = list(references or [])
+    out_dir, mixed_path = Path(out_dir), Path(mixed_path)
+    cal = job.get("calibration") or {}
+    ver = job.get("verify") or {}
+    seeds = list(ver.get("seeds") or [11, 12, 13])
+    prompts = list(cal.get("prompts") or ["a photo"])
+    steps = int(cal.get("steps") or 8)
+    workflow = read_json(Path(job_dir) / job["workflow"])
+    comfy_env.ensure(init_nodes=True)
+    calibrate.register_job_files(files)
+    runner = calibrate.WorkflowRunner(out_dir / "comfy_tmp_verify")
+    notes: list[str] = []
+
+    base_imgs, base_ms, base_peak, base_vram = _render_set(runner, workflow, job, Path(files["model"]), "bf16", seeds, prompts, steps, out_dir)
+    ref_runs = []
+    for ref in references:
+        ref_runs.append((ref, _render_set(runner, workflow, job, Path(ref["path"]), ref["format"], seeds, prompts, steps, out_dir)))
+    mix_imgs, mix_ms, mix_peak, mix_vram = _render_set(runner, workflow, job, mixed_path, "mix", seeds, prompts, steps, out_dir)
+
+    lp, why = make_lpips() if ver.get("lpips", True) else (None, "lpips disabled in the job")
+    if lp is None:
+        notes.append(why)
+    rel = lambda p: str(p.relative_to(out_dir)).replace("\\", "/")  # noqa: E731
+    samples = []
+    for i, seed in enumerate(seeds):
+        prompt, pa = base_imgs[i]
+        _, pb = mix_imgs[i]
+        s_, l_ = _scores(pa, pb, lp)
+        samples.append({"seed": seed, "prompt": prompt, "baseline": rel(pa), "mixed": rel(pb),
+                        "ssim": s_, "lpips": l_})
+    ss = [s["ssim"] for s in samples]
+    lps = [s["lpips"] for s in samples if s["lpips"] is not None]
+    ref_out = []
+    for ref, (imgs, ms, peak, vram) in ref_runs:
+        rs = []
+        for i, seed in enumerate(seeds):
+            prompt, pa = base_imgs[i]
+            _, pr = imgs[i]
+            s_, l_ = _scores(pa, pr, lp)
+            rs.append({"seed": seed, "prompt": prompt, "image": rel(pr), "ssim": s_, "lpips": l_})
+        ref_out.append({
+            "format": ref["format"], "output_name": ref.get("output_name") or Path(ref["path"]).name,
+            "model_bytes": Path(ref["path"]).stat().st_size, "layers": ref.get("layers") or {},
+            "step_ms": ms, "peak_vram_bytes": peak, "sampling_vram": vram, "samples": rs,
+            "mean": {"ssim": _mean([x["ssim"] for x in rs], len(rs)), "lpips": _mean([x["lpips"] for x in rs], len(rs))},
+        })
+        n = _offload_note(f"the all-{ref['format']} reference", vram)
+        if n:
+            notes.append(n)
+    for label, v in (("the original model", base_vram), ("the mixed model", mix_vram)):
+        n = _offload_note(label, v)
+        if n:
+            notes.append(n)
+    result = {
+        "schema": SCHEMA, "kind": "verify", "created": utc_now(),
+        "recipe": {"output_name": recipe.get("output_name"), "mode": recipe.get("mode")},
+        "model_bytes": mixed_path.stat().st_size,
+        "original_bytes": Path(files["model"]).stat().st_size,
+        "speed": {
+            "baseline_step_ms": base_ms if base_ms is not None else baseline_step_ms,
+            "mixed_step_ms": mix_ms,
+            "peak_vram_bytes": {"bf16": base_peak, "mixed": mix_peak},
+            "sampling_vram": {"bf16": base_vram, "mixed": mix_vram},
+        },
+        "references": ref_out,
+        "samples": samples,
+        "mean": {"ssim": round(sum(ss) / len(ss), 6) if ss else None,
+                 "lpips": round(sum(lps) / len(lps), 6) if len(lps) == len(samples) and lps else None},
+        "notes": notes,
+    }
+    path = out_dir / "verify.json"
+    write_json(path, result)
+    return path

@@ -5,3 +5,4 @@
 *.jpg binary
 *.webp binary
 *.ico binary
+apps/rulz-model-merger/engine/** text eol=lf
