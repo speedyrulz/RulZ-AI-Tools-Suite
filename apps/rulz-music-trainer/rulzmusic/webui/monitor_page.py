@@ -20,6 +20,14 @@ from .widgets import card, page_title
 RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
+EXPORT_KEYS = ("lora", "peft_folder", "sa3_lora", "notice", "license")
+EXPORT_LABELS = {
+    "lora": "LoRA",
+    "peft_folder": "PEFT folder",
+    "sa3_lora": "Stable Audio 3 LoRA",
+    "notice": "Notice",
+    "license": "Licence",
+}
 RACE_RUN_STATUS = {
     "pending": ("Pending", "schedule", "info"),
     "running": ("Running", "play_circle", "ok"),
@@ -572,11 +580,14 @@ def build() -> None:
                         ui.label(rel).classes("rulz-mono text-sm flex-1")
                         button("Open folder", icon="folder_open",
                                on_click=lambda r=rel: open_path(job_dir, job_dir / r)).props("dense")
-                for kind, rel in exports.items():
+                ordered_kinds = ([k for k in EXPORT_KEYS if k in exports]
+                                 + [k for k in exports if k not in EXPORT_KEYS])
+                for kind in ordered_kinds:
+                    rel = exports[kind]
                     target = job_dir / str(rel)
-                    with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                    with ui.row().classes("w-full items-center gap-2 no-wrap").mark(f"export-{kind}"):
                         ui.icon("inventory_2").classes("rz-ic-muted")
-                        ui.label(f"{'LoRA' if kind == 'lora' else 'PEFT folder' if kind == 'peft_folder' else kind}: {rel}") \
+                        ui.label(f"{EXPORT_LABELS.get(kind, kind)}: {rel}") \
                             .classes("rulz-mono text-sm flex-1")
                         button("Open folder", icon="folder_open",
                                on_click=lambda t=target: open_path(job_dir, t)).props("dense")

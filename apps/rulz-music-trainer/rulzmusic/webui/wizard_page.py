@@ -8,8 +8,10 @@ from nicegui import run, ui
 from . import dataset, state
 from .frame import frame, notify_error
 from .jobs import suggest_free_name
-from .runconfig import TRAIN_VARIANTS, recommend
+from .license_dialog import ensure_sa3_license, license_info
+from .runconfig import FAMILY_LABELS, SA3_VARIANT_LABELS, TRAIN_VARIANTS, recommend, sa3_variants
 from .theme import button
+from .train_page import SA3_HINT
 from .widgets import card, folder_input, page_title
 
 VARIANT_TEXT = {
@@ -46,18 +48,55 @@ def build() -> None:
             gpu_label = ui.label("Looking for a GPU...").classes("text-sm")
 
         with card("3  Model", "view_in_ar"):
-            with ui.row().classes("items-center gap-3"):
+            initial_family = str(st.form.get("family") or "acestep15")
+            if initial_family == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
+                initial_family = "acestep15"
+            family_toggle = ui.toggle(dict(FAMILY_LABELS), value=initial_family) \
+                .props("no-caps unelevated").mark("wizard-family")
+            with ui.row().classes("items-center gap-3") as ace_head:
                 ui.label("ACE-Step 1.5").classes("rz-title")
                 ui.label("MIT licence for the weights, Apache-2.0 for the code").classes("rz-hint")
-            ui.label("Music from a caption and lyrics. The weights are about 11 GB and download from Hugging Face "
-                     "the first time a run needs them.").classes("text-sm rulz-muted")
-            default_variant = st.form.get("variant", "base")
-            if default_variant not in TRAIN_VARIANTS:
-                default_variant = "base"
-            variant = ui.radio({v: VARIANT_TEXT.get(v, v) for v in TRAIN_VARIANTS}, value=default_variant) \
+            ace_desc = ui.label(
+                "Music from a caption and lyrics. The weights are about 11 GB and download from Hugging Face "
+                "the first time a run needs them."
+            ).classes("text-sm rulz-muted")
+            lic_init = license_info()
+            with ui.row().classes("items-center gap-3").mark("wizard-sa3-license-line") as sa3_head:
+                ui.label("Stable Audio 3").classes("rz-title")
+                ui.label("Powered by Stability AI").classes("rz-hint")
+                sa3_lic_link = ui.link(lic_init["name"], lic_init["license_url"], new_tab=True) \
+                    .classes("rz-link text-xs").mark("wizard-sa3-license-link")
+            sa3_vars = sa3_variants()
+            if initial_family == "stableaudio3":
+                default_variant = st.form.get("variant", sa3_vars[0])
+                if default_variant not in sa3_vars:
+                    default_variant = sa3_vars[0]
+                initial_options = {v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_vars}
+            else:
+                default_variant = st.form.get("variant", "base")
+                if default_variant not in TRAIN_VARIANTS:
+                    default_variant = "base"
+                initial_options = {v: VARIANT_TEXT.get(v, v) for v in TRAIN_VARIANTS}
+            variant = ui.radio(initial_options, value=default_variant) \
                 .props("dense").mark("wizard-variant")
-            ui.label("turbo is the fast 8-step variant: it renders samples only and is not trained.") \
+            ace_hint = ui.label("turbo is the fast 8-step variant: it renders samples only and is not trained.") \
                 .classes("rz-hint rz-faint")
+            sa3_hint = ui.label(SA3_HINT).classes("rz-hint rz-faint").mark("wizard-sa3-hint")
+
+            def sync_model_card(fam: str) -> None:
+                is_sa3 = fam == "stableaudio3"
+                ace_head.set_visibility(not is_sa3)
+                ace_desc.set_visibility(not is_sa3)
+                ace_hint.set_visibility(not is_sa3)
+                sa3_head.set_visibility(is_sa3)
+                sa3_hint.set_visibility(is_sa3)
+                if is_sa3:
+                    lic = license_info()
+                    sa3_lic_link.set_text(lic["name"])
+                    sa3_lic_link._props["href"] = lic["license_url"]  # noqa: SLF001
+                    sa3_lic_link.update()
+
+            sync_model_card(initial_family)
 
         with card("4  Goal", "flag"):
             with ui.row().classes("gap-3 w-full"):
@@ -78,15 +117,48 @@ def build() -> None:
             create.disable()
             preview = ui.label("").classes("text-sm rulz-muted flex-1")
 
+        syncing = {"busy": False}
+
         def current_rec() -> dict:
             gpu = st.gpu["gb"] if st.gpu else None
-            return recommend(gpu, info["songs"], variant.value)
+            return recommend(gpu, info["songs"], variant.value, family=str(family_toggle.value or "acestep15"))
 
         def update_preview() -> None:
             if info["songs"]:
                 preview.set_text("Starting settings: " + settings_summary(current_rec()))
             else:
                 preview.set_text("")
+
+        async def on_family_change(e) -> None:
+            if syncing["busy"]:
+                return
+            chosen = str(e.value or "acestep15")
+            if chosen == "stableaudio3":
+                if not bool(st.settings.sa3_license_accepted):
+                    accepted = await ensure_sa3_license(st)
+                    if not accepted:
+                        syncing["busy"] = True
+                        try:
+                            family_toggle.set_value("acestep15")
+                        finally:
+                            syncing["busy"] = False
+                        sync_model_card("acestep15")
+                        update_preview()
+                        return
+                vars_sa3 = sa3_variants()
+                opts = {v: SA3_VARIANT_LABELS.get(v, v) for v in vars_sa3}
+                cur_val = variant.value if variant.value in vars_sa3 else vars_sa3[0]
+                variant.set_options(opts, value=cur_val)
+                sync_model_card("stableaudio3")
+                update_preview()
+            else:
+                opts = {v: VARIANT_TEXT.get(v, v) for v in TRAIN_VARIANTS}
+                cur_val = variant.value if variant.value in TRAIN_VARIANTS else "base"
+                variant.set_options(opts, value=cur_val)
+                sync_model_card("acestep15")
+                update_preview()
+
+        family_toggle.on_value_change(on_family_change)
 
         async def scan() -> None:
             path = (folder.value or "").strip()
@@ -127,9 +199,13 @@ def build() -> None:
                 notify_error("Choose a dataset folder with songs first.")
                 return
             out = st.output_root()
-            st.form.update(recommend(st.gpu["gb"] if st.gpu else None, info["songs"], variant.value))
-            st.form.update(dataset=path, output_root=str(out), prompts=[],
+            chosen_family = str(family_toggle.value or "acestep15")
+            st.form.update(recommend(st.gpu["gb"] if st.gpu else None, info["songs"], variant.value,
+                                     family=chosen_family))
+            st.form.update(family=chosen_family, dataset=path, output_root=str(out), prompts=[],
                            name=suggest_free_name(out, dataset.folder_title(path)))
+            if chosen_family == "stableaudio3":
+                st.form["license_accepted"] = bool(st.settings.sa3_license_accepted)
             st.dataset_dir = path
             ui.navigate.to("/train")
 

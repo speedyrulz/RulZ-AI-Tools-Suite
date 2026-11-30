@@ -57,35 +57,67 @@ RACE_SETTINGS: dict[str, dict[str, str]] = {
 
 # ---------------------------------------------------------------------------------------------------- values
 
-def _parse_one(setting: str, raw: Any) -> Any:
+def family_adapters(family: str = "acestep15") -> tuple[str, ...]:
+    """Allowed adapters for a model family (`acestep15` or `stableaudio3`)."""
+    fam = str(family or "acestep15").strip() or "acestep15"
+    if fam == "acestep15":
+        return ADAPTERS
+    if fam == "stableaudio3":
+        from .webui.runconfig import sa3_adapters
+
+        return sa3_adapters()
+    raise ValueError(f"Unknown family {fam!r}.")
+
+
+def _validate_family_model(cfg: dict) -> None:
+    import dataclasses
+
+    from .families.acestep15.stage import TRAIN_VARIANTS, AceStepSettings
+    from .webui.runconfig import FAMILIES, _validate_sa3_model
+
+    family = str(cfg.get("family") or "acestep15").strip() or "acestep15"
+    if family not in FAMILIES:
+        raise ValueError(f"Unknown family {family!r}: use one of {', '.join(FAMILIES)}.")
+    model = cfg.get("model") or {}
+    if family == "stableaudio3":
+        _validate_sa3_model(model)
+    else:
+        fields = {f.name for f in dataclasses.fields(AceStepSettings)}
+        settings = AceStepSettings(**{k: v for k, v in model.items() if k in fields})
+        if settings.variant not in TRAIN_VARIANTS:
+            raise ValueError(f"variant must be one of {', '.join(TRAIN_VARIANTS)}, not {settings.variant!r}")
+
+
+def _parse_one(setting: str, raw: Any, family: str = "acestep15") -> Any:
     kind = RACE_SETTINGS[setting]["type"]
     label = RACE_SETTINGS[setting]["label"].lower()
     if kind == "adapter":
+        adapters = family_adapters(family)
         if isinstance(raw, dict):
             unknown = set(raw) - {"adapter", "lr"}
             if unknown:
                 raise ValueError(f"Unknown adapter race keys: {', '.join(sorted(unknown))}.")
             adapter = str(raw.get("adapter") or "").strip().lower()
             lr_raw = raw.get("lr")
-            if adapter not in ADAPTERS:
-                raise ValueError(f"{raw!r} is not an adapter: use {', '.join(ADAPTERS)}.")
+            if adapter not in adapters:
+                raise ValueError(f"{raw!r} is not an adapter: use {', '.join(adapters)}.")
             if lr_raw is None:
                 return {"adapter": adapter, "lr": None}
             if isinstance(lr_raw, bool):
                 raise ValueError(f"{lr_raw!r} is not a number (learning rate).")
-            return {"adapter": adapter, "lr": _parse_one("lr", str(lr_raw))}
+            return {"adapter": adapter, "lr": _parse_one("lr", str(lr_raw), family=family)}
         text_raw = str(raw).strip()
         if "@" in text_raw:
             adapter_part, lr_part = text_raw.split("@", 1)
             adapter = adapter_part.strip().lower()
-            if adapter not in ADAPTERS:
-                raise ValueError(f"{raw!r} is not an adapter: use {', '.join(ADAPTERS)}.")
+            if adapter not in adapters:
+                raise ValueError(f"{raw!r} is not an adapter: use {', '.join(adapters)}.")
             if not lr_part.strip():
-                raise ValueError(f"{raw!r} needs a learning rate after '@', e.g. lokr@1e-3.")
-            return {"adapter": adapter, "lr": _parse_one("lr", lr_part.strip())}
+                raise ValueError(f"{raw!r} needs a learning rate after '@', e.g. {adapters[0]}@1e-4.")
+            return {"adapter": adapter, "lr": _parse_one("lr", lr_part.strip(), family=family)}
         adapter = text_raw.lower()
-        if adapter not in ADAPTERS:
-            raise ValueError(f"{raw!r} is not an adapter: use {', '.join(ADAPTERS)}.")
+        if adapter not in adapters:
+            raise ValueError(f"{raw!r} is not an adapter: use {', '.join(adapters)}.")
         return {"adapter": adapter, "lr": None}
     if kind == "text":
         value = raw.strip().lower()
@@ -107,7 +139,7 @@ def _parse_one(setting: str, raw: Any) -> Any:
     return number
 
 
-def parse_values(setting: str, text: str) -> list:
+def parse_values(setting: str, text: str, family: str = "acestep15") -> list:
     """2 to 4 distinct values of `setting` from comma (or semicolon, or line) separated text. A ValueError says what
     is wrong in plain words."""
     if setting not in RACE_SETTINGS:
@@ -116,7 +148,7 @@ def parse_values(setting: str, text: str) -> list:
     parts = [p for p in parts if p]
     values: list = []
     for raw in parts:
-        value = _parse_one(setting, raw)
+        value = _parse_one(setting, raw, family=family)
         if value in values:
             raise ValueError(f"The value {raw!r} is listed twice: a race needs {MIN_VALUES} to {MAX_VALUES} "
                              "different values.")
@@ -129,6 +161,7 @@ def parse_values(setting: str, text: str) -> list:
 def apply_setting(config: dict, setting: str, value: Any) -> dict:
     """A copy of the run config with `setting` set to `value` (for `rank`, alpha keeps its ratio to the rank)."""
     cfg = copy.deepcopy(config)
+    family = str(cfg.get("family") or "acestep15")
     model = cfg.setdefault("model", {})
     train = cfg.setdefault("train", {})
     if setting == "rank":
@@ -146,12 +179,13 @@ def apply_setting(config: dict, setting: str, value: Any) -> dict:
     elif setting == "steps":
         train["steps"] = int(value)
     elif setting == "adapter":
-        item = _parse_one("adapter", value)
+        item = _parse_one("adapter", value, family=family)
         model["adapter"] = str(item["adapter"])
         if item.get("lr") is not None:
             train["lr"] = float(item["lr"])
     else:
         raise ValueError(f"Unknown race setting {setting!r}.")
+    _validate_family_model(cfg)
     return cfg
 
 
@@ -230,11 +264,13 @@ def make_race(output_root: str | Path, name: str, setting: str, values: Sequence
         raise ValueError(error)
     if setting not in RACE_SETTINGS:
         raise ValueError(f"Unknown race setting {setting!r}: use one of {', '.join(RACE_SETTINGS)}.")
+    family = str(base_config.get("family") or "acestep15")
     parsed: list = []
     for v in values:
-        value = _parse_one(setting, v if isinstance(v, dict) else str(v))
+        value = _parse_one(setting, v if isinstance(v, dict) else str(v), family=family)
         if value in parsed:
             raise ValueError(f"The value {v!r} is listed twice.")
+        apply_setting(base_config, setting, value)
         parsed.append(value)
     if not MIN_VALUES <= len(parsed) <= MAX_VALUES:
         raise ValueError(f"A race needs {MIN_VALUES} to {MAX_VALUES} values; got {len(parsed)}.")

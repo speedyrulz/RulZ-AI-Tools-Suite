@@ -31,7 +31,12 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
     else:
         raise FileNotFoundError(f"no run_config.json or config.yaml in {run}")
     if cfg.family != "acestep15":
-        raise ValueError("checkpoint export supports acestep15 only")
+        from importlib import import_module
+        from .families import family_module
+
+        module = family_module(cfg.family)
+        keep = import_module(f"{module.__name__}.keep")
+        return keep.export_from_checkpoint(run, step, name, cfg)
     fields = {f.name for f in dataclasses.fields(AceStepSettings)}
     settings = AceStepSettings(**{k: v for k, v in cfg.model.items() if k in fields})
     if step < 1:

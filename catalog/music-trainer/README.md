@@ -3,10 +3,12 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.6 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA: you give it a folder of songs, it writes the lyrics, captions,
-BPM and key that are missing, splits songs into vocal and instrumental stems, finds near-duplicate songs, renders and
-scores probe songs while it trains, lets you compare checkpoints by ear (blind if you like) and race settings against
-each other, and exports a LoRA that loads in ComfyUI. More models (Stable Audio 3, MiniMax-Music3, HeartMuLa, YuE2) are planned.
+Version 0.7 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
+music, Small sound effects and Medium; Stability AI Community License) with LoRA or DoRA: you give it a folder of
+songs, it writes the lyrics, captions, BPM and key that are missing, splits songs into vocal and instrumental stems,
+finds near-duplicate songs, renders and scores probe songs while it trains, lets you compare checkpoints by ear (blind
+if you like) and race settings against each other, and exports a LoRA that loads in ComfyUI. More models
+(MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
 | --- | --- |
@@ -26,8 +28,9 @@ Install it from the RulZ AI Tools Suite launcher, or by hand:
   not download it again. Then double-click `run_webui.bat` (optional first argument: port).
 - **Linux:** `./install.sh`, then `./run_webui.sh`.
 
-You need Python 3.10 to 3.12 and an NVIDIA GPU. Setup downloads about 4 GB. The first training run downloads
-ACE-Step 1.5 (about 11 GB) into the Hugging Face cache (Settings can point it at another folder).
+You need Python 3.10 to 3.12 and an NVIDIA GPU. Setup downloads about 4 GB. The first training run downloads the
+model into the Hugging Face cache (Settings can point it at another folder): ACE-Step 1.5 about 11 GB, Stable Audio 3
+Small about 3.5 GB, Medium about 10.5 GB (each with its T5Gemma text encoder).
 
 The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both can run at once). Closing the console
 window stops the WebUI; a training run keeps going in its own process, and the WebUI picks it up again when you
@@ -136,6 +139,44 @@ an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your ow
 - **Loudness target (LUFS):** empty (off) leaves the songs as they are. A value such as -14 brings each song to that
   loudness before it is encoded, so loud and quiet recordings weigh the same; the files are not changed.
 
+## Stable Audio 3
+
+Choose **Stable Audio 3** at the top of the Train page or in the wizard. It makes instrumental music and sound effects
+from a caption; lyrics are not used, so there are no lyric probes or lyric scores.
+
+- **Licence:** the weights are under the Stability AI Community License: free for research, non-commercial use and
+  commercial use below US$1M annual revenue after registering with Stability
+  ([stability.ai/community-license](https://stability.ai/community-license)); the text encoder (T5Gemma) is under the
+  Gemma Terms of Use. The first time you choose Stable Audio 3 the app shows a summary with links and asks you to
+  accept; nothing is downloaded before that. A LoRA you share is a derivative: it must travel with the Notice file and
+  the licence copy the app writes next to it, and say "Powered by Stability AI".
+- **Variants:** **Small music** and **Small sound effects** (about 0.6B parameters, up to 120.7 s) and **Medium**
+  (about 2.3B, up to 380.4 s). The base models are trained on; the tuned models are for generating.
+- **Adapter:** **LoRA** (rank 16, alpha 16 by default) or **DoRA** (the official DoRA-rows).
+- **Training** follows the official LoRA training: the same timestep sampling (shifted by song length), 10% of steps
+  without the caption, the same masks that train the model to continue and fill in audio, AdamW with betas
+  (0.9, 0.95) and no gradient clipping. Batch size is 1. **Crop length** defaults to the variant's maximum, so most
+  songs train whole.
+- **Exports:** four files in the run folder: `<name>.safetensors` for ComfyUI's LoRA loader, `<name>_sa3.safetensors`
+  for Stability's own code (`load_lora`), `<name>.NOTICE.txt` and `<name>.LICENSE.md`. In ComfyUI, LoRA files load
+  exactly; DoRA files load exactly on the base model they were trained on and closely on the tuned models. Keep this
+  one writes the same four files.
+- **Captions:** Stable Audio 3 renders from the caption alone. When every song shares one caption, the in-style and
+  held-out probes render the same thing; give songs their own captions to make held-out probes useful.
+
+Measured on a rented RTX 5090 (32 GB):
+
+- The app's model, text encoder, audio codec and training loss match Stability's own code exactly on the real weights
+  of all three variants (float32, every weight loaded). The codec adds a little noise of its own on every call, as the
+  official code does; with the same random seed the results are identical.
+- Training whole songs: Small about 0.1 s per step and 2.2 GB, Medium (380 s) about 0.5 s per step and 7.9 GB of GPU
+  memory. Songs are encoded in 128-frame chunks, as the official training code encodes them: 8 songs of 3 to 4
+  minutes peaked at 6.4 GB with Medium (a whole 380 s song in one piece took 14.8 GB). A Medium run on whole songs
+  with probes and all scores peaked at 10.1 GB; a 16 GB card has not been tried.
+- Runs of 100 to 300 steps on all three variants with both adapters, with probes, finished and exported; the probe
+  renders moved away from the base model's (CLAP similarity to the step-0 render about 0.93 for Small and 0.86 for
+  Medium), and nothing was flagged as copied. Keep this one matched the run's own export.
+
 ## Probes and scores
 
 With **Probes and scores** on (the default), every sample step renders a fixed set of probe songs at several seeds
@@ -218,11 +259,14 @@ python -m rulzmusic.train configs/acestep15-example.yaml
 python -m rulzmusic.train my-run.yaml --encode-only
 ```
 
-`configs/acestep15-example.yaml` lists the settings.
+`configs/acestep15-example.yaml` lists the settings; `configs/stableaudio3-example.yaml` does the same for Stable
+Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences).
 
-## Status of version 0.6
+## Status of version 0.7
 
-- One model family, ACE-Step 1.5: 2B and XL, base and sft; LoRA, LoKr and DoRA.
+- Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
+  Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its
+  ComfyUI files were checked with ComfyUI's own loader on tiny weights, not by generating in ComfyUI.
 - Measured on a rented RTX 5090: the training step matches ACE-Step's own training code, a LoRA changes what the
   model generates, and the exported file loads in ComfyUI with every key matched. XL's model code matches the official
   code exactly (in float32) with all 829 weights loaded. XL with int8 trained inside a 15 GB limit; a real 16 GB card
@@ -243,5 +287,8 @@ From this folder: `python -m pytest tests -q`. The tests run on the CPU.
 ## Licence
 
 MIT (see `LICENSE`). The ACE-Step 1.5 weights are MIT; the ACE-Step model code in
-`rulzmusic/families/acestep15/vendor/` is Apache-2.0 (see `NOTICE.md` there). The RulZ name and logo are not under
+`rulzmusic/families/acestep15/vendor/` is Apache-2.0 (see `NOTICE.md` there). The Stable Audio 3 model code in
+`rulzmusic/families/stableaudio3/vendor/` is MIT (see `NOTICE.md` there); the Stable Audio 3 weights are under the
+Stability AI Community License and its text encoder under the Gemma Terms of Use, which the app shows before the first
+download. Powered by Stability AI. The RulZ name and logo are not under
 the MIT licence (see `LOGO-NOTICE.md`).

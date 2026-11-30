@@ -17,6 +17,8 @@ av>=12
 transformers>=5.3,<5.20
 # ACE-Step 1.5 model code (vendored) needs these; transformers below 5.20 (its config uses validators removed there)
 einops>=0.8
+# the vendored Stable Audio 3 transformer checks the torch version with it
+packaging
 vector_quantize_pytorch>=1.20
 tqdm
 # ACE-Step's VAE (AutoencoderOobleck)

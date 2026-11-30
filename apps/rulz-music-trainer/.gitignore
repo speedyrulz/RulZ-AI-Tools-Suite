@@ -1,9 +1,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-models/
-output/
-datasets/
+/models/
+/output/
+/datasets/
 *.safetensors
 .cache/
 venv/

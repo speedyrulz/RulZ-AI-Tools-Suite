@@ -1,6 +1,7 @@
 """Train: every setting of the run as a form, validated by the trainer's own config classes, then Start training."""
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 from nicegui import ui
@@ -8,11 +9,16 @@ from nicegui import ui
 from . import dataset, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
-from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, PROBE_DEVICES,
-                        PROBE_SCORES, SCHEDULERS, SCORE_LABELS, TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of,
-                        run_config_fields, to_config, to_yaml, validate)
+from .license_dialog import ensure_sa3_license, license_info
+from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, FAMILY_LABELS,
+                        PROBE_DEVICES, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
+                        TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, run_config_fields, sa3_adapters,
+                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate)
 from .theme import button
-from .widgets import bound_fields, card, folder_input, page_title
+from .widgets import bound_fields, card, folder_input, page_title, set_hint
+
+SA3_HINT = ("Stable Audio 3 makes instrumental music and sound effects; lyrics are not used. "
+            "In ComfyUI, DoRA files load exactly on the base model they were trained on and closely on the tuned models.")
 
 _FALLBACK_RACE_SETTINGS: dict[str, dict[str, str]] = {
     "rank": {"label": "Rank", "type": "int",
@@ -47,13 +53,14 @@ def build() -> None:
     form = st.form
     race_settings = _race_settings()
     default_race_setting = next(iter(race_settings), "rank")
-    for key, value in (("adapter", "lora"), ("dora", False), ("lokr_factor", 8), ("base_precision", "bf16"),
-                       ("probes_enabled", True), ("probes_seeds", 4), ("probes_neutral", DEFAULT_NEUTRAL_CAPTION),
-                       ("probes_scores", list(PROBE_SCORES)), ("probes_device", "auto"),
-                       ("race_setting", default_race_setting), ("race_values", "")):
+    for key, value in (("family", "acestep15"), ("adapter", "lora"), ("dora", False), ("lokr_factor", 8),
+                       ("base_precision", "bf16"), ("probes_enabled", True), ("probes_seeds", 4),
+                       ("probes_neutral", DEFAULT_NEUTRAL_CAPTION), ("probes_scores", list(PROBE_SCORES)),
+                       ("probes_device", "auto"), ("race_setting", default_race_setting), ("race_values", "")):
         form.setdefault(key, value)
     if form.get("race_setting") not in race_settings:
         form["race_setting"] = default_race_setting
+    syncing = {"busy": False}
     with frame("train"):
         page_title("Train", "Check the settings, then start. The trainer runs as its own process: closing this page does not stop it.")
         banner = ui.column().classes("w-full gap-1")
@@ -79,12 +86,64 @@ def build() -> None:
             return bool(race_job is not None and race_job.is_running())
 
         def refresh() -> None:
-            is_lokr = str(form.get("adapter") or "lora") == "lokr"
+            if syncing["busy"]:
+                return
+            is_sa3 = str(form.get("family") or "acestep15") == "stableaudio3"
+            syncing["busy"] = True
+            try:
+                if family_toggle.value != (form.get("family") or "acestep15"):
+                    family_toggle.set_value(str(form.get("family") or "acestep15"))
+                if is_sa3:
+                    sa3_vars = sa3_variants()
+                    variant_opts = {v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_vars}
+                    adapter_opts = {a: SA3_ADAPTER_LABELS.get(a, a) for a in sa3_adapters()}
+                else:
+                    variant_opts = dict(TRAIN_VARIANT_LABELS)
+                    adapter_opts = dict(ADAPTER_LABELS)
+                if variant_sel.options != variant_opts:
+                    variant_sel.set_options(variant_opts, value=form.get("variant"))
+                elif variant_sel.value != form.get("variant"):
+                    variant_sel.set_value(form.get("variant"))
+                if adapter_sel.options != adapter_opts:
+                    adapter_sel.set_options(adapter_opts, value=form.get("adapter"))
+                elif adapter_sel.value != form.get("adapter"):
+                    adapter_sel.set_value(form.get("adapter"))
+                if rank_num.value != form.get("rank"):
+                    rank_num.set_value(form.get("rank"))
+                if alpha_num.value != form.get("alpha"):
+                    alpha_num.set_value(form.get("alpha"))
+                if crop_num.value != form.get("max_seconds"):
+                    crop_num.set_value(form.get("max_seconds"))
+            finally:
+                syncing["busy"] = False
+            is_lokr = not is_sa3 and str(form.get("adapter") or "lora") == "lokr"
             lora_row.set_visibility(not is_lokr)
             rank_num.set_visibility(not is_lokr)
             alpha_num.set_visibility(not is_lokr)
             lokr_factor_num.set_visibility(is_lokr)
             lr_lokr_hint.set_visibility(is_lokr)
+            dora_chk.set_visibility(not is_sa3)
+            xl_hint.set_visibility(not is_sa3)
+            adapter_hint.set_visibility(not is_sa3)
+            base_prec_sel.set_visibility(not is_sa3)
+            int8_hint.set_visibility(not is_sa3)
+            grad_ckpt_sw.set_visibility(not is_sa3)
+            lyrics_hint.set_visibility(not is_sa3)
+            sa3_license_row.set_visibility(is_sa3)
+            sa3_hint.set_visibility(is_sa3)
+            if is_sa3:
+                lic = license_info()
+                sa3_license_link.set_text(lic["name"])
+                sa3_license_link._props["href"] = lic["license_url"]  # noqa: SLF001
+                sa3_license_link.update()
+                max_sec = sa3_max_seconds(str(form.get("variant") or "small-music-base"))
+                crop_num.max = max_sec
+                set_hint(crop_num, f"Up to {max_sec:g} s for this variant")
+                set_hint(variant_sel, f"Up to {max_sec:g} s")
+            else:
+                crop_num.max = None
+                set_hint(crop_num, "30 s crops are twice as fast per step; whole songs need 240")
+                set_hint(variant_sel, "base is the one to train")
             errors, cfg = validate(form, st.settings.hf_cache_dir)
             show_banner_errors(errors)
             busy = st.jobs.is_running() or st.prep.is_running() or is_race_running()
@@ -94,7 +153,12 @@ def build() -> None:
             race_probes_hint.set_visibility(not probes_on)
             cur_setting = str(form.get("race_setting") or default_race_setting)
             setting_info = race_settings.get(cur_setting)
-            race_note_label.set_text(setting_info.get("note", "") if isinstance(setting_info, dict) else "")
+            if is_sa3 and cur_setting == "adapter":
+                race_note_label.set_text(
+                    "LoRA or DoRA (rows) (lora, dora-rows); give another learning rate with @, e.g. dora-rows@5e-5."
+                )
+            else:
+                race_note_label.set_text(setting_info.get("note", "") if isinstance(setting_info, dict) else "")
             yaml_view.set_content(to_yaml(cfg) if cfg else "# fix the fields above to see the config")
             rights = dataset.read_rights(form["dataset"]) if form.get("dataset") and Path(str(form["dataset"])).is_dir() \
                 else {"source": "unknown", "note": ""}
@@ -102,6 +166,53 @@ def build() -> None:
                 rights_line.set_text("Rights for this dataset are not set (Dataset page): exports will say unknown.")
             else:
                 rights_line.set_text(f"Rights: {dataset.RIGHTS_SOURCES[rights['source']]}. The trainer reads them from the dataset folder.")
+
+        async def on_family_change(e) -> None:
+            if syncing["busy"]:
+                return
+            chosen_family = str(e.value or "acestep15")
+            if chosen_family == "stableaudio3":
+                if not bool(st.settings.sa3_license_accepted):
+                    accepted = await ensure_sa3_license(st)
+                    if not accepted:
+                        syncing["busy"] = True
+                        try:
+                            family_toggle.set_value("acestep15")
+                        finally:
+                            syncing["busy"] = False
+                        form["family"] = "acestep15"
+                        form["license_accepted"] = False
+                        if form.get("variant") not in TRAIN_VARIANTS:
+                            form["variant"] = "base"
+                        if form.get("adapter") not in ADAPTER_LABELS:
+                            form["adapter"] = "lora"
+                        refresh()
+                        return
+                form["family"] = "stableaudio3"
+                form["license_accepted"] = True
+                sa3_vars = sa3_variants()
+                if form.get("variant") not in sa3_vars:
+                    form["variant"] = sa3_vars[0]
+                if form.get("adapter") not in sa3_adapters():
+                    form["adapter"] = "lora"
+                if form.get("rank") == 8 and form.get("alpha") == 16.0:
+                    form["rank"], form["alpha"] = 16, 16.0
+                max_sec = sa3_max_seconds(str(form["variant"]))
+                try:
+                    if float(form.get("max_seconds") or 30.0) > max_sec:
+                        form["max_seconds"] = max_sec
+                except (TypeError, ValueError):
+                    pass
+                prompt_list.refresh()
+                refresh()
+            else:
+                form["family"] = "acestep15"
+                if form.get("variant") not in TRAIN_VARIANTS:
+                    form["variant"] = "base"
+                if form.get("adapter") not in ADAPTER_LABELS:
+                    form["adapter"] = "lora"
+                prompt_list.refresh()
+                refresh()
 
         text, number, select, switch = bound_fields(form, lambda: refresh())
 
@@ -116,9 +227,18 @@ def build() -> None:
 
         with ui.element("div").classes("grid grid-cols-1 md:grid-cols-2 gap-4 w-full"):
             with card("Model", "view_in_ar"):
+                family_toggle = ui.toggle(dict(FAMILY_LABELS), value=str(form.get("family") or "acestep15")) \
+                    .props("no-caps unelevated").mark("family")
+                family_toggle.on_value_change(on_family_change)
+                lic_init = license_info()
+                with ui.row().classes("items-center gap-2").mark("sa3-license-line") as sa3_license_row:
+                    ui.label("Powered by Stability AI").classes("rz-hint")
+                    sa3_license_link = ui.link(lic_init["name"], lic_init["license_url"], new_tab=True) \
+                        .classes("rz-link text-xs").mark("sa3-model-license-link")
+                sa3_license_row.set_visibility(False)
                 variant_sel = select("Variant", "variant", dict(TRAIN_VARIANT_LABELS), "base is the one to train")
                 variant_sel.mark("variant")
-                ui.label("XL: about 4B parameters, about 20 GB download") \
+                xl_hint = ui.label("XL: about 4B parameters, about 20 GB download") \
                     .classes("rz-hint rz-faint").mark("xl-hint")
                 with ui.row().classes("w-full no-wrap gap-3 items-center"):
                     adapter_sel = select("Adapter", "adapter", dict(ADAPTER_LABELS))
@@ -126,8 +246,10 @@ def build() -> None:
                     dora_chk = ui.checkbox("DoRA", value=bool(form.get("dora", False)),
                                            on_change=lambda e: (form.__setitem__("dora", bool(e.value)), refresh()))
                     dora_chk.mark("dora")
-                ui.label("LoKr and DoRA files load in ComfyUI; the PEFT folder is written for plain LoRA only") \
+                adapter_hint = ui.label("LoKr and DoRA files load in ComfyUI; the PEFT folder is written for plain LoRA only") \
                     .classes("rz-hint rz-faint").mark("adapter-hint")
+                sa3_hint = ui.label(SA3_HINT).classes("rz-hint rz-faint").mark("sa3-hint")
+                sa3_hint.set_visibility(False)
                 with ui.row().classes("w-full no-wrap gap-3") as lora_row:
                     rank_num = number("Rank", "rank", minimum=1, integer=True)
                     rank_num.mark("rank")
@@ -137,15 +259,18 @@ def build() -> None:
                 lokr_factor_num.mark("lokr-factor")
                 base_prec_sel = select("Base weights", "base_precision", list(BASE_PRECISIONS))
                 base_prec_sel.mark("base-precision")
-                ui.label("int8 stores the base model in about half the memory: for XL on 16 GB cards") \
+                int8_hint = ui.label("int8 stores the base model in about half the memory: for XL on 16 GB cards") \
                     .classes("rz-hint rz-faint").mark("int8-hint")
-                number("Crop length (seconds)", "max_seconds", minimum=1, hint="30 s crops are twice as fast per step; whole songs need 240")
+                crop_num = number("Crop length (seconds)", "max_seconds", minimum=1,
+                                  hint="30 s crops are twice as fast per step; whole songs need 240")
+                crop_num.mark("max-seconds")
                 with ui.row().classes("w-full no-wrap gap-3"):
                     select("Train on", "audio_source", dict(AUDIO_SOURCES),
-                           "Instrumental stems need Prepare with Stems run first")
+                           "Instrumental stems need Prepare with Stems run first").mark("audio-source")
                     number("Loudness target (LUFS)", "loudness_lufs",
-                           hint="Empty leaves loudness as it is; -14 is typical").props("placeholder=-14 stack-label")
-                switch("Gradient checkpointing", "gradient_checkpointing")
+                           hint="Empty leaves loudness as it is; -14 is typical").props("placeholder=-14 stack-label") \
+                        .mark("loudness-lufs")
+                grad_ckpt_sw = switch("Gradient checkpointing", "gradient_checkpointing")
 
             with card("Optimisation", "tune"):
                 with ui.row().classes("w-full no-wrap gap-3"):
@@ -177,15 +302,20 @@ def build() -> None:
                 with ui.column().classes("w-32"):
                     number("Seed", "samples_seed", integer=True)
             switch("Render a set at the start (the untrained base model)", "samples_at_start")
-            ui.label("Prompts: with none, the trainer renders in_style (the first song's caption and lyrics) and "
-                     "instrumental (the same caption, lyrics [Instrumental]).").classes("rz-hint")
+            lyrics_hint = ui.label(
+                "Prompts: with none, the trainer renders in_style (the first song's caption and lyrics) and "
+                "instrumental (the same caption, lyrics [Instrumental])."
+            ).classes("rz-hint").mark("lyrics-hint")
 
             @ui.refreshable
             def prompt_list() -> None:
+                is_sa3 = str(form.get("family") or "acestep15") == "stableaudio3"
+                cols = (("name", "Name", "w-36"), ("caption", "Caption", "flex-1")) if is_sa3 else (
+                    ("name", "Name", "w-36"), ("caption", "Caption", "flex-1"), ("lyrics", "Lyrics", "flex-1")
+                )
                 for index, p in enumerate(form["prompts"]):
                     with ui.row().classes("w-full items-start no-wrap gap-2"):
-                        for key, label, width in (("name", "Name", "w-36"), ("caption", "Caption", "flex-1"),
-                                                  ("lyrics", "Lyrics", "flex-1")):
+                        for key, label, width in cols:
                             el = ui.textarea(label, value=p.get(key, "")) if key == "lyrics" else ui.input(label, value=p.get(key, ""))
                             el.props("outlined dense" + (" autogrow" if key == "lyrics" else "")).classes(width)
                             el.on_value_change(lambda e, p=p, k=key: (p.__setitem__(k, e.value), refresh()))
@@ -342,7 +472,11 @@ def build() -> None:
             try:
                 race_mod = _load_race()
                 if hasattr(race_mod, "parse_values"):
-                    values = race_mod.parse_values(setting, raw_values)
+                    pv = race_mod.parse_values
+                    if "family" in inspect.signature(pv).parameters:
+                        values = pv(setting, raw_values, family=str(form.get("family") or "acestep15"))
+                    else:
+                        values = pv(setting, raw_values)
                 else:
                     values = [v.strip() for v in raw_values.split(",") if v.strip()]
                 race_dir = race_mod.make_race(
