@@ -1839,6 +1839,21 @@ def pid_alive(pid, created=None, slack=1.0, proc="/proc"):
         if info is None:
             if Path(proc).is_dir():
                 return False
+            if os.name == "nt":  # MT: os.kill(pid, 0) is CTRL_C_EVENT on Windows (it interrupted CI's pytest)
+                try:
+                    import ctypes
+
+                    kernel = ctypes.windll.kernel32
+                    handle = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+                    if not handle:
+                        return False
+                    try:
+                        code = ctypes.c_ulong()
+                        return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+                    finally:
+                        kernel.CloseHandle(handle)
+                except (OSError, TypeError, ValueError, AttributeError):
+                    return False
             try:
                 os.kill(int(pid), 0)
                 return True
