@@ -294,7 +294,9 @@ async function main(): Promise<void> {
     getModelsDir: () => settings.get().modelsDir,
     findPython,
     onLog: (line) => broadcast('adapters:convertLog', line),
-    onConverted: () => void library.scan()
+    onConverted: () => void library.scan(),
+    fetch: (...a) => fetch(...a),
+    hfToken: () => remote.hfToken()
   })
 
   const mcpConfigPath = join(userData, 'mcp.json')
