@@ -758,18 +758,35 @@ def test_the_scripts_of_the_install_use_the_identitys_names_and_are_clean(tmp_pa
     assert tail.strip() == "printf '%q ' \"${cmd[@]}\"; echo"  # prints, never runs it
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def _real_bash() -> str | None:
+    """A bash that runs scripts here. On Windows the bash on PATH may be System32's WSL launcher (CI 2026-11-30: it
+    printed "install a distro" and failed), so Git's bash is looked for instead; None when there is no usable one."""
+    found = shutil.which("bash")
+    if os.name != "nt":
+        return found
+    if found and "system32" not in found.lower() and "windowsapps" not in found.lower():
+        return found
+    git = shutil.which("git")
+    candidates = [Path(git).resolve().parents[1] / "bin" / "bash.exe"] if git else []
+    candidates.append(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe")
+    return next((str(c) for c in candidates if c.is_file()), None)
+
+
+BASH = _real_bash()
+
+
+@pytest.mark.skipif(BASH is None, reason="needs bash (not the WSL launcher)")
 def test_the_scripts_parse_and_the_template_command_is_only_printed(tmp_path):
     folder = APP / "scripts" / "vast"
     for name in ("provision_music.sh", "rulzmusic-webui.sh", "create_template_music.sh"):
-        done = subprocess.run(["bash", "-n", str(folder / name)], capture_output=True)
+        done = subprocess.run([BASH, "-n", str(folder / name)], capture_output=True)
         assert done.returncode == 0, (name, done.stderr)
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     marker = tmp_path / "ran"
     (fake_bin / "vastai").write_text(f"#!/bin/sh\necho ran > {marker.as_posix()}\n", encoding="utf-8", newline="\n")
     os.chmod(fake_bin / "vastai", 0o755)
-    done = subprocess.run(["bash", str(folder / "create_template_music.sh")], capture_output=True, text=True,
+    done = subprocess.run([BASH, str(folder / "create_template_music.sh")], capture_output=True, text=True,
                           env=dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"]))
     assert done.returncode == 0 and done.stdout.startswith("vastai create template")
     assert not marker.exists() and ident.PROVISION_SCRIPT in done.stdout
