@@ -42,8 +42,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parents[1]
@@ -373,8 +372,114 @@ def pull_plan(files: list[dict], dest: Path) -> list[dict]:
     return [f for f in files if not here(f)]
 
 
-def extract(stream, dest: Path, *, progress=None) -> None:
-    """Unpack a tar stream from the instance. The data filter refuses paths that would land outside dest."""
+# ---------------------------------------------------------------- paths the instance names (4.14.1 review)
+# A copy of rulztrainer/safenames.py (not imported: this file stays standard library only at its top level;
+# tests/test_safe_names.py checks that both copies give the same answers). Besides roots, drives, UNC shares and `..`:
+# a colon in a part is a Windows alternate data stream (run/status.json:x writes a hidden stream of status.json), a
+# device name opens a device (CON, NUL, COM1, ... with any extension, any case), Windows drops a trailing dot or space,
+# and control characters are not allowed. The same rule as RulZ Music Trainer 0.9.0's windows_safe_part.
+
+_SUPERSCRIPTS = (chr(0xB9), chr(0xB2), chr(0xB3))  # (built from code points: written as escapes they get mangled)
+WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+                             *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10)),
+                             *(f"COM{s}" for s in _SUPERSCRIPTS), *(f"LPT{s}" for s in _SUPERSCRIPTS)})
+
+
+def windows_safe_part(part: str) -> bool:
+    """A path part Windows treats as a plain file or folder name: no colon, no control character, not a device name
+    (with or without an extension, any case), not ending in a dot or a space. "." passes (it names the folder)."""
+    if not isinstance(part, str) or not part:
+        return False
+    if part == ".":
+        return True
+    if ":" in part or any(ord(c) < 32 or ord(c) == 127 for c in part) or part[-1] in ". ":
+        return False
+    return part.split(".", 1)[0].strip().upper() not in WINDOWS_DEVICES
+
+
+def safe_relative(name) -> bool:
+    """Whether `name` is a plain relative path that stays inside the folder it is joined to, as text only (no file
+    system call: exists() on a UNC path contacts that server): not empty, no root, drive or UNC share, no `..`, and
+    every part windows_safe_part. Either slash separates parts."""
+    if not isinstance(name, str) or not name or name.startswith(("\\", "/")):
+        return False
+    pure = PureWindowsPath(name)
+    if pure.drive or pure.root or PurePosixPath(name.replace("\\", "/")).is_absolute() or ".." in pure.parts:
+        return False
+    return bool(pure.parts) and all(windows_safe_part(p) for p in pure.parts)
+
+
+def listing_problem(files, under: str | None = None) -> str:
+    """Why a `files` listing from the instance can't be used ("" when it can), checked before anything here is
+    touched: not a list, an entry without a text path and a whole-number size, a path with a line break or that is not
+    safe_relative, or with `under`, a path whose first part is not that job folder (a listing naming another run's
+    folder would write into that local run)."""
+    if not isinstance(files, list):
+        return "the instance sent a file list this tool could not read"
+    for entry in files:
+        name = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or "\n" in name or "\r" in name or "\0" in name or not safe_relative(name):
+            return f"the instance named an unsafe file path: {str(name)[:120]!r}"
+        if under is not None and PureWindowsPath(name).parts[:1] != (under,):
+            return f"the instance named a file outside the run folder: {name[:120]!r}"
+        size = entry.get("size")
+        if not isinstance(size, int) or isinstance(size, bool):
+            return f"the instance sent a file list this tool could not read ({name[:120]!r})"
+    return ""
+
+
+class UnsafeMember(tarfile.FilterError):
+    """A tar member from the instance whose name (or link target) is not a plain relative path (safe_relative)."""
+
+
+def safe_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
+    """The tar filter extract uses: a member's name, and a link's target, must be safe_relative (4.14.1 review: the
+    data filter alone lets a Windows alternate data stream such as run/status.json:x or a device name such as run/CON
+    through), then the data filter (no path outside dest, no device files, sane modes)."""
+    names = [member.name.rstrip("/")]
+    if member.islnk() or member.issym():
+        names.append(member.linkname)
+    for name in names:
+        if "\n" in name or "\r" in name or not safe_relative(name):
+            raise UnsafeMember(f"the instance sent an unsafe file name: {name[:120]!r}")
+    return tarfile.data_filter(member, path)
+
+
+def only_listed(allowed):
+    """safe_member, also refusing any member that is not one of the `allowed` files (the checked listing) or a folder
+    on the way to one: the tar stream comes from the instance as much as the listing does, so a member the listing
+    did not name (another run's folder under the same instance folder, say) is never written. Links: a run holds no
+    symlinks, so one is refused; a hard link (GNU tar sends a second name of the same file as one: remote render
+    links a picture where copying would double it) only to a listed file this stream already wrote. A name sent twice
+    is refused, so nothing is written through a link made earlier in the stream."""
+    files = {PureWindowsPath(name).as_posix() for name in allowed}
+    folders = {parent.as_posix() for name in files for parent in PurePosixPath(name).parents if parent.parts}
+    written: set[str] = set()
+
+    def check(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
+        member = safe_member(member, path)
+        name = PureWindowsPath(member.name.rstrip("/")).as_posix()
+        if member.isdir():
+            if name not in folders:
+                raise UnsafeMember(f"the instance sent a folder it did not list: {name[:120]!r}")
+            return member
+        if name not in files:
+            raise UnsafeMember(f"the instance sent a file it did not list: {name[:120]!r}")
+        if name in written:
+            raise UnsafeMember(f"the instance sent a file twice: {name[:120]!r}")
+        if member.issym() or (member.islnk() and PureWindowsPath(member.linkname).as_posix() not in written):
+            raise UnsafeMember(f"the instance sent a link it may not: {name[:120]!r}")
+        if not (member.isfile() or member.islnk()):
+            raise UnsafeMember(f"the instance sent something that is not a file: {name[:120]!r}")
+        written.add(name)
+        return member
+
+    return check
+
+
+def extract(stream, dest: Path, *, progress=None, allowed=None) -> None:
+    """Unpack a tar stream from the instance. safe_member refuses names Windows would not treat as plain files and
+    paths that would land outside dest; with `allowed` (the listed files), anything else is refused too."""
     dest.mkdir(parents=True, exist_ok=True)
     class CountingReader:
         def read(self, size):
@@ -389,7 +494,8 @@ def extract(stream, dest: Path, *, progress=None) -> None:
                 if member.isfile():
                     progress(0, 1)
 
-        tar.extractall(dest, members=members() if progress else None, filter="data")
+        tar.extractall(dest, members=members() if progress else None,
+                       filter=safe_member if allowed is None else only_listed(allowed))
 
 
 def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=None) -> None:
@@ -402,7 +508,7 @@ def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=N
 
     threading.Thread(target=feed, daemon=True).start()
     try:
-        extract(proc.stdout, dest, progress=progress)
+        extract(proc.stdout, dest, progress=progress, allowed=files)  # only what was listed (and checked)
     finally:  # also when the stream broke (a dropped ssh): no process or pipe is left behind
         try:
             proc.stdout.close()
@@ -456,12 +562,10 @@ def cmd_pull(args) -> int:
             raise SystemExit("Test destination is outside the downloads root or is a symlink")
         dest = dest.resolve()
         listing = args.remote.agent_json("files", "--tests", tests)
+        if listing_problem(listing.get("files")):  # as text first: no file system call for a UNC path or a device
+            raise SystemExit("Unsafe test file path")
         for entry in listing["files"]:
-            name = entry["path"]
-            if (not isinstance(name, str) or "\n" in name or "\r" in name or
-                    PurePosixPath(name).is_absolute() or PureWindowsPath(name).is_absolute() or
-                    ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts or
-                    not (dest / name).resolve().is_relative_to(dest)):
+            if not (dest / entry["path"]).resolve().is_relative_to(dest):  # a link inside dest that leads out
                 raise SystemExit("Unsafe test file path")
         todo = pull_plan(listing["files"], dest)
         if todo:
@@ -475,6 +579,9 @@ def cmd_pull(args) -> int:
     if args.step is not None:
         extra += ["--step", str(args.step)]
     listing = args.remote.agent_json("files", *([args.name] if args.name else []), *extra)
+    problem = listing_problem(listing.get("files"), under=args.name or None)  # before pull_plan looks at any file here
+    if problem:
+        raise SystemExit(f"Nothing was downloaded: {problem}.")
     todo = pull_plan(listing["files"], dest)
     size = sum(f["size"] for f in todo)
     if todo:

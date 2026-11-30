@@ -323,6 +323,25 @@ def test_pull_now_drops_its_mark_when_the_pull_fails(world):
     assert result.get("error") and ("pull", key) not in world.fleet.busy
 
 
+@pytest.mark.parametrize("bad", ["a/status.json:x", "a/CON", "a/nul.txt", "b/best.bin", "//server/share/x"])
+def test_pull_refuses_a_listing_naming_a_stream_a_device_or_another_run(world, bad):
+    """4.14.1 review: the listing is checked as text before any file here is looked at or fetched."""
+    world.machines["1"].run("a")
+    world.tick()
+    key = world.fleet.find_run("a")["key"]
+    answer = world.machines["1"].answer
+
+    def bad_files(args, config):
+        if args[0] == "files":
+            return 0, {"base": "/out", "files": [{"path": bad, "size": 5}]}, b""
+        return answer(args, config)
+
+    world.machines["1"].answer = bad_files
+    world.fetched.clear()
+    result = world.fleet.pull_now(key, ["best"])
+    assert "nothing was downloaded" in result.get("error", "") and not world.fetched
+
+
 def test_download_progress_is_shared_and_manual(world, tmp_path):
     world.machines["1"].run("a")
     world.tick()
