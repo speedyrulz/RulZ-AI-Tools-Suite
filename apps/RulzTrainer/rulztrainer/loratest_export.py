@@ -17,6 +17,8 @@ import math
 import sys
 from pathlib import Path
 
+from . import safenames
+
 HEADER_HEIGHT = 48
 SCORE_HEIGHT = 24
 GUTTER_WIDTH = 112
@@ -207,6 +209,8 @@ def _cell_image_path(
         raw_str = str(raw_img).strip()
         rel = Path(raw_str)
         if rel.is_absolute() or rel.drive or rel.root or raw_str.startswith(("/", "\\")) or ".." in rel.parts:
+            return None
+        if not safenames.safe_relative(raw_str):  # 4.14.1 review: a stream (a.png:x) or a device name (CON.png)
             return None
         candidate = test_dir / rel
     else:

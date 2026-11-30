@@ -35,7 +35,7 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, apply_preset, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, facesim, history, lookfilter, loratest, machine,
-                         oom_recovery, promptcheck, storage, trainclock)
+                         oom_recovery, promptcheck, safenames, storage, trainclock)
 from rulztrainer.train_queue import TrainQueue
 from rulztrainer import notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
@@ -10453,7 +10453,7 @@ def lt_confined_file(test_id, rel, exts, root: Path | None = None, prefix: str |
     if not isinstance(rel, str) or not rel or "\x00" in rel or "\\" in rel:
         return None
     p = Path(rel)
-    if p.is_absolute() or p.drive or ".." in p.parts:
+    if p.is_absolute() or p.drive or ".." in p.parts or not safenames.safe_relative(rel):  # (a stream, a device)
         return None
     if prefix is not None and (not p.parts or p.parts[0] != prefix.strip("/")):
         return None
@@ -11126,7 +11126,8 @@ def lt_check_pull(dest: Path, files, pulls: Path | None = None) -> None:
         name = entry.get("path") if isinstance(entry, dict) else None
         if (not isinstance(name, str) or not name or "\n" in name or "\r" in name or "\x00" in name or
                 PurePosixPath(name).is_absolute() or PureWindowsPath(name).is_absolute() or
-                ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts):
+                ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts or
+                not safenames.safe_relative(name)):  # 4.14.1 review: alternate data streams, device names
             raise OSError("Unsafe test file path in the instance's listing; nothing was downloaded.")
         try:
             target = (base / name).resolve()
