@@ -315,12 +315,18 @@ describe('AdapterConverter with Inkling 2', () => {
     expect(isLocalDrivePath('//host/x', 'linux')).toBe(false)
     const urls: string[] = []
     const s = setup({ fetchFn: okFetch('{"model_type":"inkling2_loop"}', urls) })
-    writeFileSync(join(s.peft, 'adapter_config.json'), JSON.stringify({ base_model_name_or_path: '\\\\attacker\\share\\inkling', target_modules: [] }))
-    const r = await s.conv.convert(request(s.peft, { baseModelId: '' }))
-    expect(r.ok).toBe(true)
+    // The script would read base_model_name_or_path itself, so the conversion stops before Python starts.
+    for (const path of ['\\\\attacker\\share\\inkling', '//attacker/share', '\\\\?\\UNC\\attacker\\share']) {
+      writeFileSync(join(s.peft, 'adapter_config.json'), JSON.stringify({ base_model_name_or_path: path, target_modules: [] }))
+      const r = await s.conv.convert(request(s.peft, { baseModelId: '' }))
+      expect(r.ok).toBe(false)
+      expect(!r.ok && r.error).toMatch(/network or device path/)
+    }
     expect(urls).toEqual([])
-    expect(s.calls[0].args).not.toContain('--base')
-    expect(s.logs.some((l) => l.includes('not on a local drive'))).toBe(true)
+    expect(s.calls).toHaveLength(0)
+    // A base folder or model id chosen by the user wins: the script then never reads the adapter's own field.
+    const chosen = await s.conv.convert(request(s.peft, { baseModelId: 'org/m' }))
+    expect(chosen.ok).toBe(true)
   })
 
   it('uses a local Inkling 2 base folder named by the adapter as the base folder, without fetching', async () => {

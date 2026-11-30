@@ -199,6 +199,7 @@ export class AdapterConverter {
     } else {
       const fetchFn = this.deps.fetch
       let named = req.baseModelId.trim()
+      const fromAdapter = !named
       if (!named) {
         try {
           const raw = await fs.readFile(join(req.peftDir, 'adapter_config.json'), 'utf8')
@@ -211,9 +212,22 @@ export class AdapterConverter {
       // A local base folder named by the adapter is used like a chosen base folder when it holds an Inkling 2 config.
       // The name comes from the adapter's own file, so only a drive path is opened: a UNC or device path (\\host\share,
       // //host, \\?\, \\.\) would make Windows sign in to that host and hand it the user's NTLM hash.
+      // The converter script reads base_model_name_or_path itself when it gets neither --base nor --base-model-id, so such a
+      // path must stop the conversion here, before Python sees it. A path the user typed as the model id is their choice.
+      if (fromAdapter && named && /^[\\/]{2}/.test(named)) {
+        return {
+          error:
+            'adapter_config.json names a network or device path as its base model, which is not opened. Choose the base model folder or give its Hugging Face model id instead.'
+        }
+      }
       if (named && isAbsolute(named)) {
         if (!isLocalDrivePath(named)) {
-          push('The base model named in adapter_config.json is not on a local drive, so it is not read.')
+          if (fromAdapter) {
+            return {
+              error:
+                'adapter_config.json names a base model that is not on a local drive, which is not opened. Choose the base model folder or give its Hugging Face model id instead.'
+            }
+          }
           return { req }
         }
         let localType = ''
