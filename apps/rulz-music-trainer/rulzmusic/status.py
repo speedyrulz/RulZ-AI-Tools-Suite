@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
@@ -55,6 +57,16 @@ def rel_path(job_dir: str | Path, path: str | Path) -> str:
     return p.as_posix()
 
 
+def _run_id(path: Path) -> str:
+    """The run's id: a uuid4 hex made when the run starts and kept when the same folder is started again (a resume), so
+    a fleet that watches an instance can tell this run from another that used the same job name."""
+    try:
+        old = json.loads(path.read_text(encoding="utf-8")).get("run_id")
+    except (OSError, ValueError, AttributeError):
+        old = None
+    return old if isinstance(old, str) and re.fullmatch(r"[0-9a-f]{32}", old) else uuid.uuid4().hex
+
+
 class StatusWriter:
     """Keeps the status dict of the contract and writes it to `<job_dir>/status.json`.
 
@@ -70,7 +82,7 @@ class StatusWriter:
         self._clock, self._vram, self._min_interval = clock, vram, min_interval
         now = clock()
         self.data: dict[str, Any] = {
-            "version": VERSION, "job": job, "state": "starting", "step": 0, "steps": int(steps),
+            "version": VERSION, "job": job, "run_id": _run_id(self.path), "state": "starting", "step": 0, "steps": int(steps),
             "loss": None, "avg_loss": None, "lr": None, "losses": [], "encode": {"done": 0, "total": 0},
             "samples": [], "checkpoints": [], "exports": {}, "started": now, "updated": now, "eta_seconds": None,
             "peak_vram_gb": None, "error": None,

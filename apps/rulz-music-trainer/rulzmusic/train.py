@@ -2,6 +2,7 @@
 
     python -m rulzmusic.train config.yaml            encode (if needed), train, export
     python -m rulzmusic.train config.yaml --encode-only
+    python -m rulzmusic.train config.yaml --check            check the config and print one JSON line; start nothing
     python -m rulzmusic.train config.yaml --job-dir RUN     as above, reporting in RUN/status.json; a RUN/STOP file
                                                            ends the run cleanly after the current step
 
@@ -36,7 +37,7 @@ import logging
 import re
 import sys
 import traceback
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 import torch
@@ -722,13 +723,50 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     return written
 
 
+def check_run_config(path: str | Path) -> dict[str, Any]:
+    """What `--check` answers for a config file, as one JSON-able dict: {"ok": True, "job", "family", "name", "steps",
+    "dataset", "output_dir", "files", "arch"} or {"ok": False, "error"}. Nothing is created or started (no status file,
+    no folder). `job` is the last part of `output_dir`, which a run sent to another machine must write as
+    `output/<job>`. Checks: the config parses, the dataset folder exists and holds songs, the loop settings are valid,
+    and a family that needs the owner's licence acceptance has it (`model.license_accepted` true)."""
+    try:
+        cfg = RunConfig.from_yaml(path)
+        if not Path(cfg.dataset).is_dir():
+            return {"ok": False, "error": f"Dataset folder not found: {cfg.dataset}"}
+        files = scan_dataset(cfg.dataset)
+        if not files:
+            raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {cfg.dataset}")
+        loop = LoopConfig.from_dict({**FAMILY_LOOP_DEFAULTS.get(cfg.family, {}), **cfg.train,
+                                     "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
+        check_loop_for_family(cfg.family, loop)
+        if cfg.family == "stableaudio3" and (cfg.model or {}).get("license_accepted") is not True:
+            raise ValueError("Stable Audio 3 needs the Stability AI Community License and the Gemma Terms of Use "
+                             "accepted in the WebUI first (model.license_accepted is not true)")
+        parts = PurePosixPath(str(cfg.output_dir).replace("\\", "/")).parts
+        if len(parts) != 2 or parts[0] != "output" or parts[1] in ("", ".", ".."):
+            raise ValueError(f"output_dir must be output/<job name> for a run on this machine, not {cfg.output_dir!r}")
+        variant = (cfg.model or {}).get("variant") or ""
+        return {"ok": True, "job": parts[1], "family": cfg.family, "name": cfg.name, "steps": loop.steps,
+                "dataset": cfg.dataset, "output_dir": str(cfg.output_dir), "files": len(files),
+                "arch": f"{cfg.family}-{variant}" if variant else cfg.family}
+    except (ValueError, TypeError, OSError, yaml.YAMLError) as e:
+        return {"ok": False, "error": str(e) or type(e).__name__}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m rulzmusic.train", description=(__doc__ or "").splitlines()[0])
     parser.add_argument("config", help="run config (YAML)")
     parser.add_argument("--encode-only", action="store_true", help="fill the cache and stop")
     parser.add_argument("--job-dir", help="run folder: status.json is written there and a STOP file there ends the "
                                           "run (the WebUI's contract)")
+    parser.add_argument("--check", action="store_true",
+                        help="only check the config (dataset folder, settings, licence flag) and print one JSON line; "
+                             "nothing is created or started (what a run sent to a rented machine is checked with)")
     args = parser.parse_args(argv)
+    if args.check:  # before the status writer: it would create the run folder
+        answer = check_run_config(args.config)
+        print(json.dumps(answer))
+        return 0 if answer["ok"] else 1
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     status: StatusWriter | None = None
     try:

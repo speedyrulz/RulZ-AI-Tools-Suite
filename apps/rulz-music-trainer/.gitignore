@@ -10,3 +10,5 @@ venv/
 .rulz_cache/
 .webui_settings.json
 .webui_job.json
+.webui_*.json
+.webui_job.lock

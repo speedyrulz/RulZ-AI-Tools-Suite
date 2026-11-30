@@ -19,8 +19,8 @@ from starlette.responses import FileResponse, Response
 
 from . import state, votes
 from .frame import frame
-from .jobs import list_runs, read_status
-from .monitor_page import EXPORT_KEYS, fmt_pm, fmt_score
+from .jobs import list_runs, read_status, safe_relative
+from .monitor_page import EXPORT_KEYS, fmt_pm, fmt_score, is_remote_running, read_remote
 from .theme import button
 from .widgets import card, page_title
 
@@ -75,7 +75,7 @@ def summary_at(run_info: dict, step: int) -> dict:
 def checkpoint_dir(run_info: dict, step: int) -> Path | None:
     """The finished checkpoint folder of a step (its probe_summary row names it and it holds state.json)."""
     rel = summary_at(run_info, step).get("checkpoint")
-    if not rel or not isinstance(rel, str):
+    if not rel or not isinstance(rel, str) or not safe_relative(rel):
         return None
     base = run_info["path"].resolve()
     folder = (base / rel).resolve()
@@ -89,15 +89,77 @@ def checkpoint_dir(run_info: dict, step: int) -> Path | None:
 def render_path(run_info: dict, rec: dict) -> Path | None:
     """The WAV of a score record, only when it is a file inside the run folder."""
     rel = rec.get("path")
-    if not rel:
+    if not rel or not isinstance(rel, str) or not safe_relative(rel):
         return None
     base = run_info["path"].resolve()
-    wav = (base / str(rel)).resolve()
+    wav = (base / rel).resolve()
     try:
         wav.relative_to(base)
     except ValueError:
         return None
     return wav if wav.is_file() and wav.suffix.lower() == ".wav" else None
+
+
+def is_remote_run(run_dir: str | Path) -> bool:
+    """Whether `run_dir` was sent to vast.ai (holds `remote.json`)."""
+    return read_remote(run_dir) is not None
+
+
+def run_family_and_model(run_dir: str | Path, hf_cache_dir: str = "") -> tuple[str, dict]:
+    """`(family, model_dict)` from the run folder's `run_config.json`, `config.yaml`, or `status.json`."""
+    folder = Path(run_dir)
+    data: dict = {}
+    if (folder / "run_config.json").is_file():
+        try:
+            raw = json.loads((folder / "run_config.json").read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+        except (OSError, ValueError):
+            pass
+    if not data and (folder / "config.yaml").is_file():
+        try:
+            import yaml
+
+            raw = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+        except Exception:  # noqa: BLE001
+            pass
+    if not data:
+        data = read_status(folder) or {}
+    family = str(data.get("family") or "acestep15")
+    model = dict(data.get("model") if isinstance(data.get("model"), dict) else {})
+    if hf_cache_dir.strip() and not model.get("hf_cache_dir"):
+        model["hf_cache_dir"] = hf_cache_dir.strip()
+    return family, model
+
+
+def sa3_base_model_cached(model: dict, variant: str = "small-music-base") -> bool:
+    """Whether the Stable Audio 3 variant's base model is in this PC's cache (or `model_dir`)."""
+    try:
+        from ..families.stableaudio3 import family as sa3_fam
+
+        if hasattr(sa3_fam, "local_files"):
+            sa3_fam.local_files(dict(model or {}), variant or "small-music-base")
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def keep_refusal(run_info: dict, step: int, hf_cache_dir: str = "") -> str | None:
+    """Why Keep this one cannot export `step` on this PC right now, or None when everything needed is here."""
+    family, model = run_family_and_model(run_info["path"], hf_cache_dir)
+    if checkpoint_dir(run_info, step) is None:
+        if family == "stableaudio3":
+            return ("The checkpoint for this step is not on this PC: download the checkpoints first "
+                    "(for Stable Audio 3, the base model must also be in this PC's cache).")
+        return "The checkpoint for this step is not on this PC: download the checkpoints first."
+    if family == "stableaudio3":
+        variant = str(model.get("variant") or "small-music-base")
+        if not sa3_base_model_cached(model, variant):
+            return "Stable Audio 3 needs the base model in this PC's cache before a checkpoint can be exported."
+    return None
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -465,7 +527,11 @@ async def build() -> None:
                     first_keepable = True
                     for (name, step), t in rows:
                         info = view["runs"].get(name)
-                        keepable = info is not None and checkpoint_dir(info, step) is not None
+                        has_cp = info is not None and checkpoint_dir(info, step) is not None
+                        remote_step = info is not None and is_remote_run(info["path"]) and (
+                            int(step) > 0 or bool(summary_at(info, step).get("checkpoint"))
+                        )
+                        keepable = has_cp or remote_step
                         with ui.column().classes("rz-step-card gap-1 w-full").mark(f"tally-{name}-{step}"):
                             with ui.row().classes("w-full items-center gap-4 no-wrap"):
                                 ui.label(run_label(name, step)).classes("rulz-mono text-sm rz-num flex-1 min-w-0")
@@ -503,8 +569,12 @@ async def build() -> None:
             if info is None:
                 return
             running = running_run_dir()
-            if running is not None and running.resolve() == info["path"].resolve():
+            if (running is not None and running.resolve() == info["path"].resolve()) or is_remote_running(info["path"]):
                 say("This run is still training: wait for it to finish, or stop it first.", "rz-err", "error")
+                return
+            refusal = await run.io_bound(keep_refusal, info, step, st.settings.hf_cache_dir)
+            if refusal:
+                say(refusal, "rz-err", "error")
                 return
             btn.disable()
             say("Exporting...", "rulz-muted", "hourglass_top")

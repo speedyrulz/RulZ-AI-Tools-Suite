@@ -6,11 +6,103 @@ import logging
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
-from . import APP_NAME, WEBUI_VERSION, settings, state
+from . import APP_NAME, WEBUI_VERSION, settings, state, vastui
+from .vastui import is_local_viewer
 
 DEFAULT_PORT = 7880
 PING_PATH = "/api/rulz-ping"
+_LoopsStarted = False
+
+
+def _kit_card(title: str = "", icon: str = "", hint: str = "", classes: str = ""):
+    from nicegui import ui
+
+    c = ui.card().classes(f"rulz-card w-full gap-3 p-4 {classes}").props("flat")
+    if title:
+        with c:
+            with ui.row().classes("items-center gap-2 no-wrap w-full"):
+                if icon:
+                    ui.icon(icon).classes("rz-sec-icon")
+                with ui.column().classes("gap-0"):
+                    ui.label(title).classes("rz-card-title")
+                    if hint:
+                        ui.label(hint).classes("rz-hint")
+    return c
+
+
+def _kit_hint(text: str = "", warn: bool = False):
+    from nicegui import ui
+
+    return ui.label(text).classes("rz-hint" + (" rz-warn" if warn else ""))
+
+
+def _while_connected(callback):
+    from nicegui import ui
+
+    client = getattr(ui.context, "client", None)
+    return lambda: callback() if not getattr(client, "is_deleted", False) else None
+
+
+def _goto(target: str) -> None:
+    from nicegui import ui
+
+    from . import frame as frame_mod
+
+    by_name = {label: path for label, _ic, path, _k in frame_mod.PAGES}
+    by_key = {key: path for _l, _ic, path, key in frame_mod.PAGES}
+    dest = by_name.get(target) or by_key.get(target.lower()) or (target if target.startswith("/") else f"/{target.lower()}")
+    ui.navigate.to(dest)
+
+
+def _page_label(active: str) -> str:
+    from . import frame as frame_mod
+
+    for label, _ic, _path, key in frame_mod.PAGES:
+        if active in (key, label):
+            return label
+    return active
+
+
+def build_kit(active: str = "", local: bool | None = None) -> SimpleNamespace:
+    """The Music Trainer kit for vastui (from widgets, theme and frame; no resume_queue)."""
+    from nicegui import ui
+
+    from . import frame as frame_mod
+    from . import license_dialog, theme, widgets
+
+    if local is None:
+        req = getattr(getattr(ui.context, "client", None), "request", None)
+        if req is None or (getattr(req, "client", None) and getattr(req.client, "host", "") == "testclient"):
+            local = True
+        else:
+            local = is_local_viewer(req)
+    return SimpleNamespace(
+        card=_kit_card,
+        section_card=widgets.card,
+        hint=_kit_hint,
+        button=theme.button,
+        confirm=frame_mod.confirm,
+        goto=_goto,
+        current_tab=lambda: _page_label(active),
+        current_page=lambda: active,
+        root=settings.app_dir(),
+        version=WEBUI_VERSION,
+        while_connected=_while_connected,
+        local=bool(local),
+        get_run_on=lambda: state.get().run_on,
+        set_run_on=lambda v: setattr(state.get(), "run_on", v),
+        sa3_license_accepted=lambda: bool(state.get().settings.sa3_license_accepted),
+        open_license_dialog=lambda: license_dialog.open_license_dialog(state.get()),
+    )
+
+
+def make_vast_ui(active: str = "", local: bool | None = None) -> vastui.VastUI | None:
+    """A VastUI for one page, or None when running on a vast.ai instance (VAST_INSTANCE / CONTAINER_ID)."""
+    if vastui.on_vast_instance():
+        return None
+    return vastui.VastUI(build_kit(active, local=local))
 
 
 def register_pages() -> None:
@@ -18,9 +110,12 @@ def register_pages() -> None:
     from nicegui import app, ui
     from starlette.responses import RedirectResponse
 
-    from . import compare_page, dataset_page, monitor_page, player, settings_page, train_page, wizard_page
+    from . import compare_page, dataset_page, monitor_page, player, rent_page, settings_page, train_page, wizard_page
     from .jobs import list_runs
 
+    if not hasattr(app.config, "reconnect_timeout"):
+        app.config.reconnect_timeout = 3.0
+    ui.add_css(vastui.VAST_CSS, shared=True)
     player.register_routes()
     compare_page.register_routes()
 
@@ -36,6 +131,7 @@ def register_pages() -> None:
     ui.page("/train")(train_page.build)
     ui.page("/monitor")(monitor_page.build)
     ui.page("/compare")(compare_page.build)
+    ui.page("/rent")(rent_page.build)
     ui.page("/settings")(settings_page.build)
     ui.page("/readme")(settings_page.build_readme)
 
@@ -84,6 +180,8 @@ def main(argv: list[str] | None = None) -> None:
     st.host, st.port = args.host, args.port
     theme.setup()
     register_pages()
+    if not vastui.on_vast_instance():
+        app.on_startup(lambda: vastui.start_loops(not vastui.on_vast_instance()))
     # A server that listens on this computer only answers only this computer's own names (DNS rebinding).
     if is_loopback_bind(args.host) and (extra := extra_hosts_from_env()) is not None:
         app.add_middleware(LocalHostOnly, extra=extra)
