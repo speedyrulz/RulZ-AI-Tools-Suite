@@ -158,7 +158,12 @@ def entries_on(st: dict, iid) -> list[dict]:
 
 
 def tree_missing(listing: dict, dest: Path) -> list[str]:
-    """The files of a `files --what tree` listing that are not here at their size (path and size, not time)."""
+    """The files of a `files --what tree` listing that are not here at their size (path and size, not time). A listing
+    with a path that is not a plain relative one (remote.listing_problem) is refused (ValueError) before any file here
+    is looked at: the tree is then not proven, so the instance is stopped rather than destroyed."""
+    problem = remote.listing_problem(listing.get("files") or [])
+    if problem:
+        raise ValueError(problem)
     out = []
     for f in listing.get("files") or []:
         path = Path(dest) / f["path"]
