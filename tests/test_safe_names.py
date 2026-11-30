@@ -41,3 +41,30 @@ def test_a_listing_naming_a_stream_or_a_device_is_refused_before_anything_is_tou
     assert rulz_remote.listing_problem([{"path": "run/status.json:x", "size": 1}], under="run")
     assert rulz_remote.listing_problem([{"path": "run/CON", "size": 1}], under="run")
     assert rulz_remote.listing_problem([{"path": "run/status.json", "size": 1}], under="run") == ""
+
+
+def _link_tar(kind):
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        data = b"real"
+        info = tarfile.TarInfo("run/status.json")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+        link = tarfile.TarInfo("run/train.log")
+        link.type = tarfile.SYMTYPE if kind == "sym" else tarfile.LNKTYPE
+        link.linkname = "status.json" if kind == "sym" else "run/status.json"
+        tar.addfile(link)
+    buf.seek(0)
+    return buf
+
+
+@pytest.mark.parametrize("kind", ["sym", "hard"])
+def test_a_listed_name_sent_as_a_link_stops_the_download(tmp_path, kind):
+    """Review 0.9.0: a link member that stays inside the folder (the data filter allows it) would point a listed name
+    at another file; only plain files and folders are unpacked."""
+    import tarfile
+    with pytest.raises(tarfile.TarError, match="link or a special file"):
+        rulz_remote.extract(_link_tar(kind), tmp_path / "d", allowed={"run/status.json", "run/train.log"})
+    assert not (tmp_path / "d" / "run" / "train.log").exists()
