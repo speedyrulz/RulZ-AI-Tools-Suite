@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import importlib.machinery
 import json
 import math
 import random
@@ -69,13 +70,18 @@ def install_stubs() -> list[str]:
         for name in ("WandbLogger", "CometLogger", "CSVLogger"):
             setattr(loggers, name, type(name, (), {}))
         pl.LightningModule, pl.Callback, pl.loggers = LightningModule, Callback, loggers
+        pl.__spec__ = importlib.machinery.ModuleSpec("pytorch_lightning", None)
+        loggers.__spec__ = importlib.machinery.ModuleSpec("pytorch_lightning.loggers", None)
         sys.modules["pytorch_lightning"], sys.modules["pytorch_lightning.loggers"] = pl, loggers
         made.append("pytorch_lightning")
     for name in ("wandb", "dill"):
         try:
             __import__(name)
         except ImportError:
-            sys.modules[name] = types.ModuleType(name)
+            stub = types.ModuleType(name)
+            # a spec, or importlib.util.find_spec(name) raises ValueError (accelerate's package checks call it)
+            stub.__spec__ = importlib.machinery.ModuleSpec(name, None)
+            sys.modules[name] = stub
             made.append(name)
     return made
 

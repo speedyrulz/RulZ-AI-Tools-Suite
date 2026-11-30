@@ -287,7 +287,10 @@ def main(argv: list[str] | None = None) -> int:
         ref_lat = ae.encode_audio(ae.preprocess_audio_for_encoder(audio.to(device), st.SAMPLE_RATE))
         app_lat = codec.encode(audio)
         check("same_encode_rel", rel(app_lat, ref_lat.transpose(1, 2)), TOL["same"])
+        # SAME's decoder draws noise: decode both with the same seed (unseeded, two decodes differ by a few %)
+        torch.manual_seed(1234)
         ref_wave = official.pretransform.decode(ref_lat).float().clamp(-1, 1)
+        torch.manual_seed(1234)
         app_wave = codec.decode(ref_lat.transpose(1, 2).cpu())
         check("same_decode_rel", rel(app_wave, ref_wave), TOL["same"])
         with sdpa_kernel([SDPBackend.MATH]):

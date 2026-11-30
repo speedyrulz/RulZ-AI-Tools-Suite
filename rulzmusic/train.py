@@ -207,6 +207,13 @@ def build_family(cfg: RunConfig):
     return family_module(cfg.family).build(cfg)
 
 
+# Loop settings a family's official training uses, applied only where train: leaves them out. Stable Audio 3:
+# the reference timestep sampler (truncated logit-normal, flipped, length shift), the 0.1 CFG dropout and no clipping.
+FAMILY_LOOP_DEFAULTS: dict[str, dict[str, Any]] = {
+    "stableaudio3": {"timestep_mode": "reference", "caption_dropout": 0.1, "max_grad_norm": 0.0},
+}
+
+
 def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
     """ACE-Step 1.5's decoder drops its attention masks (the official code sets them to None), so padded frames would
     be attended to: until that is handled, one item per micro-batch (use grad_accum for a larger batch)."""
@@ -489,9 +496,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
          status: StatusWriter | None) -> dict:
     atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
                        json.dumps(dataclasses.asdict(cfg), default=str, indent=2).encode("utf-8"))
-    loop_cfg = LoopConfig.from_dict({**cfg.train, "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
-    if cfg.family == "stableaudio3" and "max_grad_norm" not in cfg.train:
-        loop_cfg = dataclasses.replace(loop_cfg, max_grad_norm=0.0)  # the official LoRA training does not clip
+    loop_cfg = LoopConfig.from_dict({**FAMILY_LOOP_DEFAULTS.get(cfg.family, {}), **cfg.train,
+                                     "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
     check_loop_for_family(cfg.family, loop_cfg)
     samples = None if cfg.samples is None else SampleSettings.from_dict(cfg.samples)
     rights = resolve_rights(cfg)
