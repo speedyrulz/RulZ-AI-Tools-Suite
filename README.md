@@ -3,12 +3,12 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.8 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
+Version 0.9 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
 music, Small sound effects and Medium; Stability AI Community License) with LoRA or DoRA: you give it a folder of
 songs, it writes the lyrics, captions, BPM and key that are missing, splits songs into vocal and instrumental stems,
 finds near-duplicate songs, renders and scores probe songs while it trains, lets you compare checkpoints by ear (blind
 if you like) and race settings against each other, and exports a LoRA that loads in ComfyUI. It trains on this PC's
-GPU or on one rented from vast.ai. More models
+GPU or on GPUs rented from vast.ai, and a Fleet tab queues runs and races over several of them. More models
 (MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
@@ -271,8 +271,44 @@ that account (the app offers to add this PC's key). Set
   on this PC would use. **Stop** on the Monitor stops that run on the instance (it saves and exports first).
 - **Stable Audio 3:** a send carries your licence acceptance from this PC (the dialog says so); the instance downloads
   the gated weights with the `HF_TOKEN` from your vast.ai account's environment variables.
-- One send runs per instance at a time, and races cannot be sent yet. The Fleet tab, a queue over several instances
-  and rendering on this PC come in 0.9.
+- **Races on vast.ai:** with the Race group filled, **Send to vast.ai** sends the whole race to one instance (its runs
+  one after another, as on this PC). On the Fleet tab a race can also be **split**: each run goes to its own instance
+  and they train at the same time. The Monitor shows a race on vast.ai with its runs and a **Stop the whole race**
+  button (the current run saves and exports first; the rest is cancelled); the Compare page groups a race's runs. A
+  race counts as finished only when every one of its runs is downloaded, so an after-run stop or destroy never comes
+  between runs.
+- One send runs per instance at a time. Rendering samples on this PC while the instance trains comes in 0.10.
+
+### The Fleet tab
+
+The **Fleet** tab shows every vast.ai instance with this app (found from your account, or joined by a send) and works
+across them:
+
+- **Instances:** each card shows its GPU, price, free disk, installed version and its run with step, loss and latest
+  probe scores. **Open WebUI** opens the instance's own WebUI through vast.ai's portal; **Update and restart its
+  WebUI** brings the instance to the newest release; **Reboot** restarts its container (a running run is killed only
+  if you choose that). Every one of these asks first. On an instance of RulZ AI Trainer, Reboot and Open WebUI are
+  not offered.
+- **Fleet queue:** **Add a run** takes the Train page's settings, a past run's or a settings file, plans it like a
+  send (instance paths, rights and held-out songs pinned, the Stable Audio 3 licence) and queues it; the next waiting
+  run goes to the first idle instance. A race can go whole to one instance or be split over the instances. Waiting
+  runs can be moved, removed (asks first), paused or cleared.
+- **Past runs:** every run any instance ran, with its cost, state and last scores: **Download files** per kind,
+  **Open folder**, **Run report**, **Compare**, **Forget this run** (the files stay) and **Remove and delete files**
+  (asks first, names the folder; it goes to the Recycle Bin, only from the output folder, never on a network drive,
+  and nothing on the instance is touched).
+- **Automatic downloads:** logs and samples while a run trains, the exported LoRA when it ends, checkpoints never, by
+  default; each kind can be changed, also per run.
+
+The tab never rents, starts, stops or destroys an instance; that is the Rent GPUs page and a send's after-run step.
+
+### Run report
+
+**Run report** (Fleet tab, or `python -m rulzmusic.runreport <run folder>`) writes `<run>/report/<run>_report.png`
+and `<run>_report.pdf` from the run's own files: the settings that differ from the defaults, the loss, the probe
+scores as a table, spectrograms of the first and last scored step, the exports and the rights note. The PDF adds every
+setting, every score per probe and seed, the dataset with its captions (a run trained on this PC), the held-out songs
+and the log's warnings. A race folder gives its runs side by side, without picking a winner.
 
 **RulZ AI Trainer on the same account.** The two apps keep their state apart (`~/.rulz_music_vast` and RulZ AI
 Trainer's `~/.rulz_vast`) and never take each other's instances: this app's rentals are labelled `rulz-music-...`,
@@ -298,7 +334,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 `configs/acestep15-example.yaml` lists the settings; `configs/stableaudio3-example.yaml` does the same for Stable
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences).
 
-## Status of version 0.8
+## Status of version 0.9
 
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its
@@ -319,8 +355,13 @@ Audio 3 (it downloads nothing until you set `license_accepted: true` after accep
   install beside RulZ AI Trainer (which stayed untouched and unlabelled), an ACE-Step run to the end with its files
   downloaded and shown on the Monitor and Compare pages, an instrumental-stems run with stems made on this PC and
   stopped from the Monitor (its LoRA exported and downloaded), and a Stable Audio 3 Small run to the end with the
-  licence acceptance carried over (exports, licence and notice files downloaded). Not checked: renting from the app, this app's own template and first boot,
-  labelling an instance of neither app, the after-run stop or destroy, and the safety stop on the instance.
+  licence acceptance carried over (exports, licence and notice files downloaded).
+- The Fleet tab was checked on two rented RTX 5090s set up by this app's own template (both installed themselves on
+  first boot): both found from the account, Open WebUI through the portal, a race split over the two instances (one
+  run on each), a whole race on a chosen instance, Stop the whole race during its first run (the rest cancelled, every
+  run's files fetched), the downloads, a run report, and Remove and delete files into the Recycle Bin. Not checked:
+  renting from the app, labelling an instance of neither app, the after-run stop or destroy, the safety stop on the
+  instance, Update and Reboot from the Fleet tab.
 
 ## Run the tests
 
