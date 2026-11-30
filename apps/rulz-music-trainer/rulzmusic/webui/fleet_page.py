@@ -653,10 +653,11 @@ def _fallback_plan_queue(config: dict, root: Path, race: dict | None = None, kit
         lic = vastui.SA3_LICENSE_NOTE if cfg.get("family") == "stableaudio3" else ""
         return {"config": applied, "push": push, "changes": changes, "licence_line": lic, "refused": ""}
 
-    ds = cfg.get("dataset")
-    push = [str(ds)] if ds and Path(str(ds)).exists() else []
-    lic = vastui.SA3_LICENSE_NOTE if cfg.get("family") == "stableaudio3" else ""
-    return {"config": cfg, "push": push, "changes": [], "licence_line": lic, "refused": ""}
+    # 0.9.0 review: without the send planner nothing is queued (the raw config would skip the instance paths and the
+    # rights and held-out pins)
+    return {"config": cfg, "push": [], "changes": [], "licence_line": "",
+            "refused": "This run cannot be queued: the send planner (scripts/vast/music_plan.py) could not be loaded. "
+                       "Repair or reinstall RulZ Music Trainer."}
 
 
 def plan_for_queue(config: dict, root: str | Path, race: dict | None = None, kit: Any = None,
@@ -952,6 +953,15 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             notify_ok(ok)
         refresh(force=True)
         return True if result is None else result
+
+    async def remove_entry(entry_id: str, job: str) -> None:
+        """0.9.0 review: a waiting run leaves the queue (and its reserved run folders that hold only their marks are
+        freed) only after a confirm."""
+        if not await _confirm(kit, f"Remove {job or 'this run'} from the queue?",
+                              "It has not started. Its reserved run folders are freed if they hold nothing else.",
+                              ok_label="Remove", primary=False):
+            return
+        await act(fl.queue_edit, "remove", entry_id, ok="Removed from the queue.")
 
     async def find_instances() -> None:
         try:
@@ -1686,7 +1696,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                     button(
                         icon="close",
                         kind="ghost",
-                        on_click=lambda _, k=eid: act(fl.queue_edit, "remove", k),
+                        on_click=lambda _, k=eid, j=str(e.get("job") or ""): remove_entry(k, j),
                     ).props("dense round").tooltip("Remove from the queue").mark(f"fleet-queue-remove-{eid}")
             for r in recent[:5]:
                 when = time.strftime("%b %d %H:%M", time.localtime(r.get("time") or 0)) if r.get("time") else ""

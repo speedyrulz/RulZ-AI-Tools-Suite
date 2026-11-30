@@ -117,8 +117,26 @@ def safe_relative(rel) -> bool:
     if not text or text.startswith(("\\\\", "//")):
         return False
     pure = PureWindowsPath(text)
-    return not (pure.drive or pure.root or PurePosixPath(text.replace("\\", "/")).is_absolute()
-                or ".." in pure.parts)
+    if pure.drive or pure.root or PurePosixPath(text.replace("\\", "/")).is_absolute() or ".." in pure.parts:
+        return False
+    return all(windows_safe_part(p) for p in pure.parts)  # MT: 0.9.0 review (alternate data streams, devices)
+
+
+# MT: 0.9.0 review, the same rule as rulzmusic/webui/jobs.py windows_safe_part: a colon in a part is a Windows
+# alternate data stream (run/status.json:x writes a hidden stream of status.json), a device name opens a device
+WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", *(f"COM{i}" for i in range(1, 10)),
+                   *(f"LPT{i}" for i in range(1, 10)), "COM\u00b9", "COM\u00b2", "COM\u00b3", "LPT\u00b9", "LPT\u00b2",
+                   "LPT\u00b3"}
+
+
+def windows_safe_part(part: str) -> bool:
+    """MT: a path part Windows treats as a plain name: no colon, no control character, not a device name (any
+    extension, any case), not ending in a dot or a space."""
+    if not part or part == ".":
+        return part == "."
+    if ":" in part or any(ord(c) < 32 for c in part) or part[-1] in ". ":
+        return False
+    return part.split(".", 1)[0].strip().upper() not in WINDOWS_DEVICES
 
 
 def listing_problem(files, under: str | None = None) -> str:
