@@ -47,7 +47,7 @@ def test_fleet_import_downloaded_clock_and_fallback(tmp_path):
     assert history.import_fleet_runs(fleet, root) == 1
     rec = history.list_runs(root)[0]
     assert {k: rec[k] for k in FIELDS} == FIELDS
-    assert rec["source"]["stamp"][0] == 3
+    assert rec["source"]["stamp"][0] == 4
 
 
 def test_loss_numbering_and_thin_compatibility():

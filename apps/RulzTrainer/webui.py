@@ -4537,6 +4537,104 @@ def history_job_dir(rec: dict, runs: list[dict]) -> Path | None:
     return None if later else d
 
 
+# ---- Previous Runs: Open in Train tab, Queue again, Compare settings (the parts that need no page)
+
+def train_config_keys() -> list[str]:
+    """Every setting a TrainConfig has: what a record that kept only some of them (history.CONFIG_KEYS) lacks."""
+    return [fld.name for fld in dataclasses.fields(TrainConfig)]
+
+
+def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
+    """A Previous Runs record's settings and the names of those it did not record (history.full_config; the job
+    folder's config.yaml counts while that folder still holds this run)."""
+    return history.full_config(rec, history_job_dir(rec, runs), train_config_keys())
+
+
+def config_from_dict(data: dict) -> tuple[TrainConfig, list[str]]:
+    """A TrainConfig from a recorded config the way Load builds one (TrainConfig.parse_report): options this version
+    no longer has are dropped (and named in the second value), options it added take their defaults."""
+    known = set(train_config_keys())
+    unknown = sorted(k for k in data if k not in known)
+    return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known})), unknown
+
+
+def busy_job_names() -> set[str]:
+    """The job names the queue or the running job uses (queue_run's own check)."""
+    taken = _waiting_job_names()
+    if _running() and _job_dir is not None:
+        taken.add(_job_dir.name)
+    return taken
+
+
+def free_job_name(name: str, busy, output_dir, resume_state: str = "") -> str:
+    """name when a new run may use it (no running or waiting run has it, and its folder holds no output, unless the
+    run carries on from its own state), else the next free name (queue_run's rule: runplan.next_free_name)."""
+    from rulztrainer import runplan
+
+    if not runplan.name_in(name, busy) and runplan.job_name_taken(name, output_dir, resume_state, busy) is None:
+        return name
+    return runplan.next_free_name(name, busy, output_dir)
+
+
+def parse_again_seeds(text: str) -> tuple[str, list[int]]:
+    """The Seeds box of Queue again: ("same", []) when empty, ("step", [n]) for "+n" (each run's own seed plus n),
+    else ("list", seeds) for "1-4" or "1, 3, 7" (race.parse_seeds). Raises ValueError with the reason."""
+    word = (text or "").strip()
+    if not word:
+        return "same", []
+    m = re.fullmatch(r"\+\s*(\d+)", word)
+    if m:
+        return "step", [int(m.group(1))]
+    from rulztrainer import race
+
+    try:
+        seeds = race.parse_seeds(word)
+    except ValueError as e:
+        if "seed range" in str(e):
+            raise
+        raise ValueError(f"'{word}' is not a seed list: use 1-4, 1, 3, 7 or +1, or leave it empty.") from e
+    if not seeds:
+        raise ValueError("No seeds in that box.")
+    return "list", seeds
+
+
+def again_variants(job: str, config: dict, seeds_text: str) -> list[tuple[str, dict]]:
+    """The runs Queue again makes from one recorded run: [(job name, config)]. Same seed keeps the job name; a new
+    seed names it <job>_s<seed>. The names still go through free_job_name."""
+    mode, nums = parse_again_seeds(seeds_text)
+    base = job or str(config.get("job_name") or "")
+    if mode == "same":
+        return [(base, {**config, "job_name": base})]
+    own = config.get("seed")
+    own = own if isinstance(own, int) and not isinstance(own, bool) else TrainConfig.seed
+    seeds = [own + nums[0]] if mode == "step" else nums
+    return [(f"{base}_s{s}", {**config, "seed": s, "job_name": f"{base}_s{s}"}) for s in seeds]
+
+
+def compare_table(runs: list[tuple[str, dict, list[str]]]) -> tuple[list[dict], list[dict], bool]:
+    """The Compare settings table for 2-4 runs given as (name, config, settings not recorded): (columns, rows,
+    partial). The first row is the job names, then one row per setting that differs (seed too), by name. Settings a
+    run did not record are left out for every run, so a missing record is not read as a difference."""
+    from rulztrainer import configdiff
+
+    skip = {k for _, _, notrec in runs for k in notrec}
+    names = [name for name, _, _ in runs]
+    columns = [{"name": "setting", "label": "Setting", "field": "setting", "align": "left"}] + [
+        {"name": f"c{i}", "label": name, "field": f"c{i}", "align": "left"} for i, name in enumerate(names)]
+
+    def show(value) -> str:
+        if value is None:
+            return "-"
+        text = ", ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else str(value)
+        return text if len(text) <= 160 else text[:157] + "..."
+
+    rows = [{"setting": "job_name", "head": True,
+             **{f"c{i}": show(cfg.get("job_name")) for i, (_, cfg, _) in enumerate(runs)}}]
+    for key, values in configdiff.diff_many([cfg for _, cfg, _ in runs], ignore=("job_name", *skip)):
+        rows.append({"setting": key, "head": False, **{f"c{i}": show(v) for i, v in enumerate(values)}})
+    return columns, rows, bool(skip)
+
+
 def clip_or_still(path) -> Path:
     """A sample or probe picture's clip (the same name, .webp: a video model's render) when there is one."""
     clip = Path(path).with_suffix(".webp")
@@ -11657,11 +11755,17 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
     ui.timer(0.2, lambda: (refresh_gpus(), refresh_saved(), refresh_view()), once=True)
 
 
-def build_history_tab(charts: list, f: Form | None = None):
+def build_history_tab(charts: list, f: Form | None = None, goto=None):
     """Previous Runs: the saved likeness history of every run (output/_history), any number of them ticked to overlay
     their charts."""
     state = {"runs": [], "view": [], "own": [], "sig": None, "picks": [], "captions": [], "shown": None,
              "fleet_sig": None, "maps_cache": {}, "maps_pics": {}, "maps_shown": None, "left": {}}
+    again_btns: dict = {}  # Open in Train tab, Queue again, Compare settings: (button, how many ticked runs it takes)
+
+    def refresh_again_buttons(count: int) -> None:
+        for key, (button, _) in again_btns.items():
+            ok = count == 1 if key == "open" else 2 <= count <= 4 if key == "compare" else count >= 1
+            button.set_enabled(ok and (key != "open" or (f is not None and goto is not None)))
 
     def selected_runs() -> list[dict]:
         ids = {row["id"] for row in table.selected}
@@ -11695,6 +11799,7 @@ def build_history_tab(charts: list, f: Form | None = None):
 
     def draw():
         picked = selected_runs()
+        refresh_again_buttons(len(picked))
         mode = x_mode.value
         for part, chart, boxes, empty in (("identity", id_chart, id_metrics, id_empty),
                                            ("probes", probe_chart_h, probe_metrics, probe_empty)):
@@ -12066,11 +12171,182 @@ def build_history_tab(charts: list, f: Form | None = None):
                 .tooltip("A summary picture and a PDF of each ticked run (settings, scores, probe renders through "
                          "the run, dataset examples, training maps), written into its job folder's report/ and "
                          "downloaded here. Needs the run's job folder to still hold its files.")
+            again_btns["open"] = (ui.button("Open in Train tab", icon="input", on_click=lambda: open_in_train())
+                                  .props("flat dense")
+                                  .tooltip("Fills the Train tab with the settings of the ticked run, under a free job "
+                                           "name, and takes you there. Undo puts the tab back as it was."), 1)
+            again_btns["again"] = (ui.button("Queue again", icon="replay", on_click=lambda: queue_again()).props("flat dense")
+                                   .tooltip("Adds each ticked run to the queue again with its recorded settings, "
+                                            "optionally with other seeds, on this PC or the Fleet."), 0)
+            again_btns["compare"] = (ui.button("Compare settings", icon="difference", on_click=lambda: compare_settings())
+                                     .props("flat dense")
+                                     .tooltip("Lists the settings that differ between two to four ticked runs."), 2)
+            refresh_again_buttons(0)
             ui.button("Remove from history", icon="delete", on_click=delete).props("flat dense color=negative")
             ui.button("Clear ticks", icon="deselect",
                       on_click=lambda: (setattr(table, "selected", []), table.update(), draw())).props("flat dense")
             ui.space()
             compare = hint("")
+    def open_in_train():
+        """Fill the Train tab from the one ticked run's settings (with Undo), under a job name that is free."""
+        picked = selected_runs()
+        if len(picked) != 1 or f is None or goto is None:
+            ui.notify("Tick one run to open its settings in the Train tab.", type="warning")
+            return
+        rec = picked[0]
+        data, notrec = record_config(rec, state["runs"])
+        if not data:
+            ui.notify("This run has no settings on record.", type="warning")
+            return
+        before, before_base = f.snapshot(), copy.deepcopy(getattr(f, "_base", None))  # the form's values and the rest
+
+        def put_back():
+            f.restore(before)
+            f._base = before_base
+
+        try:
+            cfg, unknown = config_from_dict(data)
+            cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
+            f.from_config(cfg)
+        except Exception as e:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
+            put_back()
+            ui.notify(f"Could not open the settings: {e}", type="negative", multi_line=True)
+            return
+
+        def dismiss():
+            if not note.is_deleted:
+                note.close()
+                note.delete()
+
+        def undo():
+            put_back()
+            dismiss()
+            ui.notify("The Train tab is back as it was.", type="info")
+
+        msg = f"Opened {history_label(rec)} in the Train tab as '{cfg.job_name}'."
+        if notrec:
+            msg += (f" This run did not record {len(notrec)} settings (the model and dataset paths among them); they "
+                    "were left at their defaults, so check them before you start.")
+        if unknown:
+            msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
+        # a notice cannot carry a Python handler, so the Undo is a small card at the bottom of the window
+        with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
+            hint(msg, warn=bool(notrec))
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Undo", icon="undo", on_click=undo).props("flat dense")
+                ui.button("Dismiss", on_click=dismiss).props("flat dense")
+        note.open()
+        ui.timer(30.0, dismiss, once=True)
+        goto("Train")
+
+    async def queue_again():
+        """Queue each ticked run again, for each seed asked for, on this PC or the Fleet."""
+        picked = selected_runs()
+        if not picked:
+            ui.notify("Tick the runs to queue again.", type="warning")
+            return
+        try:
+            has_fleet = VAST_INSTANCE is None and bool(fleet().read()["instances"])
+        except Exception:  # noqa: BLE001 - no fleet file or an unreadable one: This PC only
+            has_fleet = False
+        vast = any((r.get("source") or {}).get("kind") == "vast" for r in picked)
+        with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
+            ui.label("Queue again").classes("rz-setting-title")
+            hint(f"{len(picked)} run{'s' if len(picked) != 1 else ''}, each with its recorded settings. Each run "
+                 "waits in the queue until the ones before it are done.")
+            seeds = ui.input("Seeds").classes("w-full") \
+                .props('placeholder="empty = the same seed"') \
+                .tooltip("Empty runs each with its own seed. +1 adds one to each run's seed. 1-4 or 1, 3, 7 queues "
+                         "every ticked run once per seed, named <job>_s<seed>.")
+            where = None
+            if has_fleet:
+                where = ui.radio({"pc": "This PC", "fleet": "Fleet"}, value="fleet" if vast else "pc").props("inline")
+                hint("On the Fleet the first idle instance takes each run and reads its settings there, so the "
+                     "dataset and model folders in them must exist on the instance.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
+                ui.button("Queue", on_click=lambda: dlg.submit((seeds.value, where.value if where else "pc"))) \
+                    .props("unelevated")
+        result = await dlg
+        dlg.delete()
+        if result is None:
+            return
+        seeds_text, target = result
+        try:
+            parse_again_seeds(seeds_text)
+        except ValueError as e:
+            ui.notify(str(e), type="warning")
+            return
+        queued, refused = 0, []
+        fl = fleet() if target == "fleet" else None
+        busy = busy_job_names()
+        if fl is not None:
+            q = fl.read()["queue"]
+            busy |= {e["job"] for e in q["waiting"] + q["active"]}
+        for rec in picked:
+            who = history_label(rec)
+            data, notrec = record_config(rec, state["runs"])
+            if not data or notrec:
+                refused.append(f"{who}: only some of its settings were recorded, so it cannot be run again as it was.")
+                continue
+            for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
+                try:
+                    cfg, _ = config_from_dict(config)
+                    job = free_job_name(job, busy, cfg.output_dir, cfg.resume_state)
+                    config = {**config, "job_name": job}
+                    cfg.job_name = job
+                    if fl is None:
+                        ok, msg = queue_run(validated_config(cfg))
+                    else:
+                        import rulz_fleet
+
+                        def enqueue(job=job, config=config):
+                            entries = fl.plan(job, config)
+                            rulz_fleet.check_entries(fl, entries)
+                            fl.enqueue(entries=entries)
+
+                        await run.io_bound(enqueue)
+                        ok, msg = True, ""
+                except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
+                    ok, msg = False, str(e) or type(e).__name__
+                if ok:
+                    queued += 1
+                    busy.add(job)
+                else:
+                    refused.append(f"{who} ({job}): {msg}")
+        where_to = "the Fleet queue" if fl is not None else "the queue"
+        text = f"Queued {queued} run{'s' if queued != 1 else ''} in {where_to}."
+        if refused:
+            text += f" {len(refused)} not queued: " + " ".join(refused)
+        ui.notify(text, type="warning" if refused else "positive", multi_line=True, timeout=12000 if refused else 5000)
+
+    async def compare_settings():
+        """The settings that differ between 2-4 ticked runs, one column per run."""
+        picked = selected_runs()
+        if not 2 <= len(picked) <= 4:
+            ui.notify("Tick two to four runs to compare their settings.", type="warning")
+            return
+        runs = []
+        for rec in picked:
+            data, notrec = record_config(rec, state["runs"])
+            runs.append((history_label(rec), data, notrec))
+        columns, rows, partial = compare_table(runs)
+        with ui.dialog() as dlg, ui.card().classes("w-[64rem] max-w-full"):
+            ui.label("Compare settings").classes("rz-setting-title")
+            if len(rows) == 1:
+                hint("These runs have the same settings, apart from the job name.")
+            grid = ui.table(columns=columns, rows=rows, row_key="setting",
+                            pagination={"rowsPerPage": 0}).props("flat dense").classes("w-full rz-compare-table")
+            grid.add_slot("body-cell", '<q-td :props="props" :class="props.row.head ? \'text-weight-bold\' : \'\'">'
+                                       '{{ props.value }}</q-td>')
+            if partial:
+                hint("Settings a run did not record are not compared.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Close", on_click=dlg.close).props("flat")
+        dlg.open()
+        await dlg
+        dlg.delete()
+
     async def make_reports():
         """The run report (runreport.py) of every ticked run whose job folder still holds its files."""
         from rulztrainer import runreport
@@ -18869,7 +19145,7 @@ def build_page(local: bool = True):
         # ------------------------------------------------------------ Previous Runs
         with ui.tab_panel(tab_history):
             with ui.column().classes("rz-page gap-4 rz-history"):
-                build_history_tab(charts, f)
+                build_history_tab(charts, f, goto=goto)
 
         # ------------------------------------------------------------ Test LoRAs
         with ui.tab_panel(tab_loratest):
@@ -19620,6 +19896,8 @@ used different probe settings (prompts, seed, size, steps, guidance, turbo LoRA 
 their probes are not the same test then. The images are kept with the run, as small JPEG copies in
 `output/_history/<run id>/`, so a later run with the same job name does not replace them; *Remove from history* deletes
 them too. Runs saved before v2.4.0 get theirs from *Import old runs* while their job folder still holds that same run.
+
+**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
 
 ## Identity training (character LoRAs)
 The **Identity training preset** switch (top of the Train tab, or *Character / person* in the Wizard) applies the
