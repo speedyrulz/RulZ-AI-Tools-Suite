@@ -724,7 +724,10 @@ class SendManager:
             status = row["status"]
             install = False  # MT: a running instance without the install is offered with "Install ... on it"
             rt = bool(row.get("is_rt"))  # MT: RulZ AI Trainer's own instance
-            if status == "running" and row["is_rulz"]:
+            # MT: installed beside RulZ AI Trainer, an instance never carries our marks: the Fleet's last look says it
+            # has the install (REMOTE_DIR/.provisioned), so it is not offered "Install" again (GPU check 2026-11-30)
+            installed = bool((snap.get("trainer") or {}).get("provisioned"))
+            if status == "running" and (row["is_rulz"] or installed):
                 selectable, reason = True, ""
             elif status == "running":
                 selectable, install = True, True
@@ -780,7 +783,10 @@ class SendManager:
             row = next((r for r in self._rows(fresh=True).values() if r["id"] == int(instance)), None)
             if row is None:
                 raise SendError(f"Instance {instance} is not on your vast.ai account.")
-            if row["status"] == "running" and not row["is_rulz"] and not install:  # MT: unless installing on it
+            # MT: set up = our marks, or the Fleet's last look found the install (beside RulZ AI Trainer, say)
+            set_up = row["is_rulz"] or bool(((self.fleet.snapshots().get(str(row["id"])) or {}).get("trainer")
+                                             or {}).get("provisioned"))
+            if row["status"] == "running" and not set_up and not install:  # MT: unless installing on it
                 raise SendError(f"Instance {instance} is not set up for {music_identity.APP}: install "
                                 f"{music_identity.APP} on it first.")
             if row["status"] in ("stopped", "exited") and not start:
@@ -793,7 +799,7 @@ class SendManager:
                                 "nothing was started. Look at the new price and try again.")
             gpus, per_hour = row["num_gpus"], row["dph_total"]
             # MT: the install only for a running instance that is not set up (never beside a template's own setup)
-            install = bool(install and row["status"] == "running" and not row["is_rulz"])
+            install = bool(install and row["status"] == "running" and not set_up)
             if row.get("is_rt"):  # MT: RulZ AI Trainer's instance: the Music Trainer never stops it
                 after = "leave"
         else:

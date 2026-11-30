@@ -3035,9 +3035,12 @@ class SendDialog:
         out_root = out_root() if callable(out_root) else out_root
         if out_root and accepts(manager.create, "output_root"):
             kw["output_root"] = Path(str(out_root))
+        # MT: the after-run choice is remembered only when it was the user's (on this app's own instance or a rent);
+        # the forced "leave" of RT_APP's instance must not become the default for later rentals (GPU check 2026-11-30)
+        remember = {"after": self.after} if not self.rt() and (self.ours() or self.after_touched) else {}
         try:
-            await run.io_bound(functools.partial(self.vast.services.get_market().set_prefs, after=self.after,
-                                                 idle_minutes=self.idle))
+            await run.io_bound(functools.partial(self.vast.services.get_market().set_prefs, idle_minutes=self.idle,
+                                                 **remember))
         except Exception:  # noqa: BLE001  (not remembered)
             pass
         send, pending = None, ""
