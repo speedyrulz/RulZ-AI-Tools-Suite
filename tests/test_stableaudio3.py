@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import types
 from pathlib import Path
 
 import numpy as np
@@ -620,6 +621,58 @@ def test_build_with_local_files_loads_the_weights_from_model_safetensors(tmp_pat
     for key, value in loaded.items():
         assert torch.equal(value, source[key]), key
     assert stage.license_file() == folder / "LICENSE.md"
+
+
+# ---- SAME chunked encode and one text-encoder load per encode run
+
+def test_codec_encodes_in_chunks_as_the_official_pretransform():
+    from rulzmusic.families.stableaudio3.vendor.factory import create_autoencoder_from_config
+    from rulzmusic.families.stableaudio3.vendor.models.pretransforms import AutoencoderPretransform
+
+    cfg = st.tiny_model_config(medium_like=True)
+    torch.manual_seed(0)
+    ae = create_autoencoder_from_config(cfg["model"], st.SAMPLE_RATE).eval()
+    official = AutoencoderPretransform(ae, chunked=cfg["model"]["pretransform"]["chunked"])
+    codec = fam.StableAudio3Codec(autoencoder=ae, chunked=True)
+    audio = torch.randn(2, 300 * st.DOWNSAMPLING) * 0.1  # longer than one 128-frame chunk
+    with torch.no_grad():
+        torch.manual_seed(5)
+        want = official.encode(ae.preprocess_audio_for_encoder(audio, st.SAMPLE_RATE))
+        torch.manual_seed(5)
+        got = codec.encode(audio)
+    assert got.shape == (1, 300, 16) and torch.equal(got, want.transpose(1, 2))
+    stage, _, _ = make_stage()
+    assert stage.cache_settings()["codec_chunked"] is True  # the tiny config, like the real ones, says chunked
+
+
+def test_the_text_encoder_is_loaded_once_per_encode_run(tmp_path, monkeypatch):
+    import transformers
+
+    from rulzmusic import train as cli
+    from rulzmusic.families.stableaudio3.family import files_in
+
+    loads = []
+
+    def fake_load(folder, config=None, **kw):
+        loads.append(folder)
+        return FakeEncoder()
+
+    monkeypatch.setattr(transformers.T5GemmaEncoderModel, "from_pretrained", staticmethod(fake_load))
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", staticmethod(lambda folder: FakeTokenizer()))
+    monkeypatch.setattr(transformers.AutoConfig, "from_pretrained",
+                        staticmethod(lambda folder: types.SimpleNamespace()))
+    model, cfg = tiny_model()
+    licence = tmp_path / "L.md"
+    licence.write_text("x", encoding="utf-8")
+    files = files_in(write_model_dir(tmp_path / "repo", model, cfg, licence), "medium-base")
+    stage = st.StableAudio3Stage(st.SA3Settings(variant="medium-base", model_dtype="float32", device="cpu",
+                                                max_seconds=4.0), files, codec=FakeCodec())
+    family = fam.StableAudio3Family(settings=stage.settings)
+    family.stages = {"acoustic": stage}
+    run_cfg = _run_config(tmp_path)
+    items = cli.encode_dataset(run_cfg, family, stage)
+    assert len(items) == 3 and len(loads) == 1
+    assert stage._text_encoder is None  # released after the run
 
 
 # ---- ComfyUI DoRA scale and the all-or-nothing install
