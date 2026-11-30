@@ -1414,6 +1414,22 @@ def test_discovery_leaves_out_an_open_rent_and_a_rental_the_send_does_not_name_y
     assert "3" in fleet.read()["instances"]
 
 
+def test_discovery_never_adopts_a_music_trainer_instance(tmp_path):
+    rt = {"id": 3, "actual_status": "running", "label": "rulz-trainer-abc", "extra_env": [["RULZ_REPO", "x"]]}
+    by_label = {"id": 4, "actual_status": "running", "label": "rulz-music-ab12cd34", "extra_env": []}
+    by_env = {"id": 5, "actual_status": "running", "label": "x", "extra_env": [["RULZMUSIC_BRANCH", "b"]]}
+    mixed = Fleet(home=tmp_path / "a", list_instances=lambda: [rt, by_label, by_env])
+    mixed.discover()
+    assert sorted(mixed.read()["instances"]) == ["3"]
+    only = Fleet(home=tmp_path / "b", list_instances=lambda: [by_label, by_env])
+    only.discover()  # no recognised instance: the every-running-instance fallback still leaves Music's out
+    assert only.read()["instances"] == {}
+    plain_one = {"id": 6, "actual_status": "running", "label": "other", "extra_env": []}
+    fallback = Fleet(home=tmp_path / "c", list_instances=lambda: [by_label, plain_one])
+    fallback.discover()
+    assert sorted(fallback.read()["instances"]) == ["6"]
+
+
 def test_discovery_asks_an_overriding_predicate_too(tmp_path):
     raw = [{"id": 3, "actual_status": "running", "label": "a", "extra_env": [["RULZ_REPO", "x"]]},
            {"id": 4, "actual_status": "running", "label": "b", "extra_env": [["RULZ_REPO", "x"]]}]

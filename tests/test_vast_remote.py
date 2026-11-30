@@ -45,6 +45,29 @@ def test_the_running_rulztrainer_instance_is_picked_over_others():
     assert remote.pick_instance([plain(), LIVE])["id"] == 11
 
 
+def music(i=21, **kw):
+    return dict(plain(i), label="rulz-music-ab12cd34", **kw)
+
+
+def test_a_music_trainer_instance_is_recognised_by_label_or_env_name():
+    assert remote.is_music_trainer(music())
+    assert remote.is_music_trainer(dict(plain(22), extra_env=[["RULZMUSIC_BRANCH", "x"]]))
+    assert remote.is_music_trainer(dict(plain(23), extra_env={"RULZMUSIC_REPO": "x"}))
+    assert not remote.is_music_trainer(LIVE) and not remote.is_music_trainer(plain())
+
+
+def test_a_music_trainer_instance_is_never_picked_even_as_the_only_one_running():
+    with pytest.raises(remote.Unreachable, match="No running RulZ AI Trainer instance"):
+        remote.pick_instance([music()])
+    with pytest.raises(remote.Unreachable, match="No running RulZ AI Trainer instance"):
+        remote.pick_instance([dict(plain(22), extra_env=[["RULZMUSIC_BRANCH", "x"]]), plain(14, "stopped")])
+
+
+def test_the_fallback_to_a_lone_running_instance_skips_music_instances():
+    assert remote.pick_instance([music(), plain()])["id"] == 12
+    assert remote.pick_instance([music(), LIVE])["id"] == 11
+
+
 def test_the_dockerfile_image_counts_as_rulztrainer():
     baked = dict(plain(13), image_uuid="me/rulztrainer:latest")
     assert remote.pick_instance([plain(), baked])["id"] == 13
