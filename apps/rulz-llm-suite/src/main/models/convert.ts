@@ -74,6 +74,28 @@ export interface ConverterDeps {
 
 const fail = (error: string, logTail: string[] = []): AdapterConvertResult => ({ ok: false, error, logTail })
 
+/**
+ * With neither a base folder nor a model id chosen, the base named in adapter_config.json becomes an explicit
+ * `--base-model-id` (a plain owner/name id) or `--base` (a folder on a local drive), so convert_lora_to_gguf.py never reads
+ * base_model_name_or_path itself: a UNC path there would make Windows hand the user's NTLM hash to that host. Anything else,
+ * including a file this parser reads differently from Python's, stops the conversion (fail closed).
+ */
+export async function pinAdapterBase(req: AdapterConvertRequest): Promise<{ req: AdapterConvertRequest } | { error: string }> {
+  if (req.baseDir.trim() || req.baseModelId.trim()) return { req }
+  const ask = 'Choose the base model folder or give its Hugging Face model id.'
+  let named: unknown
+  try {
+    const raw = await fs.readFile(join(req.peftDir, 'adapter_config.json'), 'utf8')
+    named = (JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw) as { base_model_name_or_path?: unknown } | null)?.base_model_name_or_path
+  } catch {
+    return { error: `adapter_config.json could not be read to find the base model. ${ask}` }
+  }
+  if (typeof named !== 'string' || !named) return { error: `adapter_config.json does not name its base model. ${ask}` }
+  if (hfRepoId(named) === named) return { req: { ...req, baseModelId: named } }
+  if (named === named.trim() && isAbsolute(named) && isLocalDrivePath(named)) return { req: { ...req, baseDir: named } }
+  return { error: `adapter_config.json names a base model that is neither a Hugging Face model id nor a folder on a local drive, so it is not used. ${ask}` }
+}
+
 /** A path on a local drive (`C:\...`, or `/...` outside Windows); never a UNC or device path. */
 export function isLocalDrivePath(p: string, platform: NodeJS.Platform = process.platform): boolean {
   if (/^[\\/]{2}/.test(p)) return false
@@ -198,38 +220,11 @@ export class AdapterConverter {
       }
     } else {
       const fetchFn = this.deps.fetch
-      let named = req.baseModelId.trim()
-      const fromAdapter = !named
-      if (!named) {
-        try {
-          const raw = await fs.readFile(join(req.peftDir, 'adapter_config.json'), 'utf8')
-          const cfg = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw) as { base_model_name_or_path?: unknown }
-          named = typeof cfg.base_model_name_or_path === 'string' ? cfg.base_model_name_or_path.trim() : ''
-        } catch {
-          named = ''
-        }
-      }
-      // A local base folder named by the adapter is used like a chosen base folder when it holds an Inkling 2 config.
-      // The name comes from the adapter's own file, so only a drive path is opened: a UNC or device path (\\host\share,
-      // //host, \\?\, \\.\) would make Windows sign in to that host and hand it the user's NTLM hash.
-      // The converter script reads base_model_name_or_path itself when it gets neither --base nor --base-model-id, so such a
-      // path must stop the conversion here, before Python sees it. A path the user typed as the model id is their choice.
-      if (fromAdapter && named && /^[\\/]{2}/.test(named)) {
-        return {
-          error:
-            'adapter_config.json names a network or device path as its base model, which is not opened. Choose the base model folder or give its Hugging Face model id instead.'
-        }
-      }
+      // run() has already pinned the adapter's own base name (pinAdapterBase), so this is a model id or path the user gave.
+      const named = req.baseModelId.trim()
       if (named && isAbsolute(named)) {
-        if (!isLocalDrivePath(named)) {
-          if (fromAdapter) {
-            return {
-              error:
-                'adapter_config.json names a base model that is not on a local drive, which is not opened. Choose the base model folder or give its Hugging Face model id instead.'
-            }
-          }
-          return { req }
-        }
+        // Only a drive path is opened: a UNC or device path would make Windows sign in to that host.
+        if (!isLocalDrivePath(named)) return { req }
         let localType = ''
         try {
           localType = configModelType(await fs.readFile(join(named, 'config.json'), 'utf8'))
@@ -311,14 +306,17 @@ export class AdapterConverter {
     return { req: { ...next, peftDir: peft } }
   }
 
-  private async run(req: AdapterConvertRequest): Promise<AdapterConvertResult> {
+  private async run(asked: AdapterConvertRequest): Promise<AdapterConvertResult> {
     const py = await this.deps.findPython()
     const status = await this.status()
     if (!status.available || !status.script || !py) return fail(status.error ?? 'The converter is not available.')
 
-    if (!req.peftDir || !existsSync(join(req.peftDir, 'adapter_config.json'))) {
+    if (!asked.peftDir || !existsSync(join(asked.peftDir, 'adapter_config.json'))) {
       return fail('The adapter folder has no adapter_config.json.')
     }
+    const pinned = await pinAdapterBase(asked)
+    if ('error' in pinned) return fail(pinned.error)
+    const req = pinned.req
     if (req.baseDir.trim() && !existsSync(join(req.baseDir, 'config.json'))) return fail('The base model folder has no config.json.')
     const outName = sanitizeOutName(req.outName)
     if (!outName) return fail('Give the result a file name.')

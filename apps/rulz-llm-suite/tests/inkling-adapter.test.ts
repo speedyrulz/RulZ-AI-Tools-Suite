@@ -320,12 +320,32 @@ describe('AdapterConverter with Inkling 2', () => {
       writeFileSync(join(s.peft, 'adapter_config.json'), JSON.stringify({ base_model_name_or_path: path, target_modules: [] }))
       const r = await s.conv.convert(request(s.peft, { baseModelId: '' }))
       expect(r.ok).toBe(false)
-      expect(!r.ok && r.error).toMatch(/network or device path/)
+      expect(!r.ok && r.error).toMatch(/neither a Hugging Face model id nor a folder on a local drive/)
     }
     expect(urls).toEqual([])
     expect(s.calls).toHaveLength(0)
+    // Fail closed: a missing field, a file only Python would read (NaN), a padded id or a relative path never reach Python.
+    for (const raw of ['{"target_modules":[]}', '{"base_model_name_or_path":"\\\\\\\\h\\\\s","r":NaN}', '{"base_model_name_or_path":" org/m"}', '{"base_model_name_or_path":"models/../x"}', '{"base_model_name_or_path":42}']) {
+      writeFileSync(join(s.peft, 'adapter_config.json'), raw)
+      const r = await s.conv.convert(request(s.peft, { baseModelId: '' }))
+      expect(r.ok).toBe(false)
+      expect(!r.ok && r.error).toMatch(/Choose the base model folder/)
+    }
+    expect(s.calls).toHaveLength(0)
+    // A plain id named by the adapter is passed explicitly, so the script never reads the field itself.
+    writeFileSync(join(s.peft, 'adapter_config.json'), JSON.stringify({ base_model_name_or_path: 'org/m' }))
+    const pinnedId = await s.conv.convert(request(s.peft, { baseModelId: '' }))
+    expect(pinnedId.ok).toBe(true)
+    // (This fake Hugging Face answers an Inkling 2 config, so the id became a fetched --base folder.)
+    const last = s.calls.at(-1)!.args
+    expect(last.includes('--base') || last.includes('--base-model-id')).toBe(true)
+    // Not an Inkling 2 base: the id itself goes as --base-model-id.
+    const plain = setup({ fetchFn: okFetch('{"model_type":"llama"}') })
+    writeFileSync(join(plain.peft, 'adapter_config.json'), JSON.stringify({ base_model_name_or_path: 'org/llama' }))
+    expect((await plain.conv.convert(request(plain.peft, { baseModelId: '' }))).ok).toBe(true)
+    expect(plain.calls[0].args).toEqual(expect.arrayContaining(['--base-model-id', 'org/llama']))
     // A base folder or model id chosen by the user wins: the script then never reads the adapter's own field.
-    const chosen = await s.conv.convert(request(s.peft, { baseModelId: 'org/m' }))
+    const chosen = await s.conv.convert(request(s.peft, { baseModelId: 'org/m', outName: 'chosen' }))
     expect(chosen.ok).toBe(true)
   })
 
