@@ -12966,10 +12966,16 @@ NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your 
                     "webhook": "https://... (it gets a JSON message: title, text and event)"}
 
 
-async def open_notify_dialog() -> None:
-    """Notifications: one card per channel (service, URL, on or off, which events), a test button, Save."""
+async def open_notify_dialog(local: bool = False) -> None:
+    """Notifications: one card per channel (service, URL, on or off, which events), a test button, Save. Only for a
+    page opened on this PC: the URLs are secrets, and a test send reaches any address this PC can reach."""
+    if not local:
+        ui.notify("Notifications can only be set up on the PC the WebUI runs on.", type="warning")
+        return
     saved = rulz_notify.load(SETTINGS_FILE)
     channels = saved["channels"]
+    for ch in channels:
+        ch["_saved"] = ch["url"]  # kept on the server; the page only ever gets the masked form
     errors = notifier().last_errors()
     with ui.dialog() as dlg, ui.card().classes("w-[46rem] max-w-full gap-3"):
         ui.label("Notifications").classes("rz-setting-title")
@@ -12993,11 +12999,14 @@ async def open_notify_dialog() -> None:
                               on_change=lambda e, c=ch: (c.update(kind=e.value), draw())).classes("w-56")
                     ui.space()
                     ui.switch("On", value=ch["enabled"], on_change=lambda e, c=ch: c.update(enabled=bool(e.value)))
-                url = ui.input("URL", value=ch["url"], password=True, password_toggle_button=True,
-                               placeholder=NOTIFY_URL_HINTS[ch["kind"]],
-                               on_change=lambda e, c=ch: c.update(url=(e.value or "").strip())).classes("w-full")
-                hint(f"Saved: {rulz_notify.mask(ch['url'])}. The URL is a secret: keep it to yourself."
-                     if ch["url"] else "The URL is a secret: keep it to yourself.")
+                # the saved URL never goes to the page: the box starts empty, typing replaces it, empty keeps it
+                ui.input("URL" if not ch.get("_saved") else "New URL (empty keeps the saved one)", value="",
+                         password=True, password_toggle_button=True,
+                         placeholder=NOTIFY_URL_HINTS[ch["kind"]],
+                         on_change=lambda e, c=ch: c.update(url=(e.value or "").strip() or c.get("_saved", ""))) \
+                    .classes("w-full")
+                hint(f"Saved: {rulz_notify.mask(ch['_saved'])}. The URL is a secret: keep it to yourself."
+                     if ch.get("_saved") else "The URL is a secret: keep it to yourself.")
                 for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS)):
                     ui.label(title).classes("text-sm font-medium")
                     with ui.row().classes("w-full gap-x-4 gap-y-0"):
@@ -13033,7 +13042,8 @@ async def open_notify_dialog() -> None:
                 ui.notify("A channel's URL must start with http:// or https://.", type="warning")
                 return
             try:
-                rulz_notify.save(SETTINGS_FILE, {"channels": [c for c in channels if c["url"]],
+                rulz_notify.save(SETTINGS_FILE, {"channels": [{k: v for k, v in c.items() if k != "_saved"}
+                                                              for c in channels if c["url"]],
                                                  "fleet_cursor_owner": saved["fleet_cursor_owner"]})
             except OSError as e:
                 ui.notify(f"Could not save the settings: {e}", type="negative")
@@ -18563,9 +18573,11 @@ def build_page(local: bool = True):
                     with ui.row().classes("w-full items-center gap-2"):
                         queue_state = ui.label("").classes("text-sm font-medium")
                         ui.space()
-                        ui.button("Notifications", icon="notifications", on_click=open_notify_dialog,
-                                  color=None).props("flat dense no-caps") \
-                            .tooltip("Messages to ntfy, Discord or a webhook when runs end or the queue is empty")
+                        if local:  # the URLs are secrets and a test send reaches this PC's network: local pages only
+                            ui.button("Notifications", icon="notifications",
+                                      on_click=lambda: open_notify_dialog(local), color=None) \
+                                .props("flat dense no-caps") \
+                                .tooltip("Messages to ntfy, Discord or a webhook when runs end or the queue is empty")
                         queue_pause = ui.button("", on_click=lambda: (QUEUE.set_paused(
                             not QUEUE.snapshot()["paused"]), queue_draw(force=True)), color=None) \
                             .props("outline dense no-caps")
@@ -18584,8 +18596,12 @@ def build_page(local: bool = True):
                          "Resume it.")
                     queue_list = ui.column().classes("w-full gap-1")
                     after_select = after_command = None
-                    if VAST_INSTANCE is None:  # (a vast.ai instance stops itself instead: see below)
+                    # local pages only: the command runs on this PC, so a page opened over Tailscale or the network
+                    # must not set it (a vast.ai instance stops itself instead: see below)
+                    if VAST_INSTANCE is None and local:
                         def after_changed(_e=None):
+                            if not local:
+                                return
                             AFTER_QUEUE.configure(after_select.value, after_command.value or "")
                             after_command.visible = after_select.value == "command"
                             try:

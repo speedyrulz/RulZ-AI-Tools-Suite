@@ -202,6 +202,10 @@ nothing*, as it does when you cancel. Nothing happens, and you are told why, if 
 send, or rendering on this PC is still going when the countdown ends. It is not offered on a vast.ai instance, which
 has its own stop switch.
 
+Both are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command runs
+on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
+dialog shows it masked, and you type a new one to replace it.
+
 **One name, one run.** *Start training* and *Add to queue* also refuse a job name whose folder already holds an
 earlier run's files, and name the next free one (`my_lora_2`, `my_lora_3`, ...; a name that ends in a number counts on
 from it). Two runs in one folder mix their checkpoints, training states, samples and probe records, and the later one
