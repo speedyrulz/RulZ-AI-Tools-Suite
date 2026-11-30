@@ -434,6 +434,10 @@ def test_amendment_5_running_instance_without_install_shows_install_rulz_music_t
     assert v.instance_needs_install(unprov) is True
     assert "Install RulZ Music Trainer on it" in v.instance_row_text(unprov)
     assert "takes about 10 minutes" in v.INSTALL_NOTE and "rulz-music-" in v.INSTALL_NOTE  # review F2c
+    # RT's and labelled instances are never labelled, so their note has no label sentence (GPU check 2026-11-30)
+    for row in ({"rt": True}, {"label": "mine"}):
+        note = v.install_note(row)
+        assert note.startswith(v.INSTALL_BASE) and "rulz-music-" not in note
     explicit_false = {"id": 16, "status": "running", "gpu_name": "RTX 4090", "num_gpus": 1, "per_hour": 0.45,
                       "is_rulz": True, "provisioned": False}
     assert v.instance_needs_install(explicit_false) is True
@@ -583,6 +587,46 @@ def test_the_sends_loop_holds_steps_and_survives_a_bad_beat():
     sleeps = []
     v.sends_loop(FakeServices(manager=Manager()), every=3.0, sleep=sleeps.append, rounds=3)
     assert calls.count("step") == 3 and calls.count("hold") == 3 and sleeps == [3.0, 3.0, 3.0]
+
+
+def test_the_fleet_loop_steps_the_fleet_and_survives_a_bad_look():
+    """GPU check 2026-11-30: without this loop a sent run stayed in the Fleet queue for ever (nobody looked)."""
+    calls = []
+
+    class Fleet:
+        def step(self):
+            calls.append("step")
+            if len(calls) == 1:
+                raise RuntimeError("one bad look")
+
+    services = FakeServices()
+    services.get_fleet = lambda: Fleet()
+    sleeps = []
+    v.fleet_loop(services, every=2.0, sleep=sleeps.append, rounds=3)
+    assert calls == ["step"] * 3 and sleeps == [2.0, 2.0, 2.0]
+    services.get_fleet = lambda: None
+    sleeps.clear()
+    v.fleet_loop(services, every=2.0, sleep=sleeps.append, rounds=1)
+    assert sleeps == [30.0]
+
+
+def test_start_loops_starts_the_fleet_loop(monkeypatch):
+    started = []
+
+    class Thread:
+        def __init__(self, target=None, name=None, daemon=None):
+            self.name = name
+
+        def start(self):
+            started.append(self.name)
+
+    monkeypatch.setattr(v.threading, "Thread", Thread)
+    monkeypatch.setattr(v.WATCH, "start", lambda *a, **k: None)
+    v.start_loops(True)
+    assert "rulz-fleet" in started and "rulz-vast-sends" in started
+    started.clear()
+    v.start_loops(False)
+    assert started == []
 
 
 def test_a_missing_send_manager_only_slows_the_beat():

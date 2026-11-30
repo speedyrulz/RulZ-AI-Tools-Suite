@@ -2577,7 +2577,9 @@ def test_an_instance_with_its_own_label_is_installed_but_never_relabelled(world)
     m.provisioned = False
     world.market.rows[2] = mrow(2, is_rulz=False, label="my-box")
     row = next(r for r in world.mgr.instances() if r["id"] == 2)
-    assert send_module.LABELLED_NOTE in row["reason"] and "rulz-music-" in row["reason"]
+    # it keeps its label, so the reason has no "gets the label rulz-music-" sentence (GPU check 2026-11-30)
+    assert send_module.LABELLED_NOTE in row["reason"] and "rulz-music-" not in row["reason"]
+    assert row["reason"].startswith(send_module.INSTALL_BASE)
     send = world.create(job="a", instance=2, install=True, after="leave")
     world.until(lambda: m.install_runs)
     m.installing, m.provisioned = False, True
