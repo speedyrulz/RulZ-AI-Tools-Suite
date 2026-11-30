@@ -28,6 +28,16 @@ def check(folder: Path) -> tuple[float, float, list[str]]:
     import torch
     from safetensors.torch import load_file
 
+    # ComfyUI parses its command line once, when comfy.cli_args is first imported: --cpu must be set before that,
+    # or model_management asks CUDA for a device and fails with no GPU visible.
+    saved_argv = sys.argv
+    sys.argv = ["main.py", "--cpu"]
+    try:
+        import comfy.options
+        comfy.options.enable_args_parsing()
+        import comfy.cli_args  # noqa: F401
+    finally:
+        sys.argv = saved_argv
     import comfy.lora
     import comfy.model_detection
     import comfy.ops
