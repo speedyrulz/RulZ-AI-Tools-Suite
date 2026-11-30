@@ -9,6 +9,8 @@ import { useApp, type Page } from './app'
 import { useGrid } from './grid'
 import { useLoraMerge } from './loraMerge'
 import { useMerge } from './merge'
+import { blockState, useQuant } from './quant'
+import { quantBlockReason } from '../lib/quant'
 
 interface HistoryStore {
   entries: HistoryEntry[]
@@ -23,7 +25,7 @@ interface HistoryStore {
   reopen: (e: HistoryEntry) => Promise<boolean>
   /** Reopen, then press that page's start through its store (so the store's and the main process's checks apply). */
   rerun: (e: HistoryEntry) => Promise<void>
-  /** Merge and LoRA merge entries only (the saved file stays). */
+  /** Merge, LoRA merge and quantize entries only (the saved file stays). */
   remove: (e: HistoryEntry) => Promise<void>
   openInResults: (gridId: string) => Promise<void>
   init: () => () => void
@@ -110,6 +112,11 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       openPage('loras')
       return true
     }
+    if (e.kind === 'quantize') {
+      useQuant.getState().replaceRecipe(e.job.recipe)
+      openPage('quantize')
+      return true
+    }
     openPage('sweep')
     return useGrid.getState().loadRequest(e.job.request)
   },
@@ -118,13 +125,24 @@ export const useHistory = create<HistoryStore>((set, get) => ({
     const blocked = rerunBlockReason(e, {
       connected: connected(),
       merges: useMerge.getState().jobs,
-      loraMerges: useLoraMerge.getState().jobs
+      loraMerges: useLoraMerge.getState().jobs,
+      quantizes: useQuant.getState().jobs
     })
     if (blocked) {
       toast.error(blocked)
       return
     }
     const ok = await get().reopen(e)
+    if (e.kind === 'quantize') {
+      await useQuant.getState().ensureReady()
+      const reason = quantBlockReason(blockState(useQuant.getState()))
+      if (reason) {
+        toast.error(`Re-run did not start: ${reason}`)
+        return
+      }
+      await useQuant.getState().start()
+      return
+    }
     if (e.kind === 'merge') {
       const snap = snapshotOf(useMerge.getState().recipe)
       // The page runs its source-file check when the recipe changes; wait for it, then apply the button's own conditions.

@@ -4,6 +4,7 @@ import type { GridJob } from '@shared/grid'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
+import type { QuantJob, QuantLogEvent } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
@@ -14,6 +15,7 @@ import { LoraMergeService } from './loras/service'
 import loraWorkerPath from './loras/worker?modulePath'
 import { listGpus } from './server/gpus'
 import { MergeRunner } from './merge/runner'
+import { QuantService } from './quant/service'
 import { OwnServer } from './server/ownServer'
 import { runPreflight } from './server/preflight'
 import { cleanupOldTempScripts, createWslRunner } from './server/wsl'
@@ -32,8 +34,11 @@ let settings!: SettingsStore
 let ownServer!: OwnServer
 let mergeRunner!: MergeRunner
 let loraMerge!: LoraMergeService
+let quant!: QuantService
 let grids!: GridService
 let history!: HistoryStore
+/** history.json writes still in progress (awaited before the app quits). */
+const pendingHistoryWrites = new Set<Promise<void>>()
 /** Servers the app did not start whose queue the user agreed to share, this session only. */
 const acceptedSharedQueues = new Set<string>()
 
@@ -157,6 +162,13 @@ function registerIpc(): void {
   handle('loraMerge:cancel', (id) => loraMerge.cancel(id))
   handle('loraMerge:jobs', () => loraMerge.jobs())
   handle('loraMerge:list', () => loraMerge.list())
+  handle('quant:probe', () => quant.probe())
+  handle('quant:listModels', () => quant.list())
+  handle('quant:inspect', (name) => quant.inspect(name))
+  handle('quant:start', (recipe) => quant.start(recipe))
+  handle('quant:cancel', (id) => quant.cancel(id))
+  handle('quant:jobs', () => quant.jobs())
+  handle('quant:log', (id) => quant.log(id))
   handle('grid:loadTemplate', (path) => grids.loadTemplate(path))
   handle('grid:start', (req) => grids.start(req))
   handle('grid:cancel', (id) => grids.cancel(id))
@@ -172,7 +184,7 @@ function registerIpc(): void {
     return entries.sort((a, b) => b.job.createdAt - a.job.createdAt)
   })
   handle('history:remove', async (kind, id) => {
-    if (kind !== 'merge' && kind !== 'loraMerge') throw new Error('Only merges and LoRA merges can be removed here.')
+    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'quantize') throw new Error('Only merges, LoRA merges and quantize runs can be removed here.')
     if (typeof id !== 'string' || id === '') throw new Error('That entry is not known.')
     await history.remove(kind, id)
     broadcast('history:changed', null)
@@ -280,14 +292,18 @@ async function main(): Promise<void> {
   const FINAL = ['done', 'error', 'cancelled']
   /** Keeps history.json in step with a merge or LoRA merge in a final status (also later updates such as
    *  Move into models). The store ignores identical updates, so only real changes are broadcast. */
-  const recordFinal = (entry: { kind: 'merge'; job: MergeJob } | { kind: 'loraMerge'; job: LoraMergeJob }): void => {
+  const recordFinal = (
+    entry: { kind: 'merge'; job: MergeJob } | { kind: 'loraMerge'; job: LoraMergeJob } | { kind: 'quantize'; job: QuantJob }
+  ): void => {
     if (!FINAL.includes(entry.job.status)) return
-    history
+    const write = history
       .record(entry)
       .then((changed) => {
         if (changed) broadcast('history:changed', null)
       })
       .catch((e) => console.error('Could not write the history entry:', e))
+      .finally(() => pendingHistoryWrites.delete(write))
+    pendingHistoryWrites.add(write)
   }
   mergeRunner.on('job', (job: MergeJob) => {
     broadcast('merge:job', job)
@@ -304,6 +320,18 @@ async function main(): Promise<void> {
     broadcast('loraMerge:job', job)
     recordFinal({ kind: 'loraMerge', job })
   })
+
+  quant = new QuantService({
+    wsl,
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    engineDir: () => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'))
+  })
+  quant.on('job', (job: QuantJob) => {
+    broadcast('quant:job', job)
+    recordFinal({ kind: 'quantize', job })
+  })
+  quant.on('log', (ev: QuantLogEvent) => broadcast('quant:log', ev))
 
   grids = new GridService({
     client: (url) => new ComfyClient(url),
@@ -343,8 +371,10 @@ async function main(): Promise<void> {
     if (quitting) return
     e.preventDefault()
     quitting = true
-    void ownServer
-      .dispose()
+    // A run stopped by the quit records its final status; wait for those history writes before leaving.
+    void Promise.all([ownServer.dispose(), quant.dispose()])
+      .catch(() => undefined)
+      .then(() => Promise.all([...pendingHistoryWrites]))
       .catch(() => undefined)
       .finally(() => app.quit())
   })

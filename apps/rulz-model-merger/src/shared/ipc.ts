@@ -12,6 +12,7 @@ import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe } from './m
 import type { LoraMergeCheck, LoraMergeInspectRequest, LoraMergeJob, LoraMergeRecipe } from './loraMerge'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
 import type { HistoryEntry } from './history'
+import type { QuantJob, QuantLogEvent, QuantProbe, QuantSourceInfo, QuickQuantRecipe } from './quant'
 
 /** Request/response channels (renderer -> main). */
 export interface IpcInvoke {
@@ -77,7 +78,21 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge', jobId: string) => void
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'quantize', jobId: string) => void
+  /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
+  'quant:probe': () => QuantProbe
+  /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
+  'quant:listModels': () => string[]
+  /** Runs `mqo inspect` on one source file (CPU, reads the header only) and checks it can be quantized. */
+  'quant:inspect': (name: string) => QuantSourceInfo
+  /** Starts a quick quantize. Rejects when the recipe is invalid, the source check blocks, or a run is going. */
+  'quant:start': (recipe: QuickQuantRecipe) => QuantJob
+  /** Stops a running quantize of this app (SIGINT, then SIGKILL) and removes only its partial files. */
+  'quant:cancel': (jobId: string) => QuantJob
+  /** Quantize runs of this session, newest first. */
+  'quant:jobs': () => QuantJob[]
+  /** The log of one run of this session (for a page opened after it started). */
+  'quant:log': (jobId: string) => string
 }
 
 /** Push channels (main -> renderer). */
@@ -90,6 +105,8 @@ export interface IpcEvents {
   'grid:job': GridJob
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
   'history:changed': null
+  'quant:job': QuantJob
+  'quant:log': QuantLogEvent
 }
 
 export type InvokeChannel = keyof IpcInvoke

@@ -17,6 +17,7 @@ import {
   entryStatus,
   entrySummary,
   filterEntries,
+  HISTORY_FILTERS,
   loraRowsFromRecipe,
   mergeRecipeSummary,
   mergeStartReason,
@@ -271,5 +272,12 @@ describe('reopen and re-run helpers', () => {
     expect(rerunBlockReason(l(loraJob('b')), { ...ctx, connected: false })).toBeNull()
     expect(rerunBlockReason(l(loraJob('b')), { ...ctx, loraMerges: [{ status: 'saving' }] })).toMatch(/running/)
     expect(rerunBlockReason(g(gridJob('c')), ctx)).toBeNull()
+  })
+})
+
+describe('quantize kind', () => {
+  it('has its own filter', () => {
+    expect(HISTORY_FILTERS.map((f) => f.label)).toContain('Quantize')
+    expect(HISTORY_FILTERS.find((f) => f.value === 'quantize')?.label).toBe('Quantize')
   })
 })

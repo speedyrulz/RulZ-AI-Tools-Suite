@@ -1,0 +1,158 @@
+"""Put ComfyUI on ``sys.path`` and start it in-process, on the CPU or on one CUDA device.
+
+ComfyUI parses its command line the first time ``comfy.cli_args`` is imported, so :func:`setup`
+must run before anything imports ``comfy``, ``folder_paths`` or ``nodes``. It is idempotent:
+a second call with the same root and device is a no-op, a call with a different one raises.
+
+Device handling:
+
+* ``"cpu"`` sets ``CUDA_VISIBLE_DEVICES=""`` and passes ``--cpu`` (no GPU can be touched).
+* an ``int`` N sets ``CUDA_VISIBLE_DEVICES=N`` (the same thing ``--cuda-device N`` does in
+  ComfyUI's ``main.py``, which we do not run), so inside the process the card is ``cuda:0``.
+  This only works while CUDA has not been initialised yet.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+DEFAULT_ROOT = "/home/jeff/ComfyUI"
+
+_STATE: dict = {"root": None, "device": None, "nodes": False}
+
+
+def default_root() -> Path:
+    """The ComfyUI folder to use when a job names none: ``$MQO_COMFY_ROOT`` or the WSL install."""
+    return Path(os.environ.get("MQO_COMFY_ROOT") or DEFAULT_ROOT)
+
+
+def is_setup() -> bool:
+    return _STATE["root"] is not None
+
+
+def state() -> dict:
+    return dict(_STATE)
+
+
+def setup(comfy_root, device="cpu", *, init_nodes: bool = False, load_custom_nodes: bool = False,
+          extra_args=()) -> None:
+    """Make ``import comfy`` work with the right arguments.
+
+    Args:
+        comfy_root: The ComfyUI folder (the one holding ``comfy/`` and ``main.py``).
+        device: ``"cpu"`` or a CUDA device index (``int`` or digit string).
+        init_nodes: Also import ComfyUI's built-in node packs (needed to run a workflow).
+        load_custom_nodes: With ``init_nodes``, also load ``custom_nodes/`` (off by default: it
+            runs arbitrary third-party import code).
+        extra_args: More ComfyUI command-line arguments.
+    """
+    root = Path(comfy_root).resolve() if not str(comfy_root).startswith("/") else Path(comfy_root)
+    dev = _norm_device(device)
+    if is_setup():
+        if _STATE["root"] != str(root) or _STATE["device"] != dev:
+            raise RuntimeError(
+                f"comfy_env.setup was already called for {_STATE['root']} on {_STATE['device']}; "
+                f"cannot switch to {root} on {dev} in one process."
+            )
+    else:
+        if not (root / "comfy").is_dir():
+            raise FileNotFoundError(f"{root} does not look like a ComfyUI folder (no comfy/).")
+        if "comfy.cli_args" in sys.modules:
+            raise RuntimeError(
+                "comfy.cli_args was imported before mqo.comfy_env.setup(); ComfyUI's arguments "
+                "are already fixed. Call setup() first."
+            )
+        if dev == "cpu":
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+            args = ["--cpu"]
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = dev
+            args = []
+        args += ["--disable-api-nodes"]
+        args += list(extra_args)
+        sys.path.insert(0, str(root))
+        saved = sys.argv
+        sys.argv = ["mqo"] + args
+        try:
+            import comfy.options
+
+            comfy.options.enable_args_parsing()
+            import comfy.cli_args  # noqa: F401  (parses sys.argv now)
+        finally:
+            sys.argv = saved
+        _STATE.update(root=str(root), device=dev)
+    if init_nodes and not _STATE["nodes"]:
+        import nodes
+
+        asyncio.run(nodes.init_extra_nodes(init_custom_nodes=load_custom_nodes, init_api_nodes=False))
+        _STATE["nodes"] = True
+
+
+def ensure(init_nodes: bool = False) -> None:
+    """Set ComfyUI up on the CPU with the default root if nobody has done it yet."""
+    if not is_setup():
+        setup(default_root(), "cpu", init_nodes=init_nodes)
+    elif init_nodes and not _STATE["nodes"]:
+        setup(_STATE["root"], _STATE["device"], init_nodes=True)
+
+
+def _norm_device(device) -> str:
+    if device is None:
+        return "cpu"
+    s = str(device).strip().lower()
+    if s in ("cpu", ""):
+        return "cpu"
+    if s.startswith("cuda:"):
+        s = s[5:]
+    if not s.isdigit():
+        raise ValueError(f"device must be 'cpu' or a CUDA index, got {device!r}")
+    return s
+
+
+def torch_device():
+    """The torch device mqo computes on: ``cuda:0`` when set up for a GPU and one is visible."""
+    import torch
+
+    if _STATE["device"] not in (None, "cpu") and torch.cuda.is_available():
+        return torch.device("cuda:0")
+    return torch.device("cpu")
+
+
+def register_folder(folder_name: str, directory) -> None:
+    """Add ``directory`` to ComfyUI's search path for models of ``folder_name``."""
+    import folder_paths
+
+    folder_paths.add_model_folder_path(folder_name, str(directory))
+    folder_paths.filename_list_cache.pop(folder_paths.map_legacy(folder_name), None)
+
+
+def versions() -> dict:
+    """Version strings for the report's ``run`` block (best effort)."""
+    out = {}
+    try:
+        import torch
+
+        out["torch"] = torch.__version__
+    except Exception:
+        out["torch"] = None
+    try:
+        import comfyui_version
+
+        out["comfy_version"] = comfyui_version.__version__
+    except Exception:
+        out["comfy_version"] = None
+    try:
+        from importlib import metadata
+
+        out["comfy_kitchen"] = metadata.version("comfy_kitchen")
+    except Exception:
+        try:
+            from importlib import metadata
+
+            out["comfy_kitchen"] = metadata.version("comfy-kitchen")
+        except Exception:
+            out["comfy_kitchen"] = None
+    return out
