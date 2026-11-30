@@ -2463,6 +2463,7 @@ class Form:
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
             job_name=s("job_name") or "my_lora", output_dir=s("output_dir") or "output", seed=int(v("seed")),
+            experiment=s("experiment"), experiment_arm=s("experiment_arm"),
             model_source="files" if v("model_source") == FILE_SOURCE else "hf",
             model_path=model_path, transformer_file=s("transformer_file"), text_encoder_file=s("text_encoder_file"),
             vae_file=s("vae_file"), tokenizer_path=s("tokenizer_path"),
@@ -4867,6 +4868,186 @@ def again_variants(job: str, config: dict, seeds_text: str) -> list[tuple[str, d
     own = own if isinstance(own, int) and not isinstance(own, bool) else TrainConfig.seed
     seeds = [own + nums[0]] if mode == "step" else nums
     return [(f"{base}_s{s}", {**config, "seed": s, "job_name": f"{base}_s{s}"}) for s in seeds]
+
+
+EXPERIMENT_NAME_MAX = 80  # TrainConfig.validate's limit for the experiment and arm tags
+EXPERIMENT_ARM_FROM_LABEL = 40  # an arm named after a run's label is cut to this many characters
+NO_ARM = "(no arm)"  # the arm of a run tagged with an experiment but no arm
+
+
+def experiment_tags(rec: dict, name: str) -> dict:
+    """The tags Queue again puts on the runs it makes from a Previous Runs record, so that ticking two runs and
+    asking for seeds 1-4 makes two arms of four runs: {"experiment", "experiment_arm"}, or {} when name is empty.
+    The arm is the record's own experiment_arm when it has one, else its label cut to 40 characters."""
+    name = (name or "").strip()[:EXPERIMENT_NAME_MAX]
+    if not name:
+        return {}
+    arm = history.experiment_of(rec)[1] or history_label(rec).strip()[:EXPERIMENT_ARM_FROM_LABEL].strip()
+    return {"experiment": name, "experiment_arm": arm}
+
+
+def unique_arm(arm: str, config: dict, used: dict) -> str:
+    """The arm name for a run Queue again makes, so that runs with other settings never share an arm: the same name
+    and the same settings (several runs of one arm ticked) keep it; other settings get "<name> (2)", "(3)", ...
+    used: {arm name: settings hash} of this batch, updated here."""
+    from rulztrainer import runstats
+
+    key = runstats.config_hash(config)
+    name, n = arm, 1
+    while name in used and used[name] != key:
+        n += 1
+        name = f"{arm} ({n})"
+    used[name] = key
+    return name
+
+
+def _run_seed(rec: dict):
+    cfg = rec.get("config_all") or rec.get("config") or {}
+    seed = cfg.get("seed")
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) else None
+
+
+def experiment_rows(records: list[dict], scores: dict, summary=None) -> list[dict]:
+    """The per-arm table of an experiment: one row per arm, in the order the arms were first run.
+
+    records: the experiment's history records. scores: {record id: runstats.run_score(...) result or None}.
+    summary: the arm summary function (default runstats.arm_summary): scores -> {n, mean, sd, ci_low, ci_high}.
+    Each row has arm, runs (how many have a score), total, mean/sd/ci_low/ci_high (None while unknown), copy_over (the
+    sum of the runs' copy-limit breaches), kept (mean share of framing kept, or None), source ("likeness", "history"
+    or both), values/seeds (the scores and their runs' seeds, for the comparison), points ([label, score] for the
+    chart) and labels (every run, "no score" marked)."""
+    if summary is None:
+        from rulztrainer import runstats
+
+        summary = runstats.arm_summary
+    arms: dict[str, list[dict]] = {}
+    for rec in sorted(records, key=lambda r: r.get("started") or 0):
+        arms.setdefault(history.experiment_of(rec)[1] or NO_ARM, []).append(rec)
+    rows = []
+    for arm, recs in arms.items():
+        values, seeds, points, labels, sources, kept, copy_over = [], [], [], [], [], [], 0
+        for rec in recs:
+            label = history_label(rec)
+            sc = scores.get(rec.get("id"))
+            if not sc or sc.get("score") is None:
+                labels.append(f"{label} (no score)")
+                continue
+            labels.append(label)
+            values.append(float(sc["score"]))
+            seeds.append(_run_seed(rec))
+            points.append([label, float(sc["score"])])
+            if sc.get("source"):
+                sources.append(str(sc["source"]))
+            if sc.get("kept_share") is not None:
+                kept.append(float(sc["kept_share"]))
+            copy_over += int(sc.get("copy_over") or 0)
+        s = summary(values) if values else {"n": 0, "mean": None, "sd": None, "ci_low": None, "ci_high": None}
+        rows.append({"arm": arm, "runs": s.get("n", len(values)), "total": len(recs), "mean": s.get("mean"),
+                     "sd": s.get("sd"), "ci_low": s.get("ci_low"), "ci_high": s.get("ci_high"),
+                     "copy_over": copy_over, "kept": sum(kept) / len(kept) if kept else None,
+                     "source": " + ".join(sorted(set(sources))) if sources else "-",
+                     "values": values, "seeds": seeds, "points": points, "labels": labels})
+    return rows
+
+
+def experiment_table_rows(rows: list[dict]) -> list[dict]:
+    """experiment_rows as the table shows them (text cells; the runs' labels as one line)."""
+    num = lambda v, nd=1: "-" if v is None else f"{v:.{nd}f}"  # noqa: E731
+    return [{"arm": r["arm"], "runs": f"{r['runs']} of {r['total']}" if r["runs"] != r["total"] else str(r["runs"]),
+             "mean": num(r["mean"]), "sd": num(r["sd"]),
+             "interval": "-" if r["ci_low"] is None or r["ci_high"] is None else
+             f"{r['ci_low']:.1f} to {r['ci_high']:.1f}",
+             "copy": str(r["copy_over"]), "kept": "-" if r["kept"] is None else f"{r['kept'] * 100:.0f}%",
+             "source": r["source"], "labels": ", ".join(r["labels"])} for r in rows]
+
+
+def experiment_chart_series(rows: list[dict]) -> tuple[list[str], list[dict], list[str]]:
+    """(arms, series, legend) of the Experiments chart: every run's score as a dot above its arm, the arm's mean as a
+    diamond and its 95% interval as a vertical line, in the chart palette."""
+    arms = [r["arm"] for r in rows]
+    dots = {"name": "Runs", "type": "scatter", "symbolSize": 9, "itemStyle": {"color": CHART_COLORS[1]},
+            "data": [{"name": lbl, "value": [r["arm"], v]} for r in rows for lbl, v in r["points"]]}
+    means = {"name": "Mean", "type": "scatter", "symbol": "diamond", "symbolSize": 14, "z": 5,
+             "itemStyle": {"color": CHART_COLORS[0]},
+             "data": [{"name": r["arm"], "value": [r["arm"], r["mean"]]} for r in rows if r["mean"] is not None]}
+    series = [dots, means]
+    for r in rows:
+        if r["ci_low"] is not None and r["ci_high"] is not None:
+            series.append({"name": "95% interval", "type": "line", "showSymbol": False, "silent": True,
+                           "itemStyle": {"color": CHART_COLORS[0]}, "lineStyle": {"color": CHART_COLORS[0], "width": 2},
+                           "data": [[r["arm"], r["ci_low"]], [r["arm"], r["ci_high"]]]})
+    return arms, series, ["Runs", "Mean", "95% interval"]
+
+
+EXPERIMENT_METRICS = {"combined": "Combined", "face": "Face", "body": "Body", "gold": "Gold"}
+EXPERIMENT_HOWS = {"mean": "Mean", "best": "Best", "final": "Final"}
+
+
+def experiment_start(choice: str, step) -> object:
+    """The From choice as runstats takes it: "half", or a step number."""
+    if choice != "step":
+        return "half"
+    try:
+        return max(0, int(step or 0))
+    except (TypeError, ValueError):
+        return "half"
+
+
+def experiment_report(name: str, runs: list[dict], choices: dict) -> dict:
+    """Everything the Experiments section shows for one experiment, computed off the page (it reads likeness files):
+    {"rows", "arms", "baseline", "verdicts" [text], "pool" text or ""}. Needs rulztrainer.runstats."""
+    from rulztrainer import runstats
+
+    recs = [r for r in runs if history.experiment_of(r)[0] == name]
+    start = choices.get("start")
+    kw = {"metric": choices.get("metric") or "combined", "start": "half" if start in (None, "") else start,
+          "how": choices.get("how") or "mean"}
+
+    def score(rec):
+        if rec.get("state") != "finished":  # a running, stopped or failed run is no repeat of the finished ones
+            return None
+        try:
+            return runstats.run_score(rec, history_job_dir(rec, runs), **kw)
+        except Exception:  # noqa: BLE001 - one unreadable run is "no score", not a failed page
+            return None
+
+    scores = {r["id"]: score(r) for r in recs}
+    rows = experiment_rows(recs, scores, runstats.arm_summary)
+    arms = [r["arm"] for r in rows]
+    base = choices.get("baseline_arm") if choices.get("baseline_arm") in arms else (arms[0] if arms else "")
+    verdicts = []
+    base_row = next((r for r in rows if r["arm"] == base), None)
+    for r in rows:
+        if base_row is None or r is base_row:
+            continue
+        if not base_row["values"] or not r["values"]:
+            verdicts.append(f"{r['arm']} against {base}: not enough scored runs to compare.")
+            continue
+        try:
+            cmp = runstats.compare(base_row["values"], r["values"], base_row["seeds"], r["seeds"])
+            verdicts.append(runstats.verdict(cmp, base, r["arm"]))
+        except Exception as e:  # noqa: BLE001
+            verdicts.append(f"{r['arm']} against {base}: could not be compared ({e}).")
+    pool = ""
+    first = next((rec for rec in sorted(recs, key=lambda x: x.get("started") or 0)
+                  if history.experiment_of(rec)[1] == (base if base != NO_ARM else "")
+                  and isinstance(rec.get("config_all"), dict) and rec["config_all"]), None)
+    if first is not None:
+        try:
+            same = runstats.pool(runs, runstats.config_hash(first["config_all"]))
+            vals = []
+            for rec in same:
+                sc = scores[rec["id"]] if rec["id"] in scores else score(rec)
+                if sc and sc.get("score") is not None:
+                    vals.append(float(sc["score"]))
+            if vals:
+                s = runstats.arm_summary(vals)
+                pool = (f"Runs with the same settings as {base} in your history: {s['n']}, mean {s['mean']:.1f}"
+                        + (f", sd {s['sd']:.1f}" if s.get("sd") is not None else "")
+                        + (" (a single run: no spread yet)." if s["n"] < 2 else "."))
+        except Exception:  # noqa: BLE001 - the pooled line is extra; the table stands without it
+            pool = ""
+    return {"rows": rows, "arms": arms, "baseline": base, "verdicts": verdicts, "pool": pool}
 
 
 def compare_table(runs: list[tuple[str, dict, list[str]]]) -> tuple[list[dict], list[dict], bool]:
@@ -12276,6 +12457,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                       if state["runs"] else
                       "No saved runs yet. A run is saved while it trains once it has likeness scores.")
         apply_scale()
+        schedule_experiments()  # only when the history changed (the early return above), so not on every tick
 
     def export_runs():
         from urllib.parse import quote
@@ -12517,6 +12699,13 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 .props('placeholder="empty = the same seed"') \
                 .tooltip("Empty runs each with its own seed. +1 adds one to each run's seed. 1-4 or 1, 3, 7 queues "
                          "every ticked run once per seed, named <job>_s<seed>.")
+            exp_name = ui.input("Experiment name (optional)").classes("w-full") \
+                .props('placeholder="empty = not an experiment"') \
+                .tooltip("Fill it to tag every queued run as part of this experiment, so Previous Runs > Experiments "
+                         "compares them (empty: the runs are not tagged, even if the ticked run was). To add repeats "
+                         "to an existing experiment, type its name. Each ticked run becomes one arm (its own arm name if it has one, else its "
+                         "label cut to 40 characters), and its seeds are the repeats. Ticking two runs with seeds "
+                         "1-4 makes two arms of four runs each.")
             where = None
             if has_fleet:
                 where = ui.radio({"pc": "This PC", "fleet": "Fleet"}, value="fleet" if vast else "pc").props("inline")
@@ -12524,13 +12713,14 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                      "dataset and model folders in them must exist on the instance.")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
-                ui.button("Queue", on_click=lambda: dlg.submit((seeds.value, where.value if where else "pc"))) \
+                ui.button("Queue", on_click=lambda: dlg.submit((seeds.value, where.value if where else "pc",
+                                                                exp_name.value))) \
                     .props("unelevated")
         result = await dlg
         dlg.delete()
         if result is None:
             return
-        seeds_text, target = result
+        seeds_text, target, experiment = result
         try:
             parse_again_seeds(seeds_text)
         except ValueError as e:
@@ -12542,13 +12732,24 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         if fl is not None:
             q = fl.read()["queue"]
             busy |= {e["job"] for e in q["waiting"] + q["active"]}
+        arms_used: dict = {}  # arm name -> config hash, for this batch
+
+        def arm_for(arm: str, data: dict) -> str:
+            return unique_arm(arm, data, arms_used)
+
         for rec in picked:
             who = history_label(rec)
             data, notrec = record_config(rec, state["runs"])
             if not data or notrec:
                 refused.append(f"{who}: only some of its settings were recorded, so it cannot be run again as it was.")
                 continue
+            # no name typed: the runs are not an experiment, even when the source run was one (type its name to add
+            # more repeats to it)
+            tags = experiment_tags(rec, experiment) or {"experiment": "", "experiment_arm": ""}
+            if tags.get("experiment_arm"):  # two ticked runs with other settings never share an arm name
+                tags = {**tags, "experiment_arm": arm_for(tags["experiment_arm"], data)}
             for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
+                config = {**config, **tags}  # the Fleet path carries them inside the config
                 try:
                     cfg, _ = config_from_dict(config)
                     job = free_job_name(job, busy, cfg.output_dir, cfg.resume_state)
@@ -12631,6 +12832,137 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 ui.download(path)
             ui.notify(f"Report of {name} written to {next(iter(done.values())).parent}", type="positive")
         refresh_files()
+
+    exp = {"seq": 0, "loading": False, "shown": None, "name": None}
+    with section("Experiments", "Several runs of each configuration, compared", "science"):
+        exp_empty = hint("No experiments yet. Tick runs, use Queue again with seeds and an experiment name, and the "
+                         "runs show up here as they finish.")
+        with ui.column().classes("w-full gap-2") as exp_box:
+            with ui.row().classes("w-full items-center gap-3"):
+                exp_pick = ui.select([], label="Experiment", on_change=lambda _: exp_picked()) \
+                    .props("dense options-dense outlined").classes("w-56 max-w-full") \
+                    .tooltip("An experiment is the runs tagged with one Experiment name. Newest first.")
+                exp_metric = ui.select(EXPERIMENT_METRICS, value="combined", label="Metric",
+                                       on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-36") \
+                    .tooltip("Which probe score each run is rated on.")
+                exp_from = ui.select({"half": "Second half of the run", "step": "From a step"}, value="half",
+                                     label="From", on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-52") \
+                    .tooltip("Which probes count: the second half of each run, or every probe from a step on.")
+                exp_step = ui.number("Step", value=0, min=0, precision=0,
+                                     on_change=lambda _: exp_choice_changed()) \
+                    .props("dense outlined").classes("w-28") \
+                    .bind_visibility_from(exp_from, "value", backward=lambda v: v == "step")
+                exp_how = ui.select(EXPERIMENT_HOWS, value="mean", label="Score",
+                                    on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-32") \
+                    .tooltip("How the probes in that range become one score per run: their mean, the best one, or the "
+                             "last one. The mean is the steadiest.")
+                exp_base = ui.select([], label="Baseline arm", on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-56 max-w-full") \
+                    .tooltip("The arm the others are judged against.")
+            exp_table = ui.table(
+                columns=[{"name": k, "label": lbl, "field": k, "align": "left"} for k, lbl in (
+                    ("arm", "Arm"), ("runs", "Runs"), ("mean", "Mean"), ("sd", "Spread (sd)"),
+                    ("interval", "95% interval"), ("copy", "Copy-limit breaches"), ("kept", "Framing kept"),
+                    ("source", "Score from"), ("labels", "Runs"))],
+                rows=[], row_key="arm", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
+                .classes("w-full rz-compare-table")
+            exp_verdicts = hint("").classes("whitespace-pre-line")
+            exp_pool = hint("")
+            exp_note = hint("", warn=True)
+            exp_chart = RzChart(chart_options({**_axis("arm"), "type": "category", "data": []},
+                                              _axis("score"), [], [])).classes("w-full h-72")
+            exp_chart.options["tooltip"]["trigger"] = "item"
+            hint("Each dot is one run. The run is the unit, not its probe seeds: runs of the same settings differ by "
+                 "several points, so compare arms of several runs each.")
+    exp_box.visible = False
+
+    def exp_choices() -> dict:
+        return {"metric": exp_metric.value or "combined", "start": experiment_start(exp_from.value, exp_step.value),
+                "how": exp_how.value or "mean", "baseline_arm": exp_base.value or ""}
+
+    def schedule_experiments():
+        background_tasks.create(refresh_experiments(), name="experiments")
+
+    def exp_picked():
+        """Another experiment: show its saved choices, then its numbers."""
+        if exp["loading"] or not exp_pick.value:
+            return
+        load_exp_choices(exp_pick.value)
+        schedule_experiments()
+
+    def load_exp_choices(name: str):
+        saved = history.load_experiments().get(name, {})
+        exp["loading"] = True
+        try:
+            exp["name"] = name
+            exp_metric.value = saved.get("metric") if saved.get("metric") in EXPERIMENT_METRICS else "combined"
+            start = saved.get("start")
+            exp_from.value = "step" if isinstance(start, int) and not isinstance(start, bool) else "half"
+            exp_step.value = start if exp_from.value == "step" else 0
+            exp_how.value = saved.get("how") if saved.get("how") in EXPERIMENT_HOWS else "mean"
+            exp_base.set_options([], value=None)
+            exp["want_base"] = saved.get("baseline_arm") or ""
+        finally:
+            exp["loading"] = False
+
+    def exp_choice_changed():
+        """A control changed: keep the choice for this experiment and recompute."""
+        if exp["loading"] or not exp_pick.value:
+            return
+        if not history.save_experiment(exp_pick.value, exp_choices()):
+            exp_note.text = "Your choices could not be saved: the history folder is not available."
+        schedule_experiments()
+
+    async def refresh_experiments():
+        """The Experiments section for the picked experiment. The scores are read off the page (likeness files)."""
+        runs = state["runs"]
+        names = list(dict.fromkeys(n for n in (history.experiment_of(r)[0] for r in runs) if n))  # newest first
+        exp_empty.visible, exp_box.visible = not names, bool(names)
+        if not names:
+            return
+        exp["loading"] = True
+        try:
+            if list(exp_pick.options) != names:
+                exp_pick.set_options(names, value=exp_pick.value if exp_pick.value in names else names[0])
+        finally:
+            exp["loading"] = False
+        name = exp_pick.value
+        if exp["name"] != name:
+            load_exp_choices(name)
+        choices = exp_choices()
+        choices["baseline_arm"] = choices["baseline_arm"] or exp.get("want_base", "")
+        sig = (name, str(state["sig"]), tuple(sorted((k, str(v)) for k, v in choices.items())))
+        if sig == exp["shown"]:
+            return
+        exp["seq"] += 1
+        mine = exp["seq"]
+        try:
+            report = await run.io_bound(experiment_report, name, runs, choices)
+        except Exception as e:  # noqa: BLE001 - runstats missing or a failure while reading: say so, keep the page
+            exp_note.text = f"Could not compare this experiment: {e}"
+            return
+        if mine != exp["seq"] or exp_pick.is_deleted:
+            return  # a newer refresh has started
+        exp["shown"] = sig
+        exp_note.text = ""
+        exp_table.rows = experiment_table_rows(report["rows"])
+        exp_table.update()
+        exp_verdicts.text = "\n".join(report["verdicts"]) or (
+            "" if len(report["rows"]) > 1 else "Only one arm so far: add another arm to compare.")
+        exp_pool.text = report["pool"]
+        arms, series, legend = experiment_chart_series(report["rows"])
+        exp_chart.options["xAxis"]["data"] = arms
+        exp_chart.options["series"] = series
+        exp_chart.options["legend"]["data"] = legend
+        exp_chart.update()
+        exp["loading"] = True
+        try:
+            exp_base.set_options(report["arms"], value=report["baseline"])
+        finally:
+            exp["loading"] = False
 
     with section("Saved files", "Download a ticked run's LoRAs, logs, settings and images", "download"):
         files_run = ui.select({}, label="Run", on_change=lambda _: refresh_files()).classes("w-full max-w-[30rem]")
@@ -12844,7 +13176,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
     show_full = image_viewer()
     for chart in (id_chart, probe_chart_h, sweep_chart):
         chart.options["tooltip"][":formatter"] = HISTORY_TOOLTIP
-    charts.extend([id_chart, probe_chart_h, sweep_chart])
+    charts.extend([id_chart, probe_chart_h, sweep_chart, exp_chart])
     start_history_import()  # the runs from before the history existed: once per WebUI, off the page (4 s timer below)
     sync_fleet(True)  # the Fleet's vast.ai runs, once; reload() then follows the Fleet's changes
     reload(True)
@@ -15677,6 +16009,18 @@ def build_page(local: bool = True):
                                 .tooltip("Load the settings from a config file on this device")
                             ui.button("Reset", icon="restart_alt", on_click=on_reset_form).props("flat") \
                                 .tooltip("Put every setting back to its default")
+                        with advanced("Experiment"):
+                            with fields():
+                                w["experiment"] = ui.input("Experiment", value=d.experiment).classes("w-56") \
+                                    .tooltip("Optional name that groups runs on Previous Runs > Experiments, where "
+                                             "the runs of each arm are compared. It only tags the run; training does "
+                                             "not change. Up to 80 characters.")
+                                w["experiment_arm"] = ui.input("Arm", value=d.experiment_arm).classes("w-56") \
+                                    .tooltip("Which configuration of the experiment this run is: runs with the same "
+                                             "arm name are repeats of one configuration (use a different seed for "
+                                             "each). Empty: the run is listed under '(no arm)'. Up to 80 characters.")
+                            hint("Give the repeats of one configuration the same Experiment and Arm and a different "
+                                 "seed each. Previous Runs then shows each arm's mean, spread and interval.")
 
                     # ---- Model
                     with sections.section("Basics", "Model", "Base model, model files and GPUs", "model_training"):
@@ -20335,6 +20679,8 @@ their probes are not the same test then. The images are kept with the run, as sm
 them too. Runs saved before v2.4.0 get theirs from *Import old runs* while their job folder still holds that same run.
 
 **Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
+
+**Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
 
 ## Identity training (character LoRAs)
 The **Identity training preset** switch (top of the Train tab, or *Character / person* in the Wizard) applies the
