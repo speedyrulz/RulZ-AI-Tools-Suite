@@ -91,6 +91,8 @@ export interface BatchOptions {
   attempts: number
   /** A task still running after this long is stopped; 0 = no limit. */
   minutesPerTask: number
+  /** The sessions list the RE skills in their system prompt and have the skill tool. Absent = off (runs from before skills had none). */
+  skills?: boolean
 }
 
 export const DEFAULT_BATCH_OPTIONS: BatchOptions = { family: '', onlyUnsolved: false, maxTasks: 0, attempts: 1, minutesPerTask: 30 }
@@ -182,7 +184,9 @@ export function cleanBatchOptions(o: Partial<BatchOptions> | null | undefined): 
     onlyUnsolved: typeof o?.onlyUnsolved === 'boolean' ? o.onlyUnsolved : d.onlyUnsolved,
     maxTasks: clampInt(o?.maxTasks, 0, 100000, d.maxTasks),
     attempts: clampInt(o?.attempts, 1, 10, d.attempts),
-    minutesPerTask: clampInt(o?.minutesPerTask, 0, 1440, d.minutesPerTask)
+    minutesPerTask: clampInt(o?.minutesPerTask, 0, 1440, d.minutesPerTask),
+    // Only written when on, so a run without skills reads the same as one saved before the option existed.
+    ...(o?.skills === true ? { skills: true } : {})
   }
 }
 

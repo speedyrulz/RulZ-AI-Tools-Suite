@@ -1,7 +1,7 @@
 // The practice pool (src/main/re/pool.ts): lanes over hosts, claiming, stops, losses, cost and saving, with a
 // scripted session runner in place of runSession and fakes for everything the pool reaches.
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_BATCH_OPTIONS, settleRun, summarize, summarizeByModel, type BatchRun } from '@shared/batch'
+import { cleanBatchOptions, DEFAULT_BATCH_OPTIONS, settleRun, summarize, summarizeByModel, type BatchRun } from '@shared/batch'
 import { DEFAULT_BATCH_TARGET, type BatchTarget } from '@shared/remote'
 import type { BatchStartRequest } from '@shared/ipc'
 import type { Conversation, RePracticeTask } from '@shared/types'
@@ -1201,5 +1201,66 @@ describe('PracticePool with several models', () => {
     await t2.pool.start(request(1))
     await t2.pool.whenIdle()
     expect(t2.log.prepared[0].args).toBe(3)
+  })
+})
+
+describe('skills in a batch run', () => {
+  const run = async (options: Partial<BatchRun['options']>, n = 2) => {
+    const specs: SessionSpec[] = []
+    const t = make({ behave: (_id, _inst, spec) => (specs.push(spec), 'solved') })
+    const started = await t.pool.start(request(n, DEFAULT_BATCH_TARGET, { options: cleanBatchOptions({ ...DEFAULT_BATCH_OPTIONS, ...options }) }))
+    await t.pool.whenIdle()
+    return { t, specs, id: started.id }
+  }
+
+  it('gives every session of a run with skills on the skills flag, and records it with the run', async () => {
+    const { t, specs, id } = await run({ skills: true })
+    expect(specs.map((s) => s.skills)).toEqual([true, true])
+    expect(t.stored.get(id)!.options.skills).toBe(true)
+  })
+
+  it('gives sessions of a run with skills off, or an older run without the option, no skills', async () => {
+    for (const options of [{}, { skills: false }]) {
+      const { t, specs, id } = await run(options)
+      expect(specs.map((s) => s.skills)).toEqual([false, false])
+      expect(t.stored.get(id)!.options.skills).toBeUndefined()
+    }
+  })
+
+  it('reads a saved run without the option as off and keeps skills on a saved run that has it', () => {
+    const base = { id: 'r', label: '', createdAt: 1, status: 'done', modelId: 'm', modelName: 'm', contextLength: null, maxToolRounds: 80, kitDir: 'k', items: [] }
+    const old = cleanRun({ ...base, options: { family: '', onlyUnsolved: false, maxTasks: 0, attempts: 1, minutesPerTask: 30 } })!
+    expect(old.options.skills).toBeUndefined()
+    const on = cleanRun({ ...base, options: { ...DEFAULT_BATCH_OPTIONS, skills: true } })!
+    expect(on.options.skills).toBe(true)
+  })
+
+  it('keeps the run setting when it is resumed', async () => {
+    const specs: SessionSpec[] = []
+    let phase: 'hang' | 'solved' = 'hang'
+    const t = make({ behave: (_id, _inst, spec) => (specs.push(spec), phase) })
+    const started = await t.pool.start(request(2, DEFAULT_BATCH_TARGET, { options: { ...DEFAULT_BATCH_OPTIONS, skills: true } }))
+    await t.waitFor(() => specs.length >= 1)
+    t.pool.stop('now')
+    await t.pool.whenIdle()
+    expect(t.stored.get(started.id)!.status).toBe('stopped')
+    phase = 'solved'
+    specs.length = 0
+    await t.pool.resume(started.id, DEFAULT_BATCH_TARGET)
+    await t.pool.whenIdle()
+    expect(specs.length).toBeGreaterThan(0)
+    expect(specs.every((s) => s.skills === true)).toBe(true)
+    expect(t.stored.get(started.id)!.options.skills).toBe(true)
+  })
+
+  it('passes the skills section through to the sessions it runs', async () => {
+    const t = make()
+    t.deps.skillsSection = async () => 'Skills\n- a: b'
+    let seen: SessionDeps | null = null
+    const inner = t.deps.runSession!
+    t.deps.runSession = async (d, spec) => ((seen = d), inner(d, spec))
+    await t.pool.start(request(1, DEFAULT_BATCH_TARGET, { options: { ...DEFAULT_BATCH_OPTIONS, skills: true } }))
+    await t.pool.whenIdle()
+    expect(await seen!.skillsSection!()).toBe('Skills\n- a: b')
   })
 })

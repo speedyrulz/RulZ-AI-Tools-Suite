@@ -36,13 +36,14 @@ import {
   clonePrompt,
   runsWithoutAsking,
   RE_MIN_CONTEXT,
-  RE_STARTER_TOOLS,
   RE_SYSTEM_PROMPT,
   reFirstMessage,
+  reStarterTools,
   remoteRoots,
   shouldGradePractice,
   unquotePath
 } from '@shared/re'
+import { withSkillsSection } from '@shared/skills'
 import { modeDefaultsOf, readyInstance, useModels } from './models'
 import { META_TOOLS, resolveTool } from '@shared/tools'
 import { loadToolNames, runLoaderTool } from '@shared/toolSession'
@@ -197,6 +198,8 @@ export interface StartReOptions {
   modelId: string | null
   practice?: ReSession['practice']
   title?: string
+  /** Offer skills. Absent: the setting for interactive sessions; practice tasks never unless this says so. */
+  skills?: boolean
 }
 
 function makeTitle(text: string): string {
@@ -228,9 +231,9 @@ export function fileScope(c: Conversation | null | undefined): FileToolScope | u
 }
 
 /** Tool options for a chat: RE sessions use the RE budget, clone sessions get the file tools. */
-function toolOpts(c: Conversation | null | undefined): { re: boolean; files?: FileToolScope; practice?: boolean } {
+function toolOpts(c: Conversation | null | undefined): { re: boolean; files?: FileToolScope; practice?: boolean; skills?: boolean } {
   const files = fileScope(c)
-  return { re: !!c?.re, ...(files ? { files } : {}), ...(c?.re?.practice ? { practice: true } : {}) }
+  return { re: !!c?.re, ...(files ? { files } : {}), ...(c?.re?.practice ? { practice: true } : {}), ...(c?.re?.skills ? { skills: true } : {}) }
 }
 
 /** A copy of an RE session's details for a new chat (branch, copy, handoff): it needs grading again. */
@@ -539,7 +542,7 @@ export const useChat = create<ChatState>((set, get) => {
   /** Runs one of the built-in loader tools; these change chat state only, so they need no approval. */
   const runMetaTool = (call: ToolCall): ToolResult => {
     const gen = get().genConversation
-    const tools = availableTools({ clone: !!fileScope(gen), practice: !!gen?.re?.practice })
+    const tools = availableTools({ clone: !!fileScope(gen), practice: !!gen?.re?.practice, skills: !!gen?.re?.skills })
     const active = gen?.activeTools ?? []
     const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf)
     if (r.active !== active) setActiveTools(() => r.active)
@@ -583,7 +586,7 @@ export const useChat = create<ChatState>((set, get) => {
       }
       // The model may call a tool by its bare name; map it to the real one.
       const scope = fileScope(get().genConversation)
-      const target = resolveTool(availableTools({ clone: !!scope, practice: !!get().genConversation?.re?.practice }), call.name)
+      const target = resolveTool(availableTools({ clone: !!scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }), call.name)
       if (!target) {
         updateCall(call.id, { status: 'error', result: `Tool "${call.name}" is not available or is switched off.` })
         continue
@@ -594,7 +597,7 @@ export const useChat = create<ChatState>((set, get) => {
       }
       const isRe = !!get().genConversation?.re
       // Calling a tool keeps it loaded and marks it recently used.
-      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice }) === 'dynamic') loadTools([target.qualifiedName])
+      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') loadTools([target.qualifiedName])
       const s = useApp.getState().settings
       const gen = get().genConversation
       // A model at OpenRouter gets the same fence as a rental: its text leaves this PC, so tools ask first and REA is private.
@@ -1315,6 +1318,23 @@ export const useChat = create<ChatState>((set, get) => {
         toast('Wait for the current reply to finish first.')
         return null
       }
+      // Skills: the system prompt lists them, so the list is read first (the session starts only when there is something to list).
+      const wantSkills = input.skills ?? (!input.practice && useApp.getState().settings?.re.skills !== false)
+      const openedBefore = chatOpenSeq
+      const skillsSection = wantSkills ? await invoke('re:skills').then((i) => i?.section ?? '', () => '') : ''
+      const skills = skillsSection !== ''
+      // Everything checked before the wait is checked again: a batch run or another chat may have started meanwhile.
+      if (chatOpenSeq !== openedBefore) return null
+      const later = useModels.getState()
+      const refusalAfter = chatBenchRefusal(input.modelId && later.models.some((m) => m.id === input.modelId) ? input.modelId : later.activeModelId)
+      if (refusalAfter) {
+        toast(refusalAfter)
+        return null
+      }
+      if (isChatBusy(get()) || get().handoff) {
+        toast('Wait for the current reply to finish first.')
+        return null
+      }
       chatOpenSeq++
       // Pasted paths may keep their quotes (Explorer's "Copy as path"); the tools need them without.
       const opts = {
@@ -1327,8 +1347,8 @@ export const useChat = create<ChatState>((set, get) => {
       const modelId = opts.modelId && models.models.some((m) => m.id === opts.modelId) ? opts.modelId : models.activeModelId
       // Messages go to the active model, so the session's model becomes it (loaded on send if needed).
       if (modelId) models.setActive(modelId)
-      const available = availableTools({ clone: !!opts.clone, practice: !!opts.practice })
-      const starter = [...RE_STARTER_TOOLS, ...(opts.clone ? CLONE_STARTER_TOOLS : [])].flatMap((n) => {
+      const available = availableTools({ clone: !!opts.clone, practice: !!opts.practice, skills })
+      const starter = [...reStarterTools(skills), ...(opts.clone ? CLONE_STARTER_TOOLS : [])].flatMap((n) => {
         const t = resolveTool(available, n)
         return t ? [t.qualifiedName] : []
       })
@@ -1342,14 +1362,14 @@ export const useChat = create<ChatState>((set, get) => {
         updatedAt: now,
         modelId,
         systemPrompt: withPromptExtra(
-          opts.clone ? `${RE_SYSTEM_PROMPT}\n\n${clonePrompt(opts.clone)}` : RE_SYSTEM_PROMPT,
+          withSkillsSection(opts.clone ? `${RE_SYSTEM_PROMPT}\n\n${clonePrompt(opts.clone)}` : RE_SYSTEM_PROMPT, skillsSection),
           modePromptExtra(modeDefaultsOf(modelId), 're')
         ),
         sampling: modeSampling('re', modeDefaultsOf(modelId), s?.defaultSampling ?? DEFAULT_SAMPLING),
         adapters: null,
         presetId: null,
         activeTools: starter,
-        re: { target: opts.target, goal: opts.goal, collect: opts.collect, outcome: 'unrated', practice: opts.practice, clone: opts.clone },
+        re: { target: opts.target, goal: opts.goal, collect: opts.collect, outcome: 'unrated', practice: opts.practice, clone: opts.clone, ...(skills ? { skills } : {}) },
         messages: []
       }
       set({ current: conv, tokenCount: null })

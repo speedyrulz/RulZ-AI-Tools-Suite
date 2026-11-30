@@ -117,6 +117,15 @@ describe('tools a session nobody watches would refuse', () => {
     expect(runsWithoutAsking(s({ autoApproveStatic: false }), t('rea', 'xrefs'), true)).toBe(false)
   })
 
+  it('never asks for the skill tool in an RE session, so a batch run with skills on can use it', () => {
+    const skill = t('rulz', 'load_skill')
+    expect(runsWithoutAsking(s({ autoApproveStatic: false }), skill, true)).toBe(true)
+    // Outside RE it follows the normal rule (it is not offered there anyway).
+    expect(runsWithoutAsking(s({ autoApproveStatic: false }), skill, false)).toBe(false)
+    // Inside the remote fence too (a model on a rental or OpenRouter).
+    expect(runsWithoutAsking(s({ autoApproveStatic: false }), skill, true, { roots: [] } as never)).toBe(true)
+  })
+
   it('lists the starter tools that would ask, and only those that exist', () => {
     // open_binary is not on the run-unasked list: it asks until the user allows it.
     expect(starterToolsThatAsk(s(), available)).toEqual(['rea__open_binary'])

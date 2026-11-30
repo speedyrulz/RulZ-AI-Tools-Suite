@@ -202,6 +202,11 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
             <Switch checked={opts.onlyUnsolved} onCheckedChange={(v) => set('onlyUnsolved', v)} /> Only unsolved
           </label>
         </Tooltip>
+        <Tooltip content="The model's system prompt lists the RE skills and it can load them with rulz__load_skill. Off by default, so the run stays comparable with runs made without skills. The scoreboard records which runs had them.">
+          <label className="flex items-center gap-1.5">
+            <Switch checked={opts.skills === true} onCheckedChange={(v) => set('skills', v)} /> Skills
+          </label>
+        </Tooltip>
       </div>
       <div className="mt-3 border-t border-border/60 pt-3">{where.view}</div>
       {runIsLocal && runModelId && (
@@ -569,6 +574,7 @@ function RunRow({ run }: { run: BatchRun }) {
                 ))}
               <span>
                 Limits: {run.maxToolRounds} tool rounds, {o.minutesPerTask ? `${o.minutesPerTask} min per task` : 'no time limit'}
+                {o.skills ? ', skills' : ''}
               </span>
               {o.attempts > 1 && <span>{o.attempts} tries per task</span>}
               {run.status === 'stopped' && run.stopReason && <span className="text-warn">Stopped itself: {run.stopReason}</span>}

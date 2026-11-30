@@ -102,6 +102,8 @@ export interface PoolDeps {
   grade: SessionDeps['grade']
   /** The model's own settings per mode, for the sessions' sampling and prompt. */
   modeDefaults?: SessionDeps['modeDefaults']
+  /** The skills section of the system prompt, for runs with skills on. */
+  skillsSection?: SessionDeps['skillsSection']
   /** A run ended: the rentals to stop when the target asked for it (empty otherwise). */
   onEnded(run: BatchRun, rentalIds: number[]): void
   warn?(message: string): void
@@ -556,6 +558,7 @@ export class PracticePool {
         remote: lane.host.rentalId !== undefined || lane.host.cloud === true,
         practice: { taskId: item.taskId, family: prepared.family, tier: prepared.tier, kitDir: run.kitDir },
         minutesPerTask: run.options.minutesPerTask,
+        skills: run.options.skills === true,
         collect: this.deps.settings().re.collect ?? true,
         signal: ctrl.signal
       } satisfies SessionSpec)
@@ -631,6 +634,7 @@ export class PracticePool {
       onLive: (conv) => d.events.chatLive(conv),
       watched: (id) => id === this.watchedId,
       modeDefaults: d.modeDefaults ? (id) => d.modeDefaults!(id) : undefined,
+      skillsSection: d.skillsSection ? () => d.skillsSection!() : undefined,
       warn: (m) => d.warn?.(m)
     }
   }

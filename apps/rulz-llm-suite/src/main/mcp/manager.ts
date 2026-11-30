@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { McpConfigState, McpServerConfig, McpServerStatus, McpToolInfo, ToolResult, WireToolCall } from '@shared/types'
-import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool } from '../files/fileTools'
+import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool, type FileToolDeps } from '../files/fileTools'
 import type { FileToolScope } from '@shared/types'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
@@ -63,7 +63,9 @@ export class McpManager {
     /** A practice lane that uses the shared REA is opening, or has opened, a program there. */
     private readonly onReaTaken: () => void = () => undefined,
     /** Reads PDFs for the built-in read_pdf tool, off the main thread. Without one the tool answers that it is unavailable. */
-    private readonly pdf?: PdfReader
+    private readonly pdf?: PdfReader,
+    /** Answers the built-in load_skill tool. */
+    private readonly skills?: FileToolDeps['skills']
   ) {}
 
   private withAppServers(servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
@@ -421,7 +423,7 @@ export class McpManager {
       } catch {
         return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
       }
-      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf })
+      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills })
       if (signal?.aborted) return stopped
       return res.text.length > MAX_RESULT_CHARS
         ? { ...res, text: `${res.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${res.text.length - MAX_RESULT_CHARS} characters]` }
