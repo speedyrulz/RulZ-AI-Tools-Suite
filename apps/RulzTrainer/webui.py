@@ -975,13 +975,17 @@ def queue_tick() -> None:
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab)
         done = QUEUE.advance(running or lt_live_test() is not None, _start_queued)
-        empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None
-        became_empty = empty and _queue_empty["was"] is False
-        if not empty and AFTER_QUEUE.counting():
-            AFTER_QUEUE.cancel("Cancelled: a run or test started")
-        _queue_empty["was"] = empty
-        if became_empty and VAST_INSTANCE is None:
-            countdown = AFTER_QUEUE.on_queue_empty()
+        try:  # the queue-empty message and the after-queue countdown must never stop the queue itself
+            empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None
+            became_empty = empty and _queue_empty["was"] is False
+            if not empty and AFTER_QUEUE.counting():
+                AFTER_QUEUE.cancel("Cancelled: a run or test started")
+            _queue_empty["was"] = empty
+            if became_empty and VAST_INSTANCE is None:
+                countdown = AFTER_QUEUE.on_queue_empty()
+        except Exception as e:  # noqa: BLE001
+            became_empty = False
+            print(f"[after queue] {type(e).__name__}: {e}", flush=True)
     if note:
         print(f"[oom recovery] {note}", flush=True)
     if done is not None:
