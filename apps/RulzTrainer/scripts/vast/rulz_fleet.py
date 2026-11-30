@@ -2350,12 +2350,24 @@ def cmd_daemon(fleet: Fleet, args) -> int:
     print(f"[fleet] looking every {args.every or fleet.read()['settings']['poll_every']} s; Ctrl+C ends it",
           file=sys.stderr, flush=True)
     seen = fleet.read()["seq"]
+    # notifications (the WebUI's channels, .rulz_settings.json) without the WebUI; the reader's cursor file keeps
+    # the daemon and a running WebUI from sending one event twice
+    from rulztrainer import notify
+    settings_file = HERE.parents[1] / ".rulz_settings.json"
+    notifier = notify.Notifier(lambda: notify.load(settings_file))
+    reader = notify.FleetEventReader(fleet.home)
     try:
         while True:
             fleet.step(args.every)
             for entry in fleet.events(after=seen):
                 seen = entry["seq"]
                 print(json.dumps(entry, default=str), flush=True)
+            try:
+                if notify.load(settings_file)["channels"]:
+                    for entry in reader.poll():
+                        notifier.post(entry)
+            except Exception as e:  # noqa: BLE001  (a bad channel must not stop the daemon)
+                print(f"[fleet] notify: {type(e).__name__}", file=sys.stderr, flush=True)
             time.sleep(1.0)
     except KeyboardInterrupt:
         return 0
