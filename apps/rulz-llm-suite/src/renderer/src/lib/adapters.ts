@@ -76,6 +76,20 @@ export function batchAdapterLabel(adapters: { name: string; scale: number }[] | 
   return adapters.map((a) => `+ ${a.name} x${formatScale(a.scale)}`).join(', ')
 }
 
+/**
+ * The adapters a batch run recorded, for its row. A run with several models names each model's ("A: + lora x1 · B: none"),
+ * or nothing when none of them had adapters; a single-model run shows its own, as batchAdapterLabel.
+ */
+export function runAdapterLabel(run: {
+  adapters?: { name: string; scale: number }[]
+  models?: { modelId: string; modelName: string; adapters?: { name: string; scale: number }[] }[]
+}): string {
+  if (!run.models?.length) return batchAdapterLabel(run.adapters)
+  if (!run.models.some((m) => m.adapters?.length)) return ''
+  const name = (m: { modelId: string; modelName: string }): string => m.modelName || (m.modelId.split(/[\\/]/).filter(Boolean).at(-1) ?? m.modelId)
+  return run.models.map((m) => `${name(m)}: ${batchAdapterLabel(m.adapters) || 'none'}`).join(' · ')
+}
+
 /** Output file name for converting a PEFT folder: the folder's name plus ".gguf". */
 export function defaultConvertName(peftDir: string): string {
   const last =

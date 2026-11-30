@@ -3,14 +3,20 @@
 // reaches everything else (instances, rentals, the chat service, MCP, the conversation store) through PoolDeps, so
 // tests run it against fakes and index.ts wires the real parts.
 import {
+  backToPending,
   batchAdapters,
   cleanBatchOptions,
   itemResult,
+  MAX_BATCH_ITEMS,
+  multiModelProblem,
   planBatch,
+  planMultiBatch,
   sameBatchAdapters,
   sessionStats,
   type BatchItem,
   type BatchRun,
+  type BatchRunModel,
+  type BatchSplit,
   type BatchStop
 } from '@shared/batch'
 import { MAX_CLOUD_SESSIONS } from '@shared/cloud'
@@ -33,6 +39,8 @@ export interface PoolHost {
   modelName: string
   contextLength: number | null
   adapters: { name: string; scale: number }[] | undefined
+  /** The model its lanes run. Set by the pool in a run with several models; absent = the run's model. */
+  modelId?: string
 }
 
 /** What a lane needs of an MCP scope. */
@@ -70,9 +78,12 @@ export interface PoolDeps {
   busy(hosts: BatchTarget['hosts']): string | null
   /**
    * Makes the model ready on every host of the target (loading it where needed; `load` says how: null = as it is
-   * loaded or with its defaults). Rejects with a sentence; never rents or starts anything.
+   * loaded or with its defaults). Rejects with a sentence; never rents or starts anything. `keep` (a run with several
+   * models): the run's models prepared before this one, which a load here must never unload, whatever "unload the previous model" says.
    */
-  prepareHosts(target: BatchTarget, modelId: string, load: { parallel: number; contextLength: number } | null): Promise<PoolHost[]>
+  prepareHosts(target: BatchTarget, modelId: string, load: { parallel: number; contextLength: number } | null, keep?: string[]): Promise<PoolHost[]>
+  /** A model of the library: its name and where it runs; undefined when it is not there (any more). */
+  modelInfo?(modelId: string): { name: string; kind: 'local' | 'remote' | 'cloud' } | undefined
   /** Marks the host's instance (and rental) as in use by the run; call the result to release it. */
   useHost(instanceId: string): () => void
   /** The shared MCP connections' status. */
@@ -113,6 +124,14 @@ function cleanTarget(raw: unknown): BatchTarget {
 }
 
 const hostDollars = (h: PoolHost): number => (h.cloud ? 0 : h.dollarsPerHour)
+
+/** What a run with several models records of one model, as its host has it loaded. */
+const runModel = (modelId: string, h: PoolHost): BatchRunModel => ({
+  modelId,
+  modelName: h.modelName,
+  contextLength: h.contextLength,
+  ...(batchAdapters(h.adapters) ? { adapters: batchAdapters(h.adapters) } : {})
+})
 
 interface Lane {
   n: number
@@ -198,15 +217,28 @@ export class PracticePool {
   async start(req: BatchStartRequest): Promise<BatchRun> {
     this.guardStart()
     const options = cleanBatchOptions(req.options)
-    const items = planBatch(req.tasks, options, new Set(req.solved))
+    // Several models (this PC only): the first is req.modelId, the rest come from moreModels, without repeats.
+    const more = (req.moreModels ?? []).filter((m, i, all) => m.modelId && m.modelId !== req.modelId && all.findIndex((x) => x.modelId === m.modelId) === i)
+    const multi = more.length > 0
+    const split: BatchSplit = req.split === 'share' ? 'share' : 'all'
+    const items = multi
+      ? planMultiBatch(req.tasks, options, [{ modelId: req.modelId, solved: new Set(req.solved) }, ...more.map((m) => ({ modelId: m.modelId, solved: new Set(m.solved) }))], split)
+      : planBatch(req.tasks, options, new Set(req.solved))
     if (!items.length) throw new Error('No practice tasks match this selection.')
+    if (items.length > MAX_BATCH_ITEMS) {
+      throw new Error(`This run would have ${items.length} tasks, more than the ${MAX_BATCH_ITEMS} a run can keep. Choose fewer tasks, attempts or models.`)
+    }
     if (!req.modelId) throw new Error('Load a model first, or choose one under New session.')
     const target = cleanTarget(req.target)
+    const modelIds = [req.modelId, ...more.map((m) => m.modelId)]
+    if (multi) this.checkModels(target, modelIds.map((id) => ({ modelId: id, modelName: '' })))
     this.starting = true
+    const holds: (() => void)[] = []
     try {
-      const hosts = await this.prepare(target, req.modelId)
+      const byModel = multi ? await this.prepareModels(target, modelIds, holds) : [await this.prepare(target, req.modelId)]
       // The app began closing while the model loaded: nothing is acquired and no run begins.
       if (this.disposed) throw new Error('RulZ LLM Suite is closing.')
+      const hosts = byModel.flat()
       const first = hosts[0]
       const run: BatchRun = {
         id: this.deps.uid(),
@@ -222,10 +254,13 @@ export class PracticePool {
         items,
         target,
         hosts: hosts.map((h) => ({ label: h.hostLabel, dollarsPerHour: hostDollars(h) })),
-        ...(batchAdapters(first.adapters) ? { adapters: batchAdapters(first.adapters) } : {})
+        ...(batchAdapters(first.adapters) ? { adapters: batchAdapters(first.adapters) } : {}),
+        ...(multi ? { models: byModel.map((hs, i) => runModel(modelIds[i], hs[0])), split } : {})
       }
       return this.begin(run, target, hosts, 0)
     } finally {
+      // begin() is synchronous and has acquired the hosts by now (or failed): the preparation holds can go.
+      for (const r of holds) r()
       this.starting = false
     }
   }
@@ -234,13 +269,42 @@ export class PracticePool {
     this.guardStart()
     // Before the first await: a second resume (or a start) must find the pool taken.
     this.starting = true
+    const holds: (() => void)[] = []
     try {
       const saved = await this.deps.store.get(runId)
       if (!saved) throw new Error('That batch run is gone.')
-      const items = saved.items.map((i): BatchItem => (i.status === 'running' ? { ...i, status: 'pending', startedAt: undefined } : i))
+      const multi = !!saved.models?.length && !!saved.split
+      const items = saved.items.map((i): BatchItem => (i.status === 'running' ? backToPending(i, saved.split) : i))
       if (!items.some((i) => i.status === 'pending')) throw new Error('Every task of this run has been tried.')
       if (!saved.modelId) throw new Error('This run has no model recorded.')
       const target = cleanTarget(rawTarget)
+      if (multi) {
+        // The same models as before, all still in the library, on this PC only.
+        this.checkModels(target, saved.models!)
+        const byModel = await this.prepareModels(target, saved.models!.map((m) => m.modelId), holds)
+        if (this.disposed) throw new Error('RulZ LLM Suite is closing.')
+        // Results already recorded were made with each model's adapters; resuming with others would mix them.
+        saved.models!.forEach((m, i) => {
+          if (!sameBatchAdapters(m.adapters, byModel[i][0].adapters)) {
+            const used = adapterLabel(m.adapters) || 'no adapters'
+            throw new Error(`${m.modelName || m.modelId} used other adapters in this run (${used}). Load it with the same adapters, or start a new run.`)
+          }
+        })
+        const hosts = byModel.flat()
+        const { stopReason: _stopReason, ...rest } = saved
+        const run: BatchRun = {
+          ...rest,
+          status: 'running',
+          finishedAt: undefined,
+          items,
+          target,
+          hosts: hosts.map((h) => ({ label: h.hostLabel, dollarsPerHour: hostDollars(h) })),
+          modelName: hosts[0].modelName,
+          contextLength: hosts[0].contextLength,
+          models: saved.models!.map((m, i) => ({ ...runModel(m.modelId, byModel[i][0]), ...(m.adapters ? { adapters: m.adapters } : {}) }))
+        }
+        return this.begin(run, target, hosts, saved.cost ?? 0)
+      }
       const hosts = await this.prepare(target, saved.modelId)
       if (this.disposed) throw new Error('RulZ LLM Suite is closing.')
       // Results already recorded were made with the run's adapters; resuming with others would mix them.
@@ -262,8 +326,43 @@ export class PracticePool {
       }
       return this.begin(run, target, hosts, saved.cost ?? 0)
     } finally {
+      for (const r of holds) r()
       this.starting = false
     }
+  }
+
+  /**
+   * A run with several models: this PC must be its only host, within the lane limit, and every model must be a model
+   * of this PC that is still in the library (named by its saved name when it is gone). Throws a sentence.
+   */
+  private checkModels(target: BatchTarget, models: Pick<BatchRunModel, 'modelId' | 'modelName'>[]): void {
+    const why = multiModelProblem(target.hosts, models.length, target.sessionsPerHost)
+    if (why) throw new Error(why)
+    if (!this.deps.modelInfo) return
+    for (const m of models) {
+      const info = this.deps.modelInfo(m.modelId)
+      if (!info) throw new Error(`${m.modelName || m.modelId} is no longer in your models, so this run cannot use it. Start a new run without it.`)
+      if (info.kind !== 'local') throw new Error(`${info.name} does not run on this PC. A run with several models uses models of this PC only.`)
+    }
+  }
+
+  /**
+   * Makes every model of a run with several models ready on this PC, one after another. Each load keeps the models
+   * prepared before it in this run loaded; models still to come are not kept, so an old instance of one (about to be
+   * reloaded for this run anyway) may make room. Each model's hosts carry its id and a label with its name ("This PC · Qwen3 8B").
+   */
+  private async prepareModels(target: BatchTarget, modelIds: string[], holds: (() => void)[]): Promise<PoolHost[][]> {
+    const why = this.deps.busy(target.hosts)
+    if (why) throw new Error(why)
+    const out: PoolHost[][] = []
+    for (const [i, id] of modelIds.entries()) {
+      const hosts = await this.prepare(target, id, modelIds.slice(0, i), true)
+      // Held at once, so idle-unload cannot take a model that is ready while the next one loads; the caller lets go
+      // after begin() has acquired the hosts for the run.
+      for (const h of hosts) holds.push(this.deps.useHost(h.instanceId))
+      out.push(hosts.map((h) => ({ ...h, modelId: id, hostLabel: `${h.hostLabel} · ${h.modelName}` })))
+    }
+    return out
   }
 
   private guardStart(): void {
@@ -272,13 +371,15 @@ export class PracticePool {
   }
 
   /** Makes the model ready on the target's hosts and checks they agree. */
-  private async prepare(target: BatchTarget, modelId: string): Promise<PoolHost[]> {
-    const why = this.deps.busy(target.hosts)
-    if (why) throw new Error(why)
+  private async prepare(target: BatchTarget, modelId: string, keep?: string[], busyChecked = false): Promise<PoolHost[]> {
+    if (!busyChecked) {
+      const why = this.deps.busy(target.hosts)
+      if (why) throw new Error(why)
+    }
     const n = target.sessionsPerHost
     const load =
       n === 1 && target.contextPerSession === null ? null : { parallel: n, contextLength: (target.contextPerSession ?? RE_MIN_CONTEXT) * n }
-    const hosts = await this.deps.prepareHosts(target, modelId, load)
+    const hosts = keep ? await this.deps.prepareHosts(target, modelId, load, keep) : await this.deps.prepareHosts(target, modelId, load)
     if (!hosts.length) throw new Error('No model is ready to run the tasks.')
     for (const h of hosts) {
       if (!sameBatchAdapters(hosts[0].adapters, h.adapters)) {
@@ -386,13 +487,18 @@ export class PracticePool {
     }
   }
 
-  /** Takes the next pending item and marks it running, in one step: no other lane can take it too. */
+  /**
+   * Takes the next pending item and marks it running, in one step: no other lane can take it too. With several
+   * models, an 'all' lane takes only its own model's items, and a 'share' lane stamps the item with its model.
+   */
   private claim(lane: Lane): number {
     const run = this.run
     if (!run) return -1
-    const index = run.items.findIndex((i) => i.status === 'pending')
+    const split = run.models?.length ? run.split : undefined
+    const mine = lane.host.modelId
+    const index = run.items.findIndex((i) => i.status === 'pending' && (split !== 'all' || i.modelId === mine))
     if (index < 0) return -1
-    this.patchItem(index, { status: 'running', startedAt: this.deps.now(), error: undefined, host: lane.host.hostLabel })
+    this.patchItem(index, { status: 'running', startedAt: this.deps.now(), error: undefined, host: lane.host.hostLabel, ...(split === 'share' ? { modelId: mine } : {}) })
     return index
   }
 
@@ -400,7 +506,17 @@ export class PracticePool {
     const run = this.run
     // Nothing changes a run that has ended (or that the app closing already saved).
     if (!run || this.runEnded) return
-    this.run = { ...run, items: run.items.map((it, i) => (i === index ? { ...it, ...patch } : it)) }
+    // In a 'share' run an item going back to pending is nobody's again.
+    const unstamp = patch.status === 'pending' && !!run.models?.length && run.split === 'share'
+    const apply = (it: BatchItem): BatchItem => {
+      const next = { ...it, ...patch }
+      if (unstamp) {
+        delete next.modelId
+        delete next.conversationId
+      }
+      return next
+    }
+    this.run = { ...run, items: run.items.map((it, i) => (i === index ? apply(it) : it)) }
     this.emit()
     this.saveSoon(false)
   }
@@ -435,7 +551,7 @@ export class PracticePool {
         conversationId,
         target: prepared.target,
         goal: prepared.prompt,
-        modelId: run.modelId,
+        modelId: lane.host.modelId ?? run.modelId,
         instanceId: lane.host.instanceId,
         remote: lane.host.rentalId !== undefined || lane.host.cloud === true,
         practice: { taskId: item.taskId, family: prepared.family, tier: prepared.tier, kitDir: run.kitDir },
@@ -537,7 +653,7 @@ export class PracticePool {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
     // A task cut off by a failure has not been tried.
-    const items = run.items.map((i): BatchItem => (i.status === 'running' ? { ...i, status: 'pending', startedAt: undefined } : i))
+    const items = run.items.map((i): BatchItem => (i.status === 'running' ? backToPending(i, run.models?.length ? run.split : undefined) : i))
     const cost = this.cost()
     const ended: BatchRun = {
       ...run,
@@ -653,7 +769,7 @@ export class PracticePool {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
     const run = this.run
-    const items = run.items.map((i): BatchItem => (i.status === 'running' ? { ...i, status: 'pending', startedAt: undefined } : i))
+    const items = run.items.map((i): BatchItem => (i.status === 'running' ? backToPending(i, run.models?.length ? run.split : undefined) : i))
     this.run = { ...run, items, status: 'stopped', finishedAt: this.deps.now(), ...(this.cost() > 0 ? { cost: Math.round(this.cost() * 10000) / 10000 } : {}) }
     this.runEnded = true
     await this.writeRun()

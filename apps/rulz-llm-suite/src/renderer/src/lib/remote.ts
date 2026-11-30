@@ -453,6 +453,41 @@ export function inUseText(r: Rental, verb: 'stop' | 'destroy'): ConfirmText {
   }
 }
 
+// ---------- Several models in one run (this PC only) ----------
+
+/** Models that may join a run on this PC: local GGUF models of the library (not on vast.ai, not at OpenRouter), the run's own left out. */
+export function extraModelChoices(models: Pick<ModelEntry, 'id' | 'name' | 'remote' | 'cloud'>[], runModelId: string | null): { id: string; name: string }[] {
+  return models.filter((m) => m.id !== runModelId && !m.remote && !m.cloud && !isRemoteModelId(m.id) && !isCloudModelId(m.id)).map((m) => ({ id: m.id, name: m.name }))
+}
+
+/** A model's GPU setting in short, as the load settings show it: "GPU 1" for one GPU only, "all GPUs" otherwise. */
+export function gpuHint(cfg: Pick<LoadConfig, 'splitMode' | 'mainGpu'> | null | undefined): string {
+  if (!cfg) return 'GPU setting not known'
+  return cfg.splitMode === 'single' ? `GPU ${cfg.mainGpu}` : 'all GPUs'
+}
+
+/**
+ * A warning for chosen models that would share a GPU: a model set to all GPUs (an automatic or custom split) shares
+ * every GPU with the others, and two models set to the same single GPU share that one. Null when each has its own GPU
+ * (or only one model is chosen). Not a block.
+ */
+export function sameGpuWarning(models: { name: string; cfg: Pick<LoadConfig, 'splitMode' | 'mainGpu'> | null | undefined }[]): string | null {
+  if (models.length < 2) return null
+  const spread = models.filter((m) => m.cfg && m.cfg.splitMode !== 'single').map((m) => m.name)
+  if (spread.length) {
+    const who = spread.length === 1 ? `${spread[0]} is` : `${spread.slice(0, -1).join(', ')} and ${spread.at(-1)} are`
+    return `${who} set to all GPUs, so the models share all GPUs. To run them side by side, pick one GPU per model in each model's load settings.`
+  }
+  const seen = new Map<number, string>()
+  for (const m of models) {
+    if (m.cfg?.splitMode !== 'single') continue
+    const other = seen.get(m.cfg.mainGpu)
+    if (other !== undefined) return `${other} and ${m.name} are both set to GPU ${m.cfg.mainGpu}. They share its memory, which may not fit.`
+    seen.set(m.cfg.mainGpu, m.name)
+  }
+  return null
+}
+
 // ---------- Batch target ----------
 
 export interface HostChoice {
@@ -512,6 +547,11 @@ export function maxSessions(hostCount: number, cloud = false): number {
   return cloud ? Math.min(most, MAX_CLOUD_SESSIONS) : most
 }
 
+/** The most tasks at once on each host when the run has `modelCount` models on this PC (each runs that many, within the lane limit). */
+export function maxSessionsFor(hostCount: number, cloud: boolean, modelCount: number): number {
+  return Math.max(1, Math.min(maxSessions(Math.max(1, hostCount), cloud), Math.floor(MAX_LANES / Math.max(1, modelCount))))
+}
+
 export const CONTEXT_PER_SESSION_PARALLEL = 65536
 export const REA_GB_PER_TASK = 1.3
 
@@ -541,12 +581,12 @@ function tasksFitting(total: number, most: number): number {
  * PC alone, 4 when a rental is in it, each with 65536 tokens. With one, it is the total the model loads with over all
  * tasks at once (llama-server splits it over its slots), so the default shares it out and never goes over it.
  */
-export function targetFor(hosts: BatchHost[], prev?: Partial<BatchTarget>, total?: number | null): BatchTarget {
+export function targetFor(hosts: BatchHost[], prev?: Partial<BatchTarget>, total?: number | null, modelCount = 1): BatchTarget {
   const hs = hosts.length ? hosts : DEFAULT_BATCH_TARGET.hosts
   const hasRental = hs.some((h) => h.kind === 'vast')
   // OpenRouter: one task unless the user asks for more (every task costs money), and the context is the model's own.
   const cloud = hs.some((h) => h.kind === 'cloud')
-  const most = maxSessions(hs.length, cloud)
+  const most = maxSessionsFor(hs.length, cloud, modelCount)
   const known = total && total > 0 ? total : null
   const fallbackN = hasRental ? (known ? tasksFitting(known, most) : 4) : 1
   const n = Math.min(most, Math.max(1, prev?.sessionsPerHost ?? fallbackN))

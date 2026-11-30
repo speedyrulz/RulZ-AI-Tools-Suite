@@ -2,7 +2,7 @@
 // pool in the main process (src/main/re/pool.ts); this store starts and stops it and follows its events.
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import { cleanBatchOptions, summarize, type BatchOptions, type BatchRun, type BatchStop } from '@shared/batch'
+import { cleanBatchOptions, summarize, type BatchOptions, type BatchRun, type BatchSplit, type BatchStop } from '@shared/batch'
 import { DEFAULT_BATCH_TARGET, type BatchTarget } from '@shared/remote'
 import type { RePracticeTask } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -24,8 +24,11 @@ interface BatchState {
   /** 'after': finish the tasks in progress, then stop. 'now': stop them too. */
   stopping: BatchStop | null
   init: () => Promise<void>
-  /** Starts a run where `target` says (this PC, one or more rentals; several tasks at once). Refusals arrive as a toast. */
-  start: (tasks: RePracticeTask[], options: BatchOptions, label: string, kitDir: string, target?: BatchTarget) => Promise<void>
+  /**
+   * Starts a run where `target` says (this PC, one or more rentals; several tasks at once). `more`: more models on this PC
+   * in the same run, and how they split the tasks. Refusals arrive as a toast.
+   */
+  start: (tasks: RePracticeTask[], options: BatchOptions, label: string, kitDir: string, target?: BatchTarget, more?: { modelIds: string[]; split: BatchSplit }) => Promise<void>
   /** Runs the tasks a stopped run has not tried yet, where `target` says (default: where it ran last). */
   resume: (id: string, target?: BatchTarget) => Promise<void>
   stop: (mode: BatchStop) => void
@@ -76,7 +79,7 @@ export const useBatch = create<BatchState>((set, get) => {
       }
     }),
 
-    start: async (tasks, options, label, kitDir, target = DEFAULT_BATCH_TARGET) => {
+    start: async (tasks, options, label, kitDir, target = DEFAULT_BATCH_TARGET, more) => {
       if (get().activeId || get().starting) return
       if (wbenchRunning()) return void toast(WBENCH_BUSY)
       const settings = useApp.getState().settings
@@ -91,7 +94,19 @@ export const useBatch = create<BatchState>((set, get) => {
         await get().init()
         const sources = { summaries: useChat.getState().summaries, traces: useReTraces.getState().traces, runs: get().runs, models: models.models }
         const solved = [...solvedTasks(practiceOf(modelId, sources))]
-        const run = await invoke('re:batchStart', { tasks, options: cleanBatchOptions(options), label, kitDir, modelId, solved, target })
+        // Each extra model brings the tasks it solved before, so "only unsolved" works per model.
+        const extra = (more?.modelIds ?? []).filter((id, i, all) => id !== modelId && all.indexOf(id) === i)
+        const moreModels = extra.map((id) => ({ modelId: id, solved: [...solvedTasks(practiceOf(id, sources))] }))
+        const run = await invoke('re:batchStart', {
+          tasks,
+          options: cleanBatchOptions(options),
+          label,
+          kitDir,
+          modelId,
+          solved,
+          target,
+          ...(moreModels.length ? { moreModels, split: more?.split ?? 'all' } : {})
+        })
         set((s) => ({ runs: upsert(s.runs, run), activeId: run.id }))
       } catch (e) {
         toast.error(errorMessage(e))

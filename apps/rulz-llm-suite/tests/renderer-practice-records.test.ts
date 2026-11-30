@@ -116,3 +116,43 @@ describe('practice results per model', () => {
     expect(taskRecords([r('unrated'), r('partial')]).get('t')?.status).toBe('tried')
   })
 })
+
+describe('practice records of a batch run with several models', () => {
+  it('counts each item for the model that ran it, by the name the run saved', () => {
+    const item = (taskId: string, status: BatchItem['status'], modelId?: string, conversationId?: string): BatchItem => ({
+      taskId,
+      family: 'f',
+      tier: 't',
+      attempt: 1,
+      status,
+      ...(modelId ? { modelId } : {}),
+      ...(conversationId ? { conversationId } : {})
+    })
+    const s = from({
+      runs: [
+        {
+          modelId: 'dir/a.gguf',
+          modelName: 'Alpha',
+          models: [
+            { modelId: 'dir/a.gguf', modelName: 'Alpha', contextLength: null },
+            { modelId: 'dir/b.gguf', modelName: 'Beta', contextLength: null }
+          ],
+          items: [item('t1', 'solved', 'dir/a.gguf'), item('t1', 'wrong', 'dir/b.gguf'), item('t2', 'solved', 'dir/b.gguf', 'c9'), item('t3', 'pending')]
+        }
+      ],
+      // The chat of b's solved try is still in the list: it counts once, for Beta.
+      summaries: [{ id: 'c9', rePracticeTask: 't2', reOutcome: 'solved', modelId: 'dir/a.gguf' }],
+      models: [
+        { id: 'dir/a.gguf', name: 'Alpha' },
+        { id: 'dir/b.gguf', name: 'Beta' }
+      ]
+    })
+    expect(practiceRecords(s)).toEqual([
+      { taskId: 't1', outcome: 'solved', models: ['alpha'] },
+      { taskId: 't1', outcome: 'failed', models: ['beta'] },
+      { taskId: 't2', outcome: 'solved', models: ['beta'] }
+    ])
+    expect([...solvedTasks(practiceOf('dir/a.gguf', s))]).toEqual(['t1'])
+    expect([...solvedTasks(practiceOf('dir/b.gguf', s))]).toEqual(['t2'])
+  })
+})
