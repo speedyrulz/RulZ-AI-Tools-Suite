@@ -183,6 +183,29 @@ the queue; *Stop* goes on to the next run. The queue is kept in `output/_queue.j
 the next run, so keep it running; a WebUI restarted with runs waiting and nothing running pauses the queue until you
 *Resume* it.
 
+## Notifications and after-queue actions
+
+New in 4.15.0. The *Notifications* button in the Monitor's *Queue* section opens the settings. Add a channel (ntfy, a
+Discord webhook or a generic JSON webhook), paste its URL and pick what it should tell you: a run on this PC finished,
+failed or was stopped, the queue ran empty, or something happened on a vast.ai instance (a run finished, failed or was
+lost, a run could not be started, an instance went down, a watch you set went off, a send needs you). *Send a test*
+checks the channel. Only job names, steps and instance numbers are sent, to the service you choose; no folder paths, no
+settings, no pictures. Nothing is sent until you add a channel. The channels are saved in `.rulz_settings.json` in the
+app folder (kept out of git): the URLs are secrets, so do not share that file. Vast.ai events are also sent while only
+`scripts/vast/rulz_fleet.py daemon` is running. A run the out-of-memory recovery started again is not reported as
+failed, and events from before you added the first channel are not sent late.
+
+*When the queue is empty* (same section) can put this PC to sleep, hibernate it, shut it down or run a command you
+type. It works once: when the queue next runs empty, a 60 s countdown starts (a banner on the Monitor, with *Cancel*,
+and a message to channels that want "the queue is empty"), then the action runs and the setting goes back to *Do
+nothing*, as it does when you cancel. Nothing happens, and you are told why, if a run, a LoRA test, a vast.ai run or
+send, or rendering on this PC is still going when the countdown ends. It is not offered on a vast.ai instance, which
+has its own stop switch.
+
+Both are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command runs
+on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
+dialog shows it masked, and you type a new one to replace it.
+
 **One name, one run.** *Start training* and *Add to queue* also refuse a job name whose folder already holds an
 earlier run's files, and name the next free one (`my_lora_2`, `my_lora_3`, ...; a name that ends in a number counts on
 from it). Two runs in one folder mix their checkpoints, training states, samples and probe records, and the later one
@@ -2489,7 +2512,10 @@ too.
   column means (face, body, gold, combined), the best strength per LoRA and the winner. Scores use the run's own scale
   when every LoRA comes from runs with the same face model, body score and gold face and the run's recorded scale can
   be read; otherwise they use the references' own scale and the page says so. **Pick** puts a label on that run in
-  Previous Runs; nothing is moved.
+  Previous Runs; nothing is moved. **Blind compare** (since 4.17.0) takes two columns (a LoRA at a strength) and shows
+  their pictures of the same prompt and seed side by side with the order shuffled and the names hidden; you vote
+  X, Y or Same, and your votes and how often each automatic score agreed with you appear under **Your votes** on
+  Previous Runs (see there).
 - **Saved and exported:** each test is kept in `output/_tests/<test id>/` (spec, status, pictures, results) and
   reopens without rendering again. Export writes the grid as JPEG pages (8 x 8 pictures each, with row labels),
   `scores.xlsx` and a PDF report.
@@ -3015,6 +3041,12 @@ after it (`<run> lora16`; the winner's after the race: `winner`); *Import old ru
 saved before it existed, while their job folder is still there. *Rename* gives a run a name of your own and *Remove from history* deletes
 its history file only (never the job folder). *Export spreadsheet* downloads each ticked run's likeness spreadsheet (see
 *Export spreadsheet* under the likeness probes), from the raw probe scores the history keeps for it.
+
+**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
+
+**Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
+
+**Blind compare.** (since 4.17.0) The automatic scores are a guide, and your eye is the judge, so Previous Runs lets you vote without knowing which picture is which. Tick one or two runs and press **Blind compare**: with two runs you pick a step for each (default: the run's best step, snapped to a step that kept probe images); with one run you pick two of its steps. The dialog then shows the kept probe images of the same kind (face, body or a check) and probe seed side by side as X and Y, in a coin-flipped order per pair, with no run or step on screen and the pictures served through opaque tokens (`/rz-blind/<token>`, expiring after two hours) instead of file paths. Vote **X is better**, **Y is better** or **Same** (or press 1, 2, 3); "X was <run> step N" shows for a moment, then the next pair comes. **Skip** leaves a pair unvoted and **Stop** ends the round. The **Show names** switch turns blinding off: the votes are still saved, but with `blind: false`, and the tally ignores them. Each vote keeps both pictures' face, body and combined scores at that moment. **Your votes** (after Experiments) tallies wins, losses, ties and win share per run and step, for the ticked runs (all of them when none is ticked): only blind votes count, only your latest vote on each comparison (the two items, the probe and the seed), and a tie counts for both sides. Under it, the agreement table gives for each automatic score (face, body, gold, combined) on how many of your decided votes it scored both pictures, and how often the higher score was the one you picked, for example "Combined agreed with you on 14 of 20 votes (70%)". Votes where you said Same, or the score tied or was missing, are left out of that table. Votes are stored in `_votes.json` in the history folder (it is not a run, so the run list skips it); **Forget all votes** deletes them after a confirmation. A race's comparison uses the winner's images, not each configuration's.
 
 **Region sweeps and training maps.** Under the likeness chart, *Region sweeps* overlays the ticked runs' region sweeps
 (the Monitor's chart): pick a region (subject, face, hair, skin, clothes, background) and turn the training or
@@ -4842,6 +4874,13 @@ same node: see [SDXL](#sdxl)). Two exceptions:
 - **FIBO 2.0**: ComfyUI runs the model, but its LoRA loader does not map the diffusers layout RulZ AI Trainer saves FIBO
   LoRAs in; use them in diffusers (see [FIBO 2.0](#fibo-20-bria-training-on-dev-using-the-lora-on-edit-turbo)).
 - **PAN 2**: stock ComfyUI does not know the model; use a build with PAN 2 support (see [PAN 2](#pan-2)).
+
+**Copy to ComfyUI** (Monitor > Log & files, or Previous Runs > Saved files) copies the picked LoRA into your ComfyUI
+`models/loras` folder, in a subfolder per model family unless you switch that off in the gear button's dialog. The gear
+button sets that folder, and **Detect** finds it through the RulZ ComfyUI Launcher (a ComfyUI in WSL is reached as
+`\\wsl.localhost\<distro>\...`). A file with the same name and content is reported as already there; a different one
+asks whether to replace it or keep both. The copy is written under a temporary name (`.part`) and renamed when complete.
+Since 4.14.0.
 
 Each model's own section gives its file layout and how to use the LoRA (steps, CFG, which checkpoint). The rest of
 this section is MOSS-Image's layout. ComfyUI runs it natively (`comfy/ldm/moss_image`, CLIP type `moss_image`).

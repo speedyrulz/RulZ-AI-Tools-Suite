@@ -456,7 +456,13 @@ def cmd_config(args) -> int:
 
     ours = yaml.safe_load((d / "config.yaml").read_text(encoding="utf-8")) or {}
     theirs = yaml.safe_load((job_dir(args.diff) / "config.yaml").read_text(encoding="utf-8")) or {}
-    show({k: [ours.get(k), theirs.get(k)] for k in sorted(set(ours) | set(theirs)) if ours.get(k) != theirs.get(k)})
+    try:
+        from rulztrainer import configdiff  # standard library only; an older install may not have it yet
+    except ImportError:
+        show({k: [ours.get(k), theirs.get(k)] for k in sorted(set(ours) | set(theirs))
+              if ours.get(k) != theirs.get(k)})
+        return 0
+    show({k: [x, y] for k, x, y in configdiff.diff(ours, theirs, ignore=())})
     return 0
 
 

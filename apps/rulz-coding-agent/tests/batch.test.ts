@@ -310,7 +310,7 @@ describe('saved batch runs', () => {
     expect(store.get('cut')!.items.map((i) => i.status)).toEqual(['solved', 'pending'])
     // Through the runner too.
     const state = await new BatchRunner({
-      client: { reOverview: async () => Promise.reject(new Error('x')), preparePractice: async () => Promise.reject(new Error('x')), describeReSession: async () => false },
+      client: { reOverview: async () => Promise.reject(new Error('x')), preparePractice: async () => Promise.reject(new Error('x')), describeReSession: async () => false, reSkills: async () => Promise.reject(new Error('x')) },
       store: new BatchStore(file),
       session: () => null,
       modelName: () => 'm',

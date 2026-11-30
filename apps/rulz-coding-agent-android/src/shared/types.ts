@@ -583,12 +583,27 @@ export interface ReOverview {
   clonePieces: { label: string; text: string }[]
   /** '' = the same language as the original. */
   cloneLanguages: string[]
+  /** Skills for RE tasks. Added by RulZ Coding Agent 0.26.0 and later; absent from an older computer app. */
+  skills?: ReSkillsStatus
+}
+
+/** Whether RE tasks can use skills (methods the model loads with the load_skill tool), as the computer app sees it. */
+export interface ReSkillsStatus {
+  /** RulZ LLM Suite serves skills (0.44.0 or later) and has at least one. */
+  available: boolean
+  /** How many skills there are. */
+  count: number
+  /** RulZ LLM Suite's "Offer skills to the model": analyse and clone tasks get skills when this is on. */
+  offer: boolean
+  /** Why skills are not available, in the owner's words (an older RulZ LLM Suite, a failed read). */
+  reason?: string
 }
 
 /** An RE task to start in the open project. `record` (default true) records it in RulZ LLM Suite. */
 export type ReStartRequest =
   | { kind: 'analyse'; target: string; goal: string; record?: boolean }
-  | { kind: 'practice'; taskId: string; record?: boolean }
+  /** `skills` (default false) offers the model the skills: practice tasks are measured, so they are off unless asked for. */
+  | { kind: 'practice'; taskId: string; record?: boolean; skills?: boolean }
   | { kind: 'clone'; target: string; scope: 'pieces' | 'full'; details: string; language: string; record?: boolean }
 
 /** What a task started as an RE task was (kept on the task for recording and grading). */
@@ -599,6 +614,8 @@ export interface ReTaskInfo {
   record: boolean
   language?: string
   practice?: { taskId: string; family: string; tier: string; answer?: string | null; expected?: string; passed?: boolean }
+  /** The task offered the model skills (decided at the start and kept, so running it again offers the same tools). */
+  skills?: boolean
 }
 
 // ---------- Practice batch runs ----------
@@ -651,6 +668,8 @@ export interface BatchOptions {
   attempts: number
   /** A task still running after this long is stopped; 0 = no limit. */
   minutesPerTask: number
+  /** Offer the model the skills in every task of the run (recorded, so runs with and without can be compared). */
+  skills: boolean
 }
 
 export interface BatchRun {

@@ -1481,6 +1481,9 @@ class Fleet:
                 raise OSError(f"the downloads folder {root} was not found (is the drive connected?)")
             target = self.remote_for(inst)
             listing = target.agent_json("files", rec["job"], *[a for kind in kinds for a in ("--what", kind)])
+            problem = remote.listing_problem(listing.get("files"), under=str(rec["job"]))  # before any file here
+            if problem:
+                raise ValueError(f"nothing was downloaded: {problem}")
             todo = remote.pull_plan(listing["files"], dest)
             entry.update(files_total=len(todo), bytes_total=sum(f["size"] for f in todo))
             entry["updated"] = self.now()
@@ -2350,12 +2353,24 @@ def cmd_daemon(fleet: Fleet, args) -> int:
     print(f"[fleet] looking every {args.every or fleet.read()['settings']['poll_every']} s; Ctrl+C ends it",
           file=sys.stderr, flush=True)
     seen = fleet.read()["seq"]
+    # notifications (the WebUI's channels, .rulz_settings.json) without the WebUI; the reader's cursor file keeps
+    # the daemon and a running WebUI from sending one event twice
+    from rulztrainer import notify
+    settings_file = HERE.parents[1] / ".rulz_settings.json"
+    notifier = notify.Notifier(lambda: notify.load(settings_file))
+    reader = notify.FleetEventReader(fleet.home)
     try:
         while True:
             fleet.step(args.every)
             for entry in fleet.events(after=seen):
                 seen = entry["seq"]
                 print(json.dumps(entry, default=str), flush=True)
+            try:
+                if notify.load(settings_file)["channels"]:
+                    for entry in reader.poll():
+                        notifier.post(entry)
+            except Exception as e:  # noqa: BLE001  (a bad channel must not stop the daemon)
+                print(f"[fleet] notify: {type(e).__name__}", file=sys.stderr, flush=True)
             time.sleep(1.0)
     except KeyboardInterrupt:
         return 0

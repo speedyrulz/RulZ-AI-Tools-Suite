@@ -74,7 +74,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   Suite's question templates, clone pieces of it or all of it as new code, or start one of the training kit's
   **Practice** tasks (with how often each was solved; the answer is checked when the agent finishes). **Done** lists
   every RE session with its grade. **Record for training** records them in RulZ LLM Suite. Needs RulZ Coding Agent
-  0.18.0 and RulZ LLM Suite 0.15.0 on the computer.
+  0.18.0 and RulZ LLM Suite 0.15.0 on the computer. A **Skills** switch offers the model the RE skills from RulZ LLM
+  Suite for practice tasks and batch runs (off by default, so results stay comparable); it needs RulZ Coding Agent 0.26.0.
 - **Settings**: the AI model, keeping thinking open, approval level, instructions, extra tools and, under **Show
   details**, the folder for new projects, the step limit and the command time limit (these change the computer's
   settings); notifications; this phone's look and name; switch or forget computers. The RulZ LLM Suite address and

@@ -7,6 +7,7 @@ import { isCloudModelId, isLocalInstance } from '@shared/cloud'
 import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
 import { API_RE_ID, RE_OUTCOMES, RE_SESSION_HEADER } from '@shared/re'
+import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
 import type { InstanceManager } from '../engine/instances'
 import {
@@ -66,6 +67,7 @@ const UNLOAD_SUFFIX = '/unload'
 const RE_SESSIONS_PREFIX = '/v1/re/sessions/'
 /** GET /v1/re/overview: every RE session, the practice tasks and the prompt templates. */
 const RE_OVERVIEW = '/v1/re/overview'
+const RE_SKILLS = '/v1/re/skills'
 /** POST /v1/re/practice/{task}/prepare copies a task's binary into a work folder; .../grade checks an answer. */
 const RE_PRACTICE_PREFIX = '/v1/re/practice/'
 /** POST /v1/re/kit saves the shared RE training kit folder. */
@@ -146,6 +148,7 @@ export interface ApiServerDeps {
     update: (id: string, patch: Partial<ApiReSession>) => Promise<ApiReSession>
     /** `model`: count practice for that model only (a library id, or the text the client sent). */
     overview: (model?: string) => Promise<ReOverview>
+    skills?: () => Promise<{ offer: boolean; skills: Skill[] }>
     preparePractice: (taskId: string) => Promise<{ target: string; prompt: string; family: string; tier: string }>
     gradePractice: (taskId: string, target: string, text: string) => Promise<{ answer: string | null; passed: boolean; expected: string }>
     /** Saves the kit folder and returns that kit's practice list (error set when the kit has no tasks). */
@@ -313,6 +316,8 @@ export class ApiServer {
     const modeRoute = this.deps.modes ? parseModeRoute(method, path) : null
     // A page that points its own name at this computer (DNS rebinding) sends no Origin with a GET; its Host gives it away.
     if (modeRoute && (req.headers.origin !== undefined || !ownHost(req.headers.host))) return fail(403, 'Mode calls cannot come from a web page.', 'permission_error')
+    const skillRoute = method === 'GET' && (path === RE_SKILLS || path.startsWith(`${RE_SKILLS}/`))
+    if (skillRoute && (req.headers.origin !== undefined || !ownHost(req.headers.host))) return fail(403, 'Skill calls cannot come from a web page.', 'permission_error')
     if (modeRoute && method === 'POST' && !/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) {
       return fail(415, 'Send the request as application/json.', 'invalid_request_error')
     }
@@ -429,6 +434,27 @@ export class ApiServer {
         if (model.cloud) return fail(409, cloudRefusal(model, 'unload it'), 'invalid_request_error')
         const unloaded = await this.unloadModel(model.id)
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ...(this.modelEntry(model) as object), unloaded }))
+        return finish(200)
+      }
+      if (skillRoute) {
+        if (!this.deps.re?.skills) return fail(404, `Unknown endpoint: ${method} ${path}`, 'not_found_error')
+        let name: string | undefined
+        if (path !== RE_SKILLS) {
+          try {
+            name = decodeURIComponent(path.slice(RE_SKILLS.length + 1))
+          } catch {
+            return fail(400, 'Invalid skill name.', 'invalid_request_error')
+          }
+          if (!SKILL_NAME.test(name)) return fail(400, 'Invalid skill name.', 'invalid_request_error')
+        }
+        const { offer, skills } = await this.deps.re.skills()
+        if (name === undefined) {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offer, skills: skills.map(({ name, description, source }) => ({ name, description, source })) }))
+        } else {
+          const skill = skills.find((s) => s.name === name)
+          if (!skill) return fail(404, unknownSkillText(name, skills.map((s) => s.name)), 'not_found_error')
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ name: skill.name, description: skill.description, body: skill.body }))
+        }
         return finish(200)
       }
       if (path === RE_OVERVIEW && method === 'GET') {

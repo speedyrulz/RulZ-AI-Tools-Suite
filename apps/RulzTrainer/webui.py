@@ -14,7 +14,9 @@ import dataclasses
 import json
 import math
 import os
+import random
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -35,8 +37,9 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, apply_preset, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, facesim, history, lookfilter, loratest, machine,
-                         oom_recovery, promptcheck, storage, trainclock)
+                         oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
+from rulztrainer import notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
@@ -200,6 +203,86 @@ _start_lock = threading.RLock()  # the queue's thread and a page may start a run
 AUTOSTOP = machine.AutoStop()  # "stop this instance when the runs are done" (a vast.ai rental), queue_loop()
 _watched: dict = {}  # the job this WebUI saw running ({"pid", "job_dir"}): when it ends, out-of-memory recovery looks
 _killed_pids: set[int] = set()  # jobs you killed: never a memory failure to recover from
+
+# ---- notifications and the after-queue action (settings: .rulz_settings.json, keys "notify" and "after_queue")
+SETTINGS_FILE = ROOT / ".rulz_settings.json"
+_notify_cache: dict = {"stamp": None, "data": None}
+_notify_lock = threading.Lock()
+NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
+_FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
+_queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
+
+
+def notify_settings() -> dict:
+    """The saved notification settings, read again only when the file changed."""
+    try:
+        st = SETTINGS_FILE.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    with _notify_lock:
+        if _notify_cache["data"] is None or _notify_cache["stamp"] != stamp:
+            _notify_cache.update(stamp=stamp, data=rulz_notify.load(SETTINGS_FILE))
+        return _notify_cache["data"]
+
+
+def notifier():
+    """The one Notifier of this WebUI, made from the saved settings on first use."""
+    global NOTIFIER
+    with _notify_lock:
+        if NOTIFIER is None:
+            NOTIFIER = rulz_notify.Notifier(notify_settings)
+    return NOTIFIER
+
+
+def notify_post(event: dict) -> None:
+    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue."""
+    try:
+        notifier().post(event)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+
+
+def _after_queue_save(action: str, command: str) -> None:
+    rulz_power.save(SETTINGS_FILE, {"action": action, "command": command})
+
+
+AFTER_QUEUE = rulz_power.AfterQueue(save=_after_queue_save)  # the one-shot "when the queue is empty" action
+
+
+def after_queue_blockers() -> list[str]:
+    """Why the after-queue action must not run now (rulz_power.blockers): this PC's runs, a LoRA test, the Fleet's
+    runs, sends and Render on this PC. What cannot be read counts as not blocking."""
+    fleet_runs = fleet_waiting = sends = 0
+    try:
+        f = fleet()
+        q = f.read()["queue"]
+        fleet_runs = max(len(f.runs(state="running")), len(q.get("active") or []))
+        fleet_waiting = len(q.get("waiting") or [])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        mgr = getattr(vastui.SERVICES, "manager", None) if vastui is not None else None
+        sends = len(mgr.sends(active=True)) if mgr is not None else 0
+    except Exception:  # noqa: BLE001
+        pass
+    rendering = False
+    try:
+        if _RENDER_HELPERS is not None:
+            rendering = any(_RENDER_HELPERS.running(i) for i in list(_RENDER_HELPERS._procs))
+    except Exception:  # noqa: BLE001
+        pass
+    return rulz_power.blockers(run_active=_running(), waiting=len(QUEUE.snapshot()["waiting"]),
+                               lora_test=lt_live_test() is not None, fleet_runs=fleet_runs,
+                               fleet_waiting=fleet_waiting, sends=sends, remote_render=rendering)
+
+
+def after_queue_tick() -> None:
+    """The countdown's end (queue_loop calls it): look again at what runs, then act or say why not."""
+    if not AFTER_QUEUE.due():
+        return
+    status, text = AFTER_QUEUE.finish(after_queue_blockers())
+    print(f"[after queue] {status}: {text}", flush=True)
 
 
 # ---------------------------------------------------------------- backend helpers
@@ -867,6 +950,9 @@ def queue_tick() -> None:
     page starts in between is seen as running, not failed as "already running" with the queue paused). A watched run
     that ran out of memory is started again first (recover_after_oom); it then holds the queue like any run."""
     note = None
+    ended = None  # the event for a watched run that ended (not one out-of-memory recovery started again)
+    countdown = None
+    became_empty = False
     with _start_lock:
         reattach_job()
         running = _running()
@@ -876,17 +962,40 @@ def queue_tick() -> None:
         elif _watched.get("pid") is not None:
             seen, _watched["pid"] = _watched["pid"], None
             code = _proc.poll() if _proc is not None and _proc.pid == seen else None
+            job_dir = _watched["job_dir"]
+            try:  # read before recovery: a restart writes the same folder's status.json again
+                ended_status = json.loads((Path(job_dir) / "status.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                ended_status = None
             try:
-                note = recover_after_oom(_watched["job_dir"], code, seen in _killed_pids)
+                note = recover_after_oom(job_dir, code, seen in _killed_pids)
             except Exception as e:  # noqa: BLE001  (recovery must never stop the queue)
                 note = f"recovery failed: {type(e).__name__}: {e}"
+            restarted = bool(note) and ("started again" in note or "carried on from" in note)
+            if not restarted:
+                ended = rulz_notify.run_end_event(Path(job_dir).name, ended_status, seen in _killed_pids)
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab)
         done = QUEUE.advance(running or lt_live_test() is not None, _start_queued)
+        try:  # the queue-empty message and the after-queue countdown must never stop the queue itself
+            empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None
+            became_empty = empty and _queue_empty["was"] is False
+            if not empty and AFTER_QUEUE.counting():
+                AFTER_QUEUE.cancel("Cancelled: a run or test started")
+            _queue_empty["was"] = empty
+            if became_empty and VAST_INSTANCE is None:
+                countdown = AFTER_QUEUE.on_queue_empty()
+        except Exception as e:  # noqa: BLE001
+            became_empty = False
+            print(f"[after queue] {type(e).__name__}: {e}", flush=True)
     if note:
         print(f"[oom recovery] {note}", flush=True)
     if done is not None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
+    if ended is not None:
+        notify_post(ended)
+    if became_empty:
+        notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
 
 
 def queue_loop() -> None:
@@ -894,18 +1003,25 @@ def queue_loop() -> None:
     if QUEUE.on_startup(_running()):
         print("[queue] runs are waiting and nothing runs: the queue is paused until you Resume it (Monitor)",
               flush=True)
+    if VAST_INSTANCE is None:
+        saved = rulz_power.load(SETTINGS_FILE)
+        AFTER_QUEUE.configure(saved["action"], saved["command"])
     while True:
         try:
             queue_tick()
         except Exception as e:  # noqa: BLE001  (a bad tick must not end the queue)
             print(f"[queue] {e}", flush=True)
         try:
+            after_queue_tick()
+        except Exception as e:  # noqa: BLE001
+            print(f"[after queue] {type(e).__name__}: {e}", flush=True)
+        try:
             stopped = AUTOSTOP.tick(_running(), len(QUEUE.snapshot()["waiting"]))
             if stopped is not None:
                 print(f"[autostop] {stopped[1]}", flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[autostop] {e}", flush=True)
-        time.sleep(3.0)
+        time.sleep(1.0 if AFTER_QUEUE.counting() else 3.0)
 
 
 def read_status() -> dict | None:
@@ -2349,6 +2465,7 @@ class Form:
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
             job_name=s("job_name") or "my_lora", output_dir=s("output_dir") or "output", seed=int(v("seed")),
+            experiment=s("experiment"), experiment_arm=s("experiment_arm"),
             model_source="files" if v("model_source") == FILE_SOURCE else "hf",
             model_path=model_path, transformer_file=s("transformer_file"), text_encoder_file=s("text_encoder_file"),
             vae_file=s("vae_file"), tokenizer_path=s("tokenizer_path"),
@@ -4260,6 +4377,57 @@ def _serve_image(path: str):
     return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
 
 
+class BlindTokens:
+    """Opaque tokens for the Blind compare dialogs' pictures: /rz-image?path= shows the file path, which names the run,
+    so the blind dialog gets a random token that maps to the path only here, in memory. A token expires after `ttl`
+    seconds and at most `cap` live at once (the oldest is dropped). `clock` is injectable for tests."""
+
+    def __init__(self, ttl: float = 2 * 3600, cap: int = 2000, clock=time.time):
+        self.ttl, self.cap, self.clock = ttl, cap, clock
+        self._items: dict[str, tuple[float, Path]] = {}  # insertion order = issue order
+        self._lock = threading.Lock()
+
+    def _purge(self, now: float) -> None:
+        for tok in [t for t, (born, _) in self._items.items() if now - born > self.ttl]:
+            del self._items[tok]
+
+    def issue(self, path) -> str:
+        token = secrets.token_urlsafe(16)
+        with self._lock:
+            now = self.clock()
+            self._purge(now)
+            self._items[token] = (now, Path(path))
+            while len(self._items) > self.cap:
+                del self._items[next(iter(self._items))]
+        return token
+
+    def lookup(self, token: str) -> Path | None:
+        with self._lock:
+            self._purge(self.clock())
+            hit = self._items.get(token)
+        return hit[1] if hit else None
+
+
+BLIND_TOKENS = BlindTokens()
+
+
+def blind_url(path) -> str:
+    """A picture's URL for the Blind compare dialogs: an opaque token, nothing of the path or the run in it."""
+    return f"/rz-blind/{BLIND_TOKENS.issue(Path(path).resolve())}"
+
+
+@app.get("/rz-blind/{token}")
+def _serve_blind(token: str):
+    """A picture a Blind compare dialog asked for by its token (blind_url). Image files only."""
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+
+    p = BLIND_TOKENS.lookup(token)
+    if p is None or p.suffix.lower() not in IMAGE_EXTS or not p.is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(p, headers={"Cache-Control": "private, max-age=7200"})
+
+
 @app.get("/rz-lora")
 def _serve_lora(path: str):
     """A LoRA a run saved, as a download: .safetensors files inside a job folder (one with a status.json) only."""
@@ -4462,6 +4630,13 @@ class JobFiles:
             self.one = ui.button("Download", icon="download", on_click=self.download_one, color=None) \
                 .props("flat no-caps").classes("rz-file-btn") \
                 .tooltip("Save the picked LoRA to this computer (useful when the WebUI runs remotely)")
+            self.comfy_copy = self.comfy_gear = None
+            if VAST_INSTANCE is None:  # a vast.ai instance has no ComfyUI beside it
+                self.comfy_copy = ui.button("Copy to ComfyUI", icon="content_copy", on_click=self.copy_to_comfy,
+                                            color=None).props("flat no-caps").classes("rz-file-btn") \
+                    .tooltip("Copy the picked LoRA into your ComfyUI models/loras folder")
+                self.comfy_gear = ui.button(icon="settings", on_click=self.open_comfy_settings, color=None) \
+                    .props("flat dense round").tooltip("ComfyUI LoRA folder")
             self.all = ui.button("All LoRAs (.zip)", icon="folder_zip", on_click=lambda: self.download_zip("loras"),
                                  color=None).props("flat no-caps").classes("rz-file-btn") \
                 .tooltip("Every LoRA file in the job folder in one archive")
@@ -4492,8 +4667,9 @@ class JobFiles:
         options = {str(p): f"{p.name}  ({size_text(size)})" for p, size in loras}
         self.pick.set_options(options, value=self.pick.value if self.pick.value in options else
                               (next(iter(options)) if options else None))
-        for btn in (self.one, self.all):
-            btn.enabled = bool(loras)
+        for btn in (self.one, self.all, self.comfy_copy):
+            if btn is not None:
+                btn.enabled = bool(loras)
         self.logs.enabled = has_logs
         for kind, btn in self.images.items():
             btn.enabled = images[kind] > 0
@@ -4504,6 +4680,142 @@ class JobFiles:
     def download_one(self):
         if self.pick.value:
             ui.download(lora_url(self.pick.value), Path(self.pick.value).name)
+
+    @staticmethod
+    def comfy_settings_path() -> Path:
+        return ROOT / ".rulz_settings.json"
+
+    @staticmethod
+    def launcher_config_path() -> Path:
+        return Path(os.environ.get("APPDATA") or Path.home()) / "RulZ ComfyUI Launcher" / "config.json"
+
+    @staticmethod
+    def wsl_user(distro: str) -> str | None:
+        """The default user of a WSL distro (`wsl -d <distro> whoami`), None when it cannot be read."""
+        try:
+            proc = subprocess.run(["wsl", "-d", distro, "whoami"], capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        name = proc.stdout.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else ""
+        return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else None
+
+    def job_family(self) -> str:
+        """The model family of this job's config.yaml ("" when it cannot be read)."""
+        from rulztrainer.config import TrainConfig
+
+        try:
+            return TrainConfig.load(self.job_dir / "config.yaml").arch_name()
+        except Exception:
+            return ""
+
+    async def copy_to_comfy(self):
+        from rulztrainer import comfycopy
+
+        if self.job_dir is None or not self.pick.value:
+            return
+        settings = comfycopy.load_settings(self.comfy_settings_path())
+        folder = settings["comfy_loras"].strip()
+        if not folder:
+            self.open_comfy_settings()
+            return
+        if not Path(folder).is_dir():
+            ui.notify(f"Not a folder: {folder}. Set the ComfyUI LoRA folder again.", type="warning")
+            return
+        src = Path(self.pick.value)
+        arch = self.job_family()
+        target = comfycopy.target_path(folder, arch, src.name, settings["comfy_subfolders"])
+        try:
+            result = await run.io_bound(comfycopy.copy_lora, src, target)
+        except FileExistsError:
+            self.ask_replace(src, target, arch)
+            return
+        except OSError as e:
+            ui.notify(f"Could not copy {src.name}: {e}", type="negative")
+            return
+        self.report_copy(result, target, arch)
+
+    def report_copy(self, result: str, target: Path, arch: str) -> None:
+        from rulztrainer import comfycopy
+
+        if result == "same":
+            ui.notify(f"Already in ComfyUI: {target}", type="info")
+        else:
+            ui.notify(f"Copied {target.name} to {target.parent}", type="positive")
+        note = comfycopy.family_note(arch)
+        if note:
+            ui.notify(note, type="info")
+
+    def ask_replace(self, src: Path, target: Path, arch: str) -> None:
+        with ui.dialog() as dlg, ui.card().classes("w-[28rem] max-w-full gap-3"):
+            ui.label("A different file is already there").classes("rz-setting-title")
+            hint(f"{target.name} in {target.parent} has other contents than the LoRA you picked. Replace it, keep "
+                 "both (the new copy gets a number), or cancel.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
+                ui.button("Keep both", on_click=lambda: self.finish_copy(dlg, src, target, arch, "both")) \
+                    .props("flat no-caps")
+                ui.button("Replace", on_click=lambda: self.finish_copy(dlg, src, target, arch, "replace")) \
+                    .props("flat no-caps")
+        dlg.open()
+
+    async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str):
+        """Keep both or Replace (awaited by the click handler, so its notices reach this page)."""
+        from rulztrainer import comfycopy
+
+        dlg.close()
+        try:
+            if how == "both":
+                target = comfycopy.free_name(target)
+            result = await run.io_bound(comfycopy.copy_lora, src, target, how == "replace")
+        except OSError as e:
+            ui.notify(f"Could not copy {src.name}: {e}", type="negative")
+            return
+        self.report_copy(result, target, arch)
+
+    def open_comfy_settings(self):
+        from rulztrainer import comfycopy
+
+        settings = comfycopy.load_settings(self.comfy_settings_path())
+        with ui.dialog() as dlg, ui.card().classes("w-[36rem] max-w-full gap-3"):
+            ui.label("ComfyUI LoRA folder").classes("rz-setting-title")
+            hint("The models/loras folder of your ComfyUI, for example \\\\wsl.localhost\\Ubuntu-24.04\\home\\you\\ComfyUI"
+                 "\\models\\loras")
+            folder = ui.input("Folder", value=settings["comfy_loras"]).classes("w-full")
+            subs = ui.switch("Put each model family in its own subfolder", value=settings["comfy_subfolders"])
+            with ui.row().classes("w-full justify-between items-center gap-2"):
+                ui.button("Detect", icon="search", color=None,
+                          on_click=lambda: self.detect_comfy(folder)) \
+                    .props("flat no-caps").tooltip("Find ComfyUI through the RulZ ComfyUI Launcher")
+                with ui.row().classes("gap-2"):
+                    ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
+                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs)) \
+                        .props("flat no-caps")
+        dlg.open()
+
+    async def detect_comfy(self, folder_input):
+        from rulztrainer import comfycopy
+
+        found = await run.io_bound(comfycopy.detect, self.launcher_config_path(), self.wsl_user)
+        if found:
+            folder_input.value = found[0]
+        else:
+            ui.notify("No ComfyUI found through the RulZ ComfyUI Launcher; type the folder.", type="warning")
+
+    def save_comfy_settings(self, dlg, folder_input, subs_switch):
+        from rulztrainer import comfycopy
+
+        folder = (folder_input.value or "").strip()
+        if folder and not Path(folder).is_dir():
+            ui.notify(f"Not a folder: {folder}. Nothing was saved.", type="warning")
+            return
+        try:
+            comfycopy.save_settings(self.comfy_settings_path(),
+                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value)})
+        except OSError as e:
+            ui.notify(f"Could not save the settings: {e}", type="negative")
+            return
+        dlg.close()
+        ui.notify("ComfyUI LoRA folder saved", type="positive")
 
     def download_zip(self, kind: str):
         from urllib.parse import quote
@@ -4535,6 +4847,284 @@ def history_job_dir(rec: dict, runs: list[dict]) -> Path | None:
         return d if status["run_id"] == rec["id"] else None
     later = any(r.get("job") == rec.get("job") and (r.get("started") or 0) > (rec.get("started") or 0) for r in runs)
     return None if later else d
+
+
+# ---- Previous Runs: Open in Train tab, Queue again, Compare settings (the parts that need no page)
+
+def train_config_keys() -> list[str]:
+    """Every setting a TrainConfig has: what a record that kept only some of them (history.CONFIG_KEYS) lacks."""
+    return [fld.name for fld in dataclasses.fields(TrainConfig)]
+
+
+def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
+    """A Previous Runs record's settings and the names of those it did not record (history.full_config; the job
+    folder's config.yaml counts while that folder still holds this run)."""
+    return history.full_config(rec, history_job_dir(rec, runs), train_config_keys())
+
+
+def config_from_dict(data: dict) -> tuple[TrainConfig, list[str]]:
+    """A TrainConfig from a recorded config the way Load builds one (TrainConfig.parse_report): options this version
+    no longer has are dropped (and named in the second value), options it added take their defaults."""
+    known = set(train_config_keys())
+    unknown = sorted(k for k in data if k not in known)
+    return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known})), unknown
+
+
+def busy_job_names() -> set[str]:
+    """The job names the queue or the running job uses (queue_run's own check)."""
+    taken = _waiting_job_names()
+    if _running() and _job_dir is not None:
+        taken.add(_job_dir.name)
+    return taken
+
+
+def free_job_name(name: str, busy, output_dir, resume_state: str = "") -> str:
+    """name when a new run may use it (no running or waiting run has it, and its folder holds no output, unless the
+    run carries on from its own state), else the next free name (queue_run's rule: runplan.next_free_name)."""
+    from rulztrainer import runplan
+
+    if not runplan.name_in(name, busy) and runplan.job_name_taken(name, output_dir, resume_state, busy) is None:
+        return name
+    return runplan.next_free_name(name, busy, output_dir)
+
+
+def parse_again_seeds(text: str) -> tuple[str, list[int]]:
+    """The Seeds box of Queue again: ("same", []) when empty, ("step", [n]) for "+n" (each run's own seed plus n),
+    else ("list", seeds) for "1-4" or "1, 3, 7" (race.parse_seeds). Raises ValueError with the reason."""
+    word = (text or "").strip()
+    if not word:
+        return "same", []
+    m = re.fullmatch(r"\+\s*(\d+)", word)
+    if m:
+        return "step", [int(m.group(1))]
+    from rulztrainer import race
+
+    try:
+        seeds = race.parse_seeds(word)
+    except ValueError as e:
+        if "seed range" in str(e):
+            raise
+        raise ValueError(f"'{word}' is not a seed list: use 1-4, 1, 3, 7 or +1, or leave it empty.") from e
+    if not seeds:
+        raise ValueError("No seeds in that box.")
+    return "list", seeds
+
+
+def again_variants(job: str, config: dict, seeds_text: str) -> list[tuple[str, dict]]:
+    """The runs Queue again makes from one recorded run: [(job name, config)]. Same seed keeps the job name; a new
+    seed names it <job>_s<seed>. The names still go through free_job_name."""
+    mode, nums = parse_again_seeds(seeds_text)
+    base = job or str(config.get("job_name") or "")
+    if mode == "same":
+        return [(base, {**config, "job_name": base})]
+    own = config.get("seed")
+    own = own if isinstance(own, int) and not isinstance(own, bool) else TrainConfig.seed
+    seeds = [own + nums[0]] if mode == "step" else nums
+    return [(f"{base}_s{s}", {**config, "seed": s, "job_name": f"{base}_s{s}"}) for s in seeds]
+
+
+EXPERIMENT_NAME_MAX = 80  # TrainConfig.validate's limit for the experiment and arm tags
+EXPERIMENT_ARM_FROM_LABEL = 40  # an arm named after a run's label is cut to this many characters
+NO_ARM = "(no arm)"  # the arm of a run tagged with an experiment but no arm
+
+
+def experiment_tags(rec: dict, name: str) -> dict:
+    """The tags Queue again puts on the runs it makes from a Previous Runs record, so that ticking two runs and
+    asking for seeds 1-4 makes two arms of four runs: {"experiment", "experiment_arm"}, or {} when name is empty.
+    The arm is the record's own experiment_arm when it has one, else its label cut to 40 characters."""
+    name = (name or "").strip()[:EXPERIMENT_NAME_MAX]
+    if not name:
+        return {}
+    arm = history.experiment_of(rec)[1] or history_label(rec).strip()[:EXPERIMENT_ARM_FROM_LABEL].strip()
+    return {"experiment": name, "experiment_arm": arm}
+
+
+def unique_arm(arm: str, config: dict, used: dict) -> str:
+    """The arm name for a run Queue again makes, so that runs with other settings never share an arm: the same name
+    and the same settings (several runs of one arm ticked) keep it; other settings get "<name> (2)", "(3)", ...
+    used: {arm name: settings hash} of this batch, updated here."""
+    from rulztrainer import runstats
+
+    key = runstats.config_hash(config)
+    name, n = arm, 1
+    while name in used and used[name] != key:
+        n += 1
+        name = f"{arm} ({n})"
+    used[name] = key
+    return name
+
+
+def _run_seed(rec: dict):
+    cfg = rec.get("config_all") or rec.get("config") or {}
+    seed = cfg.get("seed")
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) else None
+
+
+def experiment_rows(records: list[dict], scores: dict, summary=None) -> list[dict]:
+    """The per-arm table of an experiment: one row per arm, in the order the arms were first run.
+
+    records: the experiment's history records. scores: {record id: runstats.run_score(...) result or None}.
+    summary: the arm summary function (default runstats.arm_summary): scores -> {n, mean, sd, ci_low, ci_high}.
+    Each row has arm, runs (how many have a score), total, mean/sd/ci_low/ci_high (None while unknown), copy_over (the
+    sum of the runs' copy-limit breaches), kept (mean share of framing kept, or None), source ("likeness", "history"
+    or both), values/seeds (the scores and their runs' seeds, for the comparison), points ([label, score] for the
+    chart) and labels (every run, "no score" marked)."""
+    if summary is None:
+        from rulztrainer import runstats
+
+        summary = runstats.arm_summary
+    arms: dict[str, list[dict]] = {}
+    for rec in sorted(records, key=lambda r: r.get("started") or 0):
+        arms.setdefault(history.experiment_of(rec)[1] or NO_ARM, []).append(rec)
+    rows = []
+    for arm, recs in arms.items():
+        values, seeds, points, labels, sources, kept, copy_over = [], [], [], [], [], [], 0
+        for rec in recs:
+            label = history_label(rec)
+            sc = scores.get(rec.get("id"))
+            if not sc or sc.get("score") is None:
+                labels.append(f"{label} (no score)")
+                continue
+            labels.append(label)
+            values.append(float(sc["score"]))
+            seeds.append(_run_seed(rec))
+            points.append([label, float(sc["score"])])
+            if sc.get("source"):
+                sources.append(str(sc["source"]))
+            if sc.get("kept_share") is not None:
+                kept.append(float(sc["kept_share"]))
+            copy_over += int(sc.get("copy_over") or 0)
+        s = summary(values) if values else {"n": 0, "mean": None, "sd": None, "ci_low": None, "ci_high": None}
+        rows.append({"arm": arm, "runs": s.get("n", len(values)), "total": len(recs), "mean": s.get("mean"),
+                     "sd": s.get("sd"), "ci_low": s.get("ci_low"), "ci_high": s.get("ci_high"),
+                     "copy_over": copy_over, "kept": sum(kept) / len(kept) if kept else None,
+                     "source": " + ".join(sorted(set(sources))) if sources else "-",
+                     "values": values, "seeds": seeds, "points": points, "labels": labels})
+    return rows
+
+
+def experiment_table_rows(rows: list[dict]) -> list[dict]:
+    """experiment_rows as the table shows them (text cells; the runs' labels as one line)."""
+    num = lambda v, nd=1: "-" if v is None else f"{v:.{nd}f}"  # noqa: E731
+    return [{"arm": r["arm"], "runs": f"{r['runs']} of {r['total']}" if r["runs"] != r["total"] else str(r["runs"]),
+             "mean": num(r["mean"]), "sd": num(r["sd"]),
+             "interval": "-" if r["ci_low"] is None or r["ci_high"] is None else
+             f"{r['ci_low']:.1f} to {r['ci_high']:.1f}",
+             "copy": str(r["copy_over"]), "kept": "-" if r["kept"] is None else f"{r['kept'] * 100:.0f}%",
+             "source": r["source"], "labels": ", ".join(r["labels"])} for r in rows]
+
+
+def experiment_chart_series(rows: list[dict]) -> tuple[list[str], list[dict], list[str]]:
+    """(arms, series, legend) of the Experiments chart: every run's score as a dot above its arm, the arm's mean as a
+    diamond and its 95% interval as a vertical line, in the chart palette."""
+    arms = [r["arm"] for r in rows]
+    dots = {"name": "Runs", "type": "scatter", "symbolSize": 9, "itemStyle": {"color": CHART_COLORS[1]},
+            "data": [{"name": lbl, "value": [r["arm"], v]} for r in rows for lbl, v in r["points"]]}
+    means = {"name": "Mean", "type": "scatter", "symbol": "diamond", "symbolSize": 14, "z": 5,
+             "itemStyle": {"color": CHART_COLORS[0]},
+             "data": [{"name": r["arm"], "value": [r["arm"], r["mean"]]} for r in rows if r["mean"] is not None]}
+    series = [dots, means]
+    for r in rows:
+        if r["ci_low"] is not None and r["ci_high"] is not None:
+            series.append({"name": "95% interval", "type": "line", "showSymbol": False, "silent": True,
+                           "itemStyle": {"color": CHART_COLORS[0]}, "lineStyle": {"color": CHART_COLORS[0], "width": 2},
+                           "data": [[r["arm"], r["ci_low"]], [r["arm"], r["ci_high"]]]})
+    return arms, series, ["Runs", "Mean", "95% interval"]
+
+
+EXPERIMENT_METRICS = {"combined": "Combined", "face": "Face", "body": "Body", "gold": "Gold"}
+EXPERIMENT_HOWS = {"mean": "Mean", "best": "Best", "final": "Final"}
+
+
+def experiment_start(choice: str, step) -> object:
+    """The From choice as runstats takes it: "half", or a step number."""
+    if choice != "step":
+        return "half"
+    try:
+        return max(0, int(step or 0))
+    except (TypeError, ValueError):
+        return "half"
+
+
+def experiment_report(name: str, runs: list[dict], choices: dict) -> dict:
+    """Everything the Experiments section shows for one experiment, computed off the page (it reads likeness files):
+    {"rows", "arms", "baseline", "verdicts" [text], "pool" text or ""}. Needs rulztrainer.runstats."""
+    from rulztrainer import runstats
+
+    recs = [r for r in runs if history.experiment_of(r)[0] == name]
+    start = choices.get("start")
+    kw = {"metric": choices.get("metric") or "combined", "start": "half" if start in (None, "") else start,
+          "how": choices.get("how") or "mean"}
+
+    def score(rec):
+        if rec.get("state") != "finished":  # a running, stopped or failed run is no repeat of the finished ones
+            return None
+        try:
+            return runstats.run_score(rec, history_job_dir(rec, runs), **kw)
+        except Exception:  # noqa: BLE001 - one unreadable run is "no score", not a failed page
+            return None
+
+    scores = {r["id"]: score(r) for r in recs}
+    rows = experiment_rows(recs, scores, runstats.arm_summary)
+    arms = [r["arm"] for r in rows]
+    base = choices.get("baseline_arm") if choices.get("baseline_arm") in arms else (arms[0] if arms else "")
+    verdicts = []
+    base_row = next((r for r in rows if r["arm"] == base), None)
+    for r in rows:
+        if base_row is None or r is base_row:
+            continue
+        if not base_row["values"] or not r["values"]:
+            verdicts.append(f"{r['arm']} against {base}: not enough scored runs to compare.")
+            continue
+        try:
+            cmp = runstats.compare(base_row["values"], r["values"], base_row["seeds"], r["seeds"])
+            verdicts.append(runstats.verdict(cmp, base, r["arm"]))
+        except Exception as e:  # noqa: BLE001
+            verdicts.append(f"{r['arm']} against {base}: could not be compared ({e}).")
+    pool = ""
+    first = next((rec for rec in sorted(recs, key=lambda x: x.get("started") or 0)
+                  if history.experiment_of(rec)[1] == (base if base != NO_ARM else "")
+                  and isinstance(rec.get("config_all"), dict) and rec["config_all"]), None)
+    if first is not None:
+        try:
+            same = runstats.pool(runs, runstats.config_hash(first["config_all"]))
+            vals = []
+            for rec in same:
+                sc = scores[rec["id"]] if rec["id"] in scores else score(rec)
+                if sc and sc.get("score") is not None:
+                    vals.append(float(sc["score"]))
+            if vals:
+                s = runstats.arm_summary(vals)
+                pool = (f"Runs with the same settings as {base} in your history: {s['n']}, mean {s['mean']:.1f}"
+                        + (f", sd {s['sd']:.1f}" if s.get("sd") is not None else "")
+                        + (" (a single run: no spread yet)." if s["n"] < 2 else "."))
+        except Exception:  # noqa: BLE001 - the pooled line is extra; the table stands without it
+            pool = ""
+    return {"rows": rows, "arms": arms, "baseline": base, "verdicts": verdicts, "pool": pool}
+
+
+def compare_table(runs: list[tuple[str, dict, list[str]]]) -> tuple[list[dict], list[dict], bool]:
+    """The Compare settings table for 2-4 runs given as (name, config, settings not recorded): (columns, rows,
+    partial). The first row is the job names, then one row per setting that differs (seed too), by name. Settings a
+    run did not record are left out for every run, so a missing record is not read as a difference."""
+    from rulztrainer import configdiff
+
+    skip = {k for _, _, notrec in runs for k in notrec}
+    names = [name for name, _, _ in runs]
+    columns = [{"name": "setting", "label": "Setting", "field": "setting", "align": "left"}] + [
+        {"name": f"c{i}", "label": name, "field": f"c{i}", "align": "left"} for i, name in enumerate(names)]
+
+    def show(value) -> str:
+        if value is None:
+            return "-"
+        text = ", ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else str(value)
+        return text if len(text) <= 160 else text[:157] + "..."
+
+    rows = [{"setting": "job_name", "head": True,
+             **{f"c{i}": show(cfg.get("job_name")) for i, (_, cfg, _) in enumerate(runs)}}]
+    for key, values in configdiff.diff_many([cfg for _, cfg, _ in runs], ignore=("job_name", *skip)):
+        rows.append({"setting": key, "head": False, **{f"c{i}": show(v) for i, v in enumerate(values)}})
+    return columns, rows, bool(skip)
 
 
 def clip_or_still(path) -> Path:
@@ -9692,7 +10282,256 @@ def probe_compare(groups, step: int, kind: str) -> tuple[list[str], list[tuple[s
                      for seed in sorted(by_seed) for label, e, note in by_seed[seed]]
 
 
-SWEEP_REGIONS = ("subject", "face", "hair", "skin", "clothes", "background")
+# ---------------------------------------------------------------- Blind compare (votes)
+
+
+def blind_coin() -> bool:
+    """Whether the pair's second picture is shown as X (tests replace this)."""
+    return random.random() < 0.5
+
+
+BLIND_REVEAL_SECONDS = 1.6  # how long "X was ..." shows after a vote before the next pair
+
+
+def _blind_scores(entry: dict) -> dict:
+    return {k: entry.get(k) for k in votes.SCORERS}
+
+
+def blind_steps(rec: dict) -> list[int]:
+    """The steps a run has kept probe images at, ascending."""
+    return sorted({int(e["step"]) for e in rec.get("probe_images") or [] if isinstance(e.get("step"), int)})
+
+
+def default_blind_step(rec: dict) -> int | None:
+    """The step a run is compared at by default: its best (the step of the highest smoothed combined probe score),
+    snapped to the nearest step that has probe images (the lower one when two are as near); with no combined score, its
+    last step with images. None: the run has no probe images."""
+    steps = blind_steps(rec)
+    if not steps:
+        return None
+    pts = [p for p in ((rec.get("probes") or {}).get("combined") or [])
+           if isinstance(p, (list, tuple)) and len(p) == 2 and isinstance(p[1], (int, float))]
+    if not pts:
+        return steps[-1]
+    best = max(pts, key=lambda p: p[1])[0]
+    return min(steps, key=lambda s: (abs(s - best), s))
+
+
+def _probe_images_at(rec: dict, step: int) -> dict:
+    """{(kind, seed): kept image entry} of a run at exactly `step`. A race keeps one set per configuration plus the
+    winner's after it (racer ""): the winner's set is used, else the first configuration's."""
+    out: dict = {}
+    entries = [e for e in rec.get("probe_images") or [] if e.get("step") == step and e.get("file")]
+    for e in sorted(entries, key=lambda e: e.get("racer", "") != ""):  # racer "" first
+        out.setdefault((e.get("kind"), e.get("seed")), e)
+    return out
+
+
+def blind_pairs_from_history(rec_a: dict, step_a: int, rec_b: dict, step_b: int, root=None) -> list[dict]:
+    """The pairs of kept probe images two runs (or two steps of one run) can be compared on: every (kind, seed) both
+    have an image of at those steps, whose files are there. Each pair is {"a": side, "b": side, "prompt": kind,
+    "seed"} with side = {"item": votes.probe_item, "label": "<run> step N", "path", "scores"}. The same run at the same
+    step gives no pairs."""
+    if rec_a.get("id") == rec_b.get("id") and step_a == step_b:
+        return []
+    root = Path(root) if root is not None else history.history_dir()
+    ia, ib = _probe_images_at(rec_a, step_a), _probe_images_at(rec_b, step_b)
+
+    def sort_key(k):
+        return (str(k[0]), k[1] if isinstance(k[1], (int, float)) else -1)
+
+    pairs = []
+    for key in sorted(set(ia) & set(ib), key=sort_key):
+        pa, pb = root / ia[key]["file"], root / ib[key]["file"]
+        if not pa.is_file() or not pb.is_file():
+            continue
+        pairs.append({"a": {"item": votes.probe_item(rec_a["id"], step_a),
+                            "label": f"{history_label(rec_a)} step {step_a:,}", "path": pa,
+                            "scores": _blind_scores(ia[key])},
+                      "b": {"item": votes.probe_item(rec_b["id"], step_b),
+                            "label": f"{history_label(rec_b)} step {step_b:,}", "path": pb,
+                            "scores": _blind_scores(ib[key])},
+                      "prompt": str(key[0]), "seed": key[1]})
+    return pairs
+
+
+def blind_pairs_from_test(results: dict, col_a: dict, col_b: dict, test_dir) -> list[dict]:
+    """The pairs two Test LoRAs columns ({"contestant", "strength"}) can be compared on: the cells of the two columns
+    with the same prompt and seed whose pictures (cell["image"], under the test folder) are there. Same shape as
+    blind_pairs_from_history. The same column twice gives no pairs."""
+    test_dir = Path(test_dir)
+    key = lambda s: f"{float(s):.2f}"  # noqa: E731
+    ca, cb = (col_a["contestant"], key(col_a["strength"])), (col_b["contestant"], key(col_b["strength"]))
+    if ca == cb:
+        return []
+    labels = {c["id"]: c.get("label") or c["id"] for c in results.get("contestants") or []}
+    cells: dict = {ca: {}, cb: {}}
+    for c in results.get("cells") or []:
+        try:
+            k = (c["contestant"], key(c["strength"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if k in cells and c.get("image") and (test_dir / c["image"]).is_file():
+            cells[k][(c.get("prompt"), c.get("seed"))] = c
+    tid = test_dir.name
+
+    def side(col, k, cell):
+        return {"item": votes.test_item(tid, col["contestant"], col["strength"]),
+                "label": f"{labels.get(col['contestant'], col['contestant'])} at strength {float(col['strength']):.2f}",
+                "path": test_dir / cell["image"], "scores": _blind_scores(cell)}
+
+    pairs = []
+    for pk in cells[ca]:
+        if pk in cells[cb]:
+            pairs.append({"a": side(col_a, ca, cells[ca][pk]), "b": side(col_b, cb, cells[cb][pk]),
+                          "prompt": str(pk[0]), "seed": pk[1]})
+    return pairs
+
+
+async def open_blind_dialog(pairs: list[dict], *, on_vote=None, reveal_seconds: float = BLIND_REVEAL_SECONDS) -> int:
+    """The Blind compare dialog (maximized) over `pairs` (blind_pairs_from_*), into the current NiceGUI context: two
+    pictures side by side as X and Y, in a coin-flipped order per pair, from blind_url only, with nothing that names
+    the run or step. X is better / Y is better / Same (keys 1, 2, 3) save a vote, then "X was ..." shows for a moment
+    and the next pair comes. Skip leaves a pair unvoted, Stop closes. The Show names switch shows the names from the
+    start and saves the votes as not blind, which the tally does not count. on_vote() runs after each saved vote.
+    Returns when the dialog is closed, with the number of votes saved."""
+    st = {"i": -1, "flip": False, "voted": False, "done": False, "seq": 0, "count": 0}
+    n = len(pairs)
+
+    def slots() -> tuple[str, str]:
+        return ("b", "a") if st["flip"] else ("a", "b")
+
+    def paint_names() -> None:
+        if st["done"] or st["i"] < 0:
+            return
+        show = bool(names_switch.value) or st["voted"]
+        for tag, slot, lab in zip("XY", slots(), names):
+            lab.text = f"{tag} was {pairs[st['i']][slot]['label']}" if show else ""
+
+    def paint() -> None:
+        st["seq"] += 1
+        st["voted"] = False
+        if st["i"] >= n:
+            st["done"] = True
+            progress.text = f"Done: {st['count']} vote{'s' if st['count'] != 1 else ''} saved this round."
+            for img, lab, head in zip(imgs, names, heads):
+                img.set_source("")
+                lab.text = head.text = ""
+            for b in vote_buttons:
+                b.disable()
+            skip_btn.disable()
+            return
+        st["flip"] = bool(blind_coin())
+        pair = pairs[st["i"]]
+        progress.text = f"Pair {st['i'] + 1} of {n}"
+        for img, slot in zip(imgs, slots()):
+            img.set_source(blind_url(pair[slot]["path"]))
+        paint_names()
+
+    def skip() -> None:
+        if not st["done"]:
+            st["i"] += 1
+            paint()
+
+    async def vote(which: str) -> None:
+        if st["done"] or st["voted"] or st["i"] < 0 or which not in ("x", "y", "same"):
+            return
+        st["voted"] = True
+        pair = pairs[st["i"]]
+        winner = "tie" if which == "same" else slots()[0 if which == "x" else 1]
+        seq = st["seq"]
+        try:
+            await run.io_bound(votes.record, pair["a"]["item"], pair["b"]["item"], pair["prompt"], pair["seed"],
+                               winner, not names_switch.value,
+                               {"a": pair["a"].get("scores"), "b": pair["b"].get("scores")})
+        except Exception as e:  # noqa: BLE001 - a read-only folder and the like: say so, keep the pair
+            st["voted"] = False
+            ui.notify(f"The vote could not be saved: {e}", type="negative")
+            return
+        st["count"] += 1
+        paint_names()
+        if on_vote is not None:
+            try:
+                on_vote()
+            except Exception:  # noqa: BLE001 - a panel that cannot refresh never stops the voting
+                pass
+        await asyncio.sleep(reveal_seconds)
+        if st["seq"] == seq and not st["done"] and dlg.value:
+            st["i"] += 1
+            paint()
+
+    async def key(e) -> None:
+        if not dlg.value or not e.action.keydown:
+            return
+        name = e.key.name
+        if name in ("1", "2", "3"):
+            await vote({"1": "x", "2": "y", "3": "same"}[name])
+
+    with ui.dialog().props("maximized") as dlg, ui.card().tight().classes("w-full h-full bg-black"):
+        with ui.row().classes("w-full items-center no-wrap gap-3 px-3 py-1"):
+            progress = ui.label("").classes("text-sm text-white flex-1")
+            names_switch = ui.switch("Show names", on_change=lambda _: paint_names()).props("dark dense") \
+                .tooltip("Shows which run and step each picture is from, and saves the votes as not blind: "
+                         "they are not counted in your tally.")
+            skip_btn = ui.button("Skip", icon="skip_next", on_click=lambda: skip()).props("flat dense no-caps color=white")
+            ui.button("Stop", icon="close", on_click=dlg.close).props("flat dense no-caps color=white")
+        with ui.row().classes("w-full no-wrap gap-2 px-2 rz-compare"):  # one above the other on a phone
+            imgs, heads, names = [], [], []
+            for tag in "XY":
+                with ui.column().classes("items-center gap-1 rz-compare-half"):
+                    heads.append(ui.label(tag).classes("text-h6 text-white"))
+                    imgs.append(ui.image("").props("fit=contain").classes("w-full rz-compare-img"))
+                    names.append(ui.label("").classes("text-xs text-white text-center"))
+        with ui.row().classes("w-full items-center justify-center gap-2 px-3 py-2"):
+            vote_buttons = [
+                ui.button("X is better", icon="looks_one", on_click=lambda: vote("x")).props("outline dense no-caps color=white"),
+                ui.button("Y is better", icon="looks_two", on_click=lambda: vote("y")).props("outline dense no-caps color=white"),
+                ui.button("Same", icon="drag_handle", on_click=lambda: vote("same")).props("outline dense no-caps color=white")]
+        ui.label("Keys 1, 2 and 3 do the same. Names stay hidden until you vote.") \
+            .classes("text-xs text-grey-5 text-center w-full")
+        ui.keyboard(on_key=key, ignore=["input", "select", "textarea"])
+    skip()
+    dlg.open()
+    await dlg
+    dlg.delete()
+    return st["count"]
+
+
+async def blind_test_compare(test_dir, results: dict, cols: list[dict], on_vote=None) -> None:
+    """Test LoRAs > Blind compare: pick two columns (LoRA at a strength) of the test, then the blind dialog over the
+    pictures they share a prompt and seed on."""
+    if len(cols) < 2:
+        ui.notify("This test has fewer than two columns to compare.", type="warning")
+        return
+    options = {i: f"{c['label']} at strength {c['strength']:.2f}" for i, c in enumerate(cols)}
+    with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
+        ui.label("Blind compare").classes("rz-setting-title")
+        hint("Pick two columns. You then see their pictures of the same prompt and seed side by side, in a random "
+             "order with the names hidden, and vote for the better one.")
+        pick_a = ui.select(options, value=0, label="First column").props("dense options-dense outlined").classes("w-full")
+        pick_b = ui.select(options, value=1, label="Second column").props("dense options-dense outlined").classes("w-full")
+        msg = hint("", warn=True)
+
+        def start() -> None:
+            if pick_a.value == pick_b.value:
+                msg.text = "Pick two different columns."
+                return
+            pairs = blind_pairs_from_test(results, cols[pick_a.value], cols[pick_b.value], test_dir)
+            if not pairs:
+                msg.text = "These two columns have no picture of the same prompt and seed in common."
+                return
+            dlg.submit(pairs)
+
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
+            ui.button("Start", on_click=lambda: start()).props("unelevated")
+    pairs = await dlg
+    dlg.delete()
+    if pairs:
+        await open_blind_dialog(pairs, on_vote=on_vote)
+
+
+SWEEP_REGIONS =("subject", "face", "hair", "skin", "clothes", "background")
 # the region sweep's two sets of pictures: (key in a sweep row, the chip's name, the line's name, line style)
 SWEEP_SETS = (("train", "Training pictures", "training", {}), ("held", "Held-out pictures", "held-out", {"type": "dashed"}))
 
@@ -10097,7 +10936,7 @@ def lt_confined_file(test_id, rel, exts, root: Path | None = None, prefix: str |
     if not isinstance(rel, str) or not rel or "\x00" in rel or "\\" in rel:
         return None
     p = Path(rel)
-    if p.is_absolute() or p.drive or ".." in p.parts:
+    if p.is_absolute() or p.drive or ".." in p.parts or not safenames.safe_relative(rel):  # (a stream, a device)
         return None
     if prefix is not None and (not p.parts or p.parts[0] != prefix.strip("/")):
         return None
@@ -10770,7 +11609,8 @@ def lt_check_pull(dest: Path, files, pulls: Path | None = None) -> None:
         name = entry.get("path") if isinstance(entry, dict) else None
         if (not isinstance(name, str) or not name or "\n" in name or "\r" in name or "\x00" in name or
                 PurePosixPath(name).is_absolute() or PureWindowsPath(name).is_absolute() or
-                ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts):
+                ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts or
+                not safenames.safe_relative(name)):  # 4.14.1 review: alternate data streams, device names
             raise OSError("Unsafe test file path in the instance's listing; nothing was downloaded.")
         try:
             target = (base / name).resolve()
@@ -10861,7 +11701,7 @@ def lt_test_url(test_id: str, rel: str, instance=None) -> str:
 
 
 def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=None, export: bool = True,
-                        instance=None) -> None:
+                        instance=None, on_blind=None) -> None:
     """The results of one test folder (spec.json + results.json) into the current NiceGUI context: the grid, the column
     table, the best strength per LoRA, the winner and the scale note. The seam for other sources of a test folder
     (a test downloaded from a vast.ai instance): pass image_url(rel) -> the URL of a picture under images/ and leave
@@ -10871,7 +11711,8 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
     instance, to <Fleet downloads>/<instance>/_tests/) by /rz-test-image.
     instance: the vast.ai instance id of a downloaded test, None for a test of this PC.
     on_pick(contestant id, strength): the Pick button of a column (None: no Pick buttons).
-    open_image(url, title): a click on a picture (None: no zoom)."""
+    open_image(url, title): a click on a picture (None: no zoom).
+    on_blind(test_dir, results, columns): the Blind compare button (None: no button); it may be async."""
     from urllib.parse import quote
 
     test_dir = Path(test_dir)
@@ -10919,6 +11760,13 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
                                                  ("n", "n"), ("result", ""))]
     ui.table(columns=columns, rows=table_rows, row_key="key", pagination={"rowsPerPage": 0}) \
         .props("flat dense hide-pagination").classes("w-full")
+
+    if on_blind is not None and len(cols) >= 2:
+        with ui.row().classes("items-center gap-2"):
+            ui.button("Blind compare", icon="visibility_off", color=None,
+                      on_click=lambda: on_blind(test_dir, results, cols)).props("outline dense no-caps") \
+                .tooltip("Compare two columns' pictures of the same prompt and seed with the order shuffled and the "
+                         "names hidden, and vote. Your votes are tallied on the Previous Runs tab.")
 
     if export:
         with ui.row().classes("items-center gap-2"):
@@ -11589,7 +12437,8 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             results_box.clear()
             with results_box:
                 if mtime is not None:
-                    render_test_results(d, on_pick=on_pick, open_image=open_image, instance=inst)
+                    render_test_results(d, on_pick=on_pick, open_image=open_image, instance=inst,
+                                        on_blind=blind_test_compare)
                 elif state in ("done", "stopped") and not waiting:
                     hint("This test has no results file.")
 
@@ -11657,11 +12506,18 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
     ui.timer(0.2, lambda: (refresh_gpus(), refresh_saved(), refresh_view()), once=True)
 
 
-def build_history_tab(charts: list, f: Form | None = None):
+def build_history_tab(charts: list, f: Form | None = None, goto=None):
     """Previous Runs: the saved likeness history of every run (output/_history), any number of them ticked to overlay
     their charts."""
     state = {"runs": [], "view": [], "own": [], "sig": None, "picks": [], "captions": [], "shown": None,
              "fleet_sig": None, "maps_cache": {}, "maps_pics": {}, "maps_shown": None, "left": {}}
+    again_btns: dict = {}  # Open in Train tab, Queue again, Compare settings: (button, how many ticked runs it takes)
+
+    def refresh_again_buttons(count: int) -> None:
+        for key, (button, _) in again_btns.items():
+            ok = (count == 1 if key == "open" else 2 <= count <= 4 if key == "compare" else
+                  1 <= count <= 2 if key == "blind" else count >= 1)
+            button.set_enabled(ok and (key != "open" or (f is not None and goto is not None)))
 
     def selected_runs() -> list[dict]:
         ids = {row["id"] for row in table.selected}
@@ -11695,6 +12551,7 @@ def build_history_tab(charts: list, f: Form | None = None):
 
     def draw():
         picked = selected_runs()
+        refresh_again_buttons(len(picked))
         mode = x_mode.value
         for part, chart, boxes, empty in (("identity", id_chart, id_metrics, id_empty),
                                            ("probes", probe_chart_h, probe_metrics, probe_empty)):
@@ -11712,6 +12569,7 @@ def build_history_tab(charts: list, f: Form | None = None):
         draw_sweeps()
         draw_maps()
         draw_probes()
+        refresh_votes()
 
     def draw_sweeps(*_):
         picked = selected_runs()
@@ -11912,6 +12770,7 @@ def build_history_tab(charts: list, f: Form | None = None):
                       if state["runs"] else
                       "No saved runs yet. A run is saved while it trains once it has likeness scores.")
         apply_scale()
+        schedule_experiments()  # only when the history changed (the early return above), so not on every tick
 
     def export_runs():
         from urllib.parse import quote
@@ -12066,11 +12925,206 @@ def build_history_tab(charts: list, f: Form | None = None):
                 .tooltip("A summary picture and a PDF of each ticked run (settings, scores, probe renders through "
                          "the run, dataset examples, training maps), written into its job folder's report/ and "
                          "downloaded here. Needs the run's job folder to still hold its files.")
+            again_btns["open"] = (ui.button("Open in Train tab", icon="input", on_click=lambda: open_in_train())
+                                  .props("flat dense")
+                                  .tooltip("Fills the Train tab with the settings of the ticked run, under a free job "
+                                           "name, and takes you there. Undo puts the tab back as it was."), 1)
+            again_btns["again"] = (ui.button("Queue again", icon="replay", on_click=lambda: queue_again()).props("flat dense")
+                                   .tooltip("Adds each ticked run to the queue again with its recorded settings, "
+                                            "optionally with other seeds, on this PC or the Fleet."), 0)
+            again_btns["compare"] = (ui.button("Compare settings", icon="difference", on_click=lambda: compare_settings())
+                                     .props("flat dense")
+                                     .tooltip("Lists the settings that differ between two to four ticked runs."), 2)
+            again_btns["blind"] = (ui.button("Blind compare", icon="visibility_off", on_click=lambda: blind_compare())
+                                   .props("flat dense")
+                                   .tooltip("Compare the kept probe images of two ticked runs (or two steps of one) "
+                                            "with the order shuffled and the names hidden, and vote for the better "
+                                            "one. Your votes are tallied under Your votes."), 1)
+            refresh_again_buttons(0)
             ui.button("Remove from history", icon="delete", on_click=delete).props("flat dense color=negative")
             ui.button("Clear ticks", icon="deselect",
                       on_click=lambda: (setattr(table, "selected", []), table.update(), draw())).props("flat dense")
             ui.space()
             compare = hint("")
+    def open_in_train():
+        """Fill the Train tab from the one ticked run's settings (with Undo), under a job name that is free."""
+        picked = selected_runs()
+        if len(picked) != 1 or f is None or goto is None:
+            ui.notify("Tick one run to open its settings in the Train tab.", type="warning")
+            return
+        rec = picked[0]
+        data, notrec = record_config(rec, state["runs"])
+        if not data:
+            ui.notify("This run has no settings on record.", type="warning")
+            return
+        before, before_base = f.snapshot(), copy.deepcopy(getattr(f, "_base", None))  # the form's values and the rest
+
+        def put_back():
+            f.restore(before)
+            f._base = before_base
+
+        try:
+            cfg, unknown = config_from_dict(data)
+            cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
+            f.from_config(cfg)
+        except Exception as e:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
+            put_back()
+            ui.notify(f"Could not open the settings: {e}", type="negative", multi_line=True)
+            return
+
+        def dismiss():
+            if not note.is_deleted:
+                note.close()
+                note.delete()
+
+        def undo():
+            put_back()
+            dismiss()
+            ui.notify("The Train tab is back as it was.", type="info")
+
+        msg = f"Opened {history_label(rec)} in the Train tab as '{cfg.job_name}'."
+        if notrec:
+            msg += (f" This run did not record {len(notrec)} settings (the model and dataset paths among them); they "
+                    "were left at their defaults, so check them before you start.")
+        if unknown:
+            msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
+        # a notice cannot carry a Python handler, so the Undo is a small card at the bottom of the window
+        with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
+            hint(msg, warn=bool(notrec))
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Undo", icon="undo", on_click=undo).props("flat dense")
+                ui.button("Dismiss", on_click=dismiss).props("flat dense")
+        note.open()
+        ui.timer(30.0, dismiss, once=True)
+        goto("Train")
+
+    async def queue_again():
+        """Queue each ticked run again, for each seed asked for, on this PC or the Fleet."""
+        picked = selected_runs()
+        if not picked:
+            ui.notify("Tick the runs to queue again.", type="warning")
+            return
+        try:
+            has_fleet = VAST_INSTANCE is None and bool(fleet().read()["instances"])
+        except Exception:  # noqa: BLE001 - no fleet file or an unreadable one: This PC only
+            has_fleet = False
+        vast = any((r.get("source") or {}).get("kind") == "vast" for r in picked)
+        with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
+            ui.label("Queue again").classes("rz-setting-title")
+            hint(f"{len(picked)} run{'s' if len(picked) != 1 else ''}, each with its recorded settings. Each run "
+                 "waits in the queue until the ones before it are done.")
+            seeds = ui.input("Seeds").classes("w-full") \
+                .props('placeholder="empty = the same seed"') \
+                .tooltip("Empty runs each with its own seed. +1 adds one to each run's seed. 1-4 or 1, 3, 7 queues "
+                         "every ticked run once per seed, named <job>_s<seed>.")
+            exp_name = ui.input("Experiment name (optional)").classes("w-full") \
+                .props('placeholder="empty = not an experiment"') \
+                .tooltip("Fill it to tag every queued run as part of this experiment, so Previous Runs > Experiments "
+                         "compares them (empty: the runs are not tagged, even if the ticked run was). To add repeats "
+                         "to an existing experiment, type its name. Each ticked run becomes one arm (its own arm name if it has one, else its "
+                         "label cut to 40 characters), and its seeds are the repeats. Ticking two runs with seeds "
+                         "1-4 makes two arms of four runs each.")
+            where = None
+            if has_fleet:
+                where = ui.radio({"pc": "This PC", "fleet": "Fleet"}, value="fleet" if vast else "pc").props("inline")
+                hint("On the Fleet the first idle instance takes each run and reads its settings there, so the "
+                     "dataset and model folders in them must exist on the instance.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
+                ui.button("Queue", on_click=lambda: dlg.submit((seeds.value, where.value if where else "pc",
+                                                                exp_name.value))) \
+                    .props("unelevated")
+        result = await dlg
+        dlg.delete()
+        if result is None:
+            return
+        seeds_text, target, experiment = result
+        try:
+            parse_again_seeds(seeds_text)
+        except ValueError as e:
+            ui.notify(str(e), type="warning")
+            return
+        queued, refused = 0, []
+        fl = fleet() if target == "fleet" else None
+        busy = busy_job_names()
+        if fl is not None:
+            q = fl.read()["queue"]
+            busy |= {e["job"] for e in q["waiting"] + q["active"]}
+        arms_used: dict = {}  # arm name -> config hash, for this batch
+
+        def arm_for(arm: str, data: dict) -> str:
+            return unique_arm(arm, data, arms_used)
+
+        for rec in picked:
+            who = history_label(rec)
+            data, notrec = record_config(rec, state["runs"])
+            if not data or notrec:
+                refused.append(f"{who}: only some of its settings were recorded, so it cannot be run again as it was.")
+                continue
+            # no name typed: the runs are not an experiment, even when the source run was one (type its name to add
+            # more repeats to it)
+            tags = experiment_tags(rec, experiment) or {"experiment": "", "experiment_arm": ""}
+            if tags.get("experiment_arm"):  # two ticked runs with other settings never share an arm name
+                tags = {**tags, "experiment_arm": arm_for(tags["experiment_arm"], data)}
+            for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
+                config = {**config, **tags}  # the Fleet path carries them inside the config
+                try:
+                    cfg, _ = config_from_dict(config)
+                    job = free_job_name(job, busy, cfg.output_dir, cfg.resume_state)
+                    config = {**config, "job_name": job}
+                    cfg.job_name = job
+                    if fl is None:
+                        ok, msg = queue_run(validated_config(cfg))
+                    else:
+                        import rulz_fleet
+
+                        def enqueue(job=job, config=config):
+                            entries = fl.plan(job, config)
+                            rulz_fleet.check_entries(fl, entries)
+                            fl.enqueue(entries=entries)
+
+                        await run.io_bound(enqueue)
+                        ok, msg = True, ""
+                except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
+                    ok, msg = False, str(e) or type(e).__name__
+                if ok:
+                    queued += 1
+                    busy.add(job)
+                else:
+                    refused.append(f"{who} ({job}): {msg}")
+        where_to = "the Fleet queue" if fl is not None else "the queue"
+        text = f"Queued {queued} run{'s' if queued != 1 else ''} in {where_to}."
+        if refused:
+            text += f" {len(refused)} not queued: " + " ".join(refused)
+        ui.notify(text, type="warning" if refused else "positive", multi_line=True, timeout=12000 if refused else 5000)
+
+    async def compare_settings():
+        """The settings that differ between 2-4 ticked runs, one column per run."""
+        picked = selected_runs()
+        if not 2 <= len(picked) <= 4:
+            ui.notify("Tick two to four runs to compare their settings.", type="warning")
+            return
+        runs = []
+        for rec in picked:
+            data, notrec = record_config(rec, state["runs"])
+            runs.append((history_label(rec), data, notrec))
+        columns, rows, partial = compare_table(runs)
+        with ui.dialog() as dlg, ui.card().classes("w-[64rem] max-w-full"):
+            ui.label("Compare settings").classes("rz-setting-title")
+            if len(rows) == 1:
+                hint("These runs have the same settings, apart from the job name.")
+            grid = ui.table(columns=columns, rows=rows, row_key="setting",
+                            pagination={"rowsPerPage": 0}).props("flat dense").classes("w-full rz-compare-table")
+            grid.add_slot("body-cell", '<q-td :props="props" :class="props.row.head ? \'text-weight-bold\' : \'\'">'
+                                       '{{ props.value }}</q-td>')
+            if partial:
+                hint("Settings a run did not record are not compared.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Close", on_click=dlg.close).props("flat")
+        dlg.open()
+        await dlg
+        dlg.delete()
+
     async def make_reports():
         """The run report (runreport.py) of every ticked run whose job folder still holds its files."""
         from rulztrainer import runreport
@@ -12096,6 +13150,286 @@ def build_history_tab(charts: list, f: Form | None = None):
                 ui.download(path)
             ui.notify(f"Report of {name} written to {next(iter(done.values())).parent}", type="positive")
         refresh_files()
+
+    exp = {"seq": 0, "loading": False, "shown": None, "name": None}
+    with section("Experiments", "Several runs of each configuration, compared", "science"):
+        exp_empty = hint("No experiments yet. Tick runs, use Queue again with seeds and an experiment name, and the "
+                         "runs show up here as they finish.")
+        with ui.column().classes("w-full gap-2") as exp_box:
+            with ui.row().classes("w-full items-center gap-3"):
+                exp_pick = ui.select([], label="Experiment", on_change=lambda _: exp_picked()) \
+                    .props("dense options-dense outlined").classes("w-56 max-w-full") \
+                    .tooltip("An experiment is the runs tagged with one Experiment name. Newest first.")
+                exp_metric = ui.select(EXPERIMENT_METRICS, value="combined", label="Metric",
+                                       on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-36") \
+                    .tooltip("Which probe score each run is rated on.")
+                exp_from = ui.select({"half": "Second half of the run", "step": "From a step"}, value="half",
+                                     label="From", on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-52") \
+                    .tooltip("Which probes count: the second half of each run, or every probe from a step on.")
+                exp_step = ui.number("Step", value=0, min=0, precision=0,
+                                     on_change=lambda _: exp_choice_changed()) \
+                    .props("dense outlined").classes("w-28") \
+                    .bind_visibility_from(exp_from, "value", backward=lambda v: v == "step")
+                exp_how = ui.select(EXPERIMENT_HOWS, value="mean", label="Score",
+                                    on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-32") \
+                    .tooltip("How the probes in that range become one score per run: their mean, the best one, or the "
+                             "last one. The mean is the steadiest.")
+                exp_base = ui.select([], label="Baseline arm", on_change=lambda _: exp_choice_changed()) \
+                    .props("dense options-dense outlined").classes("w-56 max-w-full") \
+                    .tooltip("The arm the others are judged against.")
+            exp_table = ui.table(
+                columns=[{"name": k, "label": lbl, "field": k, "align": "left"} for k, lbl in (
+                    ("arm", "Arm"), ("runs", "Runs"), ("mean", "Mean"), ("sd", "Spread (sd)"),
+                    ("interval", "95% interval"), ("copy", "Copy-limit breaches"), ("kept", "Framing kept"),
+                    ("source", "Score from"), ("labels", "Runs"))],
+                rows=[], row_key="arm", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
+                .classes("w-full rz-compare-table")
+            exp_verdicts = hint("").classes("whitespace-pre-line")
+            exp_pool = hint("")
+            exp_note = hint("", warn=True)
+            exp_chart = RzChart(chart_options({**_axis("arm"), "type": "category", "data": []},
+                                              _axis("score"), [], [])).classes("w-full h-72")
+            exp_chart.options["tooltip"]["trigger"] = "item"
+            hint("Each dot is one run. The run is the unit, not its probe seeds: runs of the same settings differ by "
+                 "several points, so compare arms of several runs each.")
+    exp_box.visible = False
+
+    def exp_choices() -> dict:
+        return {"metric": exp_metric.value or "combined", "start": experiment_start(exp_from.value, exp_step.value),
+                "how": exp_how.value or "mean", "baseline_arm": exp_base.value or ""}
+
+    def schedule_experiments():
+        background_tasks.create(refresh_experiments(), name="experiments")
+
+    def exp_picked():
+        """Another experiment: show its saved choices, then its numbers."""
+        if exp["loading"] or not exp_pick.value:
+            return
+        load_exp_choices(exp_pick.value)
+        schedule_experiments()
+
+    def load_exp_choices(name: str):
+        saved = history.load_experiments().get(name, {})
+        exp["loading"] = True
+        try:
+            exp["name"] = name
+            exp_metric.value = saved.get("metric") if saved.get("metric") in EXPERIMENT_METRICS else "combined"
+            start = saved.get("start")
+            exp_from.value = "step" if isinstance(start, int) and not isinstance(start, bool) else "half"
+            exp_step.value = start if exp_from.value == "step" else 0
+            exp_how.value = saved.get("how") if saved.get("how") in EXPERIMENT_HOWS else "mean"
+            exp_base.set_options([], value=None)
+            exp["want_base"] = saved.get("baseline_arm") or ""
+        finally:
+            exp["loading"] = False
+
+    def exp_choice_changed():
+        """A control changed: keep the choice for this experiment and recompute."""
+        if exp["loading"] or not exp_pick.value:
+            return
+        if not history.save_experiment(exp_pick.value, exp_choices()):
+            exp_note.text = "Your choices could not be saved: the history folder is not available."
+        schedule_experiments()
+
+    async def refresh_experiments():
+        """The Experiments section for the picked experiment. The scores are read off the page (likeness files)."""
+        runs = state["runs"]
+        names = list(dict.fromkeys(n for n in (history.experiment_of(r)[0] for r in runs) if n))  # newest first
+        exp_empty.visible, exp_box.visible = not names, bool(names)
+        if not names:
+            return
+        exp["loading"] = True
+        try:
+            if list(exp_pick.options) != names:
+                exp_pick.set_options(names, value=exp_pick.value if exp_pick.value in names else names[0])
+        finally:
+            exp["loading"] = False
+        name = exp_pick.value
+        if exp["name"] != name:
+            load_exp_choices(name)
+        choices = exp_choices()
+        choices["baseline_arm"] = choices["baseline_arm"] or exp.get("want_base", "")
+        sig = (name, str(state["sig"]), tuple(sorted((k, str(v)) for k, v in choices.items())))
+        if sig == exp["shown"]:
+            return
+        exp["seq"] += 1
+        mine = exp["seq"]
+        try:
+            report = await run.io_bound(experiment_report, name, runs, choices)
+        except Exception as e:  # noqa: BLE001 - runstats missing or a failure while reading: say so, keep the page
+            exp_note.text = f"Could not compare this experiment: {e}"
+            return
+        if mine != exp["seq"] or exp_pick.is_deleted:
+            return  # a newer refresh has started
+        exp["shown"] = sig
+        exp_note.text = ""
+        exp_table.rows = experiment_table_rows(report["rows"])
+        exp_table.update()
+        exp_verdicts.text = "\n".join(report["verdicts"]) or (
+            "" if len(report["rows"]) > 1 else "Only one arm so far: add another arm to compare.")
+        exp_pool.text = report["pool"]
+        arms, series, legend = experiment_chart_series(report["rows"])
+        exp_chart.options["xAxis"]["data"] = arms
+        exp_chart.options["series"] = series
+        exp_chart.options["legend"]["data"] = legend
+        exp_chart.update()
+        exp["loading"] = True
+        try:
+            exp_base.set_options(report["arms"], value=report["baseline"])
+        finally:
+            exp["loading"] = False
+
+    async def blind_compare():
+        """Blind compare of the one or two ticked runs: pick the steps, then vote on their kept probe images."""
+        picked = selected_runs()
+        if not 1 <= len(picked) <= 2:
+            ui.notify("Tick one or two runs to compare blind.", type="warning")
+            return
+        none = [history_label(r) for r in picked if not blind_steps(r)]
+        if none:
+            ui.notify(f"No kept probe images for {', '.join(none)}.", type="warning")
+            return
+        with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
+            ui.label("Blind compare").classes("rz-setting-title")
+            if len(picked) == 2:
+                hint("Pick the step to compare of each run. The default is each run's best step.")
+                specs = [(r, history_label(r), default_blind_step(r)) for r in picked]
+            else:
+                hint("Pick two steps of this run to compare. The first is its best step, the second its last (or "
+                     "its first when the best is the last).")
+                steps = blind_steps(picked[0])
+                best = default_blind_step(picked[0])
+                other = steps[-1] if steps[-1] != best else steps[0]
+                specs = [(picked[0], "First step", best), (picked[0], "Second step", other)]
+            sels = [ui.select({s: f"Step {s:,}" for s in blind_steps(r)}, value=v, label=lab)
+                    .props("dense options-dense outlined").classes("w-full") for r, lab, v in specs]
+            msg = hint("", warn=True)
+
+            def start() -> None:
+                (ra, _, _), (rb, _, _) = specs
+                sa, sb = sels[0].value, sels[1].value
+                if ra["id"] == rb["id"] and sa == sb:
+                    msg.text = "Pick two different steps."
+                    return
+                pairs = blind_pairs_from_history(ra, sa, rb, sb)
+                if not pairs:
+                    msg.text = ("These two have no probe image of the same kind and seed in common (or their files "
+                                "are gone).")
+                    return
+                dlg.submit(pairs)
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
+                ui.button("Start", on_click=lambda: start()).props("unelevated")
+        pairs = await dlg
+        dlg.delete()
+        if pairs:
+            await open_blind_dialog(pairs, on_vote=lambda: refresh_votes(True))
+            refresh_votes(True)
+
+    vt = {"sig": None}
+    with section("Your votes", "What you chose in Blind compare, and how often the automatic scores agreed with you",
+                 "how_to_vote"):
+        votes_note = hint("")
+        votes_table = ui.table(
+            columns=[{"name": k, "label": lbl, "field": k, "align": "left" if k == "item" else "right"}
+                     for k, lbl in (("item", "Compared"), ("wins", "Wins"), ("losses", "Losses"), ("ties", "Ties"),
+                                    ("share", "Win share"))],
+            rows=[], row_key="key", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
+            .classes("w-full rz-compare-table")
+        votes_agree = hint("")
+        agree_table = ui.table(
+            columns=[{"name": k, "label": lbl, "field": k, "align": "left" if k == "scorer" else "right"}
+                     for k, lbl in (("scorer", "Automatic score"), ("n", "Votes compared"), ("agree", "Agreed with you"),
+                                    ("share", "Share"))],
+            rows=[], row_key="scorer", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
+            .classes("w-full rz-compare-table")
+        hint("Only blind votes count, and only your latest vote on each comparison. A tie counts for both sides. "
+             f"Votes are kept in {votes.VOTES_FILE} in the history folder.")
+        ui.button("Forget all votes", icon="delete_sweep", on_click=lambda: forget_votes(), color=None) \
+            .props("flat dense no-caps")
+
+    def vote_item_text(item: dict, names: dict) -> str:
+        if item.get("kind") == "test":
+            return f"Test {item.get('test')} · {item.get('contestant')} at strength {float(item.get('strength', 0)):.2f}"
+        return f"{names.get(item.get('run'), 'a removed run')} step {int(item.get('step', 0)):,}"
+
+    def refresh_votes(force: bool = False) -> None:
+        """Your votes: the tally of the votes that involve the ticked runs (all of them when none is ticked) and how
+        often each automatic score agreed with them. Redrawn when the votes file, the ticks or the history changed."""
+        picked = selected_runs()
+        try:
+            stat = votes.votes_path().stat()
+            file_sig = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            file_sig = None
+        sig = (str(votes.votes_path()), file_sig, tuple(r["id"] for r in picked), state["sig"])
+        if sig == vt["sig"] and not force:
+            return
+        vt["sig"] = sig
+        ids = {r["id"] for r in picked}
+
+        def mine(item: dict) -> bool:
+            return item.get("kind") == "probe" and item.get("run") in ids
+
+        everything = votes.load()
+        shown = [v for v in everything if mine(v.get("a") or {}) or mine(v.get("b") or {})] if picked else everything
+        names = {r["id"]: history_label(r) for r in state["runs"]}
+        tally = votes.tally(shown)
+        rows = []
+        for key, t in tally.items():
+            if picked and not mine(t["item"]):
+                continue
+            total = t["wins"] + t["losses"] + t["ties"]
+            rows.append({"key": key, "item": vote_item_text(t["item"], names), "wins": t["wins"], "losses": t["losses"],
+                         "ties": t["ties"], "share": f"{t['wins'] / total:.0%}" if total else "-"})
+        rows.sort(key=lambda r: (-(r["wins"] - r["losses"]), -r["wins"], r["item"]))
+        votes_table.rows = rows
+        votes_table.update()
+        votes_table.visible = bool(rows)
+        counted = len(votes.latest_blind(shown))
+        unblind = sum(1 for v in shown if v.get("blind") is not True)
+        votes_note.text = (
+            ("No blind votes yet. " if not counted else f"{counted} blind vote{'s' if counted != 1 else ''} counted. ")
+            + ("Showing the votes that involve the ticked runs. " if picked else "Showing all your votes. ")
+            + (f"{unblind} vote{'s' if unblind != 1 else ''} with the names shown {'is' if unblind == 1 else 'are'} "
+               "not counted. " if unblind else "")
+            + ("" if everything else "Tick one or two runs above and press Blind compare to start."))
+        agree = votes.agreement(shown)
+        label = {"face": "Face", "body": "Body", "gold": "Gold", "combined": "Combined"}
+        agree_rows = [{"scorer": label[k], "n": a["n"], "agree": a["agree"],
+                       "share": "-" if a["share"] is None else f"{a['share']:.0%}"}
+                      for k, a in agree.items() if a["n"]]
+        agree_table.rows = agree_rows
+        agree_table.update()
+        agree_table.visible = bool(agree_rows)
+        comb = agree["combined"]
+        votes_agree.text = (f"Combined agreed with you on {comb['agree']} of {comb['n']} votes ({comb['share']:.0%})."
+                            if comb["n"] else
+                            "Once you have voted, this says how often each automatic score picked the same winner as "
+                            "you." if not agree_rows else "")
+        votes_agree.visible = bool(votes_agree.text)
+
+    async def forget_votes():
+        n = len(votes.load())
+        if not n:
+            ui.notify("You have no votes to forget.", type="info")
+            return
+        with ui.dialog() as dlg, ui.card():
+            ui.label(f"Forget all {n} of your votes, blind or not, for every run and test? This cannot be undone.") \
+                .classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+                ui.button("Forget all votes", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")
+        ok = await dlg
+        dlg.delete()
+        if ok:
+            votes.clear()
+            refresh_votes(True)
+            ui.notify("Your votes are forgotten.", type="info")
 
     with section("Saved files", "Download a ticked run's LoRAs, logs, settings and images", "download"):
         files_run = ui.select({}, label="Run", on_change=lambda _: refresh_files()).classes("w-full max-w-[30rem]")
@@ -12309,11 +13643,12 @@ def build_history_tab(charts: list, f: Form | None = None):
     show_full = image_viewer()
     for chart in (id_chart, probe_chart_h, sweep_chart):
         chart.options["tooltip"][":formatter"] = HISTORY_TOOLTIP
-    charts.extend([id_chart, probe_chart_h, sweep_chart])
+    charts.extend([id_chart, probe_chart_h, sweep_chart, exp_chart])
     start_history_import()  # the runs from before the history existed: once per WebUI, off the page (4 s timer below)
     sync_fleet(True)  # the Fleet's vast.ai runs, once; reload() then follows the Fleet's changes
     reload(True)
     ui.timer(4.0, while_connected(reload))
+    ui.timer(4.0, while_connected(refresh_votes))  # votes saved from the Test LoRAs tab; skips when nothing changed
 
 
 # ---------------------------------------------------------------- page
@@ -12412,7 +13747,126 @@ def fleet_loop() -> None:
             fleet().step()
         except Exception as e:  # noqa: BLE001  (the loop must outlive one bad look)
             print(f"[fleet] {e!r}", flush=True)
+        try:
+            fleet_notify()
+        except Exception as e:  # noqa: BLE001
+            print(f"[notify] {type(e).__name__}", flush=True)
         time.sleep(2.0)
+
+
+def fleet_notify() -> None:
+    """Send the Fleet events written since the last look to the channels that want them. Only when a channel is set
+    up at all; the reader's cursor moves for every event, so adding a channel later does not replay old ones."""
+    global _FLEET_READER
+    if not notify_settings()["channels"]:
+        return
+    if _FLEET_READER is None:
+        _FLEET_READER = rulz_notify.FleetEventReader(fleet().home)
+    for event in _FLEET_READER.poll():
+        notify_post(event)
+
+
+NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your own ntfy server and topic)",
+                    "discord": "https://discord.com/api/webhooks/... (Discord: channel settings, Integrations, Webhooks)",
+                    "webhook": "https://... (it gets a JSON message: title, text and event)"}
+
+
+async def open_notify_dialog(local: bool = False) -> None:
+    """Notifications: one card per channel (service, URL, on or off, which events), a test button, Save. Only for a
+    page opened on this PC: the URLs are secrets, and a test send reaches any address this PC can reach."""
+    if not local:
+        ui.notify("Notifications can only be set up on the PC the WebUI runs on.", type="warning")
+        return
+    saved = rulz_notify.load(SETTINGS_FILE)
+    channels = saved["channels"]
+    for ch in channels:
+        ch["_saved"] = ch["url"]  # kept on the server; the page only ever gets the masked form
+    errors = notifier().last_errors()
+    with ui.dialog() as dlg, ui.card().classes("w-[46rem] max-w-full gap-3"):
+        ui.label("Notifications").classes("rz-setting-title")
+        hint("Get a message when a run finishes, fails or is stopped, when a vast.ai run needs you, or when the queue "
+             "is empty. Job names, steps and instance numbers are sent to the service you choose. Nothing is sent "
+             "until you add a channel.")
+        holder = ui.column().classes("w-full gap-2")
+
+        def draw():
+            holder.clear()
+            with holder:
+                if not channels:
+                    hint("No channels yet. Add one to start.")
+                for ch in channels:
+                    channel_card(ch)
+
+        def channel_card(ch: dict):
+            with ui.column().classes("rz-intro w-full gap-2"):
+                with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                    ui.select(rulz_notify.CHANNEL_KINDS, value=ch["kind"], label="Service",
+                              on_change=lambda e, c=ch: (c.update(kind=e.value), draw())).classes("w-56")
+                    ui.space()
+                    ui.switch("On", value=ch["enabled"], on_change=lambda e, c=ch: c.update(enabled=bool(e.value)))
+                # the saved URL never goes to the page: the box starts empty, typing replaces it, empty keeps it
+                ui.input("URL" if not ch.get("_saved") else "New URL (empty keeps the saved one)", value="",
+                         password=True, password_toggle_button=True,
+                         placeholder=NOTIFY_URL_HINTS[ch["kind"]],
+                         on_change=lambda e, c=ch: c.update(url=(e.value or "").strip() or c.get("_saved", ""))) \
+                    .classes("w-full")
+                hint(f"Saved: {rulz_notify.mask(ch['_saved'])}. The URL is a secret: keep it to yourself."
+                     if ch.get("_saved") else "The URL is a secret: keep it to yourself.")
+                for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS)):
+                    ui.label(title).classes("text-sm font-medium")
+                    with ui.row().classes("w-full gap-x-4 gap-y-0"):
+                        for key, label in labels.items():
+                            ui.checkbox(label, value=key in ch["events"],
+                                        on_change=lambda e, c=ch, k=key: (
+                                            c["events"].append(k) if e.value and k not in c["events"]
+                                            else c["events"].remove(k) if not e.value and k in c["events"] else None))
+                result = hint(f"Last send failed: {errors[ch['id']]}" if ch["id"] in errors else "", warn=True)
+
+                async def test(c=ch, out=result):
+                    out.text = "Sending a test message..."
+                    out.classes(remove="rz-warn")
+                    ok, err = await run.io_bound(notifier().send_test, c)
+                    out.text = "The test message was sent." if ok else f"The test message failed: {err}"
+                    out.classes(remove="rz-warn") if ok else out.classes(add="rz-warn")
+
+                def remove(c=ch):
+                    channels.remove(c)
+                    draw()
+
+                with ui.row().classes("w-full justify-end gap-2"):
+                    ui.button("Send a test", icon="send", on_click=test, color=None).props("flat dense no-caps")
+                    ui.button("Remove", icon="delete", on_click=remove, color=None).props("flat dense no-caps")
+
+        def add():
+            channels.append(rulz_notify.new_channel())
+            draw()
+
+        def save():
+            bad = [c for c in channels if c["url"] and not c["url"].lower().startswith(("http://", "https://"))]
+            if bad:
+                ui.notify("A channel's URL must start with http:// or https://.", type="warning")
+                return
+            try:
+                rulz_notify.save(SETTINGS_FILE, {"channels": [{k: v for k, v in c.items() if k != "_saved"}
+                                                              for c in channels if c["url"]],
+                                                 "fleet_cursor_owner": saved["fleet_cursor_owner"]})
+            except OSError as e:
+                ui.notify(f"Could not save the settings: {e}", type="negative")
+                return
+            with _notify_lock:
+                _notify_cache["data"] = None
+            ui.notify("Notifications saved." + ("" if any(c["url"] for c in channels) else " No channel is set up."),
+                      type="positive")
+            dlg.submit(True)
+
+        draw()
+        with ui.row().classes("w-full justify-between items-center gap-2"):
+            ui.button("Add a channel", icon="add", on_click=add, color=None).props("flat no-caps")
+            with ui.row().classes("gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat no-caps")
+                ui.button("Save", on_click=save).props("unelevated no-caps")
+    await dlg
+    dlg.delete()
 
 
 def fleet_num(value, digits: int = 1) -> str:
@@ -15023,6 +16477,18 @@ def build_page(local: bool = True):
                                 .tooltip("Load the settings from a config file on this device")
                             ui.button("Reset", icon="restart_alt", on_click=on_reset_form).props("flat") \
                                 .tooltip("Put every setting back to its default")
+                        with advanced("Experiment"):
+                            with fields():
+                                w["experiment"] = ui.input("Experiment", value=d.experiment).classes("w-56") \
+                                    .tooltip("Optional name that groups runs on Previous Runs > Experiments, where "
+                                             "the runs of each arm are compared. It only tags the run; training does "
+                                             "not change. Up to 80 characters.")
+                                w["experiment_arm"] = ui.input("Arm", value=d.experiment_arm).classes("w-56") \
+                                    .tooltip("Which configuration of the experiment this run is: runs with the same "
+                                             "arm name are repeats of one configuration (use a different seed for "
+                                             "each). Empty: the run is listed under '(no arm)'. Up to 80 characters.")
+                            hint("Give the repeats of one configuration the same Experiment and Arm and a different "
+                                 "seed each. Previous Runs then shows each arm's mean, spread and interval.")
 
                     # ---- Model
                     with sections.section("Basics", "Model", "Base model, model files and GPUs", "model_training"):
@@ -17911,11 +19377,24 @@ def build_page(local: bool = True):
                 time_left: dict = {}  # chart -> what it left out in Time mode (_leave), for the note
                 gpu_widgets: list[dict] = []
                 sys_widgets: dict = {}
+                # the countdown of "When the queue is empty" (Queue section): in view whatever section is open
+                with ui.row().classes("rz-intro w-full items-center gap-3") as after_box:
+                    after_label = ui.label("").classes("text-sm font-medium")
+                    ui.space()
+                    ui.button("Cancel", icon="close", color=None,
+                              on_click=lambda: AFTER_QUEUE.cancel("Cancelled: the PC will stay on")) \
+                        .props("flat dense no-caps")
+                after_box.visible = False
                 with section("Queue", "Runs that start one after another when the current one is done",
                              "queue", open_=False) as queue_exp:
                     with ui.row().classes("w-full items-center gap-2"):
                         queue_state = ui.label("").classes("text-sm font-medium")
                         ui.space()
+                        if local:  # the URLs are secrets and a test send reaches this PC's network: local pages only
+                            ui.button("Notifications", icon="notifications",
+                                      on_click=lambda: open_notify_dialog(local), color=None) \
+                                .props("flat dense no-caps") \
+                                .tooltip("Messages to ntfy, Discord or a webhook when runs end or the queue is empty")
                         queue_pause = ui.button("", on_click=lambda: (QUEUE.set_paused(
                             not QUEUE.snapshot()["paused"]), queue_draw(force=True)), color=None) \
                             .props("outline dense no-caps")
@@ -17933,6 +19412,34 @@ def build_page(local: bool = True):
                          "running; a WebUI restarted with runs waiting and nothing running pauses the queue until you "
                          "Resume it.")
                     queue_list = ui.column().classes("w-full gap-1")
+                    after_select = after_command = None
+                    # local pages only: the command runs on this PC, so a page opened over Tailscale or the network
+                    # must not set it (a vast.ai instance stops itself instead: see below)
+                    if VAST_INSTANCE is None and local:
+                        def after_changed(_e=None):
+                            if not local:
+                                return
+                            AFTER_QUEUE.configure(after_select.value, after_command.value or "")
+                            after_command.visible = after_select.value == "command"
+                            try:
+                                rulz_power.save(SETTINGS_FILE, {"action": AFTER_QUEUE.action,
+                                                                "command": AFTER_QUEUE.command})
+                            except OSError as e:
+                                ui.notify(f"Could not save the setting: {e}", type="negative")
+
+                        with ui.column().classes("rz-intro w-full gap-2"):
+                            with ui.row().classes("w-full items-center gap-3"):
+                                after_select = ui.select({a: rulz_power.LABELS[a] for a in rulz_power.ACTIONS},
+                                                         value=AFTER_QUEUE.action, label="When the queue is empty",
+                                                         on_change=after_changed).classes("w-64")
+                                after_command = ui.input("Command", value=AFTER_QUEUE.command,
+                                                         on_change=after_changed).props("debounce=600") \
+                                    .classes("grow")
+                            after_command.visible = AFTER_QUEUE.action == "command"
+                            hint(f"Once, when the queue next runs empty: a {rulz_power.COUNTDOWN_SECONDS} s countdown "
+                                 "you can cancel, then this PC does it. Nothing happens while a run, a LoRA test, a "
+                                 "vast.ai run or send, or rendering on this PC is still going. It switches itself "
+                                 "back to Do nothing afterwards.")
                     autostop_switch = None
                     if VAST_INSTANCE is not None and VAST_INSTANCE["can_stop"]:
                         # a rental bills while it sits idle: let it stop itself after the last run
@@ -18376,8 +19883,21 @@ def build_page(local: bool = True):
                 if AUTOSTOP.seconds_left() is not None:  # counting down: the switch that cancels it in view
                     queue_exp.value = True
 
+            def after_draw():
+                left = AFTER_QUEUE.seconds_left()
+                after_box.visible = left is not None
+                if left is not None:
+                    after_label.text = (f"The PC will {rulz_power.VERBS.get(AFTER_QUEUE.action, 'act')} in {left} s "
+                                        "because the queue is empty.")
+                if after_select is not None and after_select.value != AFTER_QUEUE.action:
+                    after_select.value = AFTER_QUEUE.action  # fired or cancelled: back to Do nothing
+                note = AFTER_QUEUE.take_notice()
+                if note:
+                    ui.notify(note, type="warning", timeout=10000)
+
             ui.timer(2.0, while_connected(queue_draw))
             ui.timer(2.0, while_connected(autostop_draw))
+            ui.timer(1.0, while_connected(after_draw))
             log_state = {"job": None, "pos": 0, "rest": "", "decoder": None, "head": b"", "console_shown": False}
 
             def show(key: str, value: str, sub: str = ""):
@@ -18869,7 +20389,7 @@ def build_page(local: bool = True):
         # ------------------------------------------------------------ Previous Runs
         with ui.tab_panel(tab_history):
             with ui.column().classes("rz-page gap-4 rz-history"):
-                build_history_tab(charts, f)
+                build_history_tab(charts, f, goto=goto)
 
         # ------------------------------------------------------------ Test LoRAs
         with ui.tab_panel(tab_loratest):
@@ -19315,6 +20835,11 @@ two at any time; styles and concepts are set up on the Train tab.
    **Add to queue** instead starts the run after the current one (and any queued before it) is done; the Monitor's
    *Queue* section reorders, removes, pauses and resumes the waiting runs. Kill pauses the queue when runs are waiting.
    Stop saves after the current step and goes on to the next run. Keep the WebUI open to start the next run.
+   The Queue section's **Notifications** button sends a message (ntfy, Discord or a webhook) when a run finishes, fails
+   or is stopped, when a vast.ai run needs you, or when the queue is empty: only job names, steps and instance numbers
+   leave this PC, and nothing is sent until you add a channel. **When the queue is empty** can sleep, hibernate or
+   shut down the PC, or run a command, once, after a 60 s countdown you can cancel (not while anything still runs).
+   The URLs are secrets kept in `.rulz_settings.json`.
 4. LoRAs are written to `output/<job>/<job>_<step>.safetensors` and `output/<job>/<job>.safetensors` (bf16 by default).
 
 ## Quantization
@@ -19621,6 +21146,12 @@ their probes are not the same test then. The images are kept with the run, as sm
 `output/_history/<run id>/`, so a later run with the same job name does not replace them; *Remove from history* deletes
 them too. Runs saved before v2.4.0 get theirs from *Import old runs* while their job folder still holds that same run.
 
+**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
+
+**Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
+
+**Blind compare** (since 4.17.0). Which setup looks better is your call, so you can vote on it without knowing which is which. Tick one or two runs and press **Blind compare**: pick a step for each run (default: its best step), or two steps of one run, and you see the kept probe images of the same kind and seed side by side as X and Y, in a random order, with no names. Press **X is better**, **Y is better** or **Same** (keys 1, 2, 3); the names show for a moment, then the next pair comes. **Skip** leaves a pair unvoted and **Stop** ends the round. On the Test LoRAs tab, **Blind compare** does the same with two columns (a LoRA at a strength) of a test. **Show names** turns blinding off for a round: those votes are saved but not counted. **Your votes**, below Experiments, tallies wins, losses and ties per run and step (or per test column) from your blind votes, the latest vote on each comparison, and says how often each automatic score (face, body, gold, combined) picked the same winner as you, so you can see whether to trust a score. Votes are kept in `_votes.json` in the history folder; **Forget all votes** deletes them.
+
 ## Identity training (character LoRAs)
 The **Identity training preset** switch (top of the Train tab, or *Character / person* in the Wizard) applies the
 measured recipe below in one go and restores your previous settings when switched off; the CLI equivalent is
@@ -19736,6 +21267,10 @@ data parallel, torch.compile, the weight average, training states or the region 
 ## Using in ComfyUI
 ComfyUI supports MOSS-Image natively. Copy the `.safetensors` to `ComfyUI/models/loras/` and use the standard
 **Load LoRA** node after *Load Diffusion Model*.
+**Copy to ComfyUI** (Monitor > Log & files, or Previous Runs > Saved files) copies the picked LoRA into your ComfyUI
+`models/loras` folder, in a subfolder per model family unless you switch that off. The gear button sets the folder;
+**Detect** finds ComfyUI through the RulZ ComfyUI Launcher. A file with the same name and content is reported as
+already there; a different one asks whether to replace it or keep both.
 
 ## FIBO 2.0 (Bria)
 
