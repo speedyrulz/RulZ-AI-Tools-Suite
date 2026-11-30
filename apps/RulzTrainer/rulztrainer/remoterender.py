@@ -22,6 +22,8 @@ import time
 import uuid
 from pathlib import Path
 
+from . import safenames
+
 log = logging.getLogger("rulztrainer")
 
 PROTOCOL = 1
@@ -105,6 +107,8 @@ def safe_relative(name: str) -> str:
     text = str(name).replace("\\", "/")
     p = Path(text)
     if not text or text.startswith("/") or p.is_absolute() or ".." in p.parts or (p.parts and p.parts[0].endswith(":")):
+        raise ValueError(f"unsafe path {name!r}")
+    if not safenames.safe_relative(text):  # 4.14.1 review: an alternate data stream (a:b), a device name (CON), ...
         raise ValueError(f"unsafe path {name!r}")
     return p.as_posix()
 

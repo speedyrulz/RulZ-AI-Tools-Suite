@@ -1481,6 +1481,9 @@ class Fleet:
                 raise OSError(f"the downloads folder {root} was not found (is the drive connected?)")
             target = self.remote_for(inst)
             listing = target.agent_json("files", rec["job"], *[a for kind in kinds for a in ("--what", kind)])
+            problem = remote.listing_problem(listing.get("files"), under=str(rec["job"]))  # before any file here
+            if problem:
+                raise ValueError(f"nothing was downloaded: {problem}")
             todo = remote.pull_plan(listing["files"], dest)
             entry.update(files_total=len(todo), bytes_total=sum(f["size"] for f in todo))
             entry["updated"] = self.now()
