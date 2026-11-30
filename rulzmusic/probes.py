@@ -362,6 +362,35 @@ def default_factories(hf_cache_dir: str | None = None) -> dict[str, Callable[[st
     return {"clap": clap, "lyrics": lyrics, "aesthetics": aesthetics}
 
 
+def _check_npz(path: Path) -> None:
+    """MT (review fix): refs.npz may come from another machine. np.savez stores members uncompressed, so a
+    compressed member is refused, and every array's header must not claim more data than its member holds (numpy
+    allocates the claimed shape before it reads). Raises ValueError."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(path) as zf:
+            for info in zf.infolist():
+                if info.compress_type != zipfile.ZIP_STORED:
+                    raise ValueError(f"refs.npz: {info.filename} is compressed")
+                if not info.filename.endswith(".npy"):
+                    raise ValueError(f"refs.npz: {info.filename} is not an array")
+                with zf.open(info) as f:
+                    version = np.lib.format.read_magic(f)
+                    if version == (1, 0):
+                        shape, _, dtype = np.lib.format.read_array_header_1_0(f)
+                    elif version in ((2, 0), (3, 0)):
+                        shape, _, dtype = np.lib.format.read_array_header_2_0(f)
+                    else:
+                        raise ValueError(f"refs.npz: {info.filename} has an unknown format")
+                if dtype.hasobject:
+                    raise ValueError(f"refs.npz: {info.filename} holds objects")
+                if math.prod(shape) * dtype.itemsize > info.file_size:
+                    raise ValueError(f"refs.npz: {info.filename} claims more data than it holds")
+    except (OSError, zipfile.BadZipFile) as e:
+        raise ValueError(f"refs.npz cannot be read: {e}") from None
+
+
 class Scorer:
     """Scores the renders of a probe set. Models load lazily and once, and move to the CPU after every set.
 
@@ -710,6 +739,7 @@ class Scorer:
                      load_audio=load_audio, baseline=baseline, clap_module=clap_module,
                      supports_lyrics=bool(meta.get("supports_lyrics", True)))
         try:
+            _check_npz(folder / "refs.npz")
             with np.load(folder / "refs.npz", allow_pickle=False) as z:
                 names = set(z.files)
                 want = {f"held_{i}" for i in range(len(held))} | {f"track_{i}" for i in range(len(tracks))}

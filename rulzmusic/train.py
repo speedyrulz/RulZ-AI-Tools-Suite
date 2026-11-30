@@ -742,6 +742,22 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         elif not stop_seen():
             render_round_here(r)
 
+    def remote_guard(what: str, fn, *args):
+        """MT (review fix): remote render never ends the run. Any error in it (a full GPU in a fallback render, a full
+        disk, a reply nobody expected) turns delegation off for the rest of the run; the rounds still out are dropped,
+        not waited for. Returns fn's result, or None after an error."""
+        try:
+            return fn(*args)
+        except Exception:
+            log.warning("Remote render: %s failed; every set renders here for the rest of the run:\n%s", what,
+                        traceback.format_exc())
+            remote.off_reason = remote.off_reason or f"{what} failed"
+            try:
+                remote.abandon_all()
+            except Exception:  # noqa: BLE001
+                remote.rounds.clear()
+            return None
+
     def service_rounds(force: bool = True) -> None:
         for r, state in remote.due(force):
             finish(r, state)
@@ -781,6 +797,16 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
                  remote.label)
         return True
 
+    def hand_off(step: int) -> bool:
+        """The remote part of a set: rounds that came back are taken, the final set drains first; True when this set
+        went to the helper."""
+        remote.note_set(kind)
+        service_rounds()
+        if step >= loop_cfg.steps:
+            drain_rounds()
+            return False
+        return delegate(step)
+
     def render_set(step: int, back_to: str) -> None:
         """One sample (or probe) set at `step` (the nets are already in eval mode under no_grad): handed to the helper
         when one is ready, else rendered here. The final set always renders here, after the drain."""
@@ -788,11 +814,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             return
         rendered.add(step)
         if remote is not None:
-            remote.note_set(kind)
-            service_rounds()
-            if step >= loop_cfg.steps:
-                drain_rounds()
-            elif delegate(step):
+            if remote_guard("handing a set to the helper", hand_off, step):
                 return
             if stop_seen():
                 return
@@ -857,7 +879,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if status is not None:
             status.step(step, loss, lr)
         if remote is not None and remote.rounds:  # a stat or two, at most once a second
-            service_rounds(force=False)
+            remote_guard("taking the helper's rounds", service_rounds, False)
 
     if stop_seen():  # during the step-0 sample set, or while the model loaded
         if remote is not None:
@@ -888,9 +910,9 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         stopped = result.stopped
         if remote is not None:
             if stopped or stop_seen():
-                abandon_rounds()  # never promised: not rendered
+                remote_guard("dropping the helper's rounds", abandon_rounds)  # never promised: not rendered
             else:
-                drain_rounds()
+                remote_guard("waiting for the helper's last rounds", drain_rounds)
         if samples is not None and not stopped and result.step not in rendered:
             with eval_mode(nets):
                 render_set(result.step, "training")  # the state moves on to exporting just below

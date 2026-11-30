@@ -858,3 +858,43 @@ def test_references_keep_broken_scores_and_refuse_bad_files(tmp_path):
                  track_1=np.zeros(4), track_2=np.zeros(4))
     with pytest.raises(ValueError):
         probes.Scorer.from_references(out, scorer.settings)
+
+
+# ---------------------------------------------------------------------------------------------------- review fixes
+
+def test_a_score_too_large_for_a_float_is_refused_not_raised():
+    assert rr._number(10 ** 400) is None and rr._number(2.5) == 2.5 and rr._number(True) is None
+
+
+def test_an_error_in_the_remote_part_never_ends_the_run(songs, fake_models, helper, monkeypatch, caplog):
+    def full_disk(self, *a, **kw):
+        raise RuntimeError("No space left on device")
+
+    monkeypatch.setattr(rr.RemoteRenderer, "submit", full_disk)
+    stage = WavStage()
+    with caplog.at_level(logging.WARNING, logger="rulzmusic"):
+        _, job, status = _probe_run(songs, stage, steps=6)
+    assert status["state"] == "done" and steps_rendered(stage) == [0, 2, 4, 6]  # every set rendered here
+    assert "handing a set to the helper failed; every set renders here" in caplog.text
+    assert not (job / "remote_render").exists()
+
+
+def test_refs_npz_must_be_stored_and_honest(tmp_path):
+    import zipfile
+
+    good = tmp_path / "good.npz"
+    np.savez(good, a=np.zeros((4, 3), np.float32))
+    probes._check_npz(good)  # what export_references writes passes
+    packed = tmp_path / "packed.npz"
+    np.savez_compressed(packed, a=np.zeros((4, 3), np.float32))
+    with pytest.raises(ValueError, match="compressed"):
+        probes._check_npz(packed)
+    # a header that claims a huge shape over a few bytes of data
+    lying = tmp_path / "lying.npz"
+    header = "{'descr': '<f4', 'fortran_order': False, 'shape': (100000, 100000), }"
+    header += " " * (63 - (len(header) + 10) % 64) + "\n"
+    blob = b"\x93NUMPY\x01\x00" + len(header).to_bytes(2, "little") + header.encode("latin1") + b"\x00" * 16
+    with zipfile.ZipFile(lying, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("a.npy", blob)
+    with pytest.raises(ValueError, match="claims more"):
+        probes._check_npz(lying)

@@ -1508,3 +1508,34 @@ def test_renderer_loads_raw_lora_bytes_weights_only(monkeypatch, tmp_path):
     state = {"dit.0.weight": torch.full((3, 2), 5.0), "dit.1.bias": torch.full((2,), 6.0)}
     r.render(rnd_for(tmp_path), [{"name": "a", "caption": "", "lyrics": "", "seed": 1, "probe": "a", "id": "a"}], lora_bytes(state))
     assert torch.equal(nets["dit"][0].weight.data, torch.full((3, 2), 5.0))
+
+
+# ---------------------------------------------------------------- review fix: reply sizes from the instance are capped
+
+
+class _Pipe:
+    def __init__(self, data):
+        import io
+
+        self.stdin, self.stdout, self.stderr = io.BytesIO(), io.BytesIO(data), None
+
+    def poll(self):
+        return None
+
+
+def _bridge_with(data):
+    b = rh.Bridge.__new__(rh.Bridge)
+    b.proc, b.lock, b.errors = _Pipe(data), threading.Lock(), []
+    return b
+
+
+def test_a_reply_header_or_body_over_the_cap_ends_the_connection():
+    huge_header = rh.MAGIC + struct.pack(">I", rh.MAX_REPLY_HEADER + 1)
+    with pytest.raises(rh.Disconnected, match="reply header"):
+        _bridge_with(huge_header).call("size", path="x")
+    head = json.dumps({"ok": True}).encode()
+    long_body = rh.MAGIC + struct.pack(">I", len(head)) + head + struct.pack(">Q", 10)
+    with pytest.raises(rh.Disconnected, match="over the 4 asked for"):
+        _bridge_with(long_body).get("x", offset=0, length=4)
+    ok = rh.MAGIC + struct.pack(">I", len(head)) + head + struct.pack(">Q", 4) + b"abcd"
+    assert _bridge_with(ok).get("x", offset=0, length=4) == b"abcd"
