@@ -1,6 +1,8 @@
 // The system prompt: the single most important piece of text in the app.
 import type { PdfAttachment } from '@shared/pdf'
+import type { ReSkillSummary } from '../rulz/skills'
 import { pdfSection } from './pdfNotes'
+import { skillsPromptSection } from './reSkills'
 
 export interface PromptInfo {
   projectPath: string
@@ -14,6 +16,8 @@ export interface PromptInfo {
   instructions?: string
   /** Tool servers set up in RulZ LLM Suite, and the advice they give for using their tools. */
   extraTools?: { servers: string[]; advice: { server: string; text: string }[] }
+  /** The RE skills of a task that has them (read once at its start); listed with how to load one. Absent: no skills section. */
+  skills?: ReSkillSummary[]
   /** The project's attached PDFs (the newest 20), fixed for the whole task; in the stable part, before the summary. */
   pdfs?: PdfAttachment[]
   /** The system prompt RulZ LLM Suite has for the model in this task's mode; goes at the very end. */
@@ -77,6 +81,8 @@ export function systemPrompt(info: PromptInfo): string {
       ].join('\n')
     )
   }
+  const skills = info.skills?.length ? skillsPromptSection(info.skills) : ''
+  if (skills) parts.push(skills)
   if (info.instructions?.trim()) {
     parts.push(
       `## The owner's instructions for every project\nThe owner wrote these in Settings. Follow them, together with the rules above (the "Honesty and safety" rules always come first):\n${info.instructions.trim()}`

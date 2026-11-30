@@ -7,7 +7,7 @@ import { errorMessage, invoke } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
-import { PracticePanel } from './PracticeBatch'
+import { PracticePanel, SkillsSwitch } from './PracticeBatch'
 import { ReloadBar } from './ReloadBar'
 import { Badge, Button, Dialog, Field, Input, Select, Switch, Textarea } from './ui'
 
@@ -52,6 +52,8 @@ export function ReDialog({ open, onOpenChange, initialTab = 'start' }: { open: b
   const { data, error, loading, reload } = useReOverview(open, modelId)
   const [tab, setTab] = useState<Tab>(initialTab)
   const [record, setRecord] = useState(true)
+  /** Offer the model the RE skills in a practice task started here (off: practice results stay comparable with earlier runs). */
+  const [skills, setSkills] = useState(false)
   useEffect(() => {
     if (open) setTab(initialTab)
   }, [open, initialTab])
@@ -107,7 +109,16 @@ export function ReDialog({ open, onOpenChange, initialTab = 'start' }: { open: b
         ) : tab === 'start' ? (
           <StartForm data={data} busy={running} onStart={start} />
         ) : tab === 'practice' ? (
-          <PracticeTab data={data} busy={running} record={record} open={open} onReload={reload} onStart={(taskId) => void start({ kind: 'practice', taskId })} />
+          <PracticeTab
+            data={data}
+            busy={running}
+            record={record}
+            open={open}
+            skills={skills}
+            onSkills={setSkills}
+            onReload={reload}
+            onStart={(taskId) => void start({ kind: 'practice', taskId, skills: skills && data.skills?.available === true })}
+          />
         ) : (
           <SessionList data={data} />
         )}
@@ -240,6 +251,8 @@ function PracticeTab({
   busy,
   record,
   open,
+  skills,
+  onSkills,
   onReload,
   onStart
 }: {
@@ -247,6 +260,8 @@ function PracticeTab({
   busy: boolean
   record: boolean
   open: boolean
+  skills: boolean
+  onSkills: (v: boolean) => void
   onReload: () => void
   onStart: (taskId: string) => void
 }) {
@@ -254,7 +269,13 @@ function PracticeTab({
   return (
     <div className="space-y-5">
       <PracticePanel data={data} busy={busy} record={record} open={open} family={family} onFamily={setFamily} onReload={onReload} onStartTask={onStart} />
-      {data.practice.tasks.length > 0 && <div className="text-[13px] font-medium">All tasks</div>}
+      {data.practice.tasks.length > 0 && (
+        <>
+          {/* For the Start buttons below and "Start next task"; a batch run has its own switch in its box. */}
+          <SkillsSwitch status={data.skills} checked={skills} onChange={onSkills} />
+          <div className="text-[13px] font-medium">All tasks</div>
+        </>
+      )}
       <PracticeList data={data} busy={busy} family={family} onFamily={setFamily} onStart={onStart} />
     </div>
   )

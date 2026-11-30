@@ -150,6 +150,23 @@ export function PracticePanel({
   )
 }
 
+export const SKILLS_HINT = 'Offer the model the RE skills from RulZ LLM Suite. Off keeps practice results comparable with earlier runs.'
+
+/**
+ * The "Skills" switch of a practice start or batch run. It is off and disabled, with the reason as its hint and
+ * tooltip, when RulZ LLM Suite cannot serve skills (too old, a failed read, none there).
+ */
+export function SkillsSwitch({ status, checked, onChange }: { status: ReOverview['skills']; checked: boolean; onChange: (v: boolean) => void }) {
+  const available = status?.available === true
+  const hint = available ? SKILLS_HINT : (status?.reason ?? 'Skills are not available.')
+  return (
+    <label className="flex items-center gap-2 text-[13px]" title={hint} data-testid="skills-switch">
+      <Switch checked={available && checked} disabled={!available} onCheckedChange={onChange} label="Skills" /> Skills
+      <span className="text-[11px] text-faint">{hint}</span>
+    </label>
+  )
+}
+
 function KitFolder({ practice, locked, onReload }: { practice: ReOverview['practice']; locked: boolean; onReload: () => void }) {
   const [value, setValue] = useState(practice.kitDir)
   const [saving, setSaving] = useState(false)
@@ -248,7 +265,9 @@ function BatchBox({
     if (!project) return
     setStarting(true)
     try {
-      onState(await invoke('batch:start', project.path, label.trim(), cleanBatchOptions(options), record, !!(rental || cloud) && rentalYes))
+      // A saved "skills" is not sent when skills cannot be had now (the run would be refused).
+      const sent = cleanBatchOptions({ ...options, skills: options.skills && data.skills?.available === true })
+      onState(await invoke('batch:start', project.path, label.trim(), sent, record, !!(rental || cloud) && rentalYes))
     } catch (e) {
       toast.error(errorMessage(e))
     } finally {
@@ -301,6 +320,7 @@ function BatchBox({
           <Switch checked={options.onlyUnsolved} onCheckedChange={(v) => patch({ onlyUnsolved: v })} />
         </Field>
       </div>
+      <SkillsSwitch status={data.skills} checked={options.skills} onChange={(v) => patch({ skills: v })} />
       {(rental || cloud) && (
         <div className="space-y-1.5 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">
           <div>
@@ -418,6 +438,7 @@ function Scoreboard({ state, onState }: { state: BatchState; onState: (s: BatchS
                       <span className="truncate font-medium">{run.label || 'Unlabelled'}</span>
                       <Badge tone={run.status === 'running' ? 'accent' : run.status === 'done' ? 'ok' : 'neutral'}>{run.status}</Badge>
                       {run.rentalOk && <Badge tone="warn">{run.modelCloud ? 'OpenRouter' : 'rental'}</Badge>}
+                      {run.options.skills && <Badge tone="accent">skills</Badge>}
                     </div>
                     <div className="truncate text-[11.5px] text-muted">
                       {run.modelName} · {relativeTime(run.createdAt)} · {s.tasksSolved}/{s.tasksScored} tasks solved

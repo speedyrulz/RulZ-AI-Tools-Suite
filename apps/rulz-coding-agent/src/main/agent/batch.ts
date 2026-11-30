@@ -9,6 +9,8 @@ import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type 
 import type { AgentEvent, BatchItem, BatchOptions, BatchRun, BatchState, ReOverview, TaskRecord } from '@shared/types'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import type { ReSessionInfo } from '../rulz/client'
+import type { ReSkillList } from '../rulz/skills'
+import { decideSkills } from './reSkills'
 import { practiceTask } from './reTasks'
 import type { ProjectSession } from './session'
 
@@ -86,6 +88,8 @@ export interface BatchDeps {
     reOverview(model?: string): Promise<ReOverview>
     preparePractice(taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string }>
     describeReSession(id: string, info: ReSessionInfo): Promise<boolean>
+    /** RulZ LLM Suite's RE skills (0.44.0), read when a run with skills starts. */
+    reSkills(): Promise<ReSkillList>
   }
   store: BatchStore
   /** The open project's session, if any. */
@@ -184,6 +188,11 @@ export class BatchRunner {
     // `rentalOk` is the one yes a run needs for a model off this computer: a rental's, or OpenRouter's (an app that sends nothing is too old to ask).
     if (chosen.cloud && rentalOk !== true) throw new Error(rentalOk === undefined ? CLOUD_OLD_APP : CLOUD_NEEDS_YES)
     if (chosen.rental && rentalOk !== true) throw new Error(rentalOk === undefined ? RENTAL_OLD_APP : RENTAL_NEEDS_YES)
+    // A run with skills never runs without them (it would not be comparable): refused here, before any task runs.
+    if (opts.skills) {
+      const d = await decideSkills(this.deps.client, 'practice', true)
+      if ('refuse' in d) throw new Error(d.refuse)
+    }
     // The practice counts (and "only unsolved") are those of the model the run uses.
     const overview = await this.deps.client.reOverview(chosen.model)
     const tasks = overview.practice.tasks
@@ -313,7 +322,7 @@ export class BatchRunner {
     let started: ReturnType<typeof practiceTask>
     try {
       const prep = await this.deps.client.preparePractice(item.taskId)
-      started = practiceTask(prep, item.taskId, run.record)
+      started = practiceTask(prep, item.taskId, run.record, run.options.skills === true)
     } catch (e) {
       return fail(errorText(e))
     }

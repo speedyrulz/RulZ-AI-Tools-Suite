@@ -59,7 +59,9 @@ import { backgroundNote, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NO
 import { approvalKey, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, pdfsForPrompt } from './pdfNotes'
 import { runReadPdf, type PdfTools } from './readPdf'
-import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, serverLabel, TOOL_DEFS, TOOL_NAMES } from './tools'
+import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES } from './tools'
+import { readSkills, runLoadSkill } from './reSkills'
+import type { ReSkillSummary } from '../rulz/skills'
 import { toolSummary } from '../mcp/config'
 import type { ToolInfo, ToolServers } from '../mcp/toolServers'
 
@@ -67,6 +69,8 @@ import type { ToolInfo, ToolServers } from '../mcp/toolServers'
 const LOADED_TOOLS_SHARE = 0.15
 const DEFAULT_CTX = 32768
 const MAX_STEP_OUTPUT_LIVE = 40_000
+/** A skill is shown in full in its step (it is up to 64 KB), not cut like a command's output. */
+const MAX_SKILL_STEP_OUTPUT = 80_000
 const MAX_DIFF_BYTES = 400 * 1024
 /** How many times a reply may come back as plain-text tool calls before it counts as stuck. */
 const MAX_TEXT_CALLS = 3
@@ -180,6 +184,7 @@ function stepDetail(name: string, args: Record<string, unknown>): string | undef
     if (typeof args.query === 'string' && args.query.trim()) bits.push(`for "${args.query.trim().slice(0, 80)}"`)
     return bits.join(' ')
   }
+  if (name === SKILL_TOOL && typeof args.name === 'string') return args.name.slice(0, 80)
   if (typeof args.command === 'string') return args.command
   if (typeof args.page === 'string') return args.page
   if (typeof args.path === 'string') return args.path
@@ -231,6 +236,8 @@ export class ProjectSession {
   private refusalCloud = false
   /** The project's attached PDFs for the running task's system prompt: read once at the start and kept, so the prompt stays stable. */
   private taskPdfs: PdfAttachment[] = []
+  /** The RE skills of the running task (its `re.skills` is set): read once at the start and kept, so the prompt and the tools stay stable. Empty: none. */
+  private taskSkills: ReSkillSummary[] = []
 
   constructor(
     public data: ProjectData,
@@ -475,6 +482,24 @@ export class ProjectSession {
     return !!this.deps.pdf && !this.current?.re?.practice
   }
 
+  /** True while load_skill is offered: the running task has RE skills (its list was read when it started). */
+  private skillsOffered(): boolean {
+    return this.taskSkills.length > 0
+  }
+
+  /**
+   * Reads the RE skills for a task that has them (`re.skills`, decided when it was started and never changed). Kept for
+   * the whole task. An analyse or clone task whose skills cannot be read now quietly goes without; a practice task
+   * does not run without skills it was started with (its result would not be comparable), so it fails with the reason.
+   */
+  private async readTaskSkills(task: TaskRecord, signal: AbortSignal): Promise<void> {
+    this.taskSkills = []
+    if (!task.re?.skills) return
+    const r = await abortable(readSkills(this.deps.client), signal)
+    if (r.ok && r.skills.length) this.taskSkills = r.skills
+    else if (task.re.practice) throw new FriendlyError(`This practice task was started with skills, but they cannot be offered now. ${r.ok ? 'RulZ LLM Suite has no skills.' : r.reason}`)
+  }
+
   stop(): void {
     this.abort?.abort()
   }
@@ -595,7 +620,7 @@ export class ProjectSession {
           ? { text: edited, opts: {} }
           : task.request
             ? { text: task.request.text, opts: { howToRun: task.request.howToRun, share: task.request.share, shown: item.text, re: task.re } }
-            : { text: item.text, opts: {} }
+            : { text: item.text, opts: task.re ? { re: task.re } : {} }
       // The request's PDFs are kept: the new run of it uses them again.
       const pdfs = [...this.pdfsOfTask(task.id)]
       const attachments = pdfs.length ? pdfs : undefined
@@ -679,6 +704,7 @@ export class ProjectSession {
       this.extraServers = (await this.deps.toolServers?.configured().catch(() => [])) ?? []
       // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
       for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
+      await this.readTaskSkills(task, signal)
       // What the history last told the model: commands may have ended since (Undo, a crash, reopening).
       this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
 
@@ -729,6 +755,7 @@ export class ProjectSession {
     } finally {
       this.taskMode = null
       this.taskPdfs = []
+      this.taskSkills = []
       this.rentalOk = false
       try {
         this.closeOpenCalls()
@@ -1113,6 +1140,7 @@ export class ProjectSession {
         summary: this.data.summary,
         memory: this.data.memory,
         pdfs: this.taskPdfs,
+        skills: this.taskSkills,
         instructions: this.deps.settings().instructions,
         extraTools: this.extraServers.length
           ? { servers: this.extraServers.map(serverLabel), advice: this.deps.toolServers?.instructions().map((i) => ({ ...i, server: serverLabel(i.server) })) ?? [] }
@@ -1329,7 +1357,9 @@ export class ProjectSession {
   /** The tools offered in this request: the built-in ones, plus find/load and loaded tool-server tools when there are tool servers. */
   private toolDefs(): unknown[] {
     // read_pdf is read-only like read_file, so it needs no approval; practice tasks never get it.
-    const builtIn = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
+    // load_skill likewise (it only returns text), and only in an RE task that has skills.
+    const files = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
+    const builtIn = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
     if (!this.extraServers.length) return builtIn
     const loaded = [...this.loaded.values()].map((t) => ({
       type: 'function' as const,
@@ -1423,7 +1453,7 @@ export class ProjectSession {
 
     const finish = (result: ToolOutcome, status?: Step['status'], note?: string): { result: ToolOutcome; title: string } => {
       const output = step.output ? step.output : result.text
-      this.updateStep(step, { status: status ?? (result.isError ? 'error' : 'done'), output: headTail(output, MAX_STEP_OUTPUT_LIVE), note })
+      this.updateStep(step, { status: status ?? (result.isError ? 'error' : 'done'), output: headTail(output, name === SKILL_TOOL ? MAX_SKILL_STEP_OUTPUT : MAX_STEP_OUTPUT_LIVE), note })
       return { result, title }
     }
 
@@ -1447,9 +1477,13 @@ export class ProjectSession {
     if (name === PDF_TOOL && !this.pdfOffered()) {
       return finish({ text: this.deps.pdf ? 'read_pdf is not available in this task.' : 'PDF reading is not available here.', isError: true })
     }
+    // Same for load_skill: only a task that has skills offers it.
+    if (name === SKILL_TOOL && !this.skillsOffered()) {
+      return finish({ text: 'load_skill is not available in this task.', isError: true })
+    }
     if (!known && !extra) {
       const more = this.extraServers.length ? ' Tools from the tool servers are found with find_tools and loaded with load_tools.' : ''
-      const names = [...TOOL_NAMES].filter((n) => n !== PDF_TOOL || this.pdfOffered())
+      const names = [...TOOL_NAMES].filter((n) => (n !== PDF_TOOL || this.pdfOffered()) && (n !== SKILL_TOOL || this.skillsOffered()))
       return finish({ text: `There is no tool named "${name}". The tools are: ${names.join(', ')}.${more}`, isError: true })
     }
 
@@ -1531,6 +1565,9 @@ export class ProjectSession {
         return files.readFile(root, args, { pdfHint: this.pdfOffered() })
       case PDF_TOOL:
         return runReadPdf(root, args, this.deps.pdf, signal)
+      // Only returns a skill's text: nothing is written or run, so there is nothing to ask the owner, in any mode or on any model.
+      case SKILL_TOOL:
+        return abortable(runLoadSkill(args, this.taskSkills, this.deps.client), signal)
 
       case 'write_file':
       case 'edit_file': {

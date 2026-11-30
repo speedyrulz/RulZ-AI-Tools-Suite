@@ -14,10 +14,12 @@ import { errorMessage, invoke, on } from '../lib/api'
 import { CLOUD_BATCH_NOTE, RENTAL_NOTE } from '@shared/modes'
 import { cn, formatDuration, relativeTime } from '../lib/format'
 import { batchGate } from '../lib/modeLogic'
+import { skillsWanted, type SkillsAccess } from '../lib/skills'
 import { activeModelId, useApp } from '../stores/app'
 import { useLink } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
 import { CloudBadge, modelLabel, RentalBadge } from './common'
+import { SkillsSwitch } from './SkillsSwitch'
 import { Badge, Button, Input, Spinner, Switch } from './ui'
 
 const BATCH_OPTS_KEY = 'rulz.practiceBatchOptions'
@@ -148,6 +150,7 @@ export function BatchRunBox({
   record,
   busy,
   state,
+  skills: skillsAccess,
   onStateChange
 }: {
   tasks: RePracticeTaskStats[]
@@ -155,6 +158,8 @@ export function BatchRunBox({
   record: boolean
   busy: boolean
   state: BatchState | null
+  /** What the computer says about skills: the Skills switch is hidden, disabled or on. */
+  skills: SkillsAccess
   onStateChange: (s: BatchState) => void
 }) {
   const project = useWorkspace((s) => s.project)
@@ -170,7 +175,9 @@ export function BatchRunBox({
   useEffect(() => setRentalYes(false), [modelId])
   const gate = batchGate({ rental, cloud }, rentalYes)
 
-  const options = useMemo(() => cleanBatchOptions({ ...opts, family }), [opts, family])
+  // A saved "skills" on is ignored unless the computer says skills are available: a run never offers them when the switch is hidden or disabled.
+  const skillsOn = skillsWanted(opts.skills, skillsAccess)
+  const options = useMemo(() => cleanBatchOptions({ ...opts, family, skills: skillsOn }), [opts, family, skillsOn])
   const solvedIds = useMemo(() => new Set(tasks.filter((t) => t.solved > 0).map((t) => t.id)), [tasks])
   const planned = useMemo(() => planBatch(tasks, options, solvedIds), [tasks, options, solvedIds])
   const taskCount = options.attempts > 0 ? planned.length / options.attempts : 0
@@ -287,6 +294,7 @@ export function BatchRunBox({
         <span>Only unsolved</span>
         <Switch checked={opts.onlyUnsolved} onCheckedChange={(v) => set('onlyUnsolved', v)} />
       </label>
+      <SkillsSwitch access={skillsAccess} checked={opts.skills} onCheckedChange={(v) => set('skills', v)} />
       <Input
         value={label}
         maxLength={80}
@@ -378,6 +386,7 @@ function RunCard({ run, active, onStateChange }: { run: BatchRun; active: boolea
           ) : (
             <Badge tone="neutral">done</Badge>
           )}
+          {run.options.skills && <Badge tone="accent">skills</Badge>}
           {run.rentalOk && <Badge>{run.modelCloud ? 'OpenRouter' : 'rental'}</Badge>}
           <span className="shrink-0 text-[14px] tabular-nums">
             <span className="font-semibold">{pct(s)}</span>{' '}

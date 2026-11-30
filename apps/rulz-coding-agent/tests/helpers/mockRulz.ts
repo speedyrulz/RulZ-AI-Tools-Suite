@@ -83,6 +83,11 @@ export interface MockOptions {
   reloadBlocked?: string
   /** GET /v1/re/overview?model=: answer per model (`practice.model` set, `failed` counted). Without it the query is ignored, like an older LLM Suite. */
   practicePerModel?: boolean
+  /**
+   * GET /v1/re/skills and /v1/re/skills/{name} like LLM Suite 0.44.0. Without it both are 404, like an older LLM Suite;
+   * `'error'` answers 500.
+   */
+  skills?: { offer?: boolean; list: { name: string; description: string; source?: 'bundled' | 'user'; body?: string }[] } | 'error'
 }
 
 export const QWEN_CODER_TEMPLATE =
@@ -133,6 +138,8 @@ export async function startMockRulz(opts: MockOptions = {}) {
   const reloads: { model: string; body: Record<string, unknown> }[] = []
   /** The ?model= of each GET /v1/re/overview ('' when none). */
   const overviewQueries: string[] = []
+  /** The path of each GET /v1/re/skills… request. */
+  const skillRequests: string[] = []
   /** POST /v1/re/kit bodies. */
   const kits: { kitDir?: string }[] = []
   /** POST /v1/re/sessions/{id} bodies, as newer RulZ LLM Suite versions take them. */
@@ -273,6 +280,19 @@ export async function startMockRulz(opts: MockOptions = {}) {
         cloneLanguages: ['']
       })
     }
+    if (url.pathname.startsWith('/v1/re/skills') && req.method === 'GET' && !opts.lmStudio && opts.skills !== undefined) {
+      skillRequests.push(url.pathname)
+      if (opts.skills === 'error') return json(500, { error: { message: 'skills broke' } })
+      const sk = opts.skills
+      if (url.pathname === '/v1/re/skills') {
+        return json(200, { offer: sk.offer ?? true, skills: sk.list.map((s) => ({ name: s.name, description: s.description, source: s.source ?? 'bundled' })) })
+      }
+      const name = decodeURIComponent(url.pathname.slice('/v1/re/skills/'.length))
+      const found = sk.list.find((s) => s.name === name)
+      if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) return json(400, { error: { message: `"${name}" is not a valid skill name.` } })
+      if (!found) return json(404, { error: { message: `There is no skill "${name}". Available skills: ${sk.list.map((s) => s.name).join(', ')}.` } })
+      return json(200, { name: found.name, description: found.description, body: found.body ?? `Method of ${found.name}.` })
+    }
     if (url.pathname === '/v1/re/kit' && req.method === 'POST' && !opts.lmStudio) {
       const body = JSON.parse(await readBody(req)) as { kitDir?: string }
       kits.push(body)
@@ -375,6 +395,7 @@ export async function startMockRulz(opts: MockOptions = {}) {
     headerLog,
     reloads,
     overviewQueries,
+    skillRequests,
     reSessions,
     kits,
     close: () => new Promise<void>((r) => server.close(() => r()))
