@@ -2158,3 +2158,11 @@ def test_stop_entry_stops_that_run_with_its_job_and_never_anything_wider(world):
         world.fleet.stop_entry("s-song1")
     with pytest.raises(Refused, match="not running"):
         world.fleet.stop_entry("nobody")
+
+
+def test_a_plan_with_an_output_root_records_it_so_remove_works_for_fleet_tab_runs(world, bin_calls):
+    """GPU check 0.9.0: a run queued from the Fleet tab passes output_root to plan, but only a send recorded the
+    WebUI's output folder: delete_check then refused "Remove and delete files" ("the output folder is not known")."""
+    assert world.fleet.output_root() is None
+    world.fleet.plan("solo", BASE, output_root=world.out)
+    assert world.fleet.output_root() == world.out

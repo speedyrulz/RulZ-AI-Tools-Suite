@@ -1535,6 +1535,10 @@ class Fleet:
         if spec is not None and root is None:
             raise Refused("A race on vast.ai needs the output folder (its runs land there): give output_root.")
         own = not send and root is not None and (spec is not None or output_root is not None)  # MT
+        if output_root is not None and self.output_root() != Path(output_root):
+            # MT: GPU check 0.9.0: the WebUI's output folder, as a send records it; without it delete_check refused
+            # "Remove and delete files" for every run the Fleet tab queued (the output folder was "not known here")
+            self.set_output_root(output_root)
         if own:  # MT: a name taken here, or on an instance of the fleet, refuses the plan
             names = [job] + (spec["runs"] if spec else [])
             here = [n for n in names if (root / n).exists() or (root / n).is_symlink()]
