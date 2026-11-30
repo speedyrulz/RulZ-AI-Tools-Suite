@@ -823,7 +823,7 @@ def test_the_rent_uses_the_filters_the_offers_were_searched_with():
 
 def test_cancel_turns_into_close_once_the_send_is_on_its_way():
     go = SRC.split("    async def go(self)")[1].split("    def show_progress")[0]
-    assert go.index('self.cancel_btn.text = "Close"') < go.index("manager.create")
+    assert go.index('self.cancel_btn.text = "Close"') < go.index("functools.partial(manager.create")
     assert "The send goes on in the background" in go and "notify_page(" in go and "if not self.live()" in go
     run_ = SRC.split("    async def run(self)")[1].split("    def live")[0]
     assert "self.timer.cancel()" in run_ and run_.index("self.closed = True") < run_.index("self.dlg.delete()")
@@ -1203,3 +1203,78 @@ async def test_rent_page_and_header_credit_chip_render(sim_env):
         await user.should_see("$11.44 · 20 h left", retries=30)
         await user.should_see("Your instances", retries=30)
         await user.should_see("Filters", retries=30)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("answer,needs", [(True, True), (False, True), (True, False)])
+async def test_send_dialog_installs_only_after_the_user_confirms_and_sends_into_the_settings_output_folder(
+        sim_env, monkeypatch, answer, needs):
+    """Task 3: SendManager.create gets output_root = the settings' output folder (not the parent of the run folder the
+    config names) and install=True only for a running instance row with install=True, after the user said yes."""
+    st = sim_env["state"]
+    out_root = sim_env["tmp"] / "chosen_output"
+    st.settings.output_dir = str(out_root)
+    # the form's own output_root differs on purpose: the run folder the config names must not decide
+    st.form.update(dataset=str(sim_env["ds"]), output_root=str(sim_env["tmp"] / "some_other_place"), name="inst-send")
+    calls: list[dict] = []
+    asked: list[tuple] = []
+
+    async def fake_confirm(title, message="", *, ok_label="OK", primary=True):
+        asked.append((title, message, ok_label))
+        return answer
+
+    monkeypatch.setattr(frame, "confirm", fake_confirm)
+
+    class FakeMgr:
+        def preview(self, config, root, gpus=1):
+            return plan(datasets=[{"name": "ds", "files": 1, "bytes": 1000}])
+
+        def instances(self):
+            return [{"id": 77, "status": "running", "gpu_name": "RTX 4090", "num_gpus": 1, "per_hour": 0.45,
+                     "dph_total": 0.45, "is_rulz": not needs, "ours": False, "selectable": True, "install": needs,
+                     "sends": []}]
+
+        def create(self, job, config, root, *, instance=None, start=False, rent=None, choices=None, after="stop",
+                   idle_minutes=None, update=False, shown=None, output_root=None, install=False):
+            calls.append({"job": job, "instance": instance, "output_root": output_root, "install": install})
+            return {"id": "s1", "job": job}
+
+        def sends(self):
+            return []
+
+    class FakeMkt:
+        def prefs(self):
+            return {}
+
+        def set_prefs(self, **kw):
+            return {}
+
+    v.SERVICES.install(market=FakeMkt(), manager=FakeMgr(), has_key=True)
+    async with simulate() as user:
+        await user.open("/train")
+        user.find(marker="run-on-vast").click()
+        await user.should_see("Send to vast.ai", retries=30)
+        user.find(kind=ui.button, content="Send to vast.ai").click()
+        if needs:
+            await user.should_see("Install RulZ Music Trainer on it", retries=40)
+            await user.should_see("takes about 10 minutes and changes nothing at vast.ai", retries=40)
+        else:
+            await user.should_see("#77", retries=40)
+            await user.should_not_see("Install RulZ Music Trainer on it")
+        user.find(marker="vast-instance-77").click()
+        await user.should_see(marker="vast-send", retries=30)
+        user.find(marker="vast-send").click()
+        # the confirmation comes first; declining sends nothing
+        if needs:
+            assert await wait_until(lambda: len(asked) == 1)
+        await asyncio.sleep(0.5)
+        if needs and not answer:
+            assert calls == []
+            return
+        assert await wait_until(lambda: len(calls) == 1)
+    if needs:
+        assert asked[0][1] == v.INSTALL_NOTE and "takes about 10 minutes" in asked[0][1]
+    else:
+        assert asked == []  # nothing to install: no question
+    assert calls[0]["install"] is needs and calls[0]["instance"] == 77 and calls[0]["job"] == "inst-send"
+    assert Path(calls[0]["output_root"]) == out_root
