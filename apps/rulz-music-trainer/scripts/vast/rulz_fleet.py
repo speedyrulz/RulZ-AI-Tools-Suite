@@ -183,6 +183,35 @@ def network_path(path) -> bool:
         return True
 
 
+def is_link(path) -> bool:
+    """MT: whether a path is a symbolic link or a junction (or another reparse point), told without following it."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    import stat as stat_module
+
+    if stat_module.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT (a junction)
+
+
+def own_folder(path) -> bool:
+    """MT: a reserved folder this PC may change: a real folder (no link or junction, checked without following),
+    not on a network path, whose parent resolves to itself plus its name (<output root>/<job> exactly)."""
+    path = Path(path)
+    if network_path(path) or is_link(path):
+        return False
+    try:
+        if not os.path.isdir(path):
+            return False
+        real = path.resolve(strict=True)
+        parent = path.parent.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return os.path.normcase(str(real)) == os.path.normcase(str(parent / path.name))
+
+
 JOB_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # MT: the agent's and the WebUI's job names
 RACE_FILE_PC = "remote_race.json"  # MT: the PC's copy of a race on vast.ai (amendment 9: never race.json here)
 RACE_FILE_INSTANCE = "remote_race.instance.json"  # MT: the instance's race.json, downloaded under this name
@@ -211,9 +240,7 @@ RACE_FINAL = ("done", "ended", "error", "lost", "removed", "failed")  # MT: a ra
 # MT: a whole race that a look shows over with runs still to go (its runner not seen) is settled only when that holds
 # this long (a look between two spawns, or one that missed the runner, is no end)
 RACE_SETTLE = 300.0
-# MT: a race's run the instance says is done but no look ever showed as a job is waited for this long after the race
-# ended (its record, and so its download, may still come); then the race counts as final without it
-RACE_RECORD_WAIT = 600.0
+
 
 
 def folder_mb(path) -> float:
@@ -719,7 +746,30 @@ class Fleet:
         rec = self.find_run(key)
         if rec.get("state") == "running":
             raise Refused("That run is still going.")
+        self._forget_hold(rec)  # MT
         self.run_path(rec["key"]).unlink(missing_ok=True)  # MT: never a file of it, here or on the instance
+        self._mark_fetched(rec)
+
+    def _forget_hold(self, rec: dict) -> None:
+        """MT (amendment 1): a run's record stays while its final download is due or going, and while its race is
+        not over (the after-run checks read it)."""
+        job = rec.get("job")
+        if rec.get("final_pull") or self.downloading(rec["key"]):
+            raise Refused(f"{job}: its last download is still due or going; it can be forgotten once that is over.")
+        race = self.read()["races"].get(rec.get("race") or "") if rec.get("race") else None
+        if race is not None and rec.get("entry") in race.get("entries", []) and race.get("state") not in RACE_FINAL:
+            raise Refused(f"{job}: its race {race['name']} is not over yet; it can be forgotten once the race is.")
+
+    def _mark_fetched(self, rec: dict) -> None:
+        """MT: a forgotten run of a race counts as fetched (race_final, and no record is made for it again)."""
+        if not rec.get("race"):
+            return
+        with self.edit() as st:
+            race = st["races"].get(rec["race"])
+            if race is not None and rec.get("entry") in race.get("entries", []):
+                for run in race["runs"]:
+                    if run["name"] == rec.get("job"):
+                        run["fetched"] = True
 
     def run_folder(self, rec: dict) -> Path | None:
         """The run's downloaded folder when it lies strictly inside one of the downloads roots (the current one,
@@ -764,10 +814,16 @@ class Fleet:
             raise Refused(f"{job}: its folder {folder} is on a network drive, where the Recycle Bin deletes for good, "
                           f"so {only_forget}")
         path = Path(folder)
-        if not path.exists() and not path.is_symlink():
-            return None
+        if is_link(path):  # MT: before anything that follows it (a junction to a share would be contacted)
+            raise Refused(f"{job}: its folder {folder} is a link or junction, so {only_forget}")
         try:
-            linked = path.is_symlink() or getattr(path, "is_junction", lambda: False)()  # is_junction: Python 3.12
+            os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
+        try:
+            linked = False
             real, base = path.resolve(strict=True), root.resolve(strict=True)
         except (OSError, ValueError, RuntimeError) as e:
             raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
@@ -793,6 +849,8 @@ class Fleet:
         Send2Trash is missing or the bin move fails (the record stays then). A record without a folder, or whose folder
         is gone, just drops the record ("folder" None). Nothing else is removed (no empty parent folder either)."""
         rec = self.find_run(key)
+        if rec.get("state") != "running":
+            self._forget_hold(rec)  # MT (amendment 1): a race not over, or a last download due, keeps the record
         folder = self.delete_check(rec)
         result: dict = {"job": rec.get("job"), "mb": 0.0, "folder": None, "binned": False}
         if folder is not None:
@@ -804,6 +862,7 @@ class Fleet:
                 raise Refused(f"{rec.get('job')}: its files could not be moved to the Recycle Bin ({e}). The run stays "
                               "listed.") from e
         self.run_path(rec["key"]).unlink(missing_ok=True)
+        self._mark_fetched(rec)
         return result
 
     # ---------------------------------------------------------------- instances
@@ -1056,6 +1115,12 @@ class Fleet:
                 continue
             seen.add(key)
             rec, state = known.get(key), line.get("state") or "ended"
+            if rec is None:  # MT: a race's run recorded from its reserved name before a look showed it as a job
+                rec = next((r for r in known.values() if r.get("synthetic") and r.get("job") == job_name), None)
+                if rec is not None:
+                    key = rec["key"]
+                    seen.add(key)
+                    rec["run_id"] = rec.get("run_id") or line.get("run_id")
             before = json.dumps(rec, sort_keys=True, default=str) if rec else ""
             if rec is None:
                 # a finished run nobody saw running: there before this instance was first looked at (taken into the
@@ -1196,10 +1261,6 @@ class Fleet:
                 line = lines.get(name)
                 if line is not None and line.get("entry") and race.get("entry") and line["entry"] != race["entry"]:
                     line = None  # another race of that name: not this one
-                recorded = {r.get("job") for r in self.runs(instance=iid) if r.get("entry") in race.get("entries", [])}
-                for run in race["runs"]:
-                    if run["name"] in recorded:
-                        run["recorded"] = True  # a record of it was made (it may be forgotten later)
                 if line is None and not race.get("seen"):
                     pass  # not there yet (the start's reply came before its first look)
                 else:
@@ -1229,12 +1290,43 @@ class Fleet:
                         self.event(st, "race_ended", instance=int(iid), race=name, state=state)
             if json.dumps(race, sort_keys=True, default=str) != before:
                 self._race_file(race)
+        self._record_unseen_runs(st, iid)
+
+    def _record_unseen_runs(self, st: dict, iid: str) -> None:
+        """MT (amendment 1): a whole race's run that the instance's race.json says is over (done, stopped, failed, or
+        cut off) but that no look showed as a job (no status.json yet, or past the snapshot's newest jobs) gets its
+        record here, from what this PC reserved (name, instance, entry, folder), with its final download due: the race
+        is final only when every reserved run has been fetched. A run already fetched (its record forgotten after
+        that) is not made again."""
+        for name, race in st["races"].items():
+            if race.get("split") or str(race.get("instance")) != iid or not race.get("seen") \
+                    or race.get("state") in ("queued", "lost", "removed", "failed"):
+                continue
+            have = {r.get("job") for r in self.runs(instance=iid) if r.get("entry") in race.get("entries", [])}
+            for run in race["runs"]:
+                if run.get("state") in ("pending", "running", None) or run.get("fetched") or run["name"] in have:
+                    continue
+                now = self.now()
+                rec = {"key": run_key(iid, {"run_id": f"race-{race.get('entry')}-{run['name']}"}), "instance": int(iid),
+                       "job": run["name"], "run_id": None, "entry": race.get("entry"), "race": name, "group": name,
+                       "gpu": (st["instances"].get(iid) or {}).get("gpu"), "first_seen": now, "ended": now,
+                       "state": run["state"], "synthetic": True, "fill": False, "pull_fails": 0,
+                       "final_pull": self.ours(race), "download": race.get("download") or {},
+                       "label": race.get("label") or None}
+                rec.update({k: v for k, v in (("send", race.get("send")), ("own", race.get("own"))) if v})
+                if race.get("folder"):
+                    rec["folder"] = str(Path(race["folder"]).parent / run["name"])
+                self.save_run({k: v for k, v in rec.items() if v is not None})
+                (st["instances"].get(iid) or {}).get("pending", {}).pop(run["name"], None)
 
     def race_final(self, name: str) -> bool:
         """MT: whether a race is over and every file of it is here: the race is final on the instance (every run
         done, stopped or failed and the runner gone), every run that started has ended and has no final download
-        still due or going, and (a whole race) its race folder's files came down. A run the race cancelled before it
-        began (no record, its state ended or error) has nothing to download. False for a race not on record."""
+        still due or going, and (a whole race) its race folder's files came down. MT (amendment 1): every reserved run
+        must have been fetched: one without a record waits for it (_record_unseen_runs makes it from the reserved name
+        when the instance says the run is over); a run whose folder never existed there is fetched empty. Only a race
+        whose instance is gone (lost) or that never started (removed, failed) has runs nothing can be fetched of.
+        False for a race not on record."""
         race = self.read()["races"].get(name)
         if race is None or race.get("state") not in RACE_FINAL:
             return False
@@ -1244,13 +1336,10 @@ class Fleet:
         for run in race["runs"]:
             rec = recs.get(run["name"])
             if rec is None:
-                if run.get("recorded"):
-                    continue  # its record was made and forgotten here since: nothing more to wait for
-                if run.get("state") in ("pending", "running", None):
-                    return False  # it may still run
-                if run.get("state") == "done" and self.now() - (race.get("ended") or 0) < RACE_RECORD_WAIT:
-                    return False  # it ran and its record is not here yet (waited for a while, then given up)
-                continue
+                if run.get("fetched") or race.get("state") in ("lost", "removed", "failed") or run.get("state") in (
+                        "removed", "failed", "lost"):
+                    continue  # fetched before its record was forgotten, or nothing there to fetch
+                return False  # it may still run, or its record (and so its final download) is still to come
             if rec.get("state") == "running" or rec.get("final_pull") or self.downloading(rec["key"]):
                 return False
         return True
@@ -1549,10 +1638,13 @@ class Fleet:
     @staticmethod
     def unreserve(folders) -> None:
         """MT: give reserved names back: a folder that holds nothing but its mark (remote.json / remote_race.json) is
-        removed; one with anything else in it is left as it is."""
+        removed; one with anything else in it is left as it is. Never a link or junction, never one on a network
+        path, and only a folder whose parent is the folder the mark was made in (nothing is followed)."""
         for path in folders or []:
             try:
                 path = Path(path)
+                if not own_folder(path):
+                    continue
                 left = {p.name for p in path.iterdir()}
                 if left <= {RUN_FILE, RACE_FILE_PC}:
                     for name in left:
@@ -2196,6 +2288,9 @@ class Fleet:
         except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
                 tarfile.TarError) as e:  # TarError: the stream broke (a dropped ssh)
             failure = str(e)[:300] or type(e).__name__
+            if rec.get("race") and rec.get("synthetic") and "No job named" in failure:
+                failure = None  # MT: a race's run whose folder was never made there (its runner died first): empty
+                result["empty"] = True
 
         ended = self.now()
         entry.update(state="done" if failure is None else "failed", updated=ended,

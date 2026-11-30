@@ -990,6 +990,8 @@ class SendManager:
             return
         try:
             folder = Path(folder)
+            if not rulz_fleet.own_folder(folder):  # MT: never a link or junction (iterdir/unlink would follow it)
+                return
             if {p.name for p in folder.iterdir()} <= {RUN_FILE}:
                 (folder / RUN_FILE).unlink(missing_ok=True)
                 folder.rmdir()
