@@ -585,5 +585,37 @@ def load_report(folder) -> dict | None:
         return None
     if not isinstance(data, dict) or data.get("version") != VERSION:
         return None
+    if not _names_inside(data, folder):  # a report naming files outside this dataset (a copied or crafted folder)
+        return None
     data["stale"] = is_stale(data, folder)
     return data
+
+
+def _report_names(data: dict) -> list:
+    """Every file name a report holds (the panel shows, thumbnails and may move these)."""
+    names = []
+    for g in (data.get("duplicates") or {}).get("groups") or []:
+        names += list(g.get("files") or [])
+    faces = data.get("faces") or {}
+    for key in ("no_face", "ambiguous", "too_small", "cut_off"):
+        names += [x[0] if isinstance(x, (list, tuple)) else x for x in faces.get(key) or []]
+    names += list(((data.get("framing") or {}).get("files") or {}).keys())
+    names += [x[0] if isinstance(x, (list, tuple)) else x for x in (data.get("resolution") or {}).get("upscaled") or []]
+    names += [x[0] if isinstance(x, (list, tuple)) else x for x in data.get("unreadable") or []]
+    return names
+
+
+def _names_inside(data: dict, folder) -> bool:
+    """True when every name is a plain relative path that stays inside the dataset folder: no drive, no UNC path, no
+    '..', nothing that resolves elsewhere."""
+    root = Path(folder).resolve()
+    for n in _report_names(data):
+        if not isinstance(n, str) or not n or Path(n).is_absolute() or Path(n).drive or n.startswith(("\\\\", "//")):
+            return False
+        if ".." in Path(n).parts:
+            return False
+        try:
+            (root / n).resolve().relative_to(root)
+        except ValueError:
+            return False
+    return True
