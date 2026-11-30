@@ -20,9 +20,29 @@ from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS
 from ..train import FILE_KEYS, RunConfig, check_loop_for_family
 from .jobs import job_name_error
 
+FAMILIES = ("acestep15", "stableaudio3")
+FAMILY_LABELS = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3"}
 TRAIN_VARIANT_LABELS = {v: (f"XL {v[3:]}" if v.startswith("xl-") else v) for v in TRAIN_VARIANTS}
 ADAPTER_LABELS = {"lora": "LoRA", "lokr": "LoKr"}
 BASE_PRECISION_LABELS = {p: p for p in BASE_PRECISIONS}
+SA3_VARIANTS = ("small-music-base", "small-sfx-base", "medium-base")
+SA3_TRAIN_VARIANTS = SA3_VARIANTS
+SA3_VARIANT_LABELS = {
+    "small-music-base": "Small (music)",
+    "small-sfx-base": "Small (sound effects)",
+    "medium-base": "Medium",
+}
+SA3_ADAPTERS = ("lora", "dora-rows")
+SA3_ADAPTER_LABELS = {"lora": "LoRA", "dora-rows": "DoRA (rows)"}
+SA3_MAX_SECONDS: dict[str, float] = {
+    "small-music-base": 120.7,
+    "small-sfx-base": 120.7,
+    "medium-base": 380.4,
+}
+SA3_MODEL_KEYS = (
+    "variant", "adapter", "rank", "alpha", "dropout", "include_conditioner", "targets",
+    "model_dtype", "device", "max_seconds", "audio_source", "loudness_lufs", "license_accepted",
+)
 AUDIO_SOURCES = {"mix": "Full songs", "instrumental": "Instrumental stems"}
 PROBE_SCORES = ("clap", "memorization", "lyrics", "aesthetics")
 SCORE_LABELS = {
@@ -40,9 +60,69 @@ PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SMALL_GPU_GB = 23.5
 
 
+def _load_sa3_stage() -> Any | None:
+    try:
+        import importlib
+
+        return importlib.import_module("rulzmusic.families.stableaudio3.stage")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def sa3_variants() -> tuple[str, ...]:
+    stage = _load_sa3_stage()
+    if stage is not None:
+        raw = getattr(stage, "TRAIN_VARIANTS", None) or getattr(stage, "VARIANTS", None)
+        if isinstance(raw, (tuple, list)) and raw:
+            return tuple(str(v) for v in raw)
+    return SA3_VARIANTS
+
+
+def sa3_adapters() -> tuple[str, ...]:
+    stage = _load_sa3_stage()
+    if stage is not None:
+        raw = getattr(stage, "ADAPTERS", None)
+        if isinstance(raw, (tuple, list)) and raw:
+            return tuple(str(a) for a in raw)
+    return SA3_ADAPTERS
+
+
+def sa3_max_seconds(variant: str = "small-music-base") -> float:
+    stage = _load_sa3_stage()
+    if stage is not None:
+        for attr in ("VARIANT_MAX_SECONDS", "MAX_SECONDS_BY_VARIANT", "MAX_SECONDS"):
+            mapping = getattr(stage, attr, None)
+            if isinstance(mapping, dict) and variant in mapping:
+                return float(mapping[variant])
+        fn = getattr(stage, "variant_max_seconds", None)
+        if callable(fn):
+            try:
+                return round(float(fn(variant)), 1)
+            except Exception:  # noqa: BLE001
+                pass
+    return float(SA3_MAX_SECONDS.get(variant, 120.7 if str(variant).startswith("small-") else 380.4))
+
+
+def _sa3_setting_accepted() -> bool:
+    try:
+        from . import state as state_mod
+
+        if state_mod._state is not None:  # noqa: SLF001
+            return bool(state_mod._state.settings.sa3_license_accepted)  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from . import settings as settings_mod
+
+        return bool(settings_mod.load().sa3_license_accepted)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
     """Every field of the Train page with the values of the wizard's recommendation for a small dataset."""
     form: dict[str, Any] = {
+        "family": "acestep15",
         "name": "my-style", "dataset": dataset, "output_root": output_root,
         "variant": "base", "adapter": "lora", "dora": False, "lokr_factor": 8, "base_precision": "bf16",
         "rank": 8, "alpha": 16.0, "max_seconds": 30.0, "gradient_checkpointing": True,
@@ -59,18 +139,31 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
     return form
 
 
-def recommend(gpu_gb: float | None, songs: int, variant: str = "base") -> dict[str, Any]:
+def recommend(gpu_gb: float | None, songs: int, variant: str = "base", family: str = "acestep15") -> dict[str, Any]:
     """The wizard's starting settings for a dataset of `songs` songs on a GPU with `gpu_gb` GB (None: no CUDA GPU).
 
-    Rank 8, alpha 16, lr 1e-4, cosine, warm-up 5 % of the steps, grad_accum 4, caption dropout 0.1, save and sample
-    every steps / 4. Crop length: 30 s below 24 GB (twice as fast per step; measured on a 5090: 30 s crops need about
-    6.5 GB including encoding, whole songs of 3-4 minutes about 5 GB), whole songs (240 s) from 24 GB up. For an XL
-    variant below 24 GB, base_precision is int8. Steps: 100 per song, at least 300 and at most 3000."""
-    chosen = variant if variant in TRAIN_VARIANTS else "base"
+    Rank 8, alpha 16 (or rank 16, alpha 16 for Stable Audio 3), lr 1e-4, cosine, warm-up 5 % of the steps, grad_accum 4,
+    caption dropout 0.1, save and sample every steps / 4. Crop length: 30 s below 24 GB, whole songs (240 s for
+    ACE-Step 1.5, or the variant's cap for Stable Audio 3) from 24 GB up. For an XL variant below 24 GB, base_precision
+    is int8. Steps: 100 per song, at least 300 and at most 3000."""
     small_gpu = gpu_gb is None or gpu_gb < SMALL_GPU_GB
     steps = max(300, min(3000, 100 * max(int(songs), 0)))
     quarter = max(1, steps // 4)
+    sa3_vars = sa3_variants()
+    if family == "stableaudio3" or (family == "acestep15" and variant in sa3_vars):
+        chosen_sa3 = variant if variant in sa3_vars else sa3_vars[0]
+        return {
+            "family": "stableaudio3",
+            "variant": chosen_sa3,
+            "adapter": "lora",
+            "rank": 16, "alpha": 16.0, "lr": 1e-4, "lr_scheduler": "cosine",
+            "max_seconds": 30.0 if small_gpu else sa3_max_seconds(chosen_sa3),
+            "steps": steps, "warmup_steps": round(steps * 0.05), "grad_accum": 4, "caption_dropout": 0.1,
+            "save_every": quarter, "samples_every": quarter, "probes_enabled": True,
+        }
+    chosen = variant if variant in TRAIN_VARIANTS else "base"
     return {
+        "family": "acestep15",
         "variant": chosen,
         "adapter": "lora", "dora": False, "lokr_factor": 8,
         "base_precision": "int8" if chosen.startswith("xl-") and small_gpu else "bf16",
@@ -178,22 +271,45 @@ def scores_of(form: dict) -> list[str]:
 
 def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
     """The nested config dict for the trainer. Raises ValueError when a number field does not hold a number."""
+    family = str(form["family"]).strip() if "family" in form and form["family"] is not None else "acestep15"
+    if not family:
+        family = "acestep15"
     audio_source = str(form["audio_source"]) if "audio_source" in form and form["audio_source"] is not None else "mix"
-    variant = str(form["variant"]) if "variant" in form and form["variant"] is not None else "base"
     adapter = str(form["adapter"]) if "adapter" in form and form["adapter"] is not None else "lora"
-    base_precision = (str(form["base_precision"])
-                      if "base_precision" in form and form["base_precision"] is not None else "bf16")
-    raw_dora = form.get("dora", False)
-    if raw_dora not in (None, True, False):
-        raise ValueError(f"dora must be true or false, not {raw_dora!r}")
-    lokr_form = form if "lokr_factor" in form else {**form, "lokr_factor": 8}
-    model: dict[str, Any] = {
-        "variant": variant or "base", "adapter": adapter, "dora": bool(raw_dora),
-        "lokr_factor": _int(lokr_form, "lokr_factor"), "base_precision": base_precision,
-        "rank": _int(form, "rank"), "alpha": _float(form, "alpha"),
-        "max_seconds": _float(form, "max_seconds"), "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
-        "audio_source": audio_source, "loudness_lufs": _optional_float(form, "loudness_lufs"),
-    }
+    if family == "stableaudio3":
+        variant = (str(form["variant"])
+                   if "variant" in form and form["variant"] is not None else "small-music-base")
+        raw_lic = form.get("license_accepted", None)
+        if raw_lic not in (None, True, False):
+            raise ValueError(f"license_accepted must be true or false, not {raw_lic!r}")
+        setting_accepted = _sa3_setting_accepted()
+        license_accepted = bool(setting_accepted) if raw_lic is None else bool(setting_accepted and raw_lic)
+        model: dict[str, Any] = {
+            "variant": variant or "small-music-base",
+            "adapter": adapter,
+            "rank": _int(form, "rank"),
+            "alpha": _float(form, "alpha"),
+            "max_seconds": _float(form, "max_seconds"),
+            "audio_source": audio_source,
+            "loudness_lufs": _optional_float(form, "loudness_lufs"),
+            "license_accepted": license_accepted,
+        }
+    else:
+        variant = str(form["variant"]) if "variant" in form and form["variant"] is not None else "base"
+        base_precision = (str(form["base_precision"])
+                          if "base_precision" in form and form["base_precision"] is not None else "bf16")
+        raw_dora = form.get("dora", False)
+        if raw_dora not in (None, True, False):
+            raise ValueError(f"dora must be true or false, not {raw_dora!r}")
+        lokr_form = form if "lokr_factor" in form else {**form, "lokr_factor": 8}
+        model = {
+            "variant": variant or "base", "adapter": adapter, "dora": bool(raw_dora),
+            "lokr_factor": _int(lokr_form, "lokr_factor"), "base_precision": base_precision,
+            "rank": _int(form, "rank"), "alpha": _float(form, "alpha"),
+            "max_seconds": _float(form, "max_seconds"),
+            "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
+            "audio_source": audio_source, "loudness_lufs": _optional_float(form, "loudness_lufs"),
+        }
     if hf_cache_dir.strip():
         model["hf_cache_dir"] = hf_cache_dir.strip()
     train = {
@@ -210,7 +326,7 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         "prompts": prompts_of(form),
     }
     out: dict[str, Any] = {
-        "family": "acestep15", "dataset": str(form.get("dataset") or ""), "output_dir": str(job_dir_of(form)),
+        "family": family, "dataset": str(form.get("dataset") or ""), "output_dir": str(job_dir_of(form)),
         "name": str(form.get("name") or ""), "model": model, "train": train, "samples": samples,
     }
     if bool(form.get("probes_enabled", True)):
@@ -236,9 +352,58 @@ def run_config_fields() -> set[str]:
     return {f.name for f in dataclasses.fields(RunConfig)}
 
 
+def _validate_sa3_model(model: dict[str, Any]) -> None:
+    stage = _load_sa3_stage()
+    sa3_cls = getattr(stage, "SA3Settings", None) if stage is not None else None
+    if sa3_cls is not None and dataclasses.is_dataclass(sa3_cls):
+        fields = {f.name for f in dataclasses.fields(sa3_cls)}
+    else:
+        fields = set(SA3_MODEL_KEYS)
+    unknown = sorted(set(model) - fields - set(FILE_KEYS) - {"model_dir"})
+    if unknown:
+        raise ValueError(f"unknown model keys: {', '.join(unknown)}")
+    if "license_accepted" in model and not isinstance(model["license_accepted"], bool):
+        raise ValueError(f"license_accepted must be true or false, not {model['license_accepted']!r}")
+    variants = sa3_variants()
+    variant = model.get("variant", variants[0])
+    if variant not in variants:
+        raise ValueError(f"variant must be one of {', '.join(variants)}, not {variant!r}")
+    adapters = sa3_adapters()
+    adapter = model.get("adapter", "lora")
+    if adapter not in adapters:
+        raise ValueError(f"adapter must be one of {', '.join(adapters)}, not {adapter!r}")
+    rank = model.get("rank", 16)
+    if isinstance(rank, bool) or not isinstance(rank, int) or rank < 1:
+        raise ValueError(f"rank must be >= 1, not {rank!r}")
+    alpha = model.get("alpha", 16.0)
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or float(alpha) <= 0:
+        raise ValueError(f"alpha must be > 0, not {alpha!r}")
+    max_sec = model.get("max_seconds", 30.0)
+    limit = sa3_max_seconds(str(variant))
+    if isinstance(max_sec, bool) or not isinstance(max_sec, (int, float)) or float(max_sec) <= 0 or float(max_sec) > limit:
+        raise ValueError(f"max_seconds for {variant} must be between 0 and {limit:g} s, not {max_sec!r}")
+    audio_source = model.get("audio_source", "mix")
+    if audio_source not in AUDIO_SOURCES:
+        raise ValueError(f"audio_source must be mix or instrumental, not {audio_source!r}")
+    lufs = model.get("loudness_lufs")
+    if lufs is not None:
+        if isinstance(lufs, bool) or not isinstance(lufs, (int, float)):
+            raise ValueError(f"loudness_lufs must be a number in LUFS, not {lufs!r}")
+        try:
+            from ..prep.loudness import LUFS_RANGE
+        except ImportError:
+            LUFS_RANGE = (-40.0, -5.0)
+        lo, hi = float(LUFS_RANGE[0]), float(LUFS_RANGE[1])
+        if not (lo <= float(lufs) <= hi):
+            raise ValueError(f"loudness_lufs must be between {lo:g} and {hi:g} LUFS, not {lufs!r}")
+    if sa3_cls is not None:
+        sa3_cls(**{k: (tuple(v) if k == "targets" and isinstance(v, list) else v)
+                   for k, v in model.items() if k in fields})
+
+
 def validate_config(cfg: dict) -> list[str]:
-    """Error texts from building RunConfig, LoopConfig and AceStepSettings (the trainer's own checks) plus the
-    checks of the blocks this checkout's RunConfig may not know yet."""
+    """Error texts from building RunConfig, LoopConfig and the family's stage settings (the trainer's own checks) plus
+    the checks of the blocks this checkout's RunConfig may not know yet."""
     errors: list[str] = []
     known = run_config_fields()
     extra = {k: cfg[k] for k in ("samples", "rights", "probes") if k in cfg and k not in known}
@@ -251,24 +416,32 @@ def validate_config(cfg: dict) -> list[str]:
             errors.append(str(e))
     except (ValueError, TypeError) as e:
         errors.append(str(e))
+    family = str(cfg.get("family") or "acestep15")
     model = cfg.get("model") or {}
     try:
-        fields = {f.name for f in dataclasses.fields(AceStepSettings)}
-        unknown = sorted(set(model) - fields - set(FILE_KEYS))
-        if unknown:
-            raise ValueError(f"unknown model keys: {', '.join(unknown)}")
-        if "dora" in model and not isinstance(model["dora"], bool):
-            raise ValueError(f"dora must be true or false, not {model['dora']!r}")
-        settings = AceStepSettings(**{k: v for k, v in model.items() if k in fields})
-        if settings.variant not in TRAIN_VARIANTS:
-            raise ValueError(
-                f"variant must be one of {', '.join(TRAIN_VARIANTS)}, not {settings.variant!r}"
-            )
+        if family not in FAMILIES:
+            raise ValueError(f"unknown family {family!r}; expected one of {', '.join(FAMILIES)}")
+        if family == "stableaudio3":
+            _validate_sa3_model(model)
+        else:
+            fields = {f.name for f in dataclasses.fields(AceStepSettings)}
+            unknown = sorted(set(model) - fields - set(FILE_KEYS))
+            if unknown:
+                raise ValueError(f"unknown model keys: {', '.join(unknown)}")
+            if "dora" in model and not isinstance(model["dora"], bool):
+                raise ValueError(f"dora must be true or false, not {model['dora']!r}")
+            settings = AceStepSettings(**{k: v for k, v in model.items() if k in fields})
+            if settings.variant not in TRAIN_VARIANTS:
+                raise ValueError(
+                    f"variant must be one of {', '.join(TRAIN_VARIANTS)}, not {settings.variant!r}"
+                )
     except (ValueError, TypeError) as e:
         errors.append(str(e))
     try:
         loop = LoopConfig.from_dict({**(cfg.get("train") or {}), "output_dir": str(Path(cfg.get("output_dir") or ".") / "checkpoints")})
-        check_loop_for_family(str(cfg.get("family")), loop)
+        check_loop_for_family(family, loop)
+        if family == "stableaudio3" and loop.batch_size != 1:
+            raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
         if loop.steps < 1:
             errors.append("steps must be at least 1")
         if loop.lr <= 0:
@@ -370,7 +543,9 @@ def validate(form: dict, hf_cache_dir: str = "", check_folders: bool = True) -> 
 
 
 __all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS", "BASE_PRECISION_LABELS",
-           "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "PROBE_DEVICES", "PROBE_SCORES",
-           "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB", "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS",
-           "form_defaults", "recommend", "scores_of",
-           "seeds_of", "to_config", "to_yaml", "validate", "validate_config", "job_dir_of", "prompts_of"]
+           "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
+           "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS", "SA3_TRAIN_VARIANTS",
+           "SA3_VARIANTS", "SA3_VARIANT_LABELS", "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB",
+           "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "form_defaults", "job_dir_of", "prompts_of",
+           "recommend", "sa3_adapters", "sa3_max_seconds", "sa3_variants", "scores_of",
+           "seeds_of", "to_config", "to_yaml", "validate", "validate_config"]

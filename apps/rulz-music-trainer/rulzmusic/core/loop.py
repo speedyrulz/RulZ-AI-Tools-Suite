@@ -5,6 +5,7 @@ the LR schedule and checkpoints. The stage owns everything model-shaped.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import math
 from contextlib import contextmanager
@@ -203,7 +204,8 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     params = trainable_parameters(nets)
     if not params:
         raise ValueError("no trainable parameters (nothing has requires_grad)")
-    optimizer = (optimizer_factory or default_optimizer)(list(params.values()), cfg.lr)
+    make_optimizer = optimizer_factory or getattr(stage, "make_optimizer", None) or default_optimizer
+    optimizer = make_optimizer(list(params.values()), cfg.lr)
     device = next(iter(params.values())).device
 
     gen = torch.Generator().manual_seed(cfg.seed)  # noise and timesteps
@@ -229,12 +231,18 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         if stage.objective == "flow":
             x0 = batch["latents"].float()
             noise = torch.randn(x0.shape, generator=gen, dtype=torch.float32).to(device)
+            reference = stage.reference_timesteps
+            if "batch" in inspect.signature(reference).parameters:
+                reference = lambda n, g: stage.reference_timesteps(n, g, batch=batch)
             t = sample_timesteps(x0.shape[0], gen, cfg.timestep_mode, mean=cfg.timestep_mean,
                                  std=cfg.timestep_std, shift=cfg.timestep_shift,
-                                 reference=stage.reference_timesteps).to(device)
+                                 reference=reference).to(device)
             s = t.view(-1, *([1] * (x0.ndim - 1)))
             x_t = (1 - s) * x0 + s * noise
             pred = stage.predict(nets, batch, x_t, t)
+            flow_loss = getattr(stage, "flow_loss", None)
+            if callable(flow_loss):  # a stage whose official loss also weighs the context frames
+                return flow_loss(pred, noise - x0, batch)
             return masked_mse(pred, noise - x0, batch["frame_mask"])
         logits, targets, mask = stage.logits_and_targets(nets, batch)
         return masked_ce(logits, targets, mask)

@@ -201,20 +201,10 @@ FILE_KEYS = ("dit_dir", "vae_dir", "text_encoder_dir", "hf_cache_dir")
 
 
 def build_family(cfg: RunConfig):
-    """The family and its trainable stage for a run (only ACE-Step 1.5 so far)."""
-    if cfg.family != "acestep15":
-        raise ValueError(f"unknown family {cfg.family!r}; this version trains acestep15 only")
-    from .families import get_family
-    from .families.acestep15.stage import AceStepSettings
+    """The family and its trainable stage for a run."""
+    from .families import family_module
 
-    known = {f.name for f in dataclasses.fields(AceStepSettings)}
-    unknown = sorted(set(cfg.model) - known - set(FILE_KEYS))
-    if unknown:
-        raise ValueError(f"unknown model keys: {', '.join(unknown)}")
-    settings = AceStepSettings(**{k: (tuple(v) if k == "targets" else v) for k, v in cfg.model.items() if k in known})
-    family = get_family("acestep15", settings=settings)
-    family.configure(cfg.model)
-    return family, family.stages["acoustic"]
+    return family_module(cfg.family).build(cfg)
 
 
 def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
@@ -223,6 +213,8 @@ def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
     if family_name == "acestep15" and loop.batch_size != 1:
         raise ValueError("acestep15 trains with batch_size 1 (its decoder ignores attention masks, so padded clips "
                          "would leak into each other); raise grad_accum instead")
+    if family_name == "stableaudio3" and loop.batch_size != 1:
+        raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
 
 
 def _cache_name(audio: Path, dataset: Path) -> str:
@@ -286,9 +278,12 @@ def default_sample_prompts(cfg: RunConfig, stage, held_out: list[str] | None = N
     first = read_sidecars(files[0]) if files else {}
     caption_of = getattr(stage, "sample_caption", None)  # the stage may apply the item's custom tag
     caption = caption_of(first) if callable(caption_of) else first.get("caption", "")
-    lyrics = "[Instrumental]" if _audio_source(cfg, stage) == "instrumental" else first.get("lyrics", "")
-    return [{"name": "in_style", "caption": caption, "lyrics": lyrics},
-            {"name": "instrumental", "caption": caption, "lyrics": "[Instrumental]"}]
+    supports_lyrics = getattr(stage, "supports_lyrics", True)
+    lyrics = "[Instrumental]" if not supports_lyrics or _audio_source(cfg, stage) == "instrumental" else first.get("lyrics", "")
+    prompts = [{"name": "in_style", "caption": caption, "lyrics": lyrics}]
+    if supports_lyrics:
+        prompts.append({"name": "instrumental", "caption": caption, "lyrics": "[Instrumental]"})
+    return prompts
 
 
 class StopRequested(Exception):
@@ -469,10 +464,13 @@ def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: 
     device = "cpu" if settings.device == "cpu" else _training_device(nets)
     scorer = Scorer(root, settings, train_rels=train_rels, held_out=held_out, audio_source=source, device=device,
                     hf_cache_dir=(cfg.model or {}).get("hf_cache_dir"),
-                    baseline=dict((state or {}).get("baseline") or {}))
+                    baseline=dict((state or {}).get("baseline") or {}),
+                    supports_lyrics=getattr(stage, "supports_lyrics", True))
     # a resumed run reuses the probes (captions, lyrics, held-out songs) its baseline was measured with
     scorer.prompts = prompts_from_state(state, held_out) or probe_prompts(
         root, stage, settings, train_rels, held_out, source, (cfg.samples or {}).get("prompts") or [])
+    if not getattr(stage, "supports_lyrics", True):
+        scorer.prompts = [{**p, "lyrics": "[Instrumental]"} for p in scorer.prompts if p["name"] != "instrumental"]
     return scorer
 
 
@@ -492,6 +490,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
                        json.dumps(dataclasses.asdict(cfg), default=str, indent=2).encode("utf-8"))
     loop_cfg = LoopConfig.from_dict({**cfg.train, "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
+    if cfg.family == "stableaudio3" and "max_grad_norm" not in cfg.train:
+        loop_cfg = dataclasses.replace(loop_cfg, max_grad_norm=0.0)  # the official LoRA training does not clip
     check_loop_for_family(cfg.family, loop_cfg)
     samples = None if cfg.samples is None else SampleSettings.from_dict(cfg.samples)
     rights = resolve_rights(cfg)
@@ -691,18 +691,18 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     written: dict[str, Any] = {"checkpoints": [str(p) for p in result.checkpoints]}
     meta = {"trainer": "RulZ Music Trainer", "steps": result.step, "rights_source": rights["source"],
             "rights_note": rights["note"]}
-    single = out / f"{cfg.name}.safetensors"
-    stage.export(fmt="ace_peft", path=single, **meta)
-    written["lora"] = str(single)
-    exports = {"lora": rel_path(job_root, single)}
-    if cfg.family == "acestep15":
-        if stage.supports_peft_folder():
+    if hasattr(stage, "export_run"):
+        paths = stage.export_run(out, cfg.name, meta)
+    else:  # Compatibility with stages implementing the original export interface.
+        single = out / f"{cfg.name}.safetensors"
+        stage.export(fmt="ace_peft", path=single, **meta)
+        paths = {"lora": single}
+        if cfg.family == "acestep15" and stage.supports_peft_folder():
             folder = out / f"{cfg.name}_peft"
             stage.export(fmt="peft_folder", path=folder, **meta)
-            written["peft_folder"] = str(folder)
-            exports["peft_folder"] = rel_path(job_root, folder)
-        else:  # LoKr and DoRA: PEFT cannot hold them; the single file loads in ComfyUI
-            log.info("no PEFT folder: only plain LoRA can be one (LoKr and DoRA are in %s)", single.name)
+            paths["peft_folder"] = folder
+    written.update({key: str(path) for key, path in paths.items()})
+    exports = {key: rel_path(job_root, path) for key, path in paths.items()}
     written["final_loss"] = result.losses[-1] if result.losses else None
     written["stopped"] = stopped
     if samples is not None:

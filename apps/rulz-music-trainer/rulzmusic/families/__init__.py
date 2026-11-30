@@ -16,6 +16,20 @@ def _acestep15(*args: Any, **kwargs: Any) -> Family:
 FAMILIES["acestep15"] = _acestep15
 
 
+def _stableaudio3(*args: Any, **kwargs: Any) -> Family:
+    return import_module(".stableaudio3.family", __name__).StableAudio3Family(*args, **kwargs)
+
+
+FAMILIES["stableaudio3"] = _stableaudio3
+
+
+def family_module(name: str):
+    """Load a registered family's package on first use."""
+    if name not in FAMILIES:
+        raise ValueError(f"unknown family {name!r}; known: {', '.join(sorted(FAMILIES))}")
+    return import_module(f".{name}", __name__)
+
+
 def get_family(name: str, *args: Any, **kwargs: Any) -> Family:
     """A new family object by name; extra arguments go to the family's constructor."""
     try:
