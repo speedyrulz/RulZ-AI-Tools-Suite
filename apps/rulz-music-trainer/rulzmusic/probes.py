@@ -628,6 +628,112 @@ class Scorer:
         except Exception as e:
             self._fail("memorization", "scoring", e)
 
+    # ---- the references for another machine (remote render, 0.10.0)
+    def export_references(self, folder: str | Path) -> dict:
+        """Write what scoring needs besides the renders into `folder`, so a scorer on another machine needs no
+        dataset (Scorer.from_references): `refs.npz` (numeric arrays only, read with allow_pickle=False:
+        `train_vectors` stacked, `held_<i>` and `track_<i>` by index) and `refs.json` (the rel order of those
+        indexes, lyrics by rel, train_rels, held_out, baseline, broken scores, instrumental, supports_lyrics,
+        prompts). Reads the reference songs first (prepare_references) when that has not happened. Returns the
+        refs.json data."""
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        self._move(self.device)
+        try:
+            self.prepare_references()
+        finally:
+            self.offload()
+
+        def numeric(a: Any) -> np.ndarray:
+            a = np.asarray(a)
+            if a.dtype.kind not in "fiub":
+                raise ValueError(f"a reference array of dtype {a.dtype} cannot be exported")
+            return a
+
+        arrays: dict[str, np.ndarray] = {}
+        if self.train_vectors:
+            arrays["train_vectors"] = np.stack([numeric(v) for v in self.train_vectors])
+        held = list(self.held_vectors)
+        tracks = list(self.tracks)
+        for i, rel in enumerate(held):
+            arrays[f"held_{i}"] = numeric(self.held_vectors[rel])
+        for i, rel in enumerate(tracks):
+            arrays[f"track_{i}"] = numeric(self.tracks[rel])
+        meta = {"version": STATE_VERSION, "train_vectors": len(self.train_vectors), "held": held, "tracks": tracks,
+                "lyrics": {rel: str(text) for rel, text in self.lyrics.items()}, "train_rels": list(self.train_rels),
+                "held_out": list(self.held_out), "baseline": _plain(self.baseline), "broken": sorted(self.broken),
+                "instrumental": bool(self.instrumental), "supports_lyrics": bool(self.supports_lyrics),
+                "prompts": [dict(p) for p in self.prompts]}
+        npz, js = folder / "refs.npz", folder / "refs.json"
+        tmp = npz.with_name(f"{npz.name}.{os.getpid()}.tmp")
+        with open(tmp, "wb") as f:
+            np.savez(f, **arrays)
+        os.replace(tmp, npz)
+        write_state(js, meta)  # (the same whole-file write as the state file)
+        return meta
+
+    @classmethod
+    def from_references(cls, folder: str | Path, settings: ProbeSettings, *, device: str = "cpu",
+                        hf_cache_dir: str | None = None, factories: dict[str, Callable[[str], Any]] | None = None,
+                        memorization: Any = None, load_audio: Callable[[Path], tuple[np.ndarray, int]] | None = None,
+                        clap_module: Any = None) -> "Scorer":
+        """A scorer built from export_references' files in `folder` (another machine's run): it needs no dataset,
+        its references are ready, and its baseline, broken scores and probes are the run's. ValueError when the
+        files are missing or malformed."""
+        folder = Path(folder)
+        try:
+            meta = json.loads((folder / "refs.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise ValueError(f"refs.json cannot be read: {e}") from None
+
+        def strings(key: str) -> list[str]:
+            v = meta.get(key)
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                raise ValueError(f"refs.json: {key} is not a list of names")
+            return list(v)
+
+        if not isinstance(meta, dict):
+            raise ValueError("refs.json is not a mapping")
+        held, tracks = strings("held"), strings("tracks")
+        train_rels, held_out, broken = strings("train_rels"), strings("held_out"), strings("broken")
+        lyrics, baseline = meta.get("lyrics") or {}, meta.get("baseline") or {}
+        if not isinstance(lyrics, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in lyrics.items()):
+            raise ValueError("refs.json: lyrics is not a mapping of texts")
+        if not isinstance(baseline, dict):
+            raise ValueError("refs.json: baseline is not a mapping")
+        count = meta.get("train_vectors")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError("refs.json: train_vectors is not a count")
+        scorer = cls(folder, settings, train_rels=train_rels, held_out=held_out,
+                     audio_source="instrumental" if meta.get("instrumental") else "mix", device=device,
+                     hf_cache_dir=hf_cache_dir, factories=factories, memorization=memorization,
+                     load_audio=load_audio, baseline=baseline, clap_module=clap_module,
+                     supports_lyrics=bool(meta.get("supports_lyrics", True)))
+        try:
+            with np.load(folder / "refs.npz", allow_pickle=False) as z:
+                names = set(z.files)
+                want = {f"held_{i}" for i in range(len(held))} | {f"track_{i}" for i in range(len(tracks))}
+                if count:
+                    want.add("train_vectors")
+                if names != want:
+                    raise ValueError("refs.npz does not hold the arrays refs.json names")
+                if count:
+                    vectors = np.asarray(z["train_vectors"])
+                    if vectors.ndim != 2 or vectors.shape[0] != count:
+                        raise ValueError("refs.npz: train_vectors has the wrong shape")
+                    scorer.train_vectors = [vectors[i].copy() for i in range(count)]
+                scorer.held_vectors = {rel: np.asarray(z[f"held_{i}"]) for i, rel in enumerate(held)}
+                scorer.tracks = {rel: np.asarray(z[f"track_{i}"]) for i, rel in enumerate(tracks)}
+        except (OSError, KeyError) as e:
+            raise ValueError(f"refs.npz cannot be read: {e}") from None
+        scorer.lyrics = dict(lyrics)
+        scorer.broken = {b for b in broken if b in SCORES}
+        prompts = meta.get("prompts")
+        if isinstance(prompts, list) and all(isinstance(p, dict) for p in prompts):
+            scorer.prompts = [dict(p) for p in prompts]
+        scorer.refs_ready = True
+        return scorer
+
     # ---- the state file
     def state(self, settings: ProbeSettings | None = None) -> dict:
         """What `probes_state.json` holds: the held-out list, seeds, neutral caption, the probes (name, id, caption,
