@@ -753,7 +753,11 @@ def test_the_scripts_of_the_install_use_the_identitys_names_and_are_clean(tmp_pa
     order = [provision.index(x) for x in ("git clone", "-m venv", "pip install", "import torch", "touch \"${DIR}/.provisioned\"")]
     assert order == sorted(order)  # the mark comes last, after the import check
     assert provision.rstrip().splitlines()[-2].startswith('touch "${DIR}/.provisioned"')
-    assert "vastai create template" in template and "vastai create template" in template.split("cmd=(")[1]
+    assert "verb=(create template)" in template and 'cmd=(vastai "${verb[@]}"' in template
+    # 0.9.0: the tag goes in separately (vast.ai joins image and tag: a tag in both made every start fail with
+    # "invalid reference format")
+    assert '--image "$IMAGE" --image_tag "$IMAGE_TAG"' in template
+    assert 'IMAGE="${IMAGE:-vastai/pytorch}"' in template
     tail = template.split("cmd=(")[1].split(")\n", 1)[1]
     assert tail.strip() == "printf '%q ' \"${cmd[@]}\"; echo"  # prints, never runs it
 
