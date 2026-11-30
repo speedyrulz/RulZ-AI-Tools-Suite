@@ -3,3 +3,20 @@ from .family import AceStep15Family, AceStepCodec
 from .stage import AceStepAcousticStage, AceStepFiles, AceStepSettings
 
 __all__ = ["AceStep15Family", "AceStepCodec", "AceStepAcousticStage", "AceStepFiles", "AceStepSettings"]
+
+
+def build(cfg):
+    """Build the family and its acoustic stage for a run."""
+    import dataclasses
+
+    from ...train import FILE_KEYS
+
+    known = {f.name for f in dataclasses.fields(AceStepSettings)}
+    unknown = sorted(set(cfg.model) - known - set(FILE_KEYS))
+    if unknown:
+        raise ValueError(f"unknown model keys: {', '.join(unknown)}")
+    settings = AceStepSettings(**{k: (tuple(v) if k == "targets" else v)
+                                  for k, v in cfg.model.items() if k in known})
+    family = AceStep15Family(settings=settings)
+    family.configure(cfg.model)
+    return family, family.stages["acoustic"]

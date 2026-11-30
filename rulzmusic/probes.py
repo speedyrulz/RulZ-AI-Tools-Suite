@@ -178,7 +178,8 @@ def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, trai
     def caption(item: dict) -> str:
         return caption_of(item) if callable(caption_of) else item.get("caption", "")
 
-    instrumental = audio_source == "instrumental"
+    supports_lyrics = getattr(stage, "supports_lyrics", True)
+    instrumental = audio_source == "instrumental" or not supports_lyrics
     first = read_sidecars(root / train_rels[0]) if train_rels else {}
     text = caption(first)
     prompts = [{"name": "in_style", "id": "in_style", "caption": text,
@@ -192,7 +193,9 @@ def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, trai
     for p in custom or []:
         name = f"custom_{p.get('name') or 'prompt'}"
         prompts.append({"name": name, "id": name, "caption": p.get("caption", ""),
-                        "lyrics": p.get("lyrics", ""), "own": None})
+                        "lyrics": INSTRUMENTAL if not supports_lyrics else p.get("lyrics", ""), "own": None})
+    if not supports_lyrics:
+        prompts = [p for p in prompts if p["name"] != "instrumental"]
     return prompts
 
 
@@ -373,11 +376,12 @@ class Scorer:
                  audio_source: str = "mix", device: str = "cpu", hf_cache_dir: str | None = None,
                  factories: dict[str, Callable[[str], Any]] | None = None, memorization: Any = None,
                  load_audio: Callable[[Path], tuple[np.ndarray, int]] | None = None,
-                 baseline: dict | None = None, clap_module: Any = None) -> None:
+                 baseline: dict | None = None, clap_module: Any = None, supports_lyrics: bool = True) -> None:
         self.dataset = Path(dataset)
         self.settings = settings
         self.train_rels, self.held_out = list(train_rels), list(held_out)
         self.instrumental = audio_source == "instrumental"
+        self.supports_lyrics = supports_lyrics
         self.device = device
         self.factories = factories if factories is not None else default_factories(hf_cache_dir)
         self._memorization = memorization
@@ -504,7 +508,7 @@ class Scorer:
             if mem is not None and not self.tracks:
                 log.warning("score memorization: no readable training song, the memorization check stays empty")
                 self.broken.add("memorization")
-            if self.tracks and not self.instrumental:
+            if self.tracks and not self.instrumental and self.supports_lyrics:
                 from .train import read_sidecars
 
                 for rel in self.tracks:
@@ -597,7 +601,7 @@ class Scorer:
             return None
 
     def _score_lyrics(self, rec: dict, r: dict, wave, sr, lyrics: str) -> str | None:
-        if self.instrumental:  # no lyrics to compare with
+        if self.instrumental or not self.supports_lyrics:  # no lyrics to compare with
             return None
         model = self._model("lyrics")
         if model is None:

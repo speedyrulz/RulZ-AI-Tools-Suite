@@ -598,6 +598,19 @@ class AceStepAcousticStage(Stage):
         return torch.maximum(t, r)
 
     # ---- export
+    def export_run(self, out_dir: Path, name: str, meta: dict) -> dict[str, Path]:
+        """Write the run's ComfyUI file and, for plain LoRA, its PEFT folder."""
+        single = out_dir / f"{name}.safetensors"
+        self.export(fmt="ace_peft", path=single, **meta)
+        paths = {"lora": single}
+        if self.supports_peft_folder():
+            folder = out_dir / f"{name}_peft"
+            self.export(fmt="peft_folder", path=folder, **meta)
+            paths["peft_folder"] = folder
+        else:
+            log.info("no PEFT folder: only plain LoRA can be one (LoKr and DoRA are in %s)", single.name)
+        return paths
+
     def supports_peft_folder(self, adapters: dict[str, LoRALinear] | None = None) -> bool:
         """True when the adapter can be written as a PEFT folder: plain LoRA only (PEFT has no LoKr, and cannot read
         DoRA's input axis). The single file loads in ComfyUI for every combination."""

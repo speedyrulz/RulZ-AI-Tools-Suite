@@ -20,7 +20,7 @@ from starlette.responses import FileResponse, Response
 from . import state, votes
 from .frame import frame
 from .jobs import list_runs, read_status
-from .monitor_page import fmt_pm, fmt_score
+from .monitor_page import EXPORT_KEYS, fmt_pm, fmt_score
 from .theme import button
 from .widgets import card, page_title
 
@@ -510,11 +510,17 @@ async def build() -> None:
             say("Exporting...", "rulz-muted", "hourglass_top")
             try:
                 result = await run.io_bound(run_export, info["path"], step)
-                exported = [str(result[k]).strip() for k in ("lora", "peft_folder")
-                            if isinstance(result.get(k), str) and str(result.get(k)).strip()]
+                exported = [str(result[k]).strip() for k in EXPORT_KEYS
+                            if isinstance(result.get(k), (str, Path)) and str(result.get(k)).strip()]
                 if len(exported) > 1 and any(Path(p).exists() for p in exported):
                     exported = [p for p in exported if Path(p).exists()]
-                say(f"Exported: {' and '.join(exported)}" if exported else "Exported", "rz-ok", "check_circle")
+                if not exported:
+                    text = "Exported"
+                elif len(exported) == 1:
+                    text = f"Exported: {exported[0]}"
+                else:
+                    text = f"Exported: {', '.join(exported[:-1])} and {exported[-1]}"
+                say(text, "rz-ok", "check_circle")
             except Exception as e:  # noqa: BLE001
                 log.warning("export of %s step %s failed: %s", name, step, e)
                 say(f"Export failed: {e}", "rz-err", "error")
