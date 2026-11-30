@@ -12,5 +12,54 @@
     "source_version": "4.12.1",
     "status": "same",
     "source_sha256": "bbf71bbe623f73ad21c088556be47492047b6e8137dfdb6307bcd3bbe5dded31"
+  },
+  {
+    "file": "scripts/vast/rulz_market.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_market.py",
+    "source_version": "4.12.1",
+    "status": "adapted",
+    "source_sha256": "4d86326b288be44bd046fcf59cd3232bd9d90a98b280bc6ca9a58adebdc631dd"
+  },
+  {
+    "file": "scripts/vast/rulz_files.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_files.py",
+    "source_version": "4.12.1",
+    "status": "adapted",
+    "source_sha256": "42e4b3e1cf75f570e694f9f9a5fbd778e4856c346916206938d9b946df020c2c"
+  },
+  {
+    "file": "scripts/vast/rulz_agent.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_agent.py",
+    "source_version": "4.12.1",
+    "status": "adapted",
+    "source_sha256": "8223d43555596fd4f8f818f6458788bccb7fd286c95dbdc111e89f033e4ddf48"
+  },
+  {
+    "file": "rulzmusic/webui/vastui.py",
+    "source": "apps/RulzTrainer/rulztrainer/vastui.py",
+    "source_version": "4.12.1",
+    "status": "adapted",
+    "source_sha256": "9562ba30ddf5fcd76ab2a56e3a1a4c199b77ed92d4e14409b2c3c5fbff8c254e"
+  },
+  {
+    "file": "scripts/vast/rulz_remote.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_remote.py",
+    "source_version": "4.12.2",
+    "status": "adapted",
+    "source_sha256": "d0d5dbffda0c8d5c89facf633e9c8a78ec9aabbb51f301a70718b5a05bb7e00f"
+  },
+  {
+    "file": "scripts/vast/rulz_fleet.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_fleet.py",
+    "source_version": "4.12.2",
+    "status": "adapted",
+    "source_sha256": "51684e58f0a49438e8f71a3dbc98347d4307863507048548ba787dc1461206d6"
+  },
+  {
+    "file": "scripts/vast/rulz_send.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_send.py",
+    "source_version": "4.12.2",
+    "status": "adapted",
+    "source_sha256": "12851b555ce705a5eee5a011763113066da6a45e91a3f2970ddfe962c0ddc734"
   }
 ]

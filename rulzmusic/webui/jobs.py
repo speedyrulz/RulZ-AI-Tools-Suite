@@ -39,6 +39,7 @@ STOP_FILE = "STOP"
 ACTIVE_STATES = ("starting", "downloading", "encoding", "training", "sampling", "scoring", "exporting")
 FINAL_STATES = ("done", "stopped", "failed")
 RACE_FILE = "race.json"
+ENCODE_RECORD_FILE = ".webui_encode_job.json"  # the encode's own job record (pid, job_dir, started, create_time)
 JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -416,15 +417,43 @@ class EncodeJob:
     """The Dataset page's "Encode": `python -m rulzmusic.train <config> --encode-only` with its log in a file."""
 
     def __init__(self, command: Callable[[Path], Sequence[str]] = encode_command, cwd: Path | None = None,
-                 env: dict | None = None) -> None:
+                 env: dict | None = None, folder: Path | None = None) -> None:
         self.command = command
         self.cwd = cwd or package_root()
         self.env = env
+        self.folder = folder
         self.proc: subprocess.Popen | None = None
         self.log_path: Path | None = None
         self.siblings: list = []  # the other kinds of job: only one GPU job runs at a time
 
     kind = "encode"
+    record_name = ENCODE_RECORD_FILE
+
+    @property
+    def record_path(self) -> Path:
+        return (self.folder or app_dir()) / self.record_name
+
+    def _write_record(self, config: Path, proc: subprocess.Popen) -> None:
+        """`{"pid", "job_dir", "started", "create_time"}` like the other jobs' records (job_dir: the config's folder), so
+        a machine's agent sees an encode that no WebUI process owns. Best effort: an encode never fails over it."""
+        rec = {"pid": proc.pid, "job_dir": str(Path(config).parent), "started": time.time(),
+               "create_time": _create_time(proc.pid)}
+        try:
+            self.record_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.record_path.with_name(self.record_name + ".tmp")
+            tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
+            os.replace(tmp, self.record_path)
+        except OSError:
+            pass
+
+    def _clear_record(self, pid: int | None) -> None:
+        """Remove the record when it is still this encode's (a later encode's record is left alone)."""
+        try:
+            data = json.loads(self.record_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("pid") == pid:
+                self.record_path.unlink()
+        except (OSError, ValueError):
+            pass
 
     def start(self, config: Path, log_path: Path) -> None:
         if self.is_running():
@@ -437,9 +466,15 @@ class EncodeJob:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "wb") as log:
             self.proc = _popen(self.command(config), self.cwd, log, self.env)
+        self._write_record(config, self.proc)
 
     def is_running(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
+        if self.proc is None:
+            return False
+        if self.proc.poll() is None:
+            return True
+        self._clear_record(self.proc.pid)  # ended: its record goes
+        return False
 
     @property
     def returncode(self) -> int | None:

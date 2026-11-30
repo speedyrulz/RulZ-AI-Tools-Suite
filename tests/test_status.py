@@ -10,7 +10,7 @@ from fakes import FakeFlowStage  # noqa: F401  (sets up sys.path)
 from rulzmusic import status as status_mod
 from rulzmusic.status import StatusWriter, rel_path, stop_requested
 
-KEYS = {"version", "job", "state", "step", "steps", "loss", "avg_loss", "lr", "losses", "encode", "samples",
+KEYS = {"version", "job", "run_id", "state", "step", "steps", "loss", "avg_loss", "lr", "losses", "encode", "samples",
         "checkpoints", "exports", "started", "updated", "eta_seconds", "peak_vram_gb", "error"}
 
 
