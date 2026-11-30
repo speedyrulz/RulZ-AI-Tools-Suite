@@ -6,12 +6,14 @@ import type { BatchState, ReKind, ReOutcome, ReOverview, ReStartRequest } from '
 import { toast } from 'sonner'
 import { invoke } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
+import { skillsAccess, skillsWanted } from '../lib/skills'
 import { activeModelId, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
 import { modelLabel } from './common'
 import { FolderPicker } from './FolderPicker'
 import { BatchRunBox, BatchScoreboard, friendlyReError, useBatchState } from './PracticeBatch'
 import { ReloadBar } from './ReloadBar'
+import { SkillsSwitch } from './SkillsSwitch'
 import { Badge, Button, Field, Input, Select, Sheet, Spinner, Switch, Textarea } from './ui'
 
 const OUTCOME_TONE: Record<ReOutcome, 'neutral' | 'ok' | 'warn' | 'danger'> = { unrated: 'neutral', solved: 'ok', partial: 'warn', failed: 'danger' }
@@ -62,6 +64,9 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
   const busy = running || batchActive
   const [tab, setTab] = useState<ReTab>(initialTab)
   const [record, setRecord] = useState(true)
+  /** Practice tasks offer the model the skills only when this is on and the computer says skills are available. */
+  const [skills, setSkills] = useState(false)
+  const skillsOn = skillsWanted(skills, skillsAccess(data?.skills))
   useEffect(() => {
     if (open) setTab(initialTab)
   }, [open, initialTab])
@@ -135,7 +140,9 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
             batchSupported={batchSupported}
             onBatchChange={setBatch}
             onReload={reload}
-            onStart={(taskId) => void start({ kind: 'practice', taskId })}
+            skills={skills}
+            onSkillsChange={setSkills}
+            onStart={(taskId) => void start({ kind: 'practice', taskId, ...(skillsOn ? { skills: true } : {}) })}
           />
         ) : (
           <SessionList data={data} />
@@ -268,6 +275,8 @@ function PracticeList({
   batchSupported,
   onBatchChange,
   onReload,
+  skills,
+  onSkillsChange,
   onStart
 }: {
   data: ReOverview
@@ -277,6 +286,8 @@ function PracticeList({
   batchSupported: boolean
   onBatchChange: (s: BatchState) => void
   onReload: () => void
+  skills: boolean
+  onSkillsChange: (v: boolean) => void
   onStart: (taskId: string) => void
 }) {
   const project = useWorkspace((s) => s.project)
@@ -374,6 +385,8 @@ function PracticeList({
             ))}
           </div>
 
+          <SkillsSwitch access={skillsAccess(data.skills)} checked={skills} onCheckedChange={onSkillsChange} />
+
           <div className="flex items-center justify-between gap-2">
             <span className="text-[13px] text-faint tabular-nums">
               {allTasks.length} tasks{family ? ` · only ${family}` : ''}
@@ -390,6 +403,7 @@ function PracticeList({
               record={record}
               busy={busy}
               state={batch}
+              skills={skillsAccess(data.skills)}
               onStateChange={onBatchChange}
             />
           )}

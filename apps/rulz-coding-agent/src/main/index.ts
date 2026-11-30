@@ -10,7 +10,8 @@ import { FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
-import { practiceTask, reTask } from './agent/reTasks'
+import { reOverviewWithSkills } from './agent/reSkills'
+import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
@@ -436,7 +437,8 @@ async function main(): Promise<void> {
   handle('pdf:uploadEnd', (uploadId) => pdf.uploadEnd(uploadId))
   handle('pdf:remove', (path, id) => pdf.remove(path, id))
   handle('task:stop', (path) => requireSession(path).stop())
-  handle('re:overview', (model) => client.reOverview(typeof model === 'string' && model ? model : undefined))
+  // The skills are read next to the overview, and a failed read never fails the overview: it is said in `skills.reason`.
+  handle('re:overview', (model) => reOverviewWithSkills(client, typeof model === 'string' && model ? model : undefined))
   handle('re:setKit', (kitDir) => {
     // A run's tasks were planned from the kit it started with.
     batch.assertIdle()
@@ -450,10 +452,8 @@ async function main(): Promise<void> {
     batch.assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
-    const t =
-      req.kind === 'practice'
-        ? practiceTask(await client.preparePractice(req.taskId), req.taskId, req.record !== false)
-        : reTask(req, s.root)
+    // Decides whether the task gets skills, too (a practice task that asks for them and cannot have them is refused here).
+    const t = await buildReTask(req, s.root, client)
     // Preparing the copy takes a moment: a batch run or another task may have started meanwhile.
     batch.assertIdle()
     if (s !== session) throw new Error('The project was closed.')

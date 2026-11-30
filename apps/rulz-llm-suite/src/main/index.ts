@@ -383,6 +383,7 @@ async function main(): Promise<void> {
           .catch((err) => console.error('Could not record an RE round:', err))
       },
       session: (id) => traces.apiSession(apiRe(id)),
+      skills: async () => ({ offer: settings.get().re.skills, skills: await skillLibrary.skills() }),
       update: async (id, patch) => {
         const s = await traces.updateApiSession(apiRe(id), patch)
         broadcast('re:changed', undefined)

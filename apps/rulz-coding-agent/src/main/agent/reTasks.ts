@@ -2,6 +2,8 @@
 // LLM Suite offers on its Reverse Engineering page, run by the agent in the open project and
 // recorded in the Suite as RE sessions.
 import type { ReStartRequest, ReTaskInfo } from '@shared/types'
+import type { ReSkillList } from '../rulz/skills'
+import { decideSkills } from './reSkills'
 
 const STATIC_ONLY =
   'Use the REA tools (rea__…) on the target: open it, get an overview, follow strings, imports and cross-references, and decompile the functions that matter. ' +
@@ -60,15 +62,39 @@ export function reTask(req: Exclude<ReStartRequest, { kind: 'practice' }>, proje
   }
 }
 
-/** Builds a practice task from the copy RulZ LLM Suite prepared. */
+/**
+ * Builds the task of an RE start request, deciding whether it gets skills (kept in `info.skills`, never changed after):
+ * analyse and clone tasks get them when RulZ LLM Suite offers them; a practice task only when the request asks for them,
+ * and one that asks but cannot get them is refused (an Error with the reason) before anything is prepared.
+ */
+export async function buildReTask(req: ReStartRequest, projectRoot: string, client: ReTaskClient): Promise<ReTaskText> {
+  if (req.kind === 'practice') {
+    const d = await decideSkills(client, 'practice', req.skills === true)
+    if ('refuse' in d) throw new Error(d.refuse)
+    return practiceTask(await client.preparePractice(req.taskId), req.taskId, req.record !== false, d.skills)
+  }
+  // Checked first, so an empty target is reported before anything is asked of the Suite.
+  const t = reTask(req, projectRoot)
+  const d = await decideSkills(client, req.kind, false)
+  return 'skills' in d && d.skills ? { ...t, info: { ...t.info, skills: true } } : t
+}
+
+/** What buildReTask asks of RulZ LLM Suite. */
+export interface ReTaskClient {
+  preparePractice(taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string }>
+  reSkills(): Promise<ReSkillList>
+}
+
+/** Builds a practice task from the copy RulZ LLM Suite prepared. `skills`: the task is offered the RE skills. */
 export function practiceTask(
   prep: { target: string; prompt: string; family: string; tier: string },
   taskId: string,
-  record: boolean
+  record: boolean,
+  skills = false
 ): ReTaskText {
   return {
     text: `This is a reverse-engineering practice task with one right answer. ${STATIC_ONLY}\n\n${prep.prompt}\n\nEnd your reply with one line in exactly this form:\nANSWER: <value>`,
     shown: `🎯 Practice ${taskId} (${prep.family} · ${prep.tier})`,
-    info: { kind: 'practice', target: prep.target, goal: prep.prompt, record, practice: { taskId, family: prep.family, tier: prep.tier } }
+    info: { kind: 'practice', target: prep.target, goal: prep.prompt, record, practice: { taskId, family: prep.family, tier: prep.tier }, ...(skills ? { skills: true } : {}) }
   }
 }

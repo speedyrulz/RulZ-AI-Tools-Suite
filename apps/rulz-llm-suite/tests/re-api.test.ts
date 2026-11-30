@@ -93,12 +93,14 @@ describe('recording RE sessions from the API server', () => {
 
     const traces = new TraceStore(join(dir, 're-data'))
     let enabled = true
+    let apiKey = ''
+    let offer = false
     const recorded: Promise<void>[] = []
     const port = await freePort()
     const server = new ApiServer({
       instances,
       getModels: () => [model],
-      getSettings: () => ({ autoStart: false, port, bind: 'localhost', apiKey: '', cors: false, idleUnloadMinutes: 0, defaultModelId: '', unknownModelFallback: true }),
+      getSettings: () => ({ autoStart: false, port, bind: 'localhost', apiKey, cors: false, idleUnloadMinutes: 0, defaultModelId: '', unknownModelFallback: true }),
       getLoadDefaults: () => ({ config: DEFAULT_LOAD_CONFIG, custom: false }),
       setLoadDefaults: async () => undefined,
       estimate: () => null,
@@ -111,6 +113,10 @@ describe('recording RE sessions from the API server', () => {
         session: (id: string) => traces.apiSession(API_RE_PREFIX + id),
         update: (id: string, patch) => traces.updateApiSession(API_RE_PREFIX + id, patch),
         overview: async () => buildOverview({ chats: [], traces: await traces.list(), practice: { kitDir: 'k', tasks: [], sets: [] }, recording: enabled }),
+        skills: async () => ({ offer, skills: [
+          { name: 'alpha', description: 'First', source: 'bundled', body: 'Method A' },
+          { name: 'beta', description: 'Second', source: 'user', body: 'Method B' }
+        ] }),
         preparePractice: async (taskId: string) => {
           if (taskId !== 'xor-1') throw new Error('No such task.')
           return { target: 'C:\\w\\xor.exe', prompt: 'Find the key in C:\\w\\xor.exe', family: 'xor', tier: 't1' }
@@ -122,6 +128,43 @@ describe('recording RE sessions from the API server', () => {
     await server.start()
     const base = `http://127.0.0.1:${port}`
     try {
+      const list = await fetch(`${base}/v1/re/skills`)
+      expect(list.status).toBe(200)
+      expect(await list.json()).toEqual({ offer: false, skills: [
+        { name: 'alpha', description: 'First', source: 'bundled' },
+        { name: 'beta', description: 'Second', source: 'user' }
+      ] })
+      offer = true
+      expect(await (await fetch(`${base}/v1/re/skills`)).json()).toMatchObject({ offer: true })
+      const skill = await fetch(`${base}/v1/re/skills/%62eta`)
+      expect(skill.status).toBe(200)
+      expect(await skill.json()).toEqual({ name: 'beta', description: 'Second', body: 'Method B' })
+      const missing = await fetch(`${base}/v1/re/skills/missing`)
+      expect(missing.status).toBe(404)
+      expect(await missing.json()).toMatchObject({ error: { type: 'not_found_error', message: expect.stringContaining('missing') } })
+      for (const name of ['..%2Fx', 'Upper', '%']) expect((await fetch(`${base}/v1/re/skills/${name}`)).status).toBe(400)
+      for (const path of ['/v1/re/skills', '/v1/re/skills/alpha']) {
+        const denied = await fetch(`${base}${path}`, { headers: { Origin: 'https://example.com' } })
+        expect(denied.status).toBe(403)
+        expect(await denied.json()).toMatchObject({ error: { type: 'permission_error', message: 'Skill calls cannot come from a web page.' } })
+        // fetch drops a Host header it is given, so the foreign name (DNS rebinding) goes through node:http.
+        const rebound = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+          http
+            .get({ host: '127.0.0.1', port, path, headers: { Host: 'evil.example.com' } }, (res) => {
+              let body = ''
+              res.on('data', (c) => (body += c))
+              res.on('end', () => resolve({ status: res.statusCode ?? 0, body }))
+            })
+            .on('error', reject)
+        })
+        expect(rebound.status).toBe(403)
+        expect(JSON.parse(rebound.body)).toMatchObject({ error: { type: 'permission_error', message: 'Skill calls cannot come from a web page.' } })
+        expect((await fetch(`${base}${path}`, { method: 'POST' })).status).toBe(404)
+      }
+      apiKey = 'test-key'
+      expect((await fetch(`${base}/v1/re/skills`)).status).toBe(401)
+      expect((await fetch(`${base}/v1/re/skills/alpha`)).status).toBe(401)
+      apiKey = ''
       const describe = await fetch(`${base}/v1/re/sessions/task-1`, {
         method: 'POST',
         body: JSON.stringify({ client: 'RulZ Coding Agent', title: 'Find the key', target: 'C:\\t\\a.exe', goal: 'What is the key?' })

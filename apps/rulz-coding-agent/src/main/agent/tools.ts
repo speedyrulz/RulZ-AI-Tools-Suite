@@ -169,7 +169,19 @@ export const PDF_TOOL_DEF = tool(
   ['path']
 )
 
-export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL])
+/**
+ * Loads one of RulZ LLM Suite's RE skills (a written method). Offered only in RE tasks that have skills; it only
+ * returns text, so it never asks for approval.
+ */
+export const SKILL_TOOL = 'load_skill'
+export const SKILL_TOOL_DEF = tool(
+  SKILL_TOOL,
+  'Load a skill: a written method for a kind of reverse-engineering work, with ready-made prompt templates. Returns the skill\'s text. The skills there are, and when to use them, are listed in your instructions.',
+  { name: { type: 'string', description: 'The skill\'s name exactly as it is written in the list in your instructions.' } },
+  ['name']
+)
+
+export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL, SKILL_TOOL])
 
 /**
  * Offered only when tool servers are set up in RulZ LLM Suite: the model finds and loads their
@@ -306,6 +318,8 @@ export function describeStep(name: string, args: Record<string, unknown>): strin
       const what = typeof args.path === 'string' && args.path.startsWith('attachment:') ? 'an attached PDF' : base(args.path)
       return typeof args.query === 'string' && args.query.trim() ? `Searching ${what} for "${args.query.trim().slice(0, 40)}"` : `Reading ${what}`
     }
+    case 'load_skill':
+      return typeof args.name === 'string' && args.name.trim() ? `Loading the skill "${args.name.trim().slice(0, 64)}"` : 'Loading a skill'
     case 'write_file':
       return `Writing ${base(args.path)}`
     case 'edit_file':
