@@ -15,7 +15,12 @@
 set -eo pipefail
 
 NAME="${NAME:-RulZ Music Trainer}"
-IMAGE="${IMAGE:-vastai/pytorch:cuda-12.8.1-auto}"
+# The image and its tag go in separately: vast.ai joins them, so a tag inside IMAGE as well became
+# "vastai/pytorch:cuda-12.8.1-auto:cuda-12.8.1-auto" and every start failed with "invalid reference format".
+IMAGE="${IMAGE:-vastai/pytorch}"
+IMAGE_TAG="${IMAGE_TAG:-cuda-12.8.1-auto}"
+# TEMPLATE=<hash id> prints `vastai update template <hash id> ...` instead, to repair an existing template.
+TEMPLATE="${TEMPLATE:-}"
 DISK="${DISK:-120}"
 REPO="${REPO:-https://github.com/speedyrulz/RulZ-AI-Tools-Suite}"
 BRANCH="${BRANCH:-app/music-trainer}"  # the app on its own, split from the suite's apps/rulz-music-trainer
@@ -26,7 +31,8 @@ ONSTART="/opt/instance-tools/bin/entrypoint.sh"
 SEARCH="${SEARCH:-gpu_ram>=16 num_gpus=1 disk_space>=${DISK} inet_down>=200 cuda_max_good>=12.8 rented=False}"
 README_TEXT="RulZ Music Trainer: ACE-Step 1.5 and Stable Audio 3 LoRA trainer with a WebUI. First boot installs the trainer (several minutes, watch the provisioning log in the Instance Portal); then open RulZ Music Trainer from the portal. Set HF_TOKEN in your account environment variables for gated models. Datasets: send them from the app, or upload with Jupyter into /workspace/RulzMusicTrainer/datasets; results are in /workspace/RulzMusicTrainer/output."
 
-cmd=(vastai create template --name "$NAME" --image "$IMAGE"
+if [ -n "$TEMPLATE" ]; then verb=(update template "$TEMPLATE"); else verb=(create template); fi
+cmd=(vastai "${verb[@]}" --name "$NAME" --image "$IMAGE" --image_tag "$IMAGE_TAG"
      --env "$ENV_OPTS"
      --onstart-cmd "$ONSTART"
      --search_params "$SEARCH"
