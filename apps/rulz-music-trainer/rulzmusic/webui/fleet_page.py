@@ -856,6 +856,23 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         "mgr_instances": {},
     }
 
+    # GPU check 0.9.0: the instance cards and Past runs are redrawn every few seconds while a run trains. A click
+    # handler whose card was redrawn meanwhile had no parent left for its confirm, notices and refresh ("The parent
+    # element this slot belongs to has been deleted"), so the click did nothing. Handlers run inside this container,
+    # which is never cleared.
+    host = ui.element("div").mark("fleet-host")
+
+    def in_host(fn: Callable) -> Callable:
+        async def wrapped(*args, **kwargs):
+            with host:
+                result = fn(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    result = await result
+                return result
+
+        wrapped.__name__ = getattr(fn, "__name__", "handler")
+        return wrapped
+
     def output_root_path() -> Path:
         out_fn = getattr(kit, "output_root", None)
         if callable(out_fn):
@@ -1188,6 +1205,14 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             dlg.delete()
         finally:
             page_state["dl_open"] = False
+
+    # the card buttons call these through lambdas (looked up at click time): every one runs in the stable container
+    stop_instance_run = in_host(stop_instance_run)
+    open_webui = in_host(open_webui)
+    update_trainer = in_host(update_trainer)
+    reboot_instance = in_host(reboot_instance)
+    ask_download = in_host(ask_download)
+    remove_entry = in_host(remove_entry)
 
     def make_instance_card(inst: dict, is_rt: bool) -> dict[str, Any]:
         iid = inst["id"]
@@ -1578,6 +1603,16 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             except Exception as e:  # noqa: BLE001
                 ui.notify(vastui.sentence(e), type="warning", multi_line=True)
                 return
+            if is_race and bool(q_split.value) and early_race_info:
+                # GPU check 0.9.0: the planner words a whole race ("one after another on this instance"); a split
+                # race's runs go one per instance at the same time
+                vals = ", ".join(str(v) for v in early_race_info["values"])
+                split_line = (f"Race: {early_race_info['setting']} = {vals} ({len(early_race_info['values'])} runs, "
+                              "split: each on its own instance, at the same time)")
+                planned = dict(planned, changes=[
+                    dict(c, new=split_line, reason="each run is queued on its own")
+                    if isinstance(c, dict) and c.get("key") == "race" else c
+                    for c in (planned.get("changes") or [])])
             render_plan_feedback(planned)
             if planned.get("refused"):
                 ui.notify(str(planned["refused"]), type="warning", multi_line=True)
@@ -1809,6 +1844,10 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             finally:
                 _REPORT_BUSY.discard(key)
         refresh(force=True)
+
+    forget_one_run = in_host(forget_one_run)  # Past runs is redrawn while a run trains (see in_host)
+    delete_one_run = in_host(delete_one_run)
+    report_runs = in_host(report_runs)
 
     def compare_run(rec: dict) -> None:
         st_cur = state.get()

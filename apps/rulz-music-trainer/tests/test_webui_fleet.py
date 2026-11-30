@@ -600,6 +600,28 @@ async def test_split_race_passes_split_true(env):
 
 
 @pytest.mark.anyio
+async def test_a_split_race_is_described_as_split_not_as_one_after_another(env):
+    """GPU check 0.9.0: the planner words a whole race; the tab rewrites its race line for a split."""
+    Holder.fleet = FakeFleet([inst(5), inst(6)], [], root=env.tmp)
+    Holder.plan_result = {"config": {}, "push": [], "licence_line": "", "refused": "",
+                          "changes": [{"key": "race", "old": None, "apply": False,
+                                       "new": "Race: rank = 8, 16 (2 runs, one after another on this instance)",
+                                       "reason": "the whole race goes to this instance"}]}
+    try:
+        async with simulate() as user:
+            await open_fleet(user)
+            await user.should_see("Add a run", retries=30)
+            setv(user, "fleet-add-job", "mix")
+            setv(user, "fleet-race-values", "8, 16")
+            user.find(marker="fleet-race-split").click()
+            user.find(marker="fleet-add-submit").click()
+            await user.should_see("split: each on its own instance", retries=40)
+            await user.should_not_see("one after another on this instance")
+    finally:
+        Holder.plan_result = None
+
+
+@pytest.mark.anyio
 async def test_refused_plan_queue_shows_the_reason_and_queues_nothing(env):
     fleet = Holder.fleet = FakeFleet([inst(5)], [], root=env.tmp)
     Holder.plan_result = {"config": {}, "push": [], "changes": [], "licence_line": "",
