@@ -669,7 +669,8 @@ def test_the_agents_names_come_from_the_identity():
     assert src.splitlines()[0].startswith("# Copied from rulztrainer 4.12.1 ")
     assert src.splitlines()[1].startswith("# Adapted for RulZ Music Trainer: ")
     assert all(ord(c) < 128 for c in src)  # ASCII, as piped
-    body = "\n".join(src.splitlines()[2:])  # past the two header lines (they name the source)
+    body = "\n".join(line for line in src.splitlines()[2:]  # past the two header lines (they name the source)
+                     if "MT: RT-side" not in line)  # review F2b: RulZ AI Trainer's run beside ours, read only
     for banned in ("rulztrainer.", "RulzTrainer", "test-start", "_queue.json", "TrainQueue"):
         assert banned not in body, banned
 
@@ -759,3 +760,57 @@ def test_the_scripts_parse_and_the_template_command_is_only_printed(tmp_path):
                           env=dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"]))
     assert done.returncode == 0 and done.stdout.startswith("vastai create template")
     assert not marker.exists() and ident.PROVISION_SCRIPT in done.stdout
+
+
+# ---------------------------------------------------------------- review fixes: a RulZ AI Trainer run beside us, arriving
+
+
+def test_busy_sees_a_rulz_trainer_run_on_the_same_instance(install, tmp_path, monkeypatch):  # review F2b
+    rt = tmp_path / "RulzTrainer"
+    monkeypatch.setattr(watch, "RT_ROOT", rt)
+    assert agent.busy()["busy"] is False  # no RulZ AI Trainer install: nothing
+    rt.mkdir()
+    assert agent.busy()["busy"] is False  # an install with no files: nothing
+    (rt / ".webui_job.json").write_text("not json", encoding="utf-8")
+    assert agent.busy()["busy"] is False  # unreadable: nothing
+    proc = sleeper()
+    try:
+        import psutil
+
+        created = psutil.Process(proc.pid).create_time()
+        record(rt, ".webui_job.json", proc.pid, create_time=created)
+        what = agent.busy()["what"]
+        assert [w["kind"] for w in what] == ["rulz-trainer"] and what[0]["pid"] == proc.pid
+        record(rt, ".webui_job.json", proc.pid, create_time=created + 30)  # a reused pid is not RT's run
+        assert agent.busy()["busy"] is False
+    finally:
+        proc.kill()
+        proc.wait()
+    (rt / "output").mkdir()
+    (rt / "output" / "_queue.json").write_text(json.dumps({"paused": False, "waiting": [{"id": "a"}]}),
+                                               encoding="utf-8")
+    monkeypatch.setattr(watch, "rt_webui_running", lambda root: False)
+    assert agent.busy()["busy"] is False  # waiting runs, but no WebUI there to start them
+    monkeypatch.setattr(watch, "rt_webui_running", lambda root: True)
+    assert [w["kind"] for w in agent.busy()["what"]] == ["rulz-trainer-queue"]
+    (rt / "output" / "_queue.json").write_text(json.dumps({"waiting": []}), encoding="utf-8")
+    assert agent.busy()["busy"] is False
+
+
+def test_the_snapshot_says_whether_files_are_arriving_and_busy_does_not(install, monkeypatch):  # review F1
+    monkeypatch.setattr(watch, "provisioning", lambda root, now: False)
+    agent_run("snapshot")
+    code, out, _ = agent_run("snapshot")
+    snap = out
+    assert code == 0 and snap["arriving"] is False
+    sent = install / "models" / "sent" / "0123456789ab"
+    sent.mkdir(parents=True)
+    (sent / "big.safetensors.part").write_bytes(b"x" * 10)  # an upload going on
+    code, out, _ = agent_run("snapshot")
+    snap = out
+    assert snap["arriving"] is True and snap["busy"]["busy"] is False  # a send's own upload never blocks its start
+    old = time.time() - 3600
+    os.utime(sent / "big.safetensors.part", (old, old))
+    for p in (sent, sent.parent):
+        os.utime(p, (old, old))
+    assert watch.arriving_now(install, now=time.time() + 3600) is False

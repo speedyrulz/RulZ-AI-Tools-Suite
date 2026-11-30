@@ -87,7 +87,7 @@ UPLOAD_MARK = ".rulz_upload"  # in a dataset sent by rulz_fleet.py: dataset_dige
 STEMS_DIR = ".rulz_stems"  # rulzmusic.prep.stems.STEMS_DIR (music_plan.STEMS_DIR)
 ENV_INSTANCE = "RULZMUSIC_VAST_INSTANCE"  # MT: RT's RULZ_VAST_INSTANCE / RULZ_VAST_DIR would aim at RT's instance
 ENV_DIR = "RULZMUSIC_VAST_DIR"
-ENV_KEY = "RULZMUSIC_VAST_KEY"
+ENV_KEY = music_identity.VAST_KEY_ENV  # MT: RULZMUSIC_VAST_KEY, the same variable rulz_market reads
 
 
 def stems_file(name: str) -> bool:

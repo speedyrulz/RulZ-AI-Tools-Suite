@@ -103,3 +103,28 @@ def is_music_marks(extra_env=None, image: str = "", label: str = "", onstart: st
     if isinstance(extra_env, dict):
         text += " " + " ".join(str(v) for k, v in extra_env.items() if str(k).upper() == "PROVISIONING_SCRIPT")
     return PROVISION_SCRIPT in text
+
+
+# RulZ AI Trainer's own marks (its scripts/vast/rulz_remote.py is_rulztrainer, and its rental labels): an instance with
+# them belongs to RulZ AI Trainer. The Music Trainer may install beside it, but never stops, destroys or relabels it.
+RT_APP = "RulZ AI Trainer"  # the other app, as user text names it
+RT_LABEL_PREFIX = "rulz-trainer-"
+RT_ENV_PREFIX = "RULZ_"
+RT_IMAGE_MARK = "rulztrainer"
+
+
+def is_rulz_trainer_marks(extra_env=None, image: str = "", label: str = "") -> bool:
+    """True for an instance RulZ AI Trainer takes as its own: a label starting "rulz-trainer-", an env name starting
+    "RULZ_" (RULZMUSIC_ does not), or "rulztrainer" anywhere in its env (names or values) or image."""
+    if str(label or "").startswith(RT_LABEL_PREFIX):
+        return True
+    if any(n.upper().startswith(RT_ENV_PREFIX) for n in _env_names(extra_env)):
+        return True
+    try:
+        marks = json.dumps(extra_env or "", default=str)
+    except (TypeError, ValueError):
+        marks = str(extra_env or "")
+    return RT_IMAGE_MARK in (marks + " " + str(image or "")).lower() or '"RULZ_' in marks
+
+
+VAST_KEY_ENV = "RULZMUSIC_VAST_KEY"  # the ssh private key the app connects with (and whose .pub must be on vast.ai)

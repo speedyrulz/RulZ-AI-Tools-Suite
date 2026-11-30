@@ -1471,3 +1471,33 @@ def test_mt_download_kinds_and_portal_port():  # MT
     assert fleet_module.DEFAULT_SETTINGS["download"] == {"logs": "during", "samples": "during", "exports": "end",
                                                          "checkpoints": "off"}
     assert fleet_module.PORTAL_PORT == music_identity.PORT == 7880
+
+
+def test_stop_entry_stops_that_run_with_its_job_and_never_anything_wider(world):  # review F4
+    world.fleet.set_instance(2, enabled=False)
+    world.send_entry("song1")
+    world.tick()
+    world.tick()
+    assert world.fleet.stop_entry("s-song1")["instance"] == 1
+    assert world.machines["1"].calls[-1] == ("stop", "--job", "song1")
+    m = world.machines["1"]
+    answer = m.answer
+    stops = []
+
+    def refuse(args, config):
+        if args[0] == "stop":
+            stops.append(args)
+            return 1, b"", b"[refused] another job runs here"
+        return answer(args, config)
+
+    m.answer = refuse
+    with pytest.raises(Refused, match="another job runs here"):
+        world.fleet.stop_entry("s-song1")
+    m.answer = answer
+    assert stops == [("stop", "--job", "song1")]  # one call, with --job; no wider stop after the refusal
+    m.finish()
+    world.tick()
+    with pytest.raises(Refused, match="not running"):
+        world.fleet.stop_entry("s-song1")
+    with pytest.raises(Refused, match="not running"):
+        world.fleet.stop_entry("nobody")

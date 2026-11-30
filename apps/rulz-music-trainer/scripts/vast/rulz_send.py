@@ -76,6 +76,21 @@ STOP_EVERY = rulz_market.STOP_EVERY
 STOP_LIMIT = rulz_market.STOP_LIMIT
 RENT_GRACE = 120.0  # a rent call in flight is waited for this long before no intent and no rental means failure
 RACES_REASON = "Races on vast.ai come in 0.9.0; send the runs one at a time."  # MT
+RT_APP = music_identity.RT_APP  # MT: the other app that may share an instance
+RT_NOTE = (f"This instance belongs to {RT_APP}: the Music Trainer installs beside it and never stops it.")  # MT
+INSTALL_NOTE = (f"Install {music_identity.APP} on it: takes about 10 minutes; an instance without a label gets the "
+                f"label {music_identity.LABEL_PREFIX}... so {RT_APP} leaves it alone.")  # MT
+LABELLED_NOTE = (f"This instance has its own label, so it keeps it: {RT_APP} may treat it as its own when it is the "
+                 "only running instance.")  # MT
+
+
+def install_reason(row: dict) -> str:
+    """MT: what the dialog says about installing on a running instance that is not set up for this app."""
+    if row.get("is_rt"):
+        return f"{INSTALL_NOTE} {RT_NOTE}"
+    if row.get("label"):
+        return f"{INSTALL_NOTE} {LABELLED_NOTE}"
+    return INSTALL_NOTE
 RUN_FILE = rulz_fleet.RUN_FILE  # MT: <output root>/<job>/remote.json, written by create()
 INSTALL_DIR = "/workspace/.rulzmusic_install"  # MT: where the install step puts provision_music.sh (not REMOTE_DIR)
 PROVISIONED = f"{music_identity.REMOTE_DIR}/{music_identity.PROVISIONED_MARK}"  # MT: written last by the install
@@ -512,6 +527,8 @@ class SendManager:
         iid = s["instance"]
         if iid is None:
             return ""
+        if s.get("rt"):  # MT: never a stop of RulZ AI Trainer's instance
+            return f"The instance belongs to {RT_APP}, so it is left running."
         if s["after"] == "leave":
             return "The instance is left running, as chosen: it still bills."
         if not (s.get("rented") or s.get("started")):
@@ -543,6 +560,8 @@ class SendManager:
             return "unknown", ""
         if rulz_fleet.busy_of(snap):  # MT: the agent's busy (a run, a preparation, an encode, an upload) counts as a run
             return "leave", "A run is going on the instance"
+        if snap.get("arriving"):  # MT: files still arriving there (an upload, a fetch, provisioning)
+            return "leave", "Files are still arriving on the instance"
         if (snap.get("queue") or {}).get("waiting"):
             return "leave", "The instance's own queue is not empty"
         if snap.get("tests_running"):
@@ -703,12 +722,12 @@ class SendManager:
             snap = snaps.get(str(iid)) or {}
             status = row["status"]
             install = False  # MT: a running instance without the install is offered with "Install ... on it"
+            rt = bool(row.get("is_rt"))  # MT: RulZ AI Trainer's own instance
             if status == "running" and row["is_rulz"]:
                 selectable, reason = True, ""
             elif status == "running":
                 selectable, install = True, True
-                reason = (f"it is not set up for {music_identity.APP}: Install {music_identity.APP} on it (about 10 "
-                          "minutes; nothing changes at vast.ai)")
+                reason = install_reason(row)
             elif status in ("stopped", "exited"):
                 selectable, reason = True, f"stopped: starting it bills ${row['dph_total']:.3f}/hour"
             else:
@@ -722,7 +741,8 @@ class SendManager:
                         "ours": row.get("ours", False), "is_rulz": row["is_rulz"], "selectable": selectable,
                         "reason": reason, "free_gb": snap.get("disk_free_gb"),
                         "version": (snap.get("trainer") or {}).get("version"), "job": job, "waiting": waiting,
-                        "sends": by_instance.get(iid, []), "install": install})  # MT: install offered
+                        "sends": by_instance.get(iid, []), "install": install,  # MT: install offered
+                        "rt": rt})  # MT: RulZ AI Trainer's: installed beside, only ever left running
         return out
 
     def create(self, job: str, config: dict, root, *, instance=None, start: bool = False, rent: dict | None = None,
@@ -773,6 +793,8 @@ class SendManager:
             gpus, per_hour = row["num_gpus"], row["dph_total"]
             # MT: the install only for a running instance that is not set up (never beside a template's own setup)
             install = bool(install and row["status"] == "running" and not row["is_rulz"])
+            if row.get("is_rt"):  # MT: RulZ AI Trainer's instance: the Music Trainer never stops it
+                after = "leave"
         else:
             install = False  # MT: a rental comes from the MT template, which installs itself
             offer = rent.get("offer")
@@ -815,7 +837,8 @@ class SendManager:
                 "countdown_at": None, "action": None, "result": "", "joined": None, "queue_idle": 0.0,
                 "queue_tick": None, "renting_since": now if rent else None, "watch": {}, "failed_step": None,
                 "started_event": False, "tree": None, "after_at": None,
-                "folder": str(folder), "install": bool(install), "installed": None}  # MT
+                "folder": str(folder), "install": bool(install), "installed": None,  # MT
+                "rt": bool(row and row.get("is_rt")), "relabelled": None}  # MT: RulZ AI Trainer's; our label given
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
             if job.casefold() in queued | {x["job"].casefold() for x in data["sends"] if x["state"] in LIVE}:
                 raise SendError(f"A run called {job} is already being sent or queued.")
@@ -980,7 +1003,7 @@ class SendManager:
         if s["instance"] is None:
             return self.get(sid)
         stopped = False
-        if instance_action == "stop" and (s.get("rented") or s.get("started")) and not any(
+        if instance_action == "stop" and not s.get("rt") and (s.get("rented") or s.get("started")) and not any(
                 o["instance"] == s["instance"] and o["state"] not in FINAL for o in self._all()):
             stopped = self._request_stop(s["instance"], [sid], after_run=False) != "failed"
         if not stopped:
@@ -1050,6 +1073,8 @@ class SendManager:
             raise SendError("After the run: leave running, stop or destroy.")
         if after == "destroy" and not s.get("rented"):
             raise SendError("Destroy is offered only for an instance this app rented.")
+        if after != "leave" and s.get("rt"):  # MT
+            raise SendError(RT_NOTE)
         def change(x):
             x["after"], x["countdown_at"], x["action"] = after, None, None
             if after == "leave":
@@ -1411,6 +1436,29 @@ class SendManager:
         self._prov_at[s["id"]] = (self.now(), done.returncode == 0)
         return done.returncode == 0
 
+    def _label_after_install(self, s: dict) -> dict | None:
+        """MT: an instance that is neither ours nor RulZ AI Trainer's and has no label gets rulz-music-<8 hex>, so
+        RulZ AI Trainer's discovery and pick leave it alone (Market.set_label reads it again and refuses a label that
+        is there). A labelled one, or RT's, is never relabelled. A refusal is a warning; the send goes on."""
+        row = self._rows(fresh=True).get(s["instance"])
+        if row is None or row.get("label") or row.get("is_rt") or row.get("is_rulz") or s.get("rt"):
+            if row is not None and row.get("label") and not row.get("is_rt") and not row.get("is_rulz"):
+                self._warn(s["id"], "label", LABELLED_NOTE)
+            return None
+        label = music_identity.LABEL_PREFIX + uuid.uuid4().hex[:8]
+        try:
+            self.market.set_label(int(s["instance"]), label)
+        except MarketError as e:
+            self._warn(s["id"], "label", f"The instance could not be labelled ({clean(e.message)}): {LABELLED_NOTE}")
+            return None
+        got = self._mut(s["id"], lambda x: x.update(label=label, relabelled=label))
+        if got is not None and got.get("folder"):
+            try:
+                self._write_mark(got)
+            except OSError:
+                pass
+        return got
+
     def install_command(self, launch: bool = True) -> str:
         """MT: the shell line that installs RulZ Music Trainer on an instance, detached: the script (piped on stdin)
         goes to INSTALL_DIR and runs there with music_identity.install_source() as its environment
@@ -1456,6 +1504,7 @@ class SendManager:
         state = said[0] if done.returncode == 0 else ""
         if state == "installed":
             iid = s["instance"]
+            s = self._label_after_install(s) or s
             try:
                 self.fleet.add_instance(iid, s.get("label") or "")  # MT: explicitly, after the install
             except Refused as e:
@@ -1904,7 +1953,8 @@ class SendManager:
         inst = st["instances"].get(str(iid)) or {}
         runs = self.fleet.runs(instance=iid)
         facts = {"sends_over": not others, "reachable": ok,
-                 "no_job": ok and not rulz_fleet.busy_of(snap),  # MT: the agent's busy counts as a run going
+                 # MT: the agent's busy counts as a run going, and so do files still arriving there
+                 "no_job": ok and not rulz_fleet.busy_of(snap) and not snap.get("arriving"),
                  "queue_empty": ok and not (snap.get("queue") or {}).get("waiting"),
                  "no_tests": ok and not snap.get("tests_running"), "no_entries": not entries_on(st, iid),
                  "no_download": not self._downloading(iid),

@@ -187,6 +187,31 @@ def remote_tag(remote: dict | None) -> str:
     return f"on vast.ai ({label})" if label else "on vast.ai"
 
 
+def remote_run_record(remote: dict | None) -> dict | None:
+    """The Fleet's run record of a sent run (matched by the entry id in remote.json, never by job name), or None."""
+    if not isinstance(remote, dict):
+        return None
+    entry = remote.get("entry") or remote.get("send")
+    if not entry:
+        return None
+    manager = vastui.SERVICES.manager
+    fleet = getattr(manager, "fleet", None) if manager is not None else None
+    fleet = fleet or getattr(vastui.SERVICES, "fleet", None)
+    runs = getattr(fleet, "runs", None)
+    if not callable(runs):
+        return None
+    try:
+        return next((r for r in runs() or [] if isinstance(r, dict) and r.get("entry") == entry), None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def remote_stoppable(remote: dict | None) -> bool:
+    """The Stop button of a sent run: only while the Fleet's record of that run (by its entry) says it runs."""
+    rec = remote_run_record(remote)
+    return bool(rec and rec.get("state") == "running")
+
+
 def is_remote_running(job_dir: Path | None, remote: dict | None = None, status: dict | None = None) -> bool:
     """Whether a run folder with remote.json is currently active on vast.ai."""
     if remote is None:
@@ -217,39 +242,26 @@ def is_remote_running(job_dir: Path | None, remote: dict | None = None, status: 
 
 
 def stop_remote_run(remote: dict, job_dir: Path | None = None):
-    """Stop a run with remote.json through the send manager (before queue) or Fleet.stop_run."""
-    job_name = str(remote.get("job") or (job_dir.name if job_dir is not None else "") or "")
+    """Stop a run with remote.json: a send that has not queued its run is cancelled; otherwise the Fleet stops that
+    run only (Fleet.stop_entry: the run record of this entry, the agent's stop with --job). A refusal is raised as it
+    is: never a second, wider stop (an instance-wide stop would hit whatever other paid run goes there)."""
     send_id = str(remote.get("send") or remote.get("entry") or "")
-    inst = remote.get("instance")
+    entry = str(remote.get("entry") or remote.get("send") or "")
     manager = vastui.SERVICES.get_manager()
-    if manager is not None:
-        if send_id and callable(getattr(manager, "get", None)) and callable(getattr(manager, "cancel", None)):
-            try:
-                send = manager.get(send_id)
-            except Exception:  # noqa: BLE001
-                send = None
-            if isinstance(send, dict) and vastui.send_can_cancel(send):
-                return manager.cancel(send_id)
-        for attr in ("stop_run", "stop"):
-            fn = getattr(manager, attr, None)
-            if callable(fn):
-                return fn(job_name or send_id or str(inst or ""))
-    fleet = getattr(manager, "fleet", None) or vastui.SERVICES.get_fleet()
-    if fleet is not None:
-        fn = getattr(fleet, "stop_run", None)
-        if callable(fn):
-            if job_name:
-                try:
-                    return fn(job_name)
-                except Exception:  # noqa: BLE001
-                    if inst is None:
-                        raise
-            if inst is not None:
-                return fn(str(inst))
-        fn_stop = getattr(fleet, "stop", None)
-        if callable(fn_stop):
-            return fn_stop(job_name or str(inst or ""))
-    raise RuntimeError("Could not reach the vast.ai send manager or fleet to stop this run.")
+    if manager is not None and send_id and callable(getattr(manager, "get", None)) \
+            and callable(getattr(manager, "cancel", None)):
+        try:
+            send = manager.get(send_id)
+        except Exception:  # noqa: BLE001
+            send = None
+        if isinstance(send, dict) and vastui.send_can_cancel(send):
+            return manager.cancel(send_id)
+    fleet = getattr(manager, "fleet", None) if manager is not None else None
+    fleet = fleet or vastui.SERVICES.get_fleet()
+    fn = getattr(fleet, "stop_entry", None) if fleet is not None else None
+    if not entry or not callable(fn):
+        raise RuntimeError("Could not reach the vast.ai fleet to stop this run.")
+    return fn(entry)
 
 
 def list_monitor_runs(output_root: str | Path) -> list[dict]:
@@ -718,12 +730,12 @@ def build() -> None:
                         ui.icon("save").classes("rz-ic-muted")
                         ui.label(rel).classes("rulz-mono text-sm flex-1")
                         button("Open folder", icon="folder_open",
-                               on_click=lambda r=rel: open_path(job_dir, job_dir / r)).props("dense")
+                               on_click=lambda r=rel: open_path(job_dir, r)).props("dense")
                 ordered_kinds = ([k for k in EXPORT_KEYS if k in exports]
                                  + [k for k in exports if k not in EXPORT_KEYS])
                 for kind in ordered_kinds:
                     rel = exports[kind]
-                    target = job_dir / str(rel)
+                    target = str(rel)  # MT: checked as text in open_path before any file access
                     with ui.row().classes("w-full items-center gap-2 no-wrap").mark(f"export-{kind}"):
                         ui.icon("inventory_2").classes("rz-ic-muted")
                         ui.label(f"{EXPORT_LABELS.get(kind, kind)}: {rel}") \
@@ -731,10 +743,14 @@ def build() -> None:
                         button("Open folder", icon="folder_open",
                                on_click=lambda t=target: open_path(job_dir, t)).props("dense")
 
-        def open_path(job_dir: Path, path: Path) -> None:
+        def open_path(job_dir: Path, rel: str | None) -> None:
             """Open a folder of the run in the file manager. The paths in status.json come from the run folder, which
-            anyone can have planted: only a folder inside the run folder is opened (a file opens its folder)."""
-            target = run_folder_target(job_dir, path)
+            anyone can have planted: only a folder inside the run folder is opened (a file opens its folder). `rel`
+            (None: the run folder itself) is checked as text (safe_relative) before anything resolves it."""
+            if rel is not None and not safe_relative(str(rel)):
+                ui.notify("Could not open the folder.")
+                return
+            target = run_folder_target(job_dir, job_dir if rel is None else job_dir / str(rel))
             if target is None or not open_folder(target):
                 ui.notify("Could not open the folder.")
 
@@ -815,7 +831,10 @@ def build() -> None:
                 race_mgr.request_stop()
                 notify_ok("Stop requested: the current run saves and ends, and the rest of the race is stopped.")
                 return None
-            if job_dir is None or not (is_current(job_dir) or is_remote_running(job_dir)):
+            if job_dir is None:
+                return None
+            remote = read_remote(job_dir)
+            if not (remote_stoppable(remote) if remote is not None else is_current(job_dir)):
                 return None
             return _confirm_stop_run(job_dir)
 
@@ -844,7 +863,9 @@ def build() -> None:
                 running = is_current(job_dir) or is_remote_running(job_dir, remote, status)
                 name = display_state(status, running)
                 badge.set(name)
-                stop_btn.set_visibility((running and name in ACTIVE_STATES) or (race_running and not st.monitor_job))
+                # a sent run's Stop shows only while the Fleet's record of it (by its entry) runs
+                can_stop = remote_stoppable(remote) if remote is not None else (running and name in ACTIVE_STATES)
+                stop_btn.set_visibility(can_stop or (race_running and not st.monitor_job))
                 if status:
                     update_progress(status, name)
                     sync_chart(status)
@@ -906,7 +927,7 @@ def build() -> None:
             chart.update()
 
         back_btn.on_click(back_to_current)
-        open_btn.on_click(lambda: open_path(view["dir"], view["dir"]) if view["dir"] else None)
+        open_btn.on_click(lambda: open_path(view["dir"], None) if view["dir"] else None)
         stop_btn.on_click(stop)
         tick()
         ui.timer(1.0, tick)

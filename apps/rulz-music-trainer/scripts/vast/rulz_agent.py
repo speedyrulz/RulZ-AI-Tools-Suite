@@ -167,6 +167,14 @@ def busy(root=None) -> dict:
     return embedded_watch().busy(Path(root) if root is not None else Path.cwd())
 
 
+def arriving() -> bool:
+    """MT: whether files are arriving in this install (the watchdog's observation; see its arriving_now)."""
+    try:
+        return bool(embedded_watch().arriving_now(Path.cwd()))
+    except Exception:  # noqa: BLE001  (a look must not fail on it: unclear counts as arriving)
+        return True
+
+
 def job_dir_busy(d: Path, state: dict | None = None) -> bool:
     """Whether busy() names this job folder (as a training run, or a run of a race)."""
     state = busy() if state is None else state
@@ -309,6 +317,7 @@ def machine_status(state: dict | None = None) -> dict:
             "datasets": names,
             "dataset_marks": {n: mark for n in names if (mark := read_text(datasets / n / ".rulz_upload").strip())},
             "job_running": active is not None, "busy": state, "queue": queue_view(), "trainer": install_info(),
+            "arriving": arriving(),  # MT: files coming in (the after-run check waits for them; start does not)
             "booted": booted(),
             "now": time.time()}  # the instance's clock, for comparing its file times with the fleet's
     update = update_state()
@@ -1741,6 +1750,7 @@ RECORDS = (("training", ".webui_job.json"), ("race", ".webui_race_job.json"), ("
 LOCK_NAME = ".webui_job.lock"
 LOCK_GRACE = 30.0  # a lock file without a readable pid is trusted this long
 CREATE_SLACK = 2.0  # jobs.py's tolerance when it compares a process's create time with the recorded one
+RT_ROOT = Path("/workspace/RulzTrainer")  # MT: RT-side: RulZ AI Trainer's install, when the instance is shared
 VAST_API = "https://console.vast.ai/api/v0"
 ENV_FILE = Path("/etc/environment")
 FIRST_PROCESS_ENV = Path("/proc/1/environ")
@@ -1863,11 +1873,12 @@ def newest_mtime(folder, fresh_after=None):
     return newest
 
 
-def busy(root):
+def busy(root, rt_root=None):
     """{"busy": bool, "what": [{"kind", "pid", "job_dir"}]}: what is going on in this install. MT: one definition, here,
     because this program runs alone; the agent's busy() calls it. A live pid (with its create time, within 2 s, as
     rulzmusic/webui/jobs.py checks) in a job record: training, a race (its runner, and the runs race.json says run),
-    dataset preparation, an encode; or the start lock held by a live process other than this one."""
+    dataset preparation, an encode; or the start lock held by a live process other than this one. MT: also a RulZ AI
+    Trainer run on the same instance (rulz_trainer_busy: rt_root, default RT_ROOT)."""
     root, what = Path(root), []
     for kind, name in RECORDS:
         rec = read_json(root / name, {}) or {}
@@ -1897,7 +1908,53 @@ def busy(root):
                 what.append({"kind": "lock", "pid": None, "job_dir": None})
         elif pid != os.getpid() and pid_alive(pid):
             what.append({"kind": "lock", "pid": pid, "job_dir": None})
+    what += rulz_trainer_busy(RT_ROOT if rt_root is None else rt_root)  # MT: never beside a RulZ AI Trainer run
     return {"busy": bool(what), "what": what}
+
+
+def rt_webui_running(rt_root):
+    """MT: whether RulZ AI Trainer's WebUI runs on this instance (its webui.py, started in its own install folder)."""
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        want = str(Path(rt_root).resolve())
+        for proc in psutil.process_iter(["cmdline"]):
+            args = [str(a) for a in (proc.info.get("cmdline") or [])]
+            if not any(os.path.basename(a) == "webui.py" for a in args[1:]):
+                continue
+            if any(a == os.path.join(want, "webui.py") for a in args):
+                return True
+            try:
+                if str(Path(proc.cwd()).resolve()) == want:
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        return False
+    return False
+
+
+def rulz_trainer_busy(rt_root):
+    """MT: a RulZ AI Trainer run on the same instance, read only: its .webui_job.json with a live pid (pid and create
+    time), or runs waiting in its queue (its output queue file) while its WebUI runs (it would start them). Missing or
+    unreadable files count as nothing."""
+    rt_root, what = Path(rt_root), []
+    try:
+        if not rt_root.is_dir():
+            return what
+    except OSError:
+        return what
+    rec = read_json(rt_root / ".webui_job.json", {}) or {}
+    if isinstance(rec, dict) and rec.get("pid") is not None \
+            and pid_alive(rec["pid"], rec.get("create_time"), CREATE_SLACK):
+        what.append({"kind": "rulz-trainer", "pid": rec["pid"], "job_dir": None})
+    queue = read_json(rt_root / "output" / "_queue.json", {}) or {}  # MT: RT-side (read only)
+    waiting = queue.get("waiting") if isinstance(queue, dict) else None
+    if isinstance(waiting, list) and waiting and rt_webui_running(rt_root):
+        what.append({"kind": "rulz-trainer-queue", "pid": None, "job_dir": None})
+    return what
 
 
 def fetching(folder, now):
@@ -1957,18 +2014,25 @@ def provisioning(root, now):
     return False
 
 
+def arriving_now(root, now=None):
+    """MT: files arriving here: a growing file below models/sent or datasets/.rulz_incoming, a running file-fetch, or
+    provisioning. Not part of busy() (a send's own upload must not stop its start); the after-run check reads it."""
+    now = time.time() if now is None else now
+    root = Path(root)
+    for folder in (root / "models" / "sent", root / "datasets" / ".rulz_incoming"):
+        newest = newest_mtime(folder, now - ARRIVE_WINDOW) if folder.is_dir() else None
+        if newest is not None and now - newest < ARRIVE_WINDOW:
+            return True
+    return bool(fetching(root / "output" / "_fetch", now) or provisioning(root, now))
+
+
 def observe(root, now=None):
     """What the machine shows now: the inputs of decide()."""
     now = time.time() if now is None else now
     root = Path(root)
     out = root / "output"
     running = busy(root)["busy"]  # MT: one definition of busy (the job records and the start lock)
-    arriving = False
-    for folder in (root / "models" / "sent", root / "datasets" / ".rulz_incoming"):
-        newest = newest_mtime(folder, now - ARRIVE_WINDOW) if folder.is_dir() else None
-        if newest is not None and now - newest < ARRIVE_WINDOW:
-            arriving = True
-    arriving = arriving or fetching(out / "_fetch", now) or provisioning(root, now)
+    arriving = arriving_now(root, now)  # MT: one definition of files arriving (the snapshot shows it too)
     try:
         alive = (out / "_watchdog" / "alive").stat().st_mtime
     except OSError:

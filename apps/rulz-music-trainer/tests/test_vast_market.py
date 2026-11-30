@@ -1470,3 +1470,59 @@ def test_the_conftest_guard_removes_keys_and_moves_the_home_and_state_folders(mo
         assert name not in os.environ
     assert os.environ["USERPROFILE"] == os.environ["HOME"] and list(Path(os.environ["HOME"]).iterdir()) == []
     assert Path(os.environ["RULZMUSIC_VAST_HOME"]).is_dir()
+
+
+# ---------------------------------------------------------------- review fixes: the ssh key variable, labels, RT's marks
+
+
+def test_the_key_rulz_music_vast_key_names_comes_first_and_rt_s_variable_is_ignored(world, tmp_path, monkeypatch):
+    import music_identity
+
+    own = tmp_path / "keys" / "mine"
+    own.parent.mkdir()
+    (own.parent / "mine.pub").write_text("ssh-ed25519 OWN-KEY me@pc\n", encoding="utf-8")
+    rt = tmp_path / "keys" / "rt"
+    (rt.parent / "rt.pub").write_text("ssh-ed25519 RT-KEY me@pc\n", encoding="utf-8")
+    monkeypatch.setenv("RULZ_VAST_KEY", str(rt))
+    monkeypatch.delenv(music_identity.VAST_KEY_ENV, raising=False)
+    assert mk.local_public_keys(world.ssh_path) == [PUBKEY]  # RT's variable is not read
+    monkeypatch.setenv(music_identity.VAST_KEY_ENV, str(own))
+    assert mk.local_public_keys(world.ssh_path)[0] == "ssh-ed25519 OWN-KEY me@pc"
+    assert remote is None or remote.ENV_KEY == music_identity.VAST_KEY_ENV == "RULZMUSIC_VAST_KEY"
+    world.vast.ssh = [{"public_key": PUBKEY}]
+    assert world.ssh_key_state() == "on_account"  # one of the PC's keys is there
+    world.vast.ssh = [{"public_key": "ssh-ed25519 RT-KEY me@pc"}]
+    assert world.ssh_key_state() == "not_on_account"  # RT's key does not count
+    with pytest.raises(mk.MarketError, match="not on your vast.ai account"):
+        world.reachable_before_rent()
+    world.vast.ssh = []
+    assert world.add_ssh_key() == {"added": True}
+    assert world.vast.of("POST", "/ssh/")[0][2] == {"ssh_key": "ssh-ed25519 OWN-KEY me@pc"}
+
+
+def test_set_label_labels_only_a_running_unlabelled_instance_once(world):
+    world.vast.instances = {5: inst_row(5, label=""), 6: inst_row(6), 7: inst_row(7, label="", actual_status="exited",
+                                                                              intended_status="stopped")}
+    assert world.set_label(5, "rulz-music-0a1b2c3d") == {"id": 5, "label": "rulz-music-0a1b2c3d"}
+    calls = [c for c in world.vast.calls if "/instances/5/" in c[1]]
+    assert [c[0] for c in calls] == ["GET", "PUT"] and calls[1][2] == {"label": "rulz-music-0a1b2c3d"}
+    for iid, why in ((6, "label already"), (7, "not running")):
+        with pytest.raises(mk.MarketError, match=why):
+            world.set_label(iid, "rulz-music-0a1b2c3d")
+        assert world.vast.of("PUT", f"/instances/{iid}/") == []
+    for bad in ("other-label", "rulz-music-XYZ", "rulz-trainer-0a1b2c3d"):
+        with pytest.raises(mk.MarketError):
+            world.set_label(5, bad)
+    world.vast.put_answer = (200, json.dumps({"success": False, "msg": "no"}))
+    with pytest.raises(mk.MarketError, match="refused"):
+        world.set_label(5, "rulz-music-0a1b2c3d")
+
+
+def test_rulz_trainer_s_own_instances_are_marked_is_rt():
+    rt_env = mk.parse_instance(inst_row(1, extra_env=[["RULZ_REPO", "x"]]))
+    rt_label = mk.parse_instance(inst_row(2, label="rulz-trainer-ab12cd34"))
+    rt_image = mk.parse_instance(inst_row(3, image_uuid="me/rulztrainer:latest"))
+    ours = mk.parse_instance(inst_row(4, extra_env=[["RULZMUSIC_REPO", "x"]]))
+    plain = mk.parse_instance(inst_row(5, label=""))
+    assert rt_env["is_rt"] and rt_label["is_rt"] and rt_image["is_rt"]
+    assert not ours["is_rt"] and ours["is_rulz"] and not plain["is_rt"] and not plain["is_rulz"]

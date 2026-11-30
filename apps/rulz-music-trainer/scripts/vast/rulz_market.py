@@ -1032,6 +1032,15 @@ def _is_rulz_instance(raw: dict) -> bool:
                                          onstart=str(raw.get("onstart") or ""))
 
 
+def _is_rt_instance(raw: dict) -> bool:
+    """MT: an instance RulZ AI Trainer takes as its own (music_identity.is_rulz_trainer_marks), unless it is ours."""
+    if _is_rulz_instance(raw):
+        return False
+    env = _env_names_and_values(raw.get("extra_env"))
+    image = (str(raw.get("image_uuid") or "") + " " + str(raw.get("image") or "")).strip()
+    return music_identity.is_rulz_trainer_marks(extra_env=env, image=image, label=str(raw.get("label") or ""))
+
+
 def _status(raw: dict) -> tuple[str, str]:
     actual = _text(raw.get("actual_status"), 40).lower()
     intended = _text(raw.get("intended_status"), 40).lower()
@@ -1073,6 +1082,7 @@ def parse_instance(raw) -> dict | None:
         "image": _text(raw.get("image_uuid") or raw.get("image"), 200),
         "started": start if start and start > 0 else None, "geolocation": _text(raw.get("geolocation"), 80),
         "min_bid": _nonneg(raw.get("min_bid")), "is_rulz": _is_rulz_instance(raw),
+        "is_rt": _is_rt_instance(raw),  # MT: RulZ AI Trainer's own instance (never stopped or relabelled by MT)
         "ssh_host": _text(raw.get("ssh_host"), 253), "ssh_port": _pos_int(raw.get("ssh_port")),
         "public_ip": _text(raw.get("public_ipaddr"), 100),
     }
@@ -1144,9 +1154,10 @@ def default_template(items: list[dict]) -> dict:
 
 
 def local_public_keys(ssh_dir: Path | None = None) -> list[str]:
-    """Public keys on this PC, the key RULZ_VAST_KEY names first, then ~/.ssh's ed25519, ecdsa, rsa."""
+    """Public keys on this PC, the key RULZMUSIC_VAST_KEY names first (the key rulz_remote connects with), then
+    ~/.ssh's ed25519, ecdsa, rsa. MT: RulZ AI Trainer's RULZ_VAST_KEY is not read."""
     paths = []
-    own = os.environ.get("RULZ_VAST_KEY")
+    own = os.environ.get(music_identity.VAST_KEY_ENV)  # MT: the same variable as rulz_remote.ENV_KEY
     if own:
         paths.append(Path(own + ".pub"))
     base = ssh_dir or Path.home() / ".ssh"
@@ -1538,6 +1549,20 @@ class Market:
             return {"id": inst["id"], "started": False, "note": "It is already running."}
         self.api.put_instance(inst["id"], {"state": "running"})
         return {"id": inst["id"], "started": True}
+
+    def set_label(self, instance_id: int, label: str) -> dict:
+        """MT: give an unlabelled running instance the label `label` (rulz-music-<8 hex>), so RulZ AI Trainer's
+        discovery leaves it alone. The instance is read again first; refused unless it is running and still has no
+        label (an instance with a label is never touched). One PUT, success checked; no retries. {"id", "label"}."""
+        if not re.fullmatch(re.escape(music_identity.LABEL_PREFIX) + r"[0-9a-f]{8}", str(label or "")):
+            raise MarketError("That is not a label this app gives.", "bad", True)
+        inst = self._instance(instance_id)
+        if inst["actual_status"] != "running":
+            raise MarketError(f"Instance {inst['id']} is not running, so it was not labelled.", "refused", True)
+        if inst["label"]:
+            raise MarketError(f"Instance {inst['id']} has a label already, so it was left as it is.", "refused", True)
+        self.api.put_instance(inst["id"], {"label": label})
+        return {"id": inst["id"], "label": label}
 
     def stop(self, instance_id: int) -> dict:
         """Re-read the instance, then stop that id only. Returns after the request; follow it with watch_stop().

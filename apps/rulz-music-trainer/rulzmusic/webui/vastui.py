@@ -34,7 +34,23 @@ APP = music_identity.APP  # MT: never hard-code app name
 SA3_LICENSE_NOTE = ("Your acceptance of the Stability AI Community License and the Gemma Terms of Use applies to "
                     "this run on your rented instance.")  # MT: section 10
 INSTALL_TEXT = f"Install {APP} on it"  # MT: amendment 5
-INSTALL_NOTE = f"Install {APP} on it: takes about 10 minutes and changes nothing at vast.ai."  # MT: amendment 5
+RT_APP = music_identity.RT_APP  # MT: the other app that may share an instance
+INSTALL_NOTE = (f"Install {APP} on it: takes about 10 minutes; an instance without a label gets the label "
+                f"{music_identity.LABEL_PREFIX}… so {RT_APP} leaves it alone.")  # MT: amendment 5 (review F2c)
+RT_NOTE = (f"This instance belongs to {RT_APP}: the Music Trainer installs beside it and never stops "
+           "it.")  # MT: review F2a
+LABELLED_NOTE = (f"This instance has its own label, so it keeps it: {RT_APP} may treat it as its own when it "
+                 "is the only running instance.")  # MT: review F2c
+
+
+def install_note(row: dict | None) -> str:
+    """MT: what installing on this instance means (the confirmation and the row's hint)."""
+    row = row or {}
+    if row.get("rt"):
+        return f"{INSTALL_NOTE} {RT_NOTE}"
+    if row.get("label"):
+        return f"{INSTALL_NOTE} {LABELLED_NOTE}"
+    return INSTALL_NOTE
 PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
                  "x-forwarded-proto", "cf-connecting-ip", "via")  # MT: local viewer check
 MANAGE_KEYS_URL = "https://cloud.vast.ai/manage-keys/"
@@ -704,9 +720,11 @@ def choices_for(plan, picks: dict, bucket: str) -> dict:
     return out
 
 
-def after_options(*, ours: bool) -> list[tuple[str, str]]:
+def after_options(*, ours: bool, rt: bool = False) -> list[tuple[str, str]]:
     """After the run: Stop, Destroy and Leave running for an instance this app rents; for another one Destroy is not
-    offered."""
+    offered. MT: an instance of the other app (rt) is only ever left running."""
+    if rt:
+        return [("leave", "Leave it running")]
     out = [("stop", "Stop it")]
     if ours:
         out.append(("destroy", "Destroy it"))
@@ -714,9 +732,9 @@ def after_options(*, ours: bool) -> list[tuple[str, str]]:
     return out
 
 
-def after_default(prefs_after: str, *, ours: bool) -> str:
+def after_default(prefs_after: str, *, ours: bool, rt: bool = False) -> str:
     """The saved choice (stop by default); an instance this app did not rent defaults to leaving it running."""
-    if not ours:
+    if not ours or rt:  # MT: rt: an instance of the other app
         return "leave"
     return prefs_after if prefs_after in ("stop", "destroy", "leave") else "stop"
 
@@ -2554,7 +2572,7 @@ class SendDialog:
                         ui.label(f"#{row['id']} · " + " · ".join(instance_row_text(row))).classes("rz-setting-title")
                         why = LOCAL_ONLY if starts else row.get("reason") or ("" if ok else "Not available")
                         if needs_inst and ok:  # MT: amendment 5
-                            why = INSTALL_NOTE
+                            why = install_note(row)
                         elif _is_stopped(row) and ok:
                             why = why or f"Stopped: starting it bills {per_hour(row.get('dph_total'))}."
                         if why:
@@ -2570,7 +2588,10 @@ class SendDialog:
         if gpus != self.plan_gpus:
             background_tasks.create(self.replan(gpus), name="vast replan")
         if not self.after_touched:
-            self.after = after_default(self.prefs.get("after") or "stop", ours=bool(row.get("ours")))
+            self.after = after_default(self.prefs.get("after") or "stop", ours=bool(row.get("ours")),
+                                       rt=bool(row.get("rt")))
+        if row.get("rt"):  # MT: whatever was chosen before, the other app's instance is left running
+            self.after = "leave"
         self.paint_where()
         self.paint_after()
         self.refresh()
@@ -2816,20 +2837,28 @@ class SendDialog:
             return True
         return self.target["kind"] == "rent" or bool(self.target["row"].get("ours"))
 
+    def rt(self) -> bool:  # MT: the picked instance belongs to the other app (RT_APP)
+        return bool(self.target and self.target["kind"] == "instance" and self.target["row"].get("rt"))
+
     def paint_after(self) -> None:
         self.after_box.clear()
         ours = self.ours()
+        rt = self.rt()
+        if rt:
+            self.after = "leave"
         if self.after == "destroy" and not ours:
             self.after = "leave"
         if self.after == "destroy" and not self.vast.local:
             self.after = "stop"
         with self.after_box:
-            radio = ui.radio({k: label for k, label in after_options(ours=ours)}, value=self.after) \
+            radio = ui.radio({k: label for k, label in after_options(ours=ours, rt=rt)}, value=self.after) \
                 .props("inline")
             radio.on_value_change(self.set_after)
             gpu_ph, disk_ph = self.prices()
             self.after_label = self.kit.hint(after_text(self.after, disk_ph, gpu_ph))
-            if not ours and self.target is not None:
+            if rt:
+                self.kit.hint(RT_NOTE)
+            elif not ours and self.target is not None:
                 self.kit.hint("This instance was not rented by this app, so it is left running unless you pick Stop; "
                               "Destroy is not offered.")
             with ui.row().classes("items-center gap-2") as self.idle_row:
@@ -2947,7 +2976,7 @@ class SendDialog:
         if installs:  # MT: amendment 5: install=True only after the user said yes to this, in words
             ask = getattr(self.kit, "confirm", None)
             if callable(ask):
-                yes = await ask(f"Install {APP} on instance #{t['row'].get('id')}?", INSTALL_NOTE,
+                yes = await ask(f"Install {APP} on instance #{t['row'].get('id')}?", install_note(t["row"]),
                                 ok_label="Install and send")
                 if not yes or not self.live():
                     return

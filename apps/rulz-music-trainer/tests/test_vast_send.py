@@ -93,6 +93,7 @@ class Machine:
         self.installing = False  # MT: provision_music.sh running
         self.install_runs: list[str] = []  # MT: the install commands piped there
         self.busy = False  # MT: the agent's busy (a preparation, an encode)
+        self.arriving = False  # MT (review F1): files arriving there (an upload, a fetch, provisioning)
 
     def run(self, name, entry=None):
         self.n += 1
@@ -115,7 +116,8 @@ class Machine:
                 "job_running": self.running is not None,
                 "queue": {"paused": False, "waiting": list(self.queue_waiting), "recent": []}, "jobs": jobs,
                 "trainer": {"version": self.version}, "tests_running": self.tests, "watchdog": dict(self.watchdog),
-                "autostop": {"armed": self.autostop}, "busy": {"busy": self.busy, "what": []}}
+                "autostop": {"armed": self.autostop}, "busy": {"busy": self.busy, "what": []},
+                "arriving": self.arriving}
         if self.jobs:
             name = self.running or list(self.jobs)[-1]
             job = self.jobs[name]
@@ -299,6 +301,16 @@ class FakeMarket:
         if self.stop_works:
             self.rows[iid].update(status="exited", actual_status="exited", billing=False, per_hour=0.1)
         return {"id": iid, "ok": True}
+
+    def set_label(self, *args, **kwargs):  # MT (review F2c)
+        got = bound("market.set_label", rulz_market.Market.set_label, self, *args, **kwargs)
+        iid, label = got["instance_id"], got["label"]
+        self.calls.append(("set_label", iid, label))
+        row = self.rows[iid]
+        if row["label"] or row["status"] != "running":
+            raise MarketError("has a label already", "refused", True)
+        row["label"] = label
+        return {"id": iid, "label": label}
 
     def destroy(self, *args, **kwargs):
         got = bound("market.destroy", rulz_market.Market.destroy, self, *args, **kwargs)
@@ -2474,3 +2486,113 @@ def test_mt_steps_name_the_app():
     assert labels["setup"] == "RulZ Music Trainer ready" and labels["update"] == "Update RulZ Music Trainer"
     assert send_module.STEP_KEYS == ("rent", "boot", "reach", "setup", "update", "files", "datasets", "check",
                                      "queue", "run", "download", "after")
+
+
+# ---------------------------------------------------------------- review fixes: arriving files, two apps, labels
+
+
+@pytest.mark.parametrize("after", ["stop", "destroy"])
+def test_files_still_arriving_hold_back_the_after_run_stop_and_destroy(tmp_path, after):  # review F1
+    w = World(tmp_path)
+    if after == "destroy":
+        w = World(tmp_path, ids=())
+        w.machines["500"] = Machine(500)
+        send = w.create(instance=None, rent={"offer": offer()}, after="destroy")
+        w.market.rows[500].update(status="running", actual_status="running")
+        m = w.machines["500"]
+    else:
+        send = w.create(after="stop")
+        m = w.machines["1"]
+    assert to_after(w, send["id"])["step"] == "after"
+    m.arriving = True  # an upload of another send, a fetch, or provisioning is going on there
+    for _ in range(12):
+        w.tick()
+    assert w.market.of("stop") == [] and w.market.of("destroy") == []
+    assert "a run is going there" in w.view(send["id"])["steps"][-1]["text"]
+    m.arriving = False
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done" and (w.market.of("stop") or w.market.of("destroy"))
+
+
+def test_a_failed_setup_leaves_an_instance_alone_while_files_arrive(world):  # review F1: _stop_verdict
+    world.machines["1"].arriving = True
+    snap_ok = world.mgr._stop_verdict(1)
+    assert snap_ok == ("leave", "Files are still arriving on the instance")
+    world.machines["1"].arriving = False
+    assert world.mgr._stop_verdict(1) == ("stop", "")
+
+
+def rt_row(i, **kw):
+    return mrow(i, is_rulz=False, is_rt=True, label=f"rulz-trainer-{i:08x}", **kw)
+
+
+def test_a_rulz_trainer_instance_is_installed_beside_and_only_ever_left_running(world):  # review F2a
+    m = world.machines["2"] = Machine(2)
+    m.provisioned = False
+    world.market.rows[2] = rt_row(2)
+    row = next(r for r in world.mgr.instances() if r["id"] == 2)
+    assert row["rt"] and row["install"] and send_module.RT_NOTE in row["reason"]
+    send = world.create(job="a", instance=2, install=True, after="stop")
+    assert send["after"] == "leave"  # forced
+    with pytest.raises(SendError, match="belongs to RulZ AI Trainer"):
+        world.mgr.set_after(send["id"], "stop")
+    world.until(lambda: m.install_runs)
+    m.installing, m.provisioned = False, True
+    done = world.run_to_end(send["id"])
+    assert done["state"] == "done" and world.market.of("stop") == [] and world.market.of("set_label") == []
+    assert world.market.rows[2]["label"] == "rulz-trainer-00000002"  # never relabelled
+
+
+def test_a_failed_setup_on_a_rulz_trainer_instance_never_stops_it(world):  # review F2a
+    m = world.machines["2"] = Machine(2)
+    m.provisioned = False
+    world.market.rows[2] = rt_row(2)
+    send = world.create(job="a", instance=2, install=True)
+    world.mgr._mut(send["id"], lambda x: x.update(started=True, after="stop"))  # even as if this app started it
+    world.until(lambda: m.install_runs)
+    m.installing = False  # the install died
+    done = world.run_to_end(send["id"], finish=False)
+    assert done["state"] == "failed" and world.market.of("stop") == [] and "belongs to RulZ AI Trainer" in done["error"]
+
+
+def test_an_unlabelled_instance_gets_our_label_after_the_install(world):  # review F2c
+    m = world.machines["2"] = Machine(2)
+    m.provisioned = False
+    world.market.rows[2] = mrow(2, is_rulz=False, label="")
+    send = world.create(job="a", instance=2, install=True, after="leave")
+    world.until(lambda: m.install_runs)
+    assert world.market.of("set_label") == []  # not before the install worked
+    m.installing, m.provisioned = False, True
+    done = world.run_to_end(send["id"])
+    (call,) = world.market.of("set_label")
+    label = call[2]
+    assert done["state"] == "done" and call[1] == 2 and label.startswith("rulz-music-") and len(label) == 19
+    assert world.view(send["id"])["label"] == label and world.mgr._raw(send["id"])["relabelled"] == label
+    mark = json.loads((world.root / "output" / "a" / "remote.json").read_text(encoding="utf-8"))
+    assert mark["label"] == label and world.fleet.read()["instances"]["2"]["label"] == label
+
+
+def test_an_instance_with_its_own_label_is_installed_but_never_relabelled(world):  # review F2c
+    m = world.machines["2"] = Machine(2)
+    m.provisioned = False
+    world.market.rows[2] = mrow(2, is_rulz=False, label="my-box")
+    row = next(r for r in world.mgr.instances() if r["id"] == 2)
+    assert send_module.LABELLED_NOTE in row["reason"] and "rulz-music-" in row["reason"]
+    send = world.create(job="a", instance=2, install=True, after="leave")
+    world.until(lambda: m.install_runs)
+    m.installing, m.provisioned = False, True
+    done = world.run_to_end(send["id"])
+    assert done["state"] == "done" and world.market.of("set_label") == [] and world.market.rows[2]["label"] == "my-box"
+    assert any("may treat it as its own" in w for w in done["warnings"])
+
+
+def test_a_refused_label_is_a_warning_and_the_send_goes_on(world):  # review F2c
+    m = world.machines["2"] = Machine(2)
+    m.provisioned = False
+    world.market.rows[2] = mrow(2, is_rulz=False, label="")
+    send = world.create(job="a", instance=2, install=True, after="leave")
+    world.until(lambda: m.install_runs)
+    world.market.rows[2]["label"] = "someone-was-quicker"  # vast.ai now has a label: refused, never overwritten
+    m.installing, m.provisioned = False, True
+    done = world.run_to_end(send["id"])
+    assert done["state"] == "done" and world.market.rows[2]["label"] == "someone-was-quicker"
