@@ -659,6 +659,8 @@ export interface ModelEntry {
   modifiedAt: number
   /** Runs on a vast.ai rental (docs/vast-design.md); path, files and sidecars then describe the source, not files to load here. */
   remote?: boolean
+  /** A remote Hugging Face model's architecture and name, read from the start of its file; `info` stays null for it. */
+  remoteArch?: { architecture: string; name?: string }
   /** An OpenRouter model (docs/cloud-design.md): not a file, no load settings; never set together with `remote`. */
   cloud?: CloudModelTag
 }

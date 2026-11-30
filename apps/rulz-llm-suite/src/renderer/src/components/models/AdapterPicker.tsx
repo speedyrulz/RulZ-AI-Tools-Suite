@@ -12,11 +12,14 @@ import { NumberInput } from '../ui'
 export function AdapterPicker({
   model,
   adapters,
-  onChange
+  onChange,
+  remote
 }: {
   model: ModelEntry
   adapters: LoadAdapter[]
   onChange: (adapters: LoadAdapter[]) => void
+  /** The model runs on a vast.ai rental: its adapters are uploaded from this PC when it is set up there. */
+  remote?: boolean
 }) {
   const all = useModels((s) => s.adapters)
   const choices = adapterChoices(model, all)
@@ -30,13 +33,22 @@ export function AdapterPicker({
       </Collapsible.Trigger>
       <Collapsible.Content className="mt-3 space-y-1">
         {choices.length === 0 ? (
-          <p className="text-[11px] text-faint">No adapters for this architecture in the models folder.</p>
+          <p className="text-[11px] text-faint">
+            {remote && !model.info && !model.remoteArch
+              ? 'The architecture of this model is not known yet, so no adapters can be matched.'
+              : 'No adapters for this architecture in the models folder.'}
+          </p>
         ) : (
           <>
             <p className="pb-1 text-[11px] text-faint">
               LoRA adapters are loaded with the model. The strength is the default for chats and the API server; each chat can change it
               while the model stays loaded.
             </p>
+            {remote && (
+              <p className="pb-1 text-[11px] text-faint">
+                Adapters are uploaded from this PC when the model is set up on a rental. After changing them, set the model up again.
+              </p>
+            )}
             {choices.map((a) => (
               <AdapterRow key={a.id} adapter={a} model={model} entry={adapters.find((x) => x.id === a.id)} onChange={onChange} list={adapters} />
             ))}

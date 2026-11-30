@@ -10,7 +10,8 @@ import { parseLoadConfig } from '../settings/schema'
 import { writeJsonAtomic } from '../util/jsonFile'
 import type { RentalDirectory } from './contract'
 import { remoteHandlers, type RemoteHandlers } from './ipc'
-import { RemoteModelStore, toModelEntry, type RemoteModelInput } from './models'
+import { readHfArchitecture } from './hfArch'
+import { archSourceKey, hfUrl, RemoteModelStore, toModelEntry, type RemoteModelInput } from './models'
 import { SshRentalOps } from './ops'
 import { createRemoteLauncher } from './remoteServer'
 import { RentalManager } from './rentals'
@@ -46,6 +47,8 @@ export interface RemoteServiceDeps {
   onChange: (state: RemoteState) => void
   /** The remote models changed: the model list has to be sent again. */
   onModels: () => void
+  /** For reading a Hugging Face model's architecture; default is the global fetch. */
+  fetch?: typeof fetch
 }
 
 type Channel = keyof RemoteHandlers | 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel'
@@ -77,6 +80,26 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     filePath: join(deps.userData, 'remote-secrets.json')
   })
   const store = new RemoteModelStore(join(deps.userData, 'remote-models.json'))
+  // Hugging Face models whose architecture was looked up (or is being) in this run, by id and file: tried once each.
+  const archTried = new Set<string>()
+  /**
+   * Reads the architecture of a Hugging Face model from the start of its file and stores it. Never throws: a model whose
+   * file cannot be read (offline, gated without a token, not a GGUF) just stays without one.
+   */
+  const readArch = async (id: string, again = false): Promise<void> => {
+    const def = store.get(id)
+    if (!def || def.source.kind !== 'hf' || def.arch) return
+    const key = archSourceKey(def.source)
+    if (archTried.has(id + key) && !again) return
+    archTried.add(id + key)
+    try {
+      const token = (await secrets.hfToken())?.value ?? null
+      const arch = await readHfArchitecture(hfUrl(def.source, def.source.file), { token, fetch: deps.fetch })
+      if (await store.setArch(id, key, arch)) changed()
+    } catch (err) {
+      console.warn(`Could not read the architecture of ${id}: ${secrets.scrub(err instanceof Error ? err.message : String(err))}`)
+    }
+  }
   const entry = (id: string): ModelEntry | undefined => {
     const def = store.get(id)
     return def ? toModelEntry(def, deps.getLocalModel) : undefined
@@ -183,7 +206,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         return r ? estimate(model, parseLoadConfig(config), r.gpus) : null
       },
       'remote:saveModel': async (def: RemoteModelInput) => {
-        await store.save(def)
+        const saved = await store.save(def)
+        // In the background: a slow or refused read must not hold up the save. It reads again when the file changed.
+        if (saved.source.kind === 'hf' && !saved.arch) void readArch(saved.id, true)
         return changed()
       },
       'remote:deleteModel': async (modelId: string) => {
@@ -196,6 +221,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     } as RemoteService['handlers'],
     load: async () => {
       await store.load()
+      for (const d of store.list()) if (d.source.kind === 'hf' && !d.arch) void readArch(d.id)
       await manager.load()
       manager.startTicking()
     }
