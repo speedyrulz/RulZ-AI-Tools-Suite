@@ -1802,6 +1802,21 @@ class Fleet:
             raise Refused((done.stderr or b"").decode("utf-8", "replace").strip() or "stop failed")
         return dict(json.loads(done.stdout), instance=inst["id"])
 
+    def stop_entry(self, entry: str, kill: bool = False) -> dict:
+        """MT: the Monitor's Stop of a sent run: the run record of this entry id (never matched by job name), on its
+        instance, while the record says it runs; the agent's stop always gets --job (it refuses when another job has
+        taken over there). A refusal is raised as it is: no wider stop is ever tried after it."""
+        rec = next((r for r in self.runs() if entry and r.get("entry") == entry), None)
+        if rec is None or rec.get("state") != "running":
+            raise Refused("That run is not running on vast.ai (as far as the last look saw), so nothing was stopped.")
+        inst = self.instance(rec["instance"])
+        done = self.remote_for(inst).agent("stop", *(["--kill"] if kill else []), "--job", str(rec["job"]),
+                                           retry=False)
+        if done.returncode != 0:
+            raise Refused((done.stderr or b"").decode("utf-8", "replace").strip().removeprefix("[refused] ")
+                          or "stop failed")
+        return dict(json.loads(done.stdout), instance=inst["id"])
+
     # ---------------------------------------------------------------- an instance itself: reboot, update, its WebUI
 
     def _rebooting(self, inst: dict) -> bool:

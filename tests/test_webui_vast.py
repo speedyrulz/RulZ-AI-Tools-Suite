@@ -433,7 +433,7 @@ def test_amendment_5_running_instance_without_install_shows_install_rulz_music_t
               "is_rulz": False, "ours": False}
     assert v.instance_needs_install(unprov) is True
     assert "Install RulZ Music Trainer on it" in v.instance_row_text(unprov)
-    assert "takes about 10 minutes and changes nothing at vast.ai" in v.INSTALL_NOTE
+    assert "takes about 10 minutes" in v.INSTALL_NOTE and "rulz-music-" in v.INSTALL_NOTE  # review F2c
     explicit_false = {"id": 16, "status": "running", "gpu_name": "RTX 4090", "num_gpus": 1, "per_hour": 0.45,
                       "is_rulz": True, "provisioned": False}
     assert v.instance_needs_install(explicit_false) is True
@@ -1041,7 +1041,7 @@ async def test_sa3_send_blocks_and_opens_license_dialog_until_accepted_then_show
         user.find(kind=ui.button, content="Send to vast.ai").click()
         await user.should_see(v.SA3_LICENSE_NOTE, retries=40)
         await user.should_see("Install RulZ Music Trainer on it", retries=40)
-        await user.should_see("takes about 10 minutes and changes nothing at vast.ai", retries=40)
+        await user.should_see("takes about 10 minutes", retries=40)  # review F2c: the label sentence follows
 
 
 @pytest.mark.anyio
@@ -1078,10 +1078,16 @@ async def test_monitor_shows_remote_run_instance_sends_card_and_stops_via_fleet(
 
     stopped_calls: list[str] = []
 
-    class FakeFleet:
-        def stop_run(self, name: str, kill: bool = False):
-            stopped_calls.append(name)
+    class FakeFleet:  # review F4: the run record of this entry, and a stop of that entry only
+        def runs(self):
+            return [{"key": "4242-r", "instance": 4242, "job": "remote-job", "entry": "e1", "state": "running"}]
+
+        def stop_entry(self, entry: str, kill: bool = False):
+            stopped_calls.append(entry)
             return {"ok": True}
+
+        def stop_run(self, name: str, kill: bool = False):
+            raise AssertionError("never the job- or instance-wide stop")
 
     class FakeMgr:
         fleet = FakeFleet()
@@ -1108,8 +1114,69 @@ async def test_monitor_shows_remote_run_instance_sends_card_and_stops_via_fleet(
         user.find(kind=ui.button, content="Stop").click()
         await user.should_see("Stop and save", retries=30)
         user.find(kind=ui.button, content="Stop and save").click()
-        assert await wait_until(lambda: stopped_calls == ["remote-job"])
+        assert await wait_until(lambda: stopped_calls == ["e1"])
         assert not (run_dir / "STOP").exists()  # stopped via Fleet, not a local STOP file
+
+
+def test_a_refused_remote_stop_is_raised_and_nothing_else_is_tried():  # review F4
+    calls = []
+
+    class Fleet:
+        def runs(self):
+            return [{"entry": "e1", "state": "running", "job": "remote-job", "instance": 4242}]
+
+        def stop_entry(self, entry, kill=False):
+            calls.append(("stop_entry", entry))
+            raise RuntimeError("another job runs there")
+
+        def stop_run(self, name, kill=False):
+            calls.append(("stop_run", name))
+            return {"ok": True}
+
+    class Mgr:
+        fleet = Fleet()
+
+        def get(self, sid):
+            return {"id": sid, "state": "running", "step": "run", "steps": [{"key": "run", "state": "going"}]}
+
+        def cancel(self, sid, instance_action="keep"):
+            calls.append(("cancel", sid))
+
+    old = (v.SERVICES.manager, v.SERVICES.fleet)
+    v.SERVICES.manager, v.SERVICES.fleet = Mgr(), Mgr.fleet
+    try:
+        remote = {"instance": 4242, "job": "remote-job", "entry": "e1", "send": "s1"}
+        with pytest.raises(RuntimeError, match="another job runs there"):
+            monitor_page.stop_remote_run(remote)
+        assert calls == [("stop_entry", "e1")]  # one call; no fall back to the instance
+    finally:
+        v.SERVICES.manager, v.SERVICES.fleet = old
+
+
+def test_the_remote_stop_button_follows_the_fleets_run_record():  # review F4
+    state = {"rows": []}
+
+    class Fleet:
+        def runs(self):
+            return state["rows"]
+
+    class Mgr:
+        fleet = Fleet()
+
+    old = (v.SERVICES.manager, v.SERVICES.fleet)
+    v.SERVICES.manager, v.SERVICES.fleet = Mgr(), Mgr.fleet
+    try:
+        remote = {"instance": 4242, "job": "remote-job", "entry": "e1", "send": "s1"}
+        assert monitor_page.remote_stoppable(remote) is False  # no record (status.json alone says nothing)
+        state["rows"] = [{"entry": "other", "state": "running", "job": "remote-job"}]
+        assert monitor_page.remote_stoppable(remote) is False  # matched by entry, never by job name
+        state["rows"] = [{"entry": "e1", "state": "done", "job": "remote-job"}]
+        assert monitor_page.remote_stoppable(remote) is False
+        state["rows"] = [{"entry": "e1", "state": "running", "job": "remote-job"}]
+        assert monitor_page.remote_stoppable(remote) is True
+        assert monitor_page.remote_stoppable(None) is False
+    finally:
+        v.SERVICES.manager, v.SERVICES.fleet = old
 
 
 @pytest.mark.anyio
@@ -1257,7 +1324,7 @@ async def test_send_dialog_installs_only_after_the_user_confirms_and_sends_into_
         user.find(kind=ui.button, content="Send to vast.ai").click()
         if needs:
             await user.should_see("Install RulZ Music Trainer on it", retries=40)
-            await user.should_see("takes about 10 minutes and changes nothing at vast.ai", retries=40)
+            await user.should_see("takes about 10 minutes", retries=40)  # review F2c: the label sentence follows
         else:
             await user.should_see("#77", retries=40)
             await user.should_not_see("Install RulZ Music Trainer on it")
@@ -1273,7 +1340,7 @@ async def test_send_dialog_installs_only_after_the_user_confirms_and_sends_into_
             return
         assert await wait_until(lambda: len(calls) == 1)
     if needs:
-        assert asked[0][1] == v.INSTALL_NOTE and "takes about 10 minutes" in asked[0][1]
+        assert asked[0][1].startswith(v.INSTALL_NOTE) and "takes about 10 minutes" in asked[0][1]
     else:
         assert asked == []  # nothing to install: no question
     assert calls[0]["install"] is needs and calls[0]["instance"] == 77 and calls[0]["job"] == "inst-send"
