@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]  # MT: the app root (this file is in rulzmusic/common/)
 AUTOSTOP_FILE = ROOT / "output" / "_autostop.json"
 GB = 1024 ** 3
 DISK_WARN_GB = 15.0  # a few checkpoints and their samples

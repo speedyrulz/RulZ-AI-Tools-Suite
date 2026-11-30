@@ -1,0 +1,16 @@
+[
+  {
+    "file": "scripts/vast/_storage.py",
+    "source": "apps/RulzTrainer/rulztrainer/storage.py",
+    "source_version": "4.12.1",
+    "status": "same",
+    "source_sha256": "82d4d3931dd15bd9e426ad3865c0afdeaa49b8f483b166468026474b77c9ad89"
+  },
+  {
+    "file": "scripts/vast/_train_queue.py",
+    "source": "apps/RulzTrainer/rulztrainer/train_queue.py",
+    "source_version": "4.12.1",
+    "status": "same",
+    "source_sha256": "bbf71bbe623f73ad21c088556be47492047b6e8137dfdb6307bcd3bbe5dded31"
+  }
+]
