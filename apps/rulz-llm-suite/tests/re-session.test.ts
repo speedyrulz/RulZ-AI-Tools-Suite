@@ -681,3 +681,75 @@ describe("the model's own Reverse engineering settings", () => {
     expect(r.conversation.sampling).toEqual(reSampling(DEFAULT_SAMPLING))
   })
 })
+
+describe('skills in a practice session', () => {
+  const SKILLS = 'Skills\nYou have skills.\n- alpha: First skill\n- beta: Second skill\n\nHow to use them: call rulz__load_skill.'
+  const rulz = { name: 'rulz', transport: 'builtin' as const, state: 'connected' as const, log: [], tools: ['load_skill', 'list_directory'].map((n) => ({ qualifiedName: `rulz__${n}`, server: 'rulz', name: n, description: n, inputSchema: { type: 'object', properties: {} } })) }
+  const withRulz = (h: Harness): void => void (h.deps.servers = () => [...SERVERS, rulz])
+
+  it('adds the skills section and the tool to a session whose run has skills on', async () => {
+    const h = harness([{ tools: [{ name: 'rulz__load_skill', args: '{"name":"alpha"}' }] }, { content: 'ANSWER: 42' }])
+    withRulz(h)
+    h.deps.skillsSection = async () => SKILLS
+    const r = await runSession(h.deps, { ...h.spec, skills: true })
+    expect(r.conversation.systemPrompt).toBe(`${RE_SYSTEM_PROMPT}\n\n${SKILLS}`)
+    expect(String(h.requests[0].messages[0].content)).toContain('- beta: Second skill')
+    expect(r.conversation.re?.skills).toBe(true)
+    expect(r.conversation.activeTools).toContain('rulz__load_skill')
+    expect(h.requests[0].tools).toMatchObject({ skills: true, practice: true })
+    // The call runs without asking (confirmToolCalls is on) and is part of the recorded chat like other calls.
+    expect(h.toolCalls).toEqual([{ name: 'rulz__load_skill', arguments: '{"name":"alpha"}' }])
+    const call = r.conversation.messages.flatMap((m) => m.toolCalls ?? [])[0]
+    expect(call).toMatchObject({ name: 'rulz__load_skill', status: 'done', result: 'result of rulz__load_skill' })
+    expect(r.conversation.re?.outcome).toBe('solved')
+  })
+
+  it('lets a model on a rented instance or at OpenRouter load a skill (it reads only local skill text)', async () => {
+    for (const spec of [{ remote: true }, { modelId: 'vast/m' }, { modelId: 'openrouter/vendor/model' }]) {
+      const h = harness([{ tools: [{ name: 'rulz__load_skill', args: '{"name":"alpha"}' }, { name: 'rulz__list_directory', args: '{"path":"C:\\\\Users"}' }] }, { content: 'ANSWER: 42' }])
+      withRulz(h)
+      h.deps.skillsSection = async () => SKILLS
+      const r = await runSession(h.deps, { ...h.spec, ...spec, skills: true })
+      const calls = r.conversation.messages.flatMap((m) => m.toolCalls ?? [])
+      expect(calls.map((c) => c.status), JSON.stringify(spec)).toEqual(['done', 'denied'])
+      expect(h.toolCalls.map((c) => c.name)).toEqual(['rulz__load_skill'])
+    }
+  })
+
+  it('adds nothing and offers no tool when the run has skills off, or says nothing about them', async () => {
+    for (const skills of [undefined, false]) {
+      const h = harness([{ tools: [{ name: 'rulz__load_skill', args: '{"name":"alpha"}' }] }, { content: 'ANSWER: 42' }])
+      withRulz(h)
+      let asked = 0
+      h.deps.skillsSection = async () => (asked++, SKILLS)
+      const r = await runSession(h.deps, { ...h.spec, ...(skills === undefined ? {} : { skills }) })
+      expect(asked).toBe(0)
+      expect(r.conversation.systemPrompt).toBe(RE_SYSTEM_PROMPT)
+      expect(r.conversation.re?.skills).toBeUndefined()
+      expect(r.conversation.activeTools).not.toContain('rulz__load_skill')
+      expect(h.requests[0].tools).not.toHaveProperty('skills')
+      // A model that calls it anyway is told it is not there; nothing runs.
+      expect(h.toolCalls).toEqual([])
+      expect(r.conversation.messages.flatMap((m) => m.toolCalls ?? [])[0]).toMatchObject({ status: 'error', result: expect.stringContaining('not available') })
+    }
+  })
+
+  it('starts without skills when none are found or reading them fails', async () => {
+    for (const section of ['', 'throws']) {
+      const h = harness([{ content: 'ANSWER: 42' }])
+      withRulz(h)
+      const warned: string[] = []
+      h.deps.warn = (m) => void warned.push(m)
+      h.deps.skillsSection = async () => {
+        if (section) throw new Error('disk gone')
+        return ''
+      }
+      const r = await runSession(h.deps, { ...h.spec, skills: true })
+      expect(r.conversation.systemPrompt).toBe(RE_SYSTEM_PROMPT)
+      expect(r.conversation.re?.skills).toBeUndefined()
+      expect(h.requests[0].tools).not.toHaveProperty('skills')
+      expect(warned.length).toBe(section ? 1 : 0)
+      expect(r.conversation.re?.outcome).toBe('solved')
+    }
+  })
+})

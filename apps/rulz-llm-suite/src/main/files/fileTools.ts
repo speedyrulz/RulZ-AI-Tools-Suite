@@ -92,6 +92,19 @@ export const FILE_TOOL_DEFS: FileToolDef[] = [
       },
       required: ['path']
     }
+  },
+  {
+    name: 'load_skill',
+    description:
+      'Load the full text of a skill (a written method with prompt templates) from the skills listed in the system prompt. ' +
+      'Give the skill name exactly as listed. It reads no files of yours.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The skill name from the list, e.g. "reap-02-feature-tracing-any-program".' }
+      },
+      required: ['name']
+    }
   }
 ]
 
@@ -431,6 +444,8 @@ export async function readFile(args: { path?: unknown; offset?: unknown; limit?:
 /** What the main process hands the file tools: the reader that parses PDFs off the main thread (none = no PDF reading). */
 export interface FileToolDeps {
   pdf?: PdfReader
+  /** Returns a loaded skill's text by name (none = no skills). It never reads anything but the skills the app holds. */
+  skills?: { load(name: unknown): Promise<{ text: string; isError: boolean }> }
 }
 
 export function runFileTool(
@@ -442,6 +457,7 @@ export function runFileTool(
 ): Promise<{ text: string; isError: boolean }> {
   if (name === 'list_directory') return listDirectory(args)
   if (name === 'find_files') return findFiles(args, signal)
+  if (name === 'load_skill') return deps.skills ? deps.skills.load(args.name) : Promise.resolve({ text: 'No skills are available.', isError: true })
   if (name === 'read_pdf') {
     let full: string
     try {

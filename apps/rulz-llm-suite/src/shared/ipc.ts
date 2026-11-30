@@ -37,6 +37,7 @@ import type {
   ReGenerateProgress,
   ReGenerateRequest,
   RePracticeInfo,
+  ReSkillsInfo,
   RePracticeTask,
   ReTraceInfo,
   StreamEvent,
@@ -168,6 +169,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   're:dataFolder': () => string
   /** Whether the built-in calc server can run (it needs Python 3). */
   're:calcStatus': () => { available: boolean; python: string | null }
+  /** The skill library: the system prompt section and the counts. `reload` re-reads both folders. */
+  're:skills': (reload?: boolean) => ReSkillsInfo
   're:practiceList': (kitDir: string) => RePracticeInfo
   /** Copies a practice task's binary into a fresh work folder. */
   're:practicePrepare': (kitDir: string, taskId: string) => { target: string; prompt: string; family: string; tier: string }

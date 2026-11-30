@@ -4,13 +4,14 @@
 // a scripted model.
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { modePromptExtra, modeSampling, withPromptExtra, type ModelModeDefaults } from '@shared/modes'
+import { withSkillsSection } from '@shared/skills'
 import { isCloudModelId } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
 import { REMOTE_DENIAL, UNATTENDED_DENIAL, type TurnEndReason } from '@shared/batch'
 import {
-  RE_STARTER_TOOLS,
   RE_SYSTEM_PROMPT,
   reFirstMessage,
+  reStarterTools,
   remoteRoots,
   runsWithoutAsking,
   shouldGradePractice
@@ -81,6 +82,8 @@ export interface SessionDeps {
   watched(conversationId: string): boolean
   /** The model's own settings per mode (read when the session starts); none = what RE practice always used. */
   modeDefaults?(modelId: string): ModelModeDefaults | undefined
+  /** The skills section for the system prompt ('' = no skills found). Read when the session starts, for sessions with skills on. */
+  skillsSection?(): Promise<string>
   /** A save failed, or something else worth a line in the log. */
   warn?(message: string): void
 }
@@ -103,6 +106,8 @@ export interface SessionSpec {
   signal: AbortSignal
   /** Rounds of tool calls before the session must answer; default settings.re.maxToolRounds. */
   maxToolRounds?: number
+  /** The run (or task) has skills on: the system prompt lists them and the session has the skill tool. Absent = off. */
+  skills?: boolean
 }
 
 export interface SessionResult {
@@ -145,8 +150,18 @@ function abortReasonOf(signal: AbortSignal): AbortReason {
 
 export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<SessionResult> {
   const first = deps.settings()
-  const starterTools = availableToolsOf(deps.servers(), first, { clone: false, practice: true })
-  const starter = RE_STARTER_TOOLS.flatMap((n) => {
+  // Skills only when the section has something to list: the tool is then there for the session's whole life.
+  let skillsSection = ''
+  if (spec.skills && deps.skillsSection) {
+    try {
+      skillsSection = await deps.skillsSection()
+    } catch (e) {
+      deps.warn?.(`Skills could not be read: ${errorText(e)}`)
+    }
+  }
+  const skills = skillsSection !== ''
+  const starterTools = availableToolsOf(deps.servers(), first, { clone: false, practice: true, skills })
+  const starter = reStarterTools(skills).flatMap((n) => {
     const t = resolveTool(starterTools, n)
     return t ? [t.qualifiedName] : []
   })
@@ -160,12 +175,12 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
     createdAt: startedAt,
     updatedAt: startedAt,
     modelId: spec.modelId,
-    systemPrompt: withPromptExtra(RE_SYSTEM_PROMPT, modePromptExtra(modes, 're')),
+    systemPrompt: withPromptExtra(withSkillsSection(RE_SYSTEM_PROMPT, skillsSection), modePromptExtra(modes, 're')),
     sampling: modeSampling('re', modes, first.defaultSampling ?? DEFAULT_SAMPLING),
     adapters: null,
     presetId: null,
     activeTools: starter,
-    re: { target: spec.target, goal: spec.goal, collect: spec.collect, outcome: 'unrated', practice: spec.practice, clone: undefined },
+    re: { target: spec.target, goal: spec.goal, collect: spec.collect, outcome: 'unrated', practice: spec.practice, clone: undefined, ...(skills ? { skills } : {}) },
     messages: [{ id: deps.uid(), role: 'user', content: reFirstMessage(spec.goal, spec.target), attachments: undefined, createdAt: startedAt }]
   }
 
@@ -306,7 +321,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
       sampling: conv.sampling,
       adapters: conv.adapters ?? null,
       overflow: s.contextOverflow ?? 'truncateMiddle',
-      tools: toolRequestOf(servers, s, conv.activeTools, { re: true, practice: true }),
+      tools: toolRequestOf(servers, s, conv.activeTools, { re: true, practice: true, skills }),
       record: conv.re?.collect ? { conversationId: conv.id } : undefined
     }
     currentRequest = requestId
@@ -379,7 +394,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
       }
       const s = deps.settings()
       const servers = deps.servers()
-      const tools = availableToolsOf(servers, s, { clone: false, practice: true })
+      const tools = availableToolsOf(servers, s, { clone: false, practice: true, skills })
       const tokensOf = (names: string[]): number => tokensOfNames(servers, names)
       const budget = toolBudgetOf(s, { re: true })
       if (META_TOOLS.has(call.name)) {
@@ -400,7 +415,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
         updateCall(messageId, call.id, { name: call.name })
       }
       // Calling a tool keeps it loaded and marks it recently used.
-      if (effectiveToolModeOf(servers, s, { re: true, practice: true }) === 'dynamic') {
+      if (effectiveToolModeOf(servers, s, { re: true, practice: true, skills }) === 'dynamic') {
         conv = { ...conv, activeTools: loadToolNames(conv.activeTools ?? [], [target.qualifiedName], budget, tokensOf).active }
       }
       // Static analysis runs without asking; anything else is refused, because nobody is there to ask.

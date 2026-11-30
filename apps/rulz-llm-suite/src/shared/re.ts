@@ -13,8 +13,17 @@ export const DEFAULT_RE_SETTINGS: ReSettings = {
   maxToolRounds: 80,
   toolBudgetTokens: 16000,
   recordApi: true,
-  cloneMaxToolRounds: 400
+  cloneMaxToolRounds: 400,
+  skills: true,
+  skillsDir: '',
+  practiceSkills: false
 }
+
+/** Built-in tool that returns a skill's text. Offered only to RE sessions that have skills on. */
+export const SKILL_TOOL = 'rulz__load_skill'
+
+/** The tools an RE session starts with: REA's starters, and the skill tool when its skills are on. */
+export const reStarterTools = (skills: boolean): string[] => [...RE_STARTER_TOOLS, ...(skills ? [SKILL_TOOL] : [])]
 
 /**
  * Header another app sends on /v1/chat/completions to have the request recorded as part of an RE
@@ -244,6 +253,8 @@ export function remoteRoots(re: Pick<ReSession, 'target' | 'practice' | 'clone'>
 function insideRemoteFence(tool: NamedTool, call: RemoteCall): boolean {
   if (!isStaticReTool(tool.server, tool.name) && !(tool.server === 'rea' && tool.name === 'open_binary')) return false
   if (tool.server === 'calc') return true
+  // Reads only the skill texts the app holds: no path, nothing of the target's.
+  if (tool.server === 'rulz' && tool.name === 'load_skill') return true
   // The main process holds writes to the clone's output folder. Reads it also allows next to the target, which is more than this session's files.
   if (tool.server === 'rulz' && tool.name === 'write_file') return true
   if (tool.server === 'rulz' && tool.name === 'read_file' && isPlainRelative(call.args)) return true
@@ -269,6 +280,8 @@ function isPlainRelative(args: string): boolean {
  */
 export function runsWithoutAsking(s: ApprovalSettings, tool: NamedTool, re: boolean, remote?: RemoteCall): boolean {
   if (remote && !(re && insideRemoteFence(tool, remote))) return false
+  // The skill tool only returns skill text the app holds, so it never asks (a batch run would refuse it otherwise).
+  if (re && tool.server === 'rulz' && tool.name === 'load_skill') return true
   return !s.confirmToolCalls || s.allowedTools.includes(tool.qualifiedName) || (re && s.re.autoApproveStatic && isStaticReTool(tool.server, tool.name))
 }
 
