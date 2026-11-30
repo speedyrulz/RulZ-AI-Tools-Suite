@@ -149,7 +149,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
             <Input value={baseModelId} placeholder="org/model-name" disabled={running} onChange={(e) => setBaseModelId(e.target.value)} />
           </Field>
           <p className="-mt-2 text-[11px] text-faint">
-            If you leave both empty, the base model named in adapter_config.json is used, and its config may be downloaded from the Hugging Face Hub.
+            If you leave both empty, the base model named in adapter_config.json is used, and its config may be downloaded from the Hugging Face Hub. Inkling 2 adapters trained with Transformers are handled automatically.
           </p>
           <div className="grid grid-cols-[140px_1fr] gap-3">
             <Field label="Output type">

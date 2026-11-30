@@ -65,6 +65,8 @@ export interface RemoteService {
   load: () => Promise<void>
   /** An error's text without any key or token. */
   scrub: (err: unknown) => string
+  /** The Hugging Face token (saved in the app or from the environment), or null. */
+  hfToken: () => Promise<string | null>
 }
 
 export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
@@ -187,6 +189,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     models: () => store.list().map((d) => toModelEntry(d, deps.getLocalModel)),
     host,
     scrub: (err) => secrets.scrub(err instanceof Error ? err.message : String(err)),
+    hfToken: async () => (await secrets.hfToken())?.value ?? null,
     handlers: {
       ...remoteHandlers(manager),
       'remote:load': async (rentalId: number, modelId: string, config: LoadConfig | null) => {
