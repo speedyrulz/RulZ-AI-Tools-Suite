@@ -699,12 +699,13 @@ def tiny_model_config(medium_like: bool = False, latent_dim: int = 16, text_toke
     if medium_like:
         encoder = {**same, "use_snake": False, "use_dilated_conv": False, "conformer": False, "layer_scale": False,
                    "conv_bias": False, "enable_inner_layer_dropout": False, "sliding_window": [1, 1]}
-        decoder = {**encoder, "in_channels": None, "out_channels": 512, "sinusoidal_blocks": [1]}
+        encoder["mask_noise"] = 0.001  # as SAME-L: the encoder and decoder add noise to their new tokens
+        decoder = {**encoder, "in_channels": None, "out_channels": 512, "sinusoidal_blocks": [1], "mask_noise": 0.1}
     else:
         encoder = {**same, "mapping_style": "none", "dyt": True, "chunk_size": 32, "chunk_midpoint_shift": True,
                    "conv_mapping": False}
         decoder = {**encoder, "in_channels": None, "out_channels": 512, "sinusoidal_blocks": [0],
-                   "conv_mapping": True, "freeze_backbone": False}
+                   "conv_mapping": True, "freeze_backbone": False, "mask_noise": 0.01}  # SAME-S: decoder only
     decoder.pop("in_channels")
     return {
         "model_type": "diffusion_cond_inpaint",

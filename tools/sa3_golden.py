@@ -216,10 +216,22 @@ def main(argv: list[str] | None = None) -> int:
         audio = torch.randn(2, 4096 * 7 + 1234, generator=gen) * 0.2
         ae = official.pretransform.model.float()
         with torch.no_grad():
+            # SAME adds mask_noise * randn to its new tokens even in eval mode (SAME-L encoder 0.001, decoders
+            # 0.01 / 0.1): both sides are drawn with the same seed
+            torch.manual_seed(args.seed + 1)
             ref = ae.encode_audio(ae.preprocess_audio_for_encoder(audio, st.SAMPLE_RATE)).transpose(1, 2)
-            report.check("SAME encode, vendored vs official", float((codec.encode(audio) - ref).abs().max()))
-            report.check("SAME decode, vendored vs official",
-                         float((codec.decode(ref) - ae.decode_audio(ref.transpose(1, 2)).clamp(-1, 1)).abs().max()))
+            torch.manual_seed(args.seed + 1)
+            report.check("SAME encode, vendored vs official (same seed)",
+                         float((codec.encode(audio) - ref).abs().max()))
+            torch.manual_seed(args.seed + 2)
+            mine_wave = codec.decode(ref)
+            torch.manual_seed(args.seed + 2)
+            report.check("SAME decode, vendored vs official (same seed)",
+                         float((mine_wave - ae.decode_audio(ref.transpose(1, 2)).clamp(-1, 1)).abs().max()))
+            torch.manual_seed(args.seed + 3)
+            again = codec.encode(audio)
+            print(f"  SAME encode drawn twice without the same seed differs by {float((again - ref).abs().max()):.3e}"
+                  " (the encoder's mask_noise)")
         official = official.to(dtype)
 
         # 2. adapters: the official wrapper adds its own; this app's injection gets the same values
