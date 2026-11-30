@@ -463,6 +463,10 @@ def extract(stream, dest: Path, *, progress=None, allowed=None) -> None:
             for member in tar:
                 if not member_allowed(member.name, allowed):  # MT: before tar writes anything of it
                     raise tarfile.TarError(f"the instance sent a file that was not asked for: {member.name[:120]!r}")
+                # MT: 0.9.0 review, only plain files and folders: a link member (even one that stays inside dest, which
+                # the data filter allows) would point a listed name at another file and redirect a later write
+                if not (member.isfile() or member.isdir()):
+                    raise tarfile.TarError(f"the instance sent a link or a special file: {member.name[:120]!r}")
                 yield member
                 if member.isfile() and progress:
                     progress(0, 1)
