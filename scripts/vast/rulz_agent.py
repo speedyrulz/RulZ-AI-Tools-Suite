@@ -441,6 +441,66 @@ def all_job_dirs() -> list[Path]:
     return sorted(dirs, key=lambda d: d.stat().st_mtime, reverse=True)
 
 
+# MT: races (0.9.0): output/<race>/race.json, the folder of a whole race
+RACE_LIST_FILES = ("race.json", "status.json")  # a race folder lists these only: its runs are listed as their own jobs
+
+
+def race_data(d: Path) -> dict | None:
+    """The race.json of a race folder, or None when `d` is not one (missing, half-written, no runs list)."""
+    data = read_json(d / "race.json")
+    return data if isinstance(data, dict) and isinstance(data.get("runs"), list) else None
+
+
+def race_running(d: Path, data: dict, state: dict) -> bool:
+    """Whether busy() names this race: its runner (a race record whose job_dir is the folder) or one of its runs."""
+    try:
+        mine = d.resolve()
+    except OSError:
+        return False
+    runs = set()
+    for run in data.get("runs") or []:
+        if not isinstance(run, dict) or not run.get("job_dir"):
+            continue
+        try:
+            runs.add(Path(run["job_dir"]).resolve())
+        except (OSError, TypeError):
+            continue
+    for item in state["what"]:
+        if not item.get("job_dir"):
+            continue
+        try:
+            there = Path(item["job_dir"]).resolve()
+        except OSError:
+            continue
+        if (item.get("kind") == "race" and there == mine) or (item.get("kind") == "race-run" and there in runs):
+            return True
+    return False
+
+
+def race_state(raw: str | None, running: bool) -> str:
+    """The job vocabulary for a race: running while busy() names it, else done / ended (stopped, or never finished) /
+    error (the runner failed)."""
+    if running:
+        return "running"
+    return {"done": "done", "failed": "error"}.get(str(raw), "ended")
+
+
+def race_rows(state: dict | None = None) -> list[dict]:
+    """The snapshot's `races`: [{"name", "state", "current", "runs": [{"name", "state"}], "entry"}], newest first."""
+    state = busy() if state is None else state
+    rows = []
+    for d in all_job_dirs():
+        data = race_data(d)
+        if data is None:
+            continue
+        runs = [{"name": str(r.get("name")), "state": str(r.get("state") or "")} for r in data["runs"]
+                if isinstance(r, dict) and r.get("name")]
+        current = next((r["name"] for r in runs if r["state"] == "running"), None)
+        rows.append({"name": d.name, "state": race_state(data.get("state"), race_running(d, data, state)),
+                     "current": current, "runs": runs, "entry": entry_of(d), "setting": data.get("setting")})
+    return rows
+
+
 # MT: busy() decides which job runs
 def cmd_jobs(args) -> int:
     state = busy()
@@ -469,6 +529,7 @@ def cmd_snapshot(args) -> int:
         running = job_dir_busy(d, state)
         jobs.append(dict(job_line(d, running), run_id=status.get("run_id"), state=job_state(status, running)))
     data["jobs"] = jobs
+    data["races"] = race_rows(state)  # MT: whole races (their runs are in jobs too)
     data["tests_running"] = 0  # MT: no LoRA tests; the key stays for the Fleet's reader
     data["watchdog"] = watchdog_block(data["now"])
     data["autostop"] = autostop_block()
@@ -611,7 +672,12 @@ def cmd_files(args) -> int:
     """A job's files to fetch: {"base": folder, "files": [{"path" under base, "size", "mtime"}]}. --what picks logs
     (default), samples, exports, checkpoints, all (those four) or tree (every file of the run); --step keeps that
     step's samples and checkpoint."""
-    d = job_dir(args.name)
+    asked = OUTPUT / args.name if args.name and Path(args.name).name == args.name and args.name not in (".", "..") else None
+    d = asked if asked is not None and asked.is_dir() and race_data(asked) is not None else job_dir(args.name)
+    if race_data(d) is not None:  # MT: a race folder lists race.json and status.json only (its runs are their own jobs)
+        files = [row for row in (listing_row(d, d / name) for name in RACE_LIST_FILES) if row is not None]
+        show({"base": str(d.parent.resolve()), "files": files})
+        return 0
     what = set(args.what or ["logs"])
     if "tree" in what:  # every file of the run (the check before a destroy)
         if what != {"tree"}:
@@ -761,7 +827,153 @@ def busy_message(state: dict) -> str:
 
 
 # MT: start --entry writes remote_entry.json, spawns the trainer detached, writes MT's job record; no queue, preset, race rows or overwrite
-def cmd_start(args) -> int:
+def cmd_start(args) -> int:  # MT: 0.9.0 --race goes to cmd_start_race, the rest is cmd_start_run (RT's start)
+    if getattr(args, "race", False):
+        try:
+            return cmd_start_race(args)
+        except Refused as e:  # MT: a race start answers {"error": sentence} on stdout as well (exit 1, [refused] on stderr)
+            show({"error": str(e)})
+            raise
+    return cmd_start_run(args)
+
+
+# MT: 0.9.0: the race request ({config, race, runs}) in the sent-config slot (the script itself is stdin over ssh)
+def read_race_request() -> dict:
+    """`start --race`'s input, JSON: `{"config", "race": {"name", "setting", "values"}, "runs": [names]}`. It comes in
+    the sent-config slot (rulz_remote.py writes it there: the script itself is stdin over ssh), else from stdin."""
+    text = ""
+    if SENT_CONFIG:
+        text = read_sent_config().decode("utf-8", "replace")
+    else:
+        try:
+            text = "" if sys.stdin.isatty() else sys.stdin.read()
+        except (OSError, ValueError):  # no stdin to read (a harness)
+            text = ""
+    try:
+        data = json.loads(text) if text.strip() else None
+    except ValueError as e:
+        raise Refused(f"The race request is not readable: {e}") from e
+    if not isinstance(data, dict):
+        raise Refused("start --race needs the race request (the PC sends it along).")
+    race, runs = data.get("race"), data.get("runs")
+    if not isinstance(data.get("config"), dict) or not isinstance(race, dict):
+        raise Refused("The race request needs a config and a race (name, setting, values).")
+    if not isinstance(race.get("name"), str) or not JOB_NAME_RE.match(race["name"]):
+        raise Refused(f"Not a race name: {race.get('name')!r}")
+    if not isinstance(race.get("setting"), str) or not isinstance(race.get("values"), list):
+        raise Refused("The race needs a setting and a list of values.")
+    if not isinstance(runs, list) or not runs or not all(isinstance(n, str) and JOB_NAME_RE.match(n) for n in runs):
+        raise Refused("The race request must name the reserved run folders (runs).")
+    return data
+
+
+def race_command(race: str) -> list[str]:  # MT: 0.9.0: the race runner, as the WebUI's RaceJob starts it
+    return [str(venv_python().absolute()), "-m", "rulzmusic.race", f"output/{race}"]
+
+
+# MT: 0.9.0: races are made by the install's own rulzmusic.race (--make), request as JSON on its stdin
+def make_race_here(request: dict, dry_run: bool = False) -> dict:
+    """The race's folders, made by the install's own `python -m rulzmusic.race --make` (the request goes in as JSON on
+    stdin: no shell string is built from the config). Its names must equal the reserved ones, else nothing is written.
+    The output folder is given as an absolute path, so the runs' folders do not depend on the runner's working
+    directory. `dry_run` checks the names and writes nothing. Returns {"race", "runs"}."""
+    python = venv_python()
+    if not python.is_file():
+        raise Refused(f"not installed: {python} is missing here, so the trainer cannot make a race (the install "
+                      f"may still be going: {music_identity.REMOTE_DIR}/provision.log).")
+    race = request["race"]
+    payload = json.dumps({"output_root": str(OUTPUT.absolute()), "name": race["name"], "setting": race["setting"],
+                          "values": race["values"], "config": request["config"], "runs": request["runs"],
+                          "dry_run": dry_run})
+    try:
+        done = subprocess.run([str(python.absolute()), "-m", "rulzmusic.race", "--make"], input=payload,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=CHECK_TIMEOUT, cwd=str(Path.cwd()), env={**os.environ, "PYTHONUTF8": "1"})
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Refused(f"The race could not be made: {e}") from e
+    answer = None
+    for line in reversed((done.stdout or "").strip().splitlines()):
+        try:
+            answer = json.loads(line)
+            break
+        except ValueError:
+            continue
+    if not isinstance(answer, dict):
+        raise Refused("The race could not be made: " + (done.stderr or done.stdout or "").strip()[-400:])
+    if done.returncode != 0 or answer.get("error"):
+        raise Refused(str(answer.get("error") or "The trainer refused the race."))
+    if answer.get("race") != race["name"] or [str(n) for n in answer.get("runs") or []] != request["runs"]:
+        raise Refused("The run names made here are not the reserved ones.")
+    return answer
+
+
+# MT: 0.9.0: a whole race on this instance, started like a single run (entry marker first, then the runner, detached)
+def cmd_start_race(args) -> int:
+    """Start a whole race from the request the PC sent: the trainer's own check of the base config (--check, as for a
+    single run), then the WebUI's start checks. Refused (nothing written) while anything runs here, when the entry was
+    started before, or when the run names differ from the reserved ones. Then the race folder gets remote_entry.json
+    (before the runner starts), `python -m rulzmusic.race output/<race>` runs detached, and `.webui_race_job.json`
+    records it as the WebUI's RaceJob does. Answers {"race", "runs", "pid"}. --dry-run does every check (the trainer's,
+    busy, the entry, the names) and starts nothing."""
+    for flag, name in ((args.preset, "--preset"), (args.set, "--set"), (args.race_rows, "--race-rows"),
+                       (args.overwrite, "--overwrite"), (args.job, "--job")):
+        if flag:
+            raise Refused(f"{name} is not supported with --race: the request the PC sends is the race.")
+    entry = args.entry or ""
+    if entry and not ENTRY_RE.match(entry):
+        raise Refused(f"Not an entry id: {entry!r}")
+    if not entry and not args.dry_run:
+        raise Refused("start needs --entry: the send's id for this race.")
+    request = read_race_request()
+    name, runs = request["race"]["name"], [str(n) for n in request["runs"]]
+    request = dict(request, runs=runs, config={k: v for k, v in request["config"].items() if k != "race"})
+    facts = run_check(json.dumps(request["config"]).encode("utf-8"))  # the trainer's own checks of the base config
+    if args.dry_run:
+        if entry and entry_job(entry) is not None:
+            raise Refused(f"Entry {entry} already has a run here ({entry_job(entry)!r}): it is not started again.")
+        make_race_here(request, dry_run=True)  # refuses on a name that differs or is taken: nothing is written
+        state = busy()
+        show({"race": name, "runs": runs, "dry_run": True, "arch": facts.get("arch"), "steps": facts.get("steps"),
+              "datasets": [facts.get("dataset")], "job_running": state["busy"], "busy": state})
+        return 0
+    with StartLock():
+        state = busy()
+        if state["busy"]:
+            raise Refused(busy_message(state))
+        if entry_job(entry) is not None:
+            raise Refused(f"Entry {entry} already has a run here ({entry_job(entry)!r}): it is not started again.")
+        made = make_race_here(request)  # refuses on a name that differs: nothing is written then
+        race_path = OUTPUT / name
+        marker = race_path / ENTRY_FILE
+        write_json(marker, {"entry": entry, "started": round(time.time(), 1)})  # before the runner: a lost reply is found by it
+        try:
+            env = dict(container_env(), PYTHONUNBUFFERED="1", PYTHONUTF8="1", HF_HOME=music_identity.HF_HOME)
+            proc = spawn_trainer(race_command(name), race_path / "race.log", env)
+        except (OSError, Refused) as e:  # not started after all: leave nothing that would refuse a retry
+            for folder in [race_path] + [OUTPUT / n for n in made["runs"]]:
+                shutil.rmtree(folder, ignore_errors=True)
+            raise Refused(f"Could not start the race: {e}") from e
+        created = None
+        live = live_process(proc.pid)
+        if live is not None:
+            try:
+                created = live.create_time()
+            except Exception:  # noqa: BLE001
+                created = None
+        write_json(RACE_FILE, {"pid": proc.pid, "job_dir": str(race_path.absolute()), "started": time.time(),
+                               "create_time": created})  # the WebUI's own record (jobs.RaceJob): its Monitor shows the race
+    deadline = time.time() + START_SETTLE
+    while proc.poll() is None and time.time() < deadline:
+        time.sleep(0.2)
+    code = proc.poll()
+    if code not in (None, 0):
+        show({"error": f"The race runner ended at once (exit {code}).", "log": tail(race_path / "race.log", 6)})
+        return 1
+    show({"race": name, "runs": made["runs"], "pid": proc.pid})
+    return 0
+
+
+def cmd_start_run(args) -> int:  # MT: RT's start, renamed: a single run
     """Start a run from the config the PC sent: the trainer's own check (--check), then the checks of the WebUI's start
     (nothing else running, the run folder free), then output/<job>/remote_entry.json and the trainer. --dry-run does
     every check and starts nothing."""
@@ -857,7 +1069,27 @@ def kill_tree(proc) -> None:
 
 
 # MT: no queue to pause
+def cmd_stop_race(args) -> int:
+    """MT: `stop --race NAME` writes output/NAME/STOP (the runner ends the current run cleanly and cancels the rest).
+    Refused for a name that is not a plain folder name, a folder that is not a race, and a race that is not running."""
+    name = args.race
+    if not JOB_NAME_RE.match(name) or Path(name).name != name or name in (".", "..", "_history", "_crops"):
+        raise Refused(f"Not a race name: {name!r}")
+    d = OUTPUT / name
+    data = race_data(d) if d.is_dir() and not d.is_symlink() else None
+    if data is None:
+        raise Refused(f"{name!r} is not a race here (no race.json): nothing was stopped.")
+    if not race_running(d, data, busy()):
+        raise Refused(f"The race {name!r} is not running: nothing was stopped.")
+    (d / "STOP").touch()
+    show({"stopped": name})
+    return 0
+
+
+# MT: no queue to pause
 def cmd_stop(args) -> int:
+    if getattr(args, "race", ""):
+        return cmd_stop_race(args)
     data = read_json(JOB_FILE) or {}  # one read: the process and the folder of the same job
     proc = live_process(data.get("pid"), data.get("create_time")) if data.get("pid") is not None else None
     current = Path(data["job_dir"]) if data.get("job_dir") and Path(data["job_dir"]).is_dir() else None
@@ -2454,10 +2686,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--race-rows", default="", help=argparse.SUPPRESS)
     p.add_argument("--overwrite", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true", help="check everything, show the plan, start nothing")
+    p.add_argument("--race", action="store_true",
+                   help="a whole race: the request ({config, race, runs}, JSON) comes in the sent-config slot or on stdin")
     p.add_argument("--resume-queue", action="store_true", help="accepted and ignored: there is no queue")
     p = command("stop", cmd_stop)
     p.add_argument("--job", default="", help="only when this is the running job (nothing is touched otherwise)")
     p.add_argument("--kill", action="store_true", help="kill the process: no final save")
+    p.add_argument("--race", default="", metavar="NAME", help="stop this whole race (STOP in its folder)")
     p = command("queue", cmd_queue)
     p.add_argument("action", nargs="?", choices=("show", "pause", "resume", "remove"), default="show")
     p.add_argument("id", nargs="?", help="remove: the waiting run's id")

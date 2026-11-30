@@ -39,6 +39,7 @@ STOP_FILE = "STOP"
 ACTIVE_STATES = ("starting", "downloading", "encoding", "training", "sampling", "scoring", "exporting")
 FINAL_STATES = ("done", "stopped", "failed")
 RACE_FILE = "race.json"
+REMOTE_RACE_FILE = "remote_race.json"  # MT 0.9.0: the PC's copy of a race on vast.ai (never race.json: nothing local may run it)
 ENCODE_RECORD_FILE = ".webui_encode_job.json"  # the encode's own job record (pid, job_dir, started, create_time)
 JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -122,7 +123,8 @@ def list_runs(output_root: str | Path) -> list[dict]:
     except OSError:
         return []
     for d in entries:
-        if not d.is_dir() or d.name.startswith(".") or (d / RACE_FILE).exists():  # a race folder is not a run
+        if not d.is_dir() or d.name.startswith(".") or (d / RACE_FILE).exists() \
+                or (d / REMOTE_RACE_FILE).exists():  # a race folder is not a run  # MT: a remote race neither
             continue
         status = read_status(d)
         if status is None:
@@ -164,6 +166,45 @@ def list_races(output_root: str | Path) -> list[dict]:
         races.append({"name": d.name, "path": str(d), "state": str(data.get("state") or ""),
                       "setting": data.get("setting"), "values": data.get("values") or [],
                       "runs": data.get("runs") or [], "updated": updated})
+    races.sort(key=lambda r: r["updated"], reverse=True)
+    return races
+
+
+def read_remote_race(folder: str | Path) -> dict | None:
+    """The folder's remote_race.json (the PC's copy of a race on vast.ai), or None. Read only: nothing local ever
+    runs, adopts or stops a remote race (RaceJob and `python -m rulzmusic.race` must never be pointed at it)."""
+    try:
+        data = json.loads((Path(folder) / REMOTE_RACE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("runs"), list) else None
+
+
+def list_remote_races(output_root: str | Path) -> list[dict]:
+    """The race folders under `output_root` holding a remote_race.json, newest first. Each has the shape of
+    `list_races` plus `"remote": True`, `"instance"` (the instance's id, None until dispatched), `"split"`,
+    `"entry"` (a whole race's Fleet entry id) and `"entries"` (every entry of the race)."""
+    root = Path(output_root)
+    races = []
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return []
+    for d in entries:
+        if not d.is_dir() or d.name.startswith("."):
+            continue
+        data = read_remote_race(d)
+        if data is None:
+            continue
+        try:
+            updated = (d / REMOTE_RACE_FILE).stat().st_mtime
+        except OSError:
+            updated = 0.0
+        races.append({"name": d.name, "path": str(d), "state": str(data.get("state") or ""),
+                      "setting": data.get("setting"), "values": data.get("values") or [],
+                      "runs": data.get("runs") or [], "updated": updated, "remote": True,
+                      "instance": data.get("instance"), "split": bool(data.get("split")),
+                      "entry": data.get("entry"), "entries": list(data.get("entries") or [])})
     races.sort(key=lambda r: r["updated"], reverse=True)
     return races
 

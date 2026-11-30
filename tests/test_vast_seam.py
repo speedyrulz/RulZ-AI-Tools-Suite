@@ -135,3 +135,120 @@ def test_the_real_agent_the_real_fleet_check_start_refusal_and_found_there(seam)
     assert lines and lines[0]["job"] == "seamrun"
     assert Fleet.found_there(snap, "seamrun", entry="e-seam-1") in ("running", "done")
     assert Fleet.found_there(snap, "seamrun", entry="another-entry") == ""
+
+
+# ---------------------------------------------------------------- 0.9.0: a whole race over the same seam (amendment 7)
+
+STUB_RACE = '''"""Stand-in for rulzmusic.race: --make writes race.json and the run folders for the given names; the runner marks
+the runs done one by one but keeps the race going until a STOP file is in the race folder (then: stopped)."""
+import json
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1:2] == ["--make"]:
+    req = json.loads(sys.stdin.read())
+    root, name = Path(req["output_root"]), req["name"]
+    runs = req.get("runs") or [f"{name}-{req['setting']}-{v}" for v in req["values"]]
+    if req.get("dry_run"):
+        print(json.dumps({"race": name, "runs": runs}))
+        sys.exit(0)
+    race = root / name
+    race.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for run, value in zip(runs, req["values"]):
+        (root / run).mkdir(parents=True, exist_ok=True)
+        (root / run / "config.yaml").write_text("name: " + run + "\\n", encoding="utf-8")
+        rows.append({"name": run, "value": value, "job_dir": str(root / run), "state": "pending",
+                     "pid": None, "create_time": None})
+    (race / "race.json").write_text(json.dumps({"version": 1, "name": name, "setting": req["setting"],
+                                                "values": req["values"], "runs": rows, "state": "pending"}),
+                                    encoding="utf-8")
+    print(json.dumps({"race": name, "runs": runs}))
+    sys.exit(0)
+
+race = Path(sys.argv[1])
+data = json.loads((race / "race.json").read_text(encoding="utf-8"))
+data["state"] = "running"
+for row in data["runs"]:
+    run = Path(row["job_dir"])
+    (run / "status.json").write_text(json.dumps({"version": 1, "job": run.name, "state": "done", "step": 10,
+                                                 "steps": 10, "started": 1.0, "updated": 2.0}), encoding="utf-8")
+    row["state"] = "done"
+data["runs"][-1]["state"] = "running"  # the last run "trains" until STOP
+(race / "race.json").write_text(json.dumps(data), encoding="utf-8")
+deadline = time.time() + 40
+while time.time() < deadline and not (race / "STOP").exists():
+    time.sleep(0.2)
+data["runs"][-1]["state"] = "stopped" if (race / "STOP").exists() else "done"
+data["state"] = "stopped" if (race / "STOP").exists() else "done"
+(race / "race.json").write_text(json.dumps(data), encoding="utf-8")
+'''
+
+
+def test_the_real_agent_the_real_fleet_a_whole_race_check_start_snapshot_and_stop(seam, tmp_path):
+    (seam.root / "rulzmusic" / "race.py").write_text(STUB_RACE, encoding="utf-8")
+    out = tmp_path / "pc_output"
+    base = {"family": "acestep15", "dataset": "datasets/ds", "output_dir": "output/seamrace", "name": "seamrace",
+            "model": {"variant": "base", "rank": 8}, "train": {"steps": 10}, "probes": {"held_out": []}}
+    spec = {"name": "seamrace", "setting": "rank", "values": [8, 16],
+            "runs": [{"name": "seamrace-rank-8", "config": dict(base, name="seamrace-rank-8")},
+                     {"name": "seamrace-rank-16", "config": dict(base, name="seamrace-rank-16")}]}
+    entries = seam.fleet.plan("seamrace", base, instance=1, push=[], race=spec, output_root=out)
+    assert len(entries) == 1 and entries[0]["kind"] == "race"
+    entry = entries[0]
+    assert entry["race"]["runs"] == ["seamrace-rank-8", "seamrace-rank-16"]
+
+    # 1. the check: the real agent's `start --race --dry-run` with the request in the SENT_CONFIG slot
+    plans = rulz_fleet.check_entries(seam.fleet, [entry])
+    assert plans and plans[0].get("ok") is not False, plans
+    assert not (seam.root / "output" / "seamrace").exists()  # a dry run writes nothing
+
+    # 2. the start: the request travels in the slot (never stdin), names checked, remote_entry.json first
+    payload = seam.fleet.start_input(entry, entry["config"])
+    done = seam.remote.agent(*seam.fleet.start_args(entry), config=payload)
+    if sys.platform == "win32" and done.returncode != 0 and b"Could not start" in done.stderr:
+        pytest.skip(f"the agent cannot detach the runner here: {done.stderr.decode(errors='replace')[-200:]}")
+    assert done.returncode == 0, (done.stdout + done.stderr).decode(errors="replace")
+    reply = json.loads(done.stdout)
+    assert reply["race"] == "seamrace" and reply["runs"] == ["seamrace-rank-8", "seamrace-rank-16"]
+    marker = json.loads((seam.root / "output" / "seamrace" / "remote_entry.json").read_text(encoding="utf-8"))
+    assert marker["entry"] == entry["id"]
+
+    # 3. the same entry again is refused (never two runners)
+    again = seam.remote.agent(*seam.fleet.start_args(entry), config=payload)
+    assert again.returncode == 1
+
+    # 4. other names than the reserved ones: refused before anything is written
+    wrong = json.loads(payload)
+    wrong["race"]["name"], wrong["runs"] = "otherrace", ["otherrace-x", "otherrace-y"]
+    bad = seam.remote.agent("start", "--entry", "e-other", "--race", config=json.dumps(wrong).encode())
+    assert bad.returncode == 1 and not (seam.root / "output" / "otherrace").exists()
+
+    # 5. the Fleet's look: the snapshot's races, in the shape the Fleet reads
+    snap = None
+    for _ in range(50):
+        snap = seam.fleet.poll({"id": 1})
+        races = {r["name"]: r for r in snap.get("races") or []}
+        if races.get("seamrace", {}).get("runs") and races["seamrace"]["runs"][-1]["state"] == "running":
+            break
+        import time
+        time.sleep(0.2)
+    race = {r["name"]: r for r in snap["races"]}["seamrace"]
+    assert [r["name"] for r in race["runs"]] == ["seamrace-rank-8", "seamrace-rank-16"]
+    assert race.get("entry") == entry["id"]
+
+    # 6. stop the whole race the way the Fleet does: `stop --race NAME` writes STOP, the runner ends
+    stopped = seam.remote.agent("stop", "--race", "seamrace")
+    assert stopped.returncode == 0, stopped.stderr.decode(errors="replace")
+    assert json.loads(stopped.stdout) == {"stopped": "seamrace"}
+    assert (seam.root / "output" / "seamrace" / "STOP").exists()
+    for _ in range(50):
+        data = json.loads((seam.root / "output" / "seamrace" / "race.json").read_text(encoding="utf-8"))
+        if data["state"] == "stopped":
+            break
+        import time
+        time.sleep(0.2)
+    assert data["state"] == "stopped"
+    # a second stop of an ended race is refused (the Fleet reads that as "already ended", not an error)
+    assert seam.remote.agent("stop", "--race", "seamrace").returncode == 1

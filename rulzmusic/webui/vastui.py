@@ -2287,10 +2287,12 @@ class VastUI:
     # -- sending
 
     async def open_send(self, config: dict, job: str, warnings: list | None = None, root=None,
-                        held: bool = False) -> None:
+                        held: bool = False, race: dict | None = None) -> None:
         """The send dialog for this run (see SendDialog). Returns when it is closed; a send that was made goes on in
         the background (its progress is on the Monitor). One per page: a second click while one is open or opening
-        does nothing (`held`: the caller already took that place with `sending_busy`)."""
+        does nothing (`held`: the caller already took that place with `sending_busy`).
+        MT 0.9.0: `race` (rulzmusic.race_plan.race_spec: {"name", "setting", "values", "runs": [{"name", "config"}]},
+        `config` = the base config, `job` = the race's name) sends the whole race to the one instance."""
         if not held:
             if self.sending_busy:
                 return
@@ -2301,7 +2303,7 @@ class VastUI:
                 if callable(open_lic):
                     await open_lic()
                 return
-            dialog = SendDialog(self, config, job, Path(root or self.kit.root), list(warnings or []))
+            dialog = SendDialog(self, config, job, Path(root or self.kit.root), list(warnings or []), race=race)
             await dialog.run()
         finally:
             if not held:
@@ -2405,10 +2407,11 @@ class SendDialog:
     The steps are sections of one scrolling dialog. The red button is on only when every local model file has a
     choice, a bucket route has a confirmed bucket, and the plan has no blocker."""
 
-    def __init__(self, vast: VastUI, config: dict, job: str, root: Path, warnings: list):
+    def __init__(self, vast: VastUI, config: dict, job: str, root: Path, warnings: list, race: dict | None = None):
         self.vast = vast
         self.kit = vast.kit
         self.config, self.job, self.root, self.warnings = config, job, root, warnings
+        self.race = race  # MT 0.9.0: a whole race (race_plan.race_spec), sent to one instance; None for a single run
         self.plan = None
         self.plan_gpus = 1
         self.instances: list = []
@@ -2505,6 +2508,13 @@ class SendDialog:
             ui.icon(icon).classes("rz-rs-icon")
             ui.label(title).classes("rz-subhead")
 
+    def plan_config(self) -> dict:
+        """What the planner looks at: the config, plus the race's name, setting and values for a race (music_plan
+        plans it as the base config + `race` and says "Race: ..." in its changes)."""
+        if not self.race:
+            return self.config
+        return dict(self.config, race={k: self.race.get(k) for k in ("name", "setting", "values")})
+
     # -- loading (everything that touches the disk or the network is off the page's thread)
 
     async def load(self) -> None:
@@ -2517,7 +2527,7 @@ class SendDialog:
             self.error.visible = True
             return
         results = await asyncio.gather(
-            run.io_bound(functools.partial(manager.preview, self.config, self.root, 1)),
+            run.io_bound(functools.partial(manager.preview, self.plan_config(), self.root, 1)),
             run.io_bound(manager.instances), run.io_bound(market.prefs), return_exceptions=True)
         if not self.live():
             return
@@ -2601,7 +2611,7 @@ class SendDialog:
         """The settings that change for the instance (the device names, multi-GPU) depend on its GPU count."""
         manager = await self.vast.manager()
         try:
-            plan = await run.io_bound(functools.partial(manager.preview, self.config, self.root, gpus))
+            plan = await run.io_bound(functools.partial(manager.preview, self.plan_config(), self.root, gpus))
         except Exception:  # noqa: BLE001  (the first plan stands)
             return
         if not self.live():
@@ -3044,6 +3054,17 @@ class SendDialog:
         except Exception:  # noqa: BLE001  (not remembered)
             pass
         send, pending = None, ""
+        if self.race:  # MT 0.9.0: the whole race goes through the same create (its race folder + every run reserved)
+            if not accepts(manager.create, "race"):
+                self.error.text = "This install cannot send a race to vast.ai yet."
+                self.error.visible = True
+                self.busy = False
+                self.spin.visible = False
+                self.cancel_btn.text = "Cancel"
+                self.bg_note.visible = False
+                self.refresh()
+                return
+            kw["race"] = self.race
         try:
             send = await run.io_bound(functools.partial(manager.create, self.job, self.config, self.root, **kw))
         except Exception as e:  # noqa: BLE001

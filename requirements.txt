@@ -28,3 +28,7 @@ nicegui>=3
 psutil
 # 4-bit (nf4) loading of the ACE-Step captioner and transcriber on cards under 24 GB
 bitsandbytes>=0.45
+# the run report (python -m rulzmusic.runreport)
+matplotlib>=3.8
+# Remove and delete files on the Fleet tab moves a run folder to the Recycle Bin
+Send2Trash>=1.8

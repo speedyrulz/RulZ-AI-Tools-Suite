@@ -11,8 +11,8 @@ from nicegui import background_tasks, run, ui
 from . import state, vastui
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder
 from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
-from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_runs, read_status, request_stop,
-                   run_folder_target, tail_lines)
+from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_remote_races, list_runs,
+                   read_remote_race, read_status, request_stop, run_folder_target, tail_lines)
 from .player import audio_player
 from .theme import button
 from .widgets import card, page_title
@@ -264,8 +264,79 @@ def stop_remote_run(remote: dict, job_dir: Path | None = None):
     return fn(entry)
 
 
+REMOTE_RACE_FINAL = ("done", "ended", "stopped", "error", "lost", "removed", "failed")
+REMOTE_RACE_DISPLAY = {"queued": "starting", "pending": "starting", "running": "training", "done": "done",
+                       "ended": "stopped", "stopped": "stopped", "error": "failed", "failed": "failed",
+                       "lost": "interrupted", "removed": "stopped"}  # MT 0.9.0: a race record's state as a status word
+
+
+def remote_race_state(info: dict | None) -> str:
+    """A remote race's state (remote_race.json) as one of the Monitor's status words."""
+    return REMOTE_RACE_DISPLAY.get(str((info or {}).get("state") or ""), "starting")
+
+
+def remote_race_for(job_dir: str | Path | None, output_root: str | Path | None = None) -> tuple[Path | None, dict | None]:
+    """`(race folder, remote_race.json)` when `job_dir` is a remote race's folder, or a run folder whose remote.json
+    names a race (the race folder is its sibling under the output folder); else `(None, None)`."""
+    if job_dir is None:
+        return None, None
+    job_dir = Path(job_dir)
+    info = read_remote_race(job_dir)
+    if info is not None:
+        return job_dir, info
+    remote = read_remote(job_dir)
+    race = str((remote or {}).get("race") or "")
+    if race and safe_relative(race):
+        folder = (Path(output_root) if output_root else job_dir.parent) / race
+        info = read_remote_race(folder)
+        if info is not None:
+            return folder, info
+    return None, None
+
+
+def remote_race_progress(info: dict | None) -> tuple[int, int, str]:
+    """`(runs over, runs in all, current run's name)` of a remote race. A run that ended any way counts as over."""
+    runs = [r for r in ((info or {}).get("runs") or []) if isinstance(r, dict)]
+    over = sum(1 for r in runs if str(r.get("state") or "") in ("done", "stopped", "failed"))
+    current = next((str(r.get("name") or "") for r in runs if r.get("state") == "running"), "")
+    return over, len(runs), current
+
+
+def remote_race_stoppable(info: dict | None) -> bool:
+    return bool(info) and str(info.get("state") or "pending") not in REMOTE_RACE_FINAL
+
+
+def stop_remote_race(info: dict):
+    """Stop a whole remote race: a send that has not queued it is cancelled, else the Fleet stops the race's entry
+    (`Fleet.stop_entry`: the agent's stop --race, which ends the current run cleanly and cancels the rest). A split
+    race has one entry per run: each is stopped (a run that does not run is refused and skipped). A refusal is raised
+    as it is: never an instance-wide stop."""
+    if not info.get("split"):
+        entry = str(info.get("entry") or "")
+        if not entry:
+            raise RuntimeError("The race has no Fleet entry on record, so nothing was stopped.")
+        return stop_remote_run({"send": info.get("send") or entry, "entry": entry})
+    manager = vastui.SERVICES.get_manager()
+    fleet = getattr(manager, "fleet", None) if manager is not None else None
+    fleet = fleet or vastui.SERVICES.get_fleet()
+    fn = getattr(fleet, "stop_entry", None) if fleet is not None else None
+    entries = [str(e) for e in (info.get("entries") or []) if e]
+    if not entries or not callable(fn):
+        raise RuntimeError("Could not reach the vast.ai fleet to stop this race.")
+    stopped, why = [], ""
+    for entry in entries:
+        try:
+            stopped.append(fn(entry))
+        except Exception as e:  # noqa: BLE001  (a run that is not running is refused: the others go on)
+            why = why or vastui.sentence(e)
+    if not stopped:
+        raise RuntimeError(why or "No run of the race is running, so nothing was stopped.")
+    return stopped
+
+
 def list_monitor_runs(output_root: str | Path) -> list[dict]:
-    """Run folders with a status.json or remote.json under output_root, newest first."""
+    """Run folders with a status.json or remote.json under output_root, newest first, and the races on vast.ai
+    (remote_race.json: `"race": True`, step / steps = runs over / runs in all)."""
     runs = list_runs(output_root)
     seen = {Path(r["path"]).name for r in runs}
     for r in runs:
@@ -288,6 +359,13 @@ def list_monitor_runs(output_root: str | Path) -> list[dict]:
         runs.append({
             "name": d.name, "path": str(d), "state": "starting" if is_remote_running(d, rem, None) else "none",
             "step": 0, "steps": 0, "updated": mtime, "started": mtime, "remote": rem,
+        })
+    for race in list_remote_races(output_root):  # MT 0.9.0: races on vast.ai (read only; no local race action)
+        over, total, _cur = remote_race_progress(race)
+        runs.append({
+            "name": race["name"], "path": race["path"], "state": remote_race_state(race), "step": over, "steps": total,
+            "updated": race["updated"], "started": race["updated"], "race": True,
+            "remote": {"instance": race.get("instance"), "send": None, "entry": None, "label": "race"},
         })
     runs.sort(key=lambda r: r["updated"], reverse=True)
     return runs
@@ -376,6 +454,12 @@ def build() -> None:
 
         if vast_ui is not None:
             vast_ui.build_sends_card()
+
+        remote_race_card = ui.column().classes("w-full").mark("remote-race-card")  # MT 0.9.0: a race on vast.ai
+        with remote_race_card:
+            with card("Race on vast.ai", "flag"):
+                remote_race_box = ui.column().classes("w-full gap-2")
+        remote_race_card.set_visibility(False)
 
         empty = ui.column().classes("w-full")
         with empty:
@@ -821,8 +905,81 @@ def build() -> None:
                 request_stop(job_dir)
                 notify_ok("Stop requested: the trainer saves a checkpoint and exports first.")
 
+        async def _confirm_stop_remote_race(info: dict) -> None:
+            if await confirm("Stop the whole race?", "The run that is training saves a checkpoint and exports the LoRA "
+                             "first, then the rest of the race is cancelled. That can take a minute.",
+                             ok_label="Stop the race"):
+                try:
+                    await run.io_bound(stop_remote_race, info)
+                except Exception as e:  # noqa: BLE001
+                    notify_error(vastui.sentence(e))
+                    return
+                notify_ok("Stop requested: the current run saves and ends, and the rest of the race is cancelled.")
+
+        def compare_group(name: str) -> None:
+            st.compare_group = name  # the Compare page opens with this race's runs together
+            ui.navigate.to("/compare")
+
+        def stop_remote_race_view():
+            _, info = remote_race_for(view["dir"], st.output_root())
+            if info is None or not remote_race_stoppable(info):
+                return None
+            return _confirm_stop_remote_race(info)
+
+        def sync_remote_race(folder: Path | None, info: dict | None, job_dir: Path | None) -> None:
+            if info is None or folder is None:
+                remote_race_card.set_visibility(False)
+                view["remote_race_key"] = None
+                return
+            remote_race_card.set_visibility(True)
+            runs = [r for r in (info.get("runs") or []) if isinstance(r, dict)]
+            key = (str(folder), info.get("state"), info.get("instance"), str(job_dir),
+                   tuple((r.get("name"), r.get("state"), r.get("instance")) for r in runs))
+            if key == view.get("remote_race_key"):
+                return
+            view["remote_race_key"] = key
+            over, total, current = remote_race_progress(info)
+            setting = str(info.get("setting") or "")
+            label = _race_setting_label(setting)
+            values = ", ".join(str(v) for v in (info.get("values") or []))
+            own_folder = job_dir is not None and Path(job_dir) == folder
+            remote_race_box.clear()
+            with remote_race_box:
+                with ui.row().classes("w-full items-center gap-3"):
+                    ui.label(f"Setting: {label}" + (f" = {values}" if values else "")).classes("text-sm") \
+                        .mark("remote-race-setting")
+                    ui.label("split over the instances" if info.get("split") else "one after another on one instance") \
+                        .classes("rz-hint")
+                    ui.space()
+                    if not own_folder and remote_race_stoppable(info):  # a run of the race is open: the race's own Stop
+                        button("Stop the whole race", icon="stop",
+                               on_click=lambda: stop_remote_race_view()).mark("stop-remote-race")
+                ui.label(f"Runs over: {over} of {total}").classes("text-sm rz-num").mark("remote-race-progress")
+                if current:
+                    ui.label(f"Current run: {current}").classes("text-sm rulz-mono").mark("remote-race-current")
+                for r in runs:
+                    r_name = str(r.get("name") or "")
+                    r_state = str(r.get("state") or "pending")
+                    word, icon, tone = RACE_RUN_STATUS.get(r_state, STATUS.get(r_state, STATUS["none"]))
+                    with ui.row().classes("w-full items-center gap-3 no-wrap").mark(f"remote-race-run-{r_name}"):
+                        ui.label(r_name).classes("rulz-mono text-sm w-56 ellipsis")
+                        if r.get("instance") is not None:
+                            ui.label(f"on vast.ai {r['instance']}").classes("rz-hint rulz-mono text-xs")
+                        with ui.row().classes(f"rz-status {tone} items-center gap-1 no-wrap"):
+                            ui.icon(icon).classes("text-base")
+                            ui.label(word)
+                        if (folder.parent / r_name).is_dir() and (not job_dir or Path(job_dir) != folder.parent / r_name):
+                            button("Open", icon="visibility",
+                                   on_click=lambda p=str(folder.parent / r_name): open_run(p)).props("dense")
+                with ui.row().classes("w-full items-center pt-1"):
+                    button("Compare the runs", icon="compare", on_click=lambda n=folder.name: compare_group(n)) \
+                        .props("dense").mark("compare-remote-runs-link")
+
         def stop():
             job_dir = view["dir"]
+            rr_folder, rr_info = remote_race_for(job_dir, st.output_root())
+            if rr_info is not None and rr_folder is not None and Path(job_dir) == rr_folder:
+                return stop_remote_race_view()  # a remote race is never a local race: no RaceJob action on it
             race_mgr = getattr(st, "race", None)
             _, race_info = current_race(job_dir)
             race_running = bool(race_mgr is not None and callable(getattr(race_mgr, "is_running", None))
@@ -844,6 +1001,22 @@ def build() -> None:
             if job_dir != view["dir"]:
                 reset_view(job_dir)
             race_info = sync_race(job_dir)
+            rr_folder, rr_info = remote_race_for(job_dir, st.output_root())  # MT 0.9.0: a race on vast.ai
+            sync_remote_race(rr_folder, rr_info, job_dir)
+            if rr_info is not None and rr_folder is not None and Path(job_dir) == rr_folder:
+                empty.set_visibility(False)  # the race's own folder: its card is the view (no run, no local race action)
+                live.set_visibility(False)
+                open_btn.set_visibility(True)
+                current_dir, _ = current_active_run()
+                back_btn.set_visibility(bool(st.monitor_job and current_dir and Path(st.monitor_job) != Path(current_dir)))
+                job_name.set_text(rr_folder.name)
+                tag = remote_tag({"instance": rr_info.get("instance"), "label": "race"})
+                remote_label.set_text(tag)
+                remote_label.set_visibility(True)
+                badge.set(remote_race_state(rr_info))
+                stop_btn.set_visibility(remote_race_stoppable(rr_info))
+                sync_runs()
+                return
             has = job_dir is not None or race_info is not None
             empty.set_visibility(not has)
             live.set_visibility(has)

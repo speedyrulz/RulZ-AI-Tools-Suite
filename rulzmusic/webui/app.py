@@ -114,7 +114,8 @@ def register_pages() -> None:
     from nicegui import app, ui
     from starlette.responses import RedirectResponse
 
-    from . import compare_page, dataset_page, monitor_page, player, rent_page, settings_page, train_page, wizard_page
+    from . import (compare_page, dataset_page, fleet_page, monitor_page, player, rent_page, settings_page, train_page,
+                   wizard_page)
     from .jobs import list_runs
 
     if not hasattr(app.config, "reconnect_timeout"):
@@ -136,6 +137,7 @@ def register_pages() -> None:
     ui.page("/monitor")(monitor_page.build)
     ui.page("/compare")(compare_page.build)
     ui.page("/rent")(rent_page.build)
+    ui.page("/fleet")(fleet_page.build)  # MT 0.9.0: nothing of it on a vast.ai instance (fleet_page.build checks)
     ui.page("/settings")(settings_page.build)
     ui.page("/readme")(settings_page.build_readme)
 

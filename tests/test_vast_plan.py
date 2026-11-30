@@ -160,7 +160,7 @@ def test_blockers_missing_things_licence_races_bad_settings_and_bad_names(tmp_pa
     assert not plan_send(sa3, tmp_path).blockers  # accepted on this PC: it travels in the config
     assert apply(plan_send(sa3, tmp_path), {})["model"]["license_accepted"] is True
     plan = plan_send(dict(base_config(ds), race_configs=[{"name": "a"}]), tmp_path)
-    assert any(b["key"] == "race_configs" and "0.9.0" in b["reason"] for b in plan.blockers)
+    assert plan.blockers and plan.blockers[0]["key"] == "config"  # RT's race forms are not MT's: no special refusal
     plan = plan_send(dict(base_config(ds), bogus=1), tmp_path)  # a config the trainer would refuse
     assert plan.blockers and plan.blockers[0]["key"] == "config"
     for bad in ("D:\\runs\\a b", "D:\\runs\\.hidden", "output/.."):
@@ -182,3 +182,112 @@ def test_a_plan_with_blockers_cannot_be_applied_and_the_dataset_name_is_made_saf
     plan = plan_send(base_config(ds), tmp_path)
     assert plan.datasets[0]["name"] == "my songs_ 1"
     assert apply(plan, {})["dataset"] == "datasets/my songs_ 1"
+
+
+# ---------------------------------------------------------------- races (0.9.0) and plan_queue
+
+RACE = {"name": "r1", "setting": "rank", "values": ["8", "16"]}
+
+
+def race_base(ds, **kw):
+    return base_config(ds, output_dir="output/r1", name="r1", samples={}, probes={"held_out": None}, **kw)
+
+
+def test_a_race_is_planned_as_the_base_config_plus_the_race_spec(tmp_path):
+    ds = make_dataset(tmp_path, songs=10)
+    plan = plan_send(dict(race_base(ds), race=RACE), tmp_path)
+    assert not plan.blockers
+    line = [c for c in plan.changes if c["key"] == "race"]
+    assert [c["new"] for c in line] == ["Race: rank = 8, 16 (2 runs, one after another on this instance)"]
+    out = apply(plan, {})
+    assert plan.race == {"name": "r1", "setting": "rank", "values": [8, 16]}  # parsed, kept beside the config
+    assert "race" not in out and "race" not in plan.config  # what the trainer reads has no race key
+    train.RunConfig.from_dict(out)
+    assert out["probes"]["held_out"] == probes.held_out_songs(ds, None) and out["probes"]["held_out"]  # pinned once
+    assert out["dataset"] == "datasets/my_songs" and out["output_dir"] == "output/r1"
+    adapters = plan_send(dict(race_base(ds), race={"name": "r1", "setting": "adapter", "values": ["lora", "lokr@1e-3"]}),
+                         tmp_path)
+    assert [c["new"] for c in adapters.changes if c["key"] == "race"] == [
+        "Race: adapter = lora, lokr@0.001 (2 runs, one after another on this instance)"]
+
+
+@pytest.mark.parametrize("race, needle", [
+    ({"name": "r1", "setting": "bogus", "values": ["1", "2"]}, "Unknown race setting"),
+    ({"name": "r1", "setting": "rank", "values": ["8"]}, "needs 2 to 4"),
+    ({"name": "r1", "setting": "rank", "values": ["8", "8"]}, "twice"),
+    ({"name": "bad name!", "setting": "rank", "values": ["8", "16"]}, "race name"),
+    ({"name": "r1", "setting": "timestep_mode", "values": ["reference", "nope"]}, "not a timestep mode"),
+])
+def test_a_bad_race_spec_is_a_blocker_with_a_sentence(tmp_path, race, needle):
+    ds = make_dataset(tmp_path)
+    plan = plan_send(dict(race_base(ds), race=race), tmp_path)
+    assert [b["key"] for b in plan.blockers] == ["race"] and needle in plan.blockers[0]["reason"]
+
+
+def test_a_race_needs_probes_and_a_non_dict_race_is_refused(tmp_path):
+    ds = make_dataset(tmp_path)
+    no_probes = dict(race_base(ds), probes=None, race=RACE)
+    assert "Probes and scores" in plan_send(no_probes, tmp_path).blockers[0]["reason"]
+    assert plan_send(dict(race_base(ds), race="r1"), tmp_path).blockers[0]["key"] == "race"
+
+
+def test_plan_queue_gives_the_instance_config_the_push_list_and_the_changes(tmp_path):
+    ds = make_dataset(tmp_path, songs=10)
+    answer = music_plan.plan_queue(race_base(ds), tmp_path)
+    assert answer["refused"] == "" and answer["licence_line"] == ""
+    cfg = answer["config"]
+    assert cfg["dataset"] == "datasets/my_songs" and cfg["output_dir"] == "output/r1"
+    assert cfg["cache_dir"] is None and cfg["model"]["hf_cache_dir"] is None
+    assert cfg["probes"]["held_out"] and "race" not in cfg and answer["race"] is None
+    assert answer["push"] == [str(ds.resolve())]  # the folder travels; its stems with it, the cache never
+    assert answer["stems_files"] == 2 and answer["datasets"][0]["stems_files"] == 2
+    keys = {c["key"] for c in answer["changes"]}
+    assert {"cache_dir", "model.hf_cache_dir", "probes.held_out"} <= keys
+    assert all(set(c) == {"key", "old", "new", "reason"} for c in answer["changes"])
+    assert "\\" not in cfg["dataset"] + cfg["output_dir"]
+
+
+def test_plan_queue_with_a_race_keeps_the_normalized_race_and_says_so(tmp_path):
+    ds = make_dataset(tmp_path, songs=10)
+    answer = music_plan.plan_queue(race_base(ds), tmp_path, race=dict(RACE, runs=["ignored"], config={}))
+    assert answer["refused"] == ""
+    assert answer["race"] == {"name": "r1", "setting": "rank", "values": [8, 16]}
+    assert "race" not in answer["config"]
+    train.RunConfig.from_dict(answer["config"])  # the trainer accepts it as it is
+    assert [c["new"] for c in answer["changes"] if c["key"] == "race"] == [
+        "Race: rank = 8, 16 (2 runs, one after another on this instance)"]
+
+
+def test_plan_queue_refuses_a_stable_audio_3_config_without_the_licence_and_shows_the_line_when_accepted(tmp_path):
+    ds = make_dataset(tmp_path)
+    sa3 = base_config(ds, family="stableaudio3", model={"variant": "small-music-base"})
+    refused = music_plan.plan_queue(sa3, tmp_path)
+    assert "accept the licence in the WebUI first" in refused["refused"] and refused["push"] == []
+    assert refused["refused"].startswith("This run cannot be queued") and refused["refused"].endswith(".")
+    sa3["model"]["license_accepted"] = True
+    ok = music_plan.plan_queue(sa3, tmp_path)
+    assert ok["refused"] == "" and "Stability AI Community License" in ok["licence_line"]
+    assert ok["config"]["model"]["license_accepted"] is True
+
+
+def test_plan_queue_refuses_what_only_an_upload_could_carry_and_a_missing_dataset(tmp_path):
+    ds = make_dataset(tmp_path)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    (ckpt / "w.bin").write_bytes(b"w")
+    answer = music_plan.plan_queue(base_config(ds, resume_from=str(ckpt)), tmp_path)
+    assert "only on this PC" in answer["refused"] and "Send to vast.ai" in answer["refused"]
+    assert "missing dataset folder" in music_plan.plan_queue(base_config(tmp_path / "gone"), tmp_path)["refused"]
+    model = tmp_path / "dit"
+    model.mkdir()
+    (model / "a.safetensors").write_bytes(b"m")
+    ok = music_plan.plan_queue(base_config(ds, model={"variant": "base", "dit_dir": str(model)}), tmp_path)
+    assert ok["refused"] == "" and ok["config"]["model"]["dit_dir"] is None  # the instance downloads it
+    assert any(c["key"] == "model.dit_dir" and c["new"] is None for c in ok["changes"])
+
+
+def test_plan_queue_points_a_folder_with_an_odd_name_at_the_name_the_fleet_sends_it_under(tmp_path):
+    ds = make_dataset(tmp_path, "my songs, 1")
+    answer = music_plan.plan_queue(base_config(ds), tmp_path)
+    assert answer["config"]["dataset"] == "datasets/my songs, 1" and answer["push"] == [str(ds.resolve())]
+    assert any(c["key"] == "dataset" for c in answer["changes"])

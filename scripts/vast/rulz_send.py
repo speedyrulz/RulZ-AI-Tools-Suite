@@ -1,5 +1,5 @@
 # Copied from rulztrainer 4.12.2 apps/RulzTrainer/scripts/vast/rulz_send.py
-# Adapted for RulZ Music Trainer: music_plan, install on an instance, local run folders, races refused
+# Adapted for RulZ Music Trainer: music_plan, install on an instance, local run folders, a whole race (0.9.0)
 #!/usr/bin/env python3
 """Sending a run to a vast.ai instance from this computer, as a job that survives a closed WebUI (docs/vast-send-contract.md,
 sections 7, 9 and 10).
@@ -19,8 +19,12 @@ State: sends.json (+ .lock) in the state folder, send.lock (the one process that
 MT: RulZ Music Trainer's copy. The plan comes from music_plan (not rulz_plan); a send reserves its run folder on this PC
 at once (<output root>/<job>/remote.json) and the run's downloads land there; `setup` means REMOTE_DIR/.provisioned
 exists and the agent answers with a version, and with install=True (the user confirmed "Install RulZ Music Trainer on
-it") it pipes provision_music.sh to an instance without the install first; races are refused. The money rules, the
-after-run conditions, the destroy checks and the watchdog's arming are RT's, unchanged."""
+it") it pipes provision_music.sh to an instance without the install first. 0.9.0: a send may carry a whole race
+(race=, plain data from rulzmusic/race_plan.py): its race folder and every run folder are reserved at create, the
+Fleet's entry is one race entry, and the send lists every reserved run as its own from the start, so it is over (and
+the after-run action may go) only when the race is final on the instance and every run's final download is in
+(amendment 1). The money rules, the after-run conditions, the destroy checks and the watchdog's arming are RT's,
+unchanged."""
 from __future__ import annotations
 
 import copy
@@ -75,7 +79,9 @@ IDLE_STEP_CAP = 120.0  # the most one tick adds to the queue deadline (a long ga
 STOP_EVERY = rulz_market.STOP_EVERY
 STOP_LIMIT = rulz_market.STOP_LIMIT
 RENT_GRACE = 120.0  # a rent call in flight is waited for this long before no intent and no rental means failure
-RACES_REASON = "Races on vast.ai come in 0.9.0; send the runs one at a time."  # MT
+RACES_REASON = ("A race is sent with its race settings (the Train page's race group), not as race keys in the "
+                "config.")  # MT
+SPLIT_REASON = "A split race goes through the Fleet tab (Add a run, Split over the instances)."  # MT 0.9.0
 RT_APP = music_identity.RT_APP  # MT: the other app that may share an instance
 RT_NOTE = (f"This instance belongs to {RT_APP}: the Music Trainer installs beside it and never stops it.")  # MT
 INSTALL_BASE = f"Install {music_identity.APP} on it: takes about 10 minutes."  # MT: for RT's and labelled instances
@@ -751,7 +757,8 @@ class SendManager:
 
     def create(self, job: str, config: dict, root, *, instance=None, start: bool = False, rent: dict | None = None,
                choices: dict | None = None, after: str = "stop", idle_minutes: int = 60,
-               update: bool = False, shown=None, output_root=None, install: bool = False) -> dict:
+               update: bool = False, shown=None, output_root=None, install: bool = False,
+               race: dict | None = None) -> dict:
         """Save a send and begin it. With `rent` the instance is rented here (after the send was saved), with
         start=True a stopped instance is started here: both only from a click (`shown`: the price per hour the dialog
         showed for that start; refused when the fresh price is more than 0.5% above it). Raises SendError / MarketError (kind
@@ -759,13 +766,25 @@ class SendManager:
         MT: output_root is the WebUI's output folder (default <root>/output): the run's folder <output_root>/<job> is
         made here with remote.json in it (a taken name refuses the send) and its downloads land there. install=True
         (the user confirmed "Install RulZ Music Trainer on it") lets a running instance without the install be
-        picked: the setup step installs it. Races are refused."""
+        picked: the setup step installs it. race (0.9.0): a whole race ({"name", "setting", "values", "runs":
+        [{"name", "config"}]}, job = its name, config = the base config): its race folder (remote_race.json) and
+        every run folder (remote.json) are reserved here in one step with the name check; a split race is refused
+        (Fleet tab)."""
         if bool(instance) == bool(rent):
             raise SendError("Say where to send it: one instance, or an offer to rent (not both).")
         if job_name_problem(job):
             raise SendError(f"Not a job name ({job_name_problem(job)}): {job!r}")
-        if isinstance(config, dict) and any(config.get(k) for k in ("race", "races", "race_configs")):
+        if isinstance(config, dict) and (any(config.get(k) for k in ("races", "race_configs"))
+                                         or (config.get("race") and race is None)):
             raise SendError(RACES_REASON)  # MT
+        spec = None
+        if race is not None:  # MT 0.9.0: a whole race to one instance
+            if isinstance(race, dict) and race.get("split"):
+                raise SendError(SPLIT_REASON)
+            try:
+                spec = Fleet.race_spec(job, race)
+            except Refused as e:
+                raise SendError(str(e)) from None
         if after not in AFTER_RANK:
             raise SendError("After the run: leave running, stop or destroy.")
         if after == "destroy" and instance and not any(r["id"] == int(instance) and not r.get("destroyed")
@@ -776,6 +795,10 @@ class SendManager:
         idle = int(min(1440, max(10, idle_minutes)))
         choices = {str(k): dict(v) for k, v in (choices or {}).items()}
         config = dict(copy.deepcopy(config), output_dir=f"output/{job}")  # MT: the job is output_dir's name (POSIX)
+        config.pop("race", None)
+        if spec:  # MT 0.9.0: music_plan plans a race as the base config plus {"name", "setting", "values"} (it checks
+            # them and says "Race: ..."; its apply gives the base config back without the key)
+            config["race"] = {"name": spec["name"], "setting": spec["setting"], "values": spec["values"]}
         out_root = Path(output_root) if output_root else Path(root) / "output"  # MT
         folder = out_root / job
         row, gpus, per_hour = None, 1, None
@@ -826,7 +849,8 @@ class SendManager:
                     raise SendError(str(e)) from None
             choices.setdefault(entry["path"], choice)
         queue = self.fleet.read()["queue"]
-        queued = {e["job"].casefold() for e in queue["waiting"] + queue["active"]}
+        queued = {n.casefold() for e in queue["waiting"] + queue["active"]
+                  for n in [e["job"]] + list((e.get("race") or {}).get("runs") or [])}  # MT: a race's run names too
         self.fleet.set_output_root(out_root)  # MT: runs no send started download into <output root>/_vast
         sid, now = uuid.uuid4().hex[:10], self.now()
         steps = {k: {"state": "waiting", "text": "", "frac": None, "started": None, "ended": None} for k in STEP_KEYS}
@@ -845,10 +869,15 @@ class SendManager:
                 "queue_tick": None, "renting_since": now if rent else None, "watch": {}, "failed_step": None,
                 "started_event": False, "tree": None, "after_at": None,
                 "folder": str(folder), "install": bool(install), "installed": None,  # MT
-                "rt": bool(row and row.get("is_rt")), "relabelled": None}  # MT: RulZ AI Trainer's; our label given
+                "rt": bool(row and row.get("is_rt")), "relabelled": None,  # MT: RulZ AI Trainer's; our label given
+                "race": copy.deepcopy(race) if spec else None,  # MT 0.9.0: the whole race (plain data)
+                "runs": list(spec["runs"]) if spec else None}  # MT: every reserved run is this send's from the start
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
-            if job.casefold() in queued | {x["job"].casefold() for x in data["sends"] if x["state"] in LIVE}:
-                raise SendError(f"A run called {job} is already being sent or queued.")
+            busy_names = queued | {n.casefold() for x in data["sends"] if x["state"] in LIVE
+                                   for n in [x["job"]] + list(x.get("runs") or [])}  # MT: a race's runs too
+            clash = [n for n in [job] + list(send["runs"] or []) if n.casefold() in busy_names]
+            if clash:
+                raise SendError(f"A run called {clash[0]} is already being sent or queued.")
             self._reserve_folder(send)  # MT: the local name is taken here, in the same step (raises SendError)
             data["sends"].append(send)  # saved before anything bills
         if instance and start:
@@ -899,8 +928,24 @@ class SendManager:
         return {"instance": s["instance"], "job": s["job"], "entry": s["id"], "send": s["id"],
                 "label": s.get("label") or ""}
 
+    def _race_entry(self, s: dict) -> dict:
+        """MT 0.9.0: the shape Fleet.reserve / unreserve read for this send's whole race."""
+        folder = Path(s["folder"])
+        return {"id": s["id"], "kind": "race", "job": s["job"], "instance": s["instance"], "send": s["id"],
+                "label": s.get("label") or "",
+                "race": {"name": s["job"], "setting": s["race"]["setting"], "values": s["race"]["values"],
+                         "runs": list(s["runs"]), "folder": str(folder), "split": False},
+                "folders": {n: str(folder.parent / n) for n in s["runs"]}}
+
     def _reserve_folder(self, s: dict) -> None:
-        """MT: make <output root>/<job> (refused when it is there already: a local run of that name) with remote.json."""
+        """MT: make <output root>/<job> (refused when it is there already: a local run of that name) with remote.json.
+        0.9.0: a race send reserves its race folder and every run folder (Fleet.reserve; any taken name refuses)."""
+        if s.get("race"):
+            try:
+                self.fleet.reserve([self._race_entry(s)], send=s["id"])
+            except Refused as e:
+                raise SendError(f"{e} The race is not sent.") from None
+            return
         folder = Path(s["folder"])
         try:
             folder.parent.mkdir(parents=True, exist_ok=True)
@@ -917,6 +962,20 @@ class SendManager:
             raise SendError(f"The run folder {folder} could not be written: {type(e).__name__}") from None
 
     def _write_mark(self, s: dict) -> None:
+        if s.get("race"):  # MT 0.9.0: each run folder's remote.json names the instance and label now
+            folder = Path(s["folder"])
+            for name in s["runs"]:
+                path = folder.parent / name / RUN_FILE
+                try:
+                    mark = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(mark, dict) and mark.get("send") == s["id"]:
+                    mark.update(instance=s["instance"], label=s.get("label") or "")
+                    tmp = path.with_name(f".{RUN_FILE}.{os.getpid()}.tmp")
+                    tmp.write_text(json.dumps(mark, indent=1), encoding="utf-8")
+                    os.replace(tmp, path)
+            return
         folder = Path(s["folder"])
         tmp = folder / f".{RUN_FILE}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(self._run_mark(s), indent=1), encoding="utf-8")
@@ -925,6 +984,9 @@ class SendManager:
     def _free_folder(self, s: dict) -> None:
         folder = s.get("folder")
         if not folder:
+            return
+        if s.get("race"):  # MT 0.9.0: the run folders and the race folder that hold nothing but their marks
+            Fleet.unreserve(Fleet.entry_folders(self._race_entry(s)))
             return
         try:
             folder = Path(folder)
@@ -968,7 +1030,20 @@ class SendManager:
                 "per_hour": s["per_hour"], "rented": bool(s["rented"]), "started": bool(s.get("started")),
                 "run": s["run"], "entry": s["entry"],
                 "countdown": None if not s.get("countdown_at") else max(0, round(s["countdown_at"] - now)),
-                "action": s.get("action"), "result": s.get("result") or ""}
+                "action": s.get("action"), "result": s.get("result") or "", **self._race_view(s)}  # MT
+
+    def _race_view(self, s: dict) -> dict:
+        """MT 0.9.0: a race send's race and every reserved run with its state (pending until it appears)."""
+        if not s.get("race"):
+            return {}
+        try:
+            race = self._race_of(s) or {}
+        except Exception:  # noqa: BLE001  (a view never fails on the Fleet's state)
+            race = {}
+        states = {r["name"]: r.get("state") for r in race.get("runs") or []}
+        return {"race": {"name": s["job"], "setting": s["race"].get("setting"), "values": s["race"].get("values"),
+                         "state": race.get("state") or "queued"},
+                "runs": [{"name": n, "state": states.get(n) or "pending"} for n in s.get("runs") or []]}
 
     def cancel(self, sid: str, instance_action: str = "keep") -> dict:
         """End a send that has not queued its run (its files stay). instance_action "stop": also stop the instance when
@@ -1220,6 +1295,8 @@ class SendManager:
             rec = self._run_of(s)
             stopping = s["after"] in ("stop", "destroy") and rec is not None and rec.get("state") in (
                 "done", "error", "ended")
+            if s.get("race"):  # MT 0.9.0: a race is over only when the race is final, never between runs
+                stopping = s["after"] in ("stop", "destroy") and self.race_done(s)
             if stopping:
                 text += " The run is over, so it is being stopped (not destroyed)."
             self._mut(sid, lambda x: x.update(unreach_alerted=True))
@@ -1395,6 +1472,8 @@ class SendManager:
             inst.update({k: v for k, v in (("gpu", row.get("gpu_name")), ("dph", row.get("dph_total")),
                                            ("status", "running"), ("label", s.get("label") or None)) if v is not None})
             inst.pop("gone", None)
+            if s.get("rt") or row.get("is_rt"):  # MT (amendment 2): RulZ AI Trainer's: the Fleet never reboots it
+                inst["rt"] = True
             if s.get("rented"):
                 inst["reserved"] = s["id"]
             if new:
@@ -1513,7 +1592,7 @@ class SendManager:
             iid = s["instance"]
             s = self._label_after_install(s) or s
             try:
-                self.fleet.add_instance(iid, s.get("label") or "")  # MT: explicitly, after the install
+                self.fleet.add_instance(iid, s.get("label") or "", rt=bool(s.get("rt")) or None)  # MT: explicitly
             except Refused as e:
                 self.errors.append(clean(e))
             self._join(s)
@@ -1724,7 +1803,8 @@ class SendManager:
         try:
             return self.fleet.plan(s["job"], config, instance=s["instance"], push=[], download=modes, overwrite=False,
                                    label=f"send {s['job']}", entry_id=s["id"], send=s["id"],
-                                   folder=s.get("folder") or "")[0]  # MT: the run's local folder
+                                   folder=s.get("folder") or "",  # MT: the run's local folder
+                                   race=s.get("race"))[0]  # MT 0.9.0: a whole race: one race entry
         except Refused as e:
             raise _Fatal(f"The run cannot be queued: {e}") from None
 
@@ -1745,8 +1825,23 @@ class SendManager:
     # ---- queue, run, download
 
     def _run_of(self, s: dict) -> dict | None:
-        """The run record of this send: matched by its entry id, never by job name."""
+        """The run record of this send: matched by its entry id, never by job name. MT 0.9.0: for a race send, the
+        newest record of its runs (one is enough to say the race started; _runs_of has them all)."""
         return next((r for r in self.fleet.runs(instance=s["instance"]) if r.get("entry") == s["id"]), None)
+
+    def _runs_of(self, s: dict) -> list[dict]:
+        """MT 0.9.0: every run record of this send (a race's runs share its entry id), never matched by job name."""
+        return [r for r in self.fleet.runs(instance=s["instance"]) if r.get("entry") == s["id"]]
+
+    def _race_of(self, s: dict) -> dict | None:
+        """MT 0.9.0: the Fleet's record of this send's race (by its entry id), or None."""
+        race = self.fleet.read()["races"].get(s["job"]) if s.get("race") else None
+        return race if race is not None and race.get("entry") == s["id"] else None
+
+    def race_done(self, s: dict) -> bool:
+        """MT 0.9.0 (amendment 1): a race send is over only when the race is final on the instance and every run's
+        final download is complete (Fleet.race_final); between runs, or with a run still pending, it never is."""
+        return bool(s.get("race")) and self._race_of(s) is not None and self.fleet.race_final(s["job"])
 
     def _do_queue(self, s: dict) -> None:
         sid, iid, now = s["id"], s["instance"], self.now()
@@ -1822,6 +1917,9 @@ class SendManager:
         self._note(sid, "in the Fleet queue", waiting=True)
 
     def _do_run(self, s: dict) -> None:
+        if s.get("race"):  # MT 0.9.0
+            self._do_run_race(s)
+            return
         sid, iid = s["id"], s["instance"]
         rec = self._run_of(s)
         if rec is None:
@@ -1857,7 +1955,46 @@ class SendManager:
         self._mut(sid, lambda x: x.update(state="going", result=f"The run {word}."))
         self._advance(sid, "run", f"the run {word}")
 
+    def _do_run_race(self, s: dict) -> None:
+        """MT 0.9.0: the training step of a whole race: it lasts until the race is final on the instance (every run
+        done, stopped or failed and the runner gone). Between runs it is still training."""
+        sid, iid = s["id"], s["instance"]
+        race, recs = self._race_of(s), self._runs_of(s)
+        if race is None or (not recs and not race.get("seen")):
+            snap = self._look(iid)
+            found = Fleet.found_there(snap, s["job"], entry=sid) if snap.get("ok") else ""
+            started = s["steps"]["run"].get("started") or self.now()
+            if not found and self.now() - started > DEADLINES["run"]:
+                self._fail(sid, "The race did not start: the instance never reported it.", step="run")
+                return
+            self._note(sid, "waiting for the race to start", waiting=True)
+            return
+        self._watch(s, touch=False)
+        if not s["started_event"]:
+            self._mut(sid, lambda x: x.update(started_event=True))
+            self._event("send_started", send=sid, job=s["job"], instance=iid, run=recs[0]["key"] if recs else None)
+        current = next((r for r in recs if r.get("state") == "running"), recs[0] if recs else None)
+        if current is not None:
+            self._mut(sid, lambda x: x.update(run=current["key"]))
+        self._release_reserved(s)
+        total = len(race["runs"])
+        over = sum(1 for r in race["runs"] if r.get("state") not in ("pending", "running", None))
+        if race.get("state") not in rulz_fleet.RACE_FINAL:
+            text = f"race: {over} of {total} runs over"
+            if current is not None and current.get("state") == "running":
+                text += f"; {current['job']} step {current.get('step') or 0} of {current.get('total') or '?'}"
+            self._note(sid, text, frac=over / total if total else None)
+            self._mut(sid, lambda x: x.update(state="running") if x["state"] in ("going", "waiting") else None)
+            return
+        word = {"done": "finished", "error": "failed", "ended": "ended early", "lost": "was lost",
+                "failed": "did not start", "removed": "was removed"}.get(race["state"], race["state"])
+        self._mut(sid, lambda x: x.update(state="going", result=f"The race {word}."))
+        self._advance(sid, "run", f"the race {word}")
+
     def _do_download(self, s: dict) -> None:
+        if s.get("race"):  # MT 0.9.0
+            self._do_download_race(s)
+            return
         sid = s["id"]
         rec = self._run_of(s)
         if rec is None:
@@ -1874,6 +2011,23 @@ class SendManager:
             text = f"the download failed ({clean(rec['pull_error'])}); the files are still on the instance"
         else:
             text = "nothing to download"
+        self._advance(sid, "download", text)
+
+    def _do_download_race(self, s: dict) -> None:
+        """MT 0.9.0: the downloads of a whole race: done when every run's final download (and the race folder's
+        files) is in (Fleet.race_final)."""
+        sid = s["id"]
+        recs = self._runs_of(s)
+        if s["after"] == "destroy":
+            for rec in recs:
+                self._ensure_downloads(rec)
+        if not self.race_done(s):
+            self._note(sid, "downloading the race's files", waiting=True)
+            return
+        failed = [r["job"] for r in recs if r.get("pull_error") and not r.get("pulled_final")]
+        text = f"{sum(r.get('downloaded_files', 0) for r in recs)} file(s) of {len(recs)} run(s) here"
+        if failed:
+            text += f"; the download of {', '.join(failed)} failed (the files are still on the instance)"
         self._advance(sid, "download", text)
 
     def _ensure_downloads(self, rec: dict) -> None:
@@ -1965,13 +2119,20 @@ class SendManager:
                  "queue_empty": ok and not (snap.get("queue") or {}).get("waiting"),
                  "no_tests": ok and not snap.get("tests_running"), "no_entries": not entries_on(st, iid),
                  "no_download": not self._downloading(iid),
-                 "finals_done": all(not r.get("final_pull") and r.get("state") != "running" for r in runs),
+                 "finals_done": all(not r.get("final_pull") and r.get("state") != "running" for r in runs)
+                 and all(self.race_done(x) for x in group if x.get("race")),  # MT: amendment 1 (a race is final)
                  "not_rebooting": not self.fleet._rebooting(inst), "not_updating": not self.fleet._updating(inst, snap)}
         if action != "destroy":
             return facts
         ids = {x["id"] for x in self._all() if x["instance"] == iid}
         ours = [r for r in runs if r.get("send") in ids or r.get("entry") in ids]
         facts["runs_done"] = bool(ours) and all(r.get("state") == "done" for r in ours)
+        for x in group:  # MT 0.9.0 (amendment 1): every reserved run of a race send ran and ended done
+            if x.get("race"):
+                done = {r.get("job") for r in ours if r.get("entry") == x["id"] and r.get("state") == "done"}
+                race = self._race_of(x) or {}
+                if race.get("state") != "done" or not set(x.get("runs") or []) <= done:
+                    facts["runs_done"] = False
         facts["no_foreign"] = facts["tests_empty"] = facts["tree_ok"] = False
         if not ok or not ours:
             return facts
@@ -2013,7 +2174,10 @@ class SendManager:
             recs = [r for r in (self.fleet.load_run(k) for k in keys) if r]
             target = self.fleet.remote_for(self._fleet_inst(iid))
             names = {j.get("job") for j in target.agent_json("jobs", "--all")}
-            result["no_foreign"] = names <= {r["job"] for r in recs}
+            # MT 0.9.0: a race send's own race folder (output/<race>, which jobs --all lists) is this app's too; only
+            # the race folders of these very sends, so a foreign job still keeps the instance from being destroyed
+            own_races = {x["job"] for x in (self._raw(sid) for sid in ids) if x and x.get("race")}
+            result["no_foreign"] = names <= ({r["job"] for r in recs} | own_races)
             result["tests_empty"] = target.run('[ -z "$(ls -A output/_tests 2>/dev/null)" ]', timeout=60).returncode == 0
             missing = self._missing(target, recs)
             if missing:
@@ -2043,7 +2207,7 @@ class SendManager:
             action = now_action
         group = [s for s in group if s["id"] in {x["id"] for x in live}]
         ids = [s["id"] for s in group]
-        recs = [r for s in group for r in [self._run_of(s)] if r]
+        recs = [r for s in group for r in (self._runs_of(s) if s.get("race") else [self._run_of(s)]) if r]  # MT
         lost_files = any(r.get("pull_error") and not r.get("pulled_final") for r in recs)
         reason = decision.get("downgrade") or ""
         if action == "destroy":
