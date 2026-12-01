@@ -35,6 +35,7 @@ FLEET_KINDS = {
     "fleet_run_done": "A vast.ai run finished",
     "fleet_run_failed": "A vast.ai run failed",
     "fleet_run_lost": "A vast.ai run was lost",
+    "fleet_run_continued": "A vast.ai run was continued after an interruption",
     "fleet_dispatch_failed": "A vast.ai run could not be started",
     "fleet_instance_down": "A vast.ai instance went down",
     "fleet_watch": "A watch you set went off",
@@ -198,6 +199,8 @@ def message(event: dict) -> tuple[str, str]:
         return "Run failed", f"Run {job}{on} failed{at}"
     if kind == "run_lost":
         return "Run lost", f"Run {job}{on} was lost"
+    if kind == "run_continued":
+        return "Run continued", f"Run {job}{on} was continued after an interruption"
     if kind == "run_ended":
         return "Run ended early", f"Run {job}{on} ended early{at}"
     if kind == "dispatch_failed":

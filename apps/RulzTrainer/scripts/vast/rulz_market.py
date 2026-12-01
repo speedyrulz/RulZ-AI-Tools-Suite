@@ -1530,6 +1530,7 @@ class Market:
         if inst["actual_status"] == "running":
             return {"id": inst["id"], "started": False, "note": "It is already running."}
         self.api.put_instance(inst["id"], {"state": "running"})
+        self._record_instance_action(inst["id"], "start")
         return {"id": inst["id"], "started": True}
 
     def stop(self, instance_id: int) -> dict:
@@ -1537,6 +1538,7 @@ class Market:
         {"id", "ok", "requested_at"}."""
         inst = self._instance(instance_id)
         self.api.put_instance(inst["id"], {"state": "stopped"})
+        self._record_instance_action(inst["id"], "stop")
         return {"id": inst["id"], "ok": True, "requested_at": self.now()}
 
     def stop_state(self, instance_id: int) -> dict:
@@ -1596,6 +1598,7 @@ class Market:
                 gone = False
             if not gone:
                 raise
+        self._record_instance_action(inst["id"], "destroy")
         if rec is not None:
             with self.lock:
                 data = self._load()
@@ -1616,7 +1619,14 @@ class Market:
                               min_bid=inst["min_bid"])
         self.api.put_instance(inst["id"], {"client_id": "me", "price": p},
                               path=f"/api/v0/instances/bid_price/{inst['id']}/")
+        self._record_instance_action(inst["id"], "bid")
         return {"id": inst["id"], "price": p}
+
+    def _record_instance_action(self, iid: int, action: str) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        with QueueLock(self.home / "instance_actions.jsonl.lock"):
+            with (self.home / "instance_actions.jsonl").open("a", encoding="utf-8") as out:
+                out.write(json.dumps({"id": iid, "action": action, "at": self.now()}) + "\n")
 
     # -- preferences
 

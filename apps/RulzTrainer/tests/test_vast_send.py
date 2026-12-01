@@ -134,6 +134,8 @@ class Machine:
                        "status": {"step": job["step"]}, "probes": [], "losses": []}, b""
         if command == "files":
             kinds = [args[i + 1] for i, a in enumerate(args) if a == "--what"]
+            if kinds == ["states"]:
+                return 0, {"base": "/out", "files": []}, b""
             if kinds == ["tree"]:
                 return 0, {"base": "/out", "files": [{"path": f"{args[1]}/{n}", "size": s}
                                                      for n, s in self.tree.get(args[1], [])]}, b""
@@ -530,7 +532,9 @@ def test_choosing_destroy_raises_every_download_kind_to_at_least_end():
     modes = {"logs": "during", "probes": "off", "samples": "end", "maps": "off", "best": "end", "loras": "off"}
     assert send_module.kinds_for("stop", modes) == {}
     got = send_module.kinds_for("destroy", modes)
-    assert got == {"logs": "during", "probes": "end", "samples": "end", "maps": "end", "best": "end", "loras": "end"}
+    # the newest training state too (4.21.0): a destroyed instance takes its resume points with it
+    assert got == {"logs": "during", "probes": "end", "samples": "end", "maps": "end", "best": "end", "loras": "end",
+                   "states": "end"}
 
 
 def test_only_pinned_sent_to_and_uncertain_entries_count_as_waiting_for_an_instance():
@@ -1245,9 +1249,32 @@ def rented_world(tmp_path, tree=True):
     return w, send
 
 
+def finish_states_pull(w, send):
+    w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["run"])
+    rec = w.fleet.runs()[0]
+    w.fleet.update_run(rec["key"], lambda r: r.update(states_final=True))
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "race", "finetune"])
+def test_destroy_without_saved_states(tmp_path, kind):
+    w, send = rented_world(tmp_path)
+    w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["run"])
+    rec = w.fleet.runs()[0]
+    if kind != "ordinary":
+        w.fleet.update_run(rec["key"], lambda r: r.setdefault("config", {}).update({kind: True}))
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done" and w.market.of("destroy") == [("destroy", 500, True)]
+    assert "lost" not in done["result"].lower() and "undownloaded" not in done["result"].lower()
+    if kind == "ordinary":
+        rec = w.fleet.load_run(rec["key"])
+        assert rec["states_final"] and rec["state_pull_fails"] == 0
+        assert "saved no training state" in rec["state_pull_note"]
+
+
 def test_destroy_checks_the_tree_downloads_it_and_destroys_only_what_this_app_rented(tmp_path):
     w, send = rented_world(tmp_path)
     w.machines["500"].tree = {"t1": [("t1_best.safetensors", 7), ("log.txt", 3)]}
+    finish_states_pull(w, send)
     done = w.run_to_end(send["id"])
     assert done["state"] == "done" and w.market.of("destroy") == [("destroy", 500, True)]
     assert not w.market.of("stop")
@@ -1256,6 +1283,17 @@ def test_destroy_checks_the_tree_downloads_it_and_destroys_only_what_this_app_re
     assert all(rec["download"][k] != "off" for k in fleet_module.DOWNLOAD_KINDS)  # every kind at least "end"
     folder = w.fleet.pull_folder(rec)
     assert (folder / "t1_best.safetensors").stat().st_size == 7
+
+
+def test_unsupported_state_pull_downgrades_destroy_to_stop(tmp_path):
+    w, send = rented_world(tmp_path)
+    w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["run"])
+    rec = w.fleet.runs()[0]
+    w.fleet.update_run(rec["key"], lambda r: r.update(state_pull_unsupported=True))
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done" and w.market.of("stop") == [("stop", 500)]
+    assert not w.market.of("destroy")
+    assert "not destroyed" in done["result"] and "not all downloaded" in done["result"]
 
 
 @pytest.mark.parametrize("case", ["failed_run", "foreign_job", "tests", "missing_file"])
@@ -1280,6 +1318,7 @@ def test_destroy_refused_by_the_market_falls_back_to_stop(tmp_path):
     w, send = rented_world(tmp_path)
     w.market.rented.clear()  # no longer a rental of this app
     w.machines["500"].tree = {"t1": [("a.bin", 4)]}
+    finish_states_pull(w, send)
     done = w.run_to_end(send["id"])
     assert done["state"] == "done" and w.market.of("stop") == [("stop", 500)]
     assert "destroy was refused" in done["result"]
@@ -1900,7 +1939,7 @@ def test_the_checks_before_a_destroy_run_in_a_worker_and_the_countdown_waits_for
     w.machines["500"].tree = {"t1": [("a.bin", 4)]}
     send = w.create(instance=None, rent={"offer": offer()}, after="destroy")
     w.market.rows[500].update(status="running", actual_status="running")
-    w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["run"])
+    finish_states_pull(w, send)
     w.finish_runs()
     w.until(lambda: w.view(send["id"])["step"] == "after")
     for _ in range(3):
@@ -1939,6 +1978,7 @@ def test_every_call_rulz_send_makes_matches_the_real_signature(tmp_path):
     w.market.rows[500].update(status="running", actual_status="running")
     w.mgr.hold()
     w.mgr.step()
+    finish_states_pull(w, send)
     w.run_to_end(send["id"])
     w2 = World(tmp_path / "b")
     w2.market.rows[1].update(status="exited", actual_status="exited", billing=False)

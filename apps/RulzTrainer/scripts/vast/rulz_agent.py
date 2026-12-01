@@ -519,6 +519,20 @@ def cmd_files(args) -> int:
                        and (tag is None or tag in p.name)]
     if what & {"maps", "all"}:  # training maps: the picture crops, probes.json and maps.jsonl (all captures, any --step)
         picked += sorted(p for p in (d / "training_maps").glob("*") if p.is_file())
+    state_files = set()
+    if "states" in what:
+        states = []
+        for folder in d.glob("state_*"):
+            if not re.fullmatch(r"state_\d+", folder.name) or folder.is_symlink() or not folder.is_dir():
+                continue
+            state, lora = folder / "train_state.pt", folder / "lora.safetensors"
+            if (state.is_file() and lora.is_file() and not state.is_symlink() and not lora.is_symlink()
+                    and time.time() - state.stat().st_mtime >= 10):
+                states.append((int(folder.name[6:]), state, lora))
+        if states:
+            _, state, lora = max(states, key=lambda item: item[0])
+            state_files.update((state, lora))
+            picked += [state, lora]
     loras = sorted(d.glob("*.safetensors"))
     if what & {"loras", "all"}:
         picked += [p for p in loras if tag is None or tag in p.name]
@@ -527,7 +541,10 @@ def cmd_files(args) -> int:
     files = []
     for p in dict.fromkeys(picked):
         st = p.stat()
-        files.append({"path": p.relative_to(d.parent).as_posix(), "size": st.st_size, "mtime": int(st.st_mtime)})
+        item = {"path": p.relative_to(d.parent).as_posix(), "size": st.st_size, "mtime": int(st.st_mtime)}
+        if p in state_files:
+            item["sha256"] = sha256_file(p)
+        files.append(item)
     show({"base": str(d.parent.resolve()), "files": files})
     return 0
 
@@ -2334,7 +2351,7 @@ def parser() -> argparse.ArgumentParser:
     command("poll", cmd_poll, True)
     p = command("files", cmd_files, True)
     p.add_argument("--tests", metavar="TEST_ID")
-    p.add_argument("--what", action="append", choices=("logs", "probes", "samples", "maps", "loras", "best", "all", "tree"))
+    p.add_argument("--what", action="append", choices=("logs", "probes", "samples", "maps", "loras", "best", "all", "tree", "states"))
     p.add_argument("--step", type=int, help="only this step's images and LoRA")
     command("test-start", cmd_test_start)
     p = command("test-status", cmd_test_status)

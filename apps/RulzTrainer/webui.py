@@ -2512,6 +2512,7 @@ class Form:
             weight_noise=num("weight_noise", float), weight_noise_mode=v("weight_noise_mode") or "relative",
             weight_noise_bound_norm=bool(v("weight_noise_bound_norm")),
             save_state=bool(v("save_state")), resume_state=s("resume_state"),
+            **({"resume_force": bool(v("resume_force"))} if "resume_force" in self.w else {}),
             save_state_every=int(v("save_state_every")), keep_states=int(v("keep_states")),
             oom_retries=3 if v("oom_retries") is None else max(0, int(v("oom_retries"))),
             compile_model=v("compile_model"), compile_cache=s("compile_cache") or "auto",
@@ -4886,6 +4887,229 @@ def free_job_name(name: str, busy, output_dir, resume_state: str = "") -> str:
     if not runplan.name_in(name, busy) and runplan.job_name_taken(name, output_dir, resume_state, busy) is None:
         return name
     return runplan.next_free_name(name, busy, output_dir)
+
+
+def continue_pc_config(record: dict, send: dict | None = None) -> dict:
+    """Settings for Continue on this PC. The config as it was sent from this computer (sends.json config_in) when
+    that entry is given, else the fleet record's config. resume_state is the newest pulled state folder
+    (states_pulled is newest last) and the job name stays the run's. Reads nothing itself."""
+    record = record or {}
+    send = send if isinstance(send, dict) else None
+    config_in = send.get("config_in") if send else None
+    if isinstance(config_in, dict) and config_in:
+        data = dict(config_in)
+    else:
+        data = dict(record.get("config") or {})
+    pulled = [p for p in (record.get("states_pulled") or []) if isinstance(p, dict) and p.get("path")]
+    if pulled:
+        data["resume_state"] = str(pulled[-1]["path"])
+    job = record.get("job") or data.get("job_name") or ""
+    if job:
+        data["job_name"] = job
+    return data
+
+
+def send_entry_for_job(job: str) -> dict | None:
+    """The newest sends.json entry for this job that kept the config as sent from this PC, or None."""
+    if not job:
+        return None
+    home = os.environ.get("RULZ_VAST_HOME")
+    path = Path(home) / "sends.json" if home else Path.home() / ".rulz_vast" / "sends.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    rows = data.get("sends") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return None
+    match = [r for r in rows if isinstance(r, dict) and r.get("job") == job and isinstance(r.get("config_in"), dict)
+             and r.get("config_in")]
+    return match[-1] if match else None
+
+
+def _newest_pulled(record: dict) -> dict | None:
+    pulled = [p for p in (record.get("states_pulled") or []) if isinstance(p, dict) and p.get("path")]
+    return pulled[-1] if pulled else None
+
+
+def _pulled_folder_exists(record: dict) -> bool:
+    newest = _newest_pulled(record)
+    return bool(newest and Path(newest["path"]).is_dir())
+
+
+def _pulled_state_complete(record: dict) -> bool:
+    newest = _newest_pulled(record)
+    if not newest:
+        return False
+    folder = Path(newest["path"])
+    return folder.is_dir() and all((folder / name).is_file() for name in ("train_state.pt", "lora.safetensors"))
+
+
+def _instance_choice_label(inst: dict) -> str:
+    gpu = inst.get("gpu") or "GPU not recorded"
+    label = inst.get("label")
+    return f"{inst.get('id')} · {gpu}" + (f", {label}" if label else "")
+
+
+def continue_on_this_pc(record: dict, train_form, goto) -> None:
+    """Fill the Train tab from this run and its newest pulled state, with Undo. Does not start training.
+    The job name stays the run's. Model and dataset paths are the ones from this PC."""
+    newest = _newest_pulled(record)
+    if not _pulled_state_complete(record):
+        path = str(newest["path"]) if newest else ""
+        ui.notify(f"The downloaded training state is gone or incomplete: {path}", type="warning")
+        return
+    if train_form is None or goto is None:
+        ui.notify("The Train tab is not available from here.", type="warning")
+        return
+    data = continue_pc_config(record, send_entry_for_job(str(record.get("job") or "")))
+    if not data:
+        ui.notify("This run has no settings on record.", type="warning")
+        return
+    before, before_base = train_form.snapshot(), copy.deepcopy(getattr(train_form, "_base", None))
+
+    def put_back():
+        train_form.restore(before)
+        train_form._base = before_base
+
+    try:
+        cfg, unknown = config_from_dict(data)
+        train_form.from_config(cfg)
+    except Exception as exc:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
+        put_back()
+        ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
+        return
+
+    def dismiss():
+        if not note.is_deleted:
+            note.close()
+            note.delete()
+
+    def undo():
+        put_back()
+        dismiss()
+        ui.notify("The Train tab is back as it was.", type="info")
+
+    msg = (f"Filled the Train tab with {cfg.job_name} from the downloaded training state. "
+           "Model and dataset paths are this PC's; check them. Training has not started.")
+    if unknown:
+        msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
+    with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
+        hint(msg, warn=True)
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Undo", icon="undo", on_click=undo).props("flat dense no-caps")
+            ui.button("Dismiss", on_click=dismiss).props("flat dense no-caps")
+    note.open()
+    ui.timer(30.0, dismiss, once=True)
+    goto("Train")
+
+
+async def queue_continue(record: dict, instance=None, local_state=None) -> None:
+    """Queue this run on an instance through fleet().continue_run, and say what was queued or why it was refused.
+    The fleet call can reach the instance, so it runs off the page thread."""
+    key = record.get("key")
+
+    def work():
+        if not key:
+            return False, "This run has no fleet key."
+        fl = fleet()
+        if not hasattr(fl, "continue_run"):
+            return False, "Continuing on an instance is not available yet (continue_run is not on the fleet)."
+        try:
+            if instance is None and local_state is None:
+                entries = fl.continue_run(key)
+            else:
+                entries = fl.continue_run(key, instance=int(instance), local_state=str(local_state))
+        except Exception as exc:  # noqa: BLE001 - Refused and a dropped connection are reported, not raised here
+            return False, str(exc) or type(exc).__name__
+        if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
+            return False, "The fleet queued nothing."
+        entry = entries[0]
+        job = entry.get("job") or record.get("job") or "the run"
+        iid = entry.get("instance")
+        if iid is None:
+            iid = instance if instance is not None else record.get("instance")
+        return True, f"Queued {job} on instance {iid}."
+
+    ok, text = await run.io_bound(work)
+    ui.notify(text, type="positive" if ok else "negative", multi_line=True)
+
+
+def ask_continue(record: dict, train_form=None, goto=None) -> None:
+    """The Continue dialog for one fleet run whose training state was downloaded here. Hidden on an instance."""
+    if VAST_INSTANCE is not None:
+        return
+    newest = _newest_pulled(record)
+    if newest is None:
+        ui.notify("This run has no training state downloaded here.", type="warning")
+        return
+    job = record.get("job") or "this run"
+    lost = record.get("state") == "lost" and record.get("instance") not in (None, "")
+    step = newest.get("step")
+    step_text = f"step {step}" if step is not None else "the newest step"
+
+    async def on_instance():
+        dlg.close()
+
+        def listed():
+            data = fleet().read()
+            rows = [inst for inst in (data.get("instances") or {}).values()
+                    if isinstance(inst, dict) and not inst.get("gone") and inst.get("id") is not None]
+            rows.sort(key=lambda inst: int(inst.get("id") or 0))
+            return rows
+
+        try:
+            rows = await run.io_bound(listed)
+        except Exception as exc:  # noqa: BLE001
+            ui.notify(f"Could not read the fleet: {exc}", type="negative", multi_line=True)
+            return
+        if not rows:
+            ui.notify("The fleet has no instance to continue on.", type="warning")
+            return
+        options = {str(inst["id"]): _instance_choice_label(inst) for inst in rows}
+        with ui.dialog() as pick, ui.card().classes("w-[32rem] max-w-full"):
+            ui.label(f"Continue {job} on an instance").classes("rz-setting-title")
+            hint("Pick the instance. The training state downloaded here is sent there and the run is queued. "
+                 "Nothing starts on this PC.")
+            choice = ui.select(options, label="Instance").classes("w-full")
+
+            async def queue_it():
+                if not choice.value:
+                    ui.notify("Pick an instance.", type="warning")
+                    return
+                pick.close()
+                await queue_continue(record, instance=choice.value, local_state=newest.get("path"))
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", color=None, on_click=pick.close).props("flat dense no-caps")
+                ui.button("Queue on this instance", color=None, on_click=lambda: queue_it()).props("flat dense no-caps")
+        pick.open()
+
+    def on_pc():
+        dlg.close()
+        continue_on_this_pc(record, train_form, goto)
+
+    async def on_same():
+        dlg.close()
+        await queue_continue(record)
+
+    with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full"):
+        ui.label(f"Continue {job}").classes("rz-setting-title")
+        hint(f"You have a training state from this run at {step_text}. You can fill the Train tab on this PC, "
+             "or queue the run on an instance. Training does not start until you start it here, or the instance "
+             "picks the run up from the queue.")
+        if lost:
+            hint(f"This run was lost and instance {record.get('instance')} is still on record. Continue on the "
+                 "same instance asks that instance to carry on from the training state still on it.")
+        with ui.column().classes("w-full items-start gap-1"):
+            ui.button("Continue on this PC", color=None, on_click=lambda: on_pc()).props("flat dense no-caps")
+            ui.button("Continue on an instance", color=None, on_click=lambda: on_instance()).props("flat dense no-caps")
+            if lost:
+                ui.button("Continue on the same instance", color=None, on_click=lambda: on_same()) \
+                    .props("flat dense no-caps")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Cancel", color=None, on_click=dlg.close).props("flat dense no-caps")
+    dlg.open()
 
 
 def parse_again_seeds(text: str) -> tuple[str, list[int]]:
@@ -10511,6 +10735,7 @@ HISTORY_COLUMNS = [
     {"name": "body", "label": "Body", "field": "body", "align": "right", **_WIDE},
     {"name": "combined", "label": "Combined", "field": "combined", "align": "right"},
     {"name": "best", "label": "Best", "field": "best", "align": "right"},
+    {"name": "continue", "label": "", "field": "continue", "align": "right"},
 ]
 # the tooltip of a Previous Runs chart: its lines share their run's name (one legend entry per run), so it names each
 # line by its id, "<run> · <metric>"
@@ -10553,6 +10778,37 @@ def history_rows(runs: list[dict]) -> list[dict]:
                      "face": last(probes.get("face")), "body": last(probes.get("body")), "combined": last(comb),
                      "best": "-" if not comb else f"{max(v for _, v in comb):.1f}%"})
     return rows
+
+
+def history_continue_rows(rows: list[dict], runs: list[dict]) -> list[dict]:
+    """The Previous Runs rows plus whether a vast.ai run has a training state downloaded here. history_rows stays
+    as it is. The Continue button is hidden when this WebUI is on an instance, and when the fleet record has no
+    states_pulled."""
+    blank = VAST_INSTANCE is not None or not any((r.get("source") or {}).get("kind") == "vast" for r in runs)
+    if blank:
+        return [{**row, "continue": "", "can_continue": False, "continue_key": ""} for row in rows]
+    by_id = {r.get("id"): r for r in runs}
+    fl = None
+    out = []
+    for row in rows:
+        rec = by_id.get(row.get("id")) or {}
+        src = rec.get("source") or {}
+        key = src.get("key") if src.get("kind") == "vast" else ""
+        pulled = False
+        if key:
+            if fl is None:
+                try:
+                    fl = fleet()
+                except Exception:  # noqa: BLE001 - no fleet file: no Continue button
+                    fl = False
+            if fl:
+                try:
+                    fleet_rec = fl.load_run(key)
+                except Exception:  # noqa: BLE001
+                    fleet_rec = None
+                pulled = _pulled_folder_exists(fleet_rec or {})
+        out.append({**row, "continue": "", "can_continue": bool(pulled), "continue_key": key or ""})
+    return out
 
 
 COMMON_SCALE_KEYS = ("face_scale_span", "face_scale_curve", "body_scale_span", "body_scale_curve", "face_weight")
@@ -12980,7 +13236,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         """Rebuild the shown runs on the common scale (or as saved), the table and the charts with them."""
         state["view"], state["own"] = rescaled_runs(state["runs"], common_scale())
         keep = {row["id"] for row in table.selected}
-        table.rows = history_rows(state["view"])
+        table.rows = history_continue_rows(history_rows(state["view"]), state["view"])
         table.selected = [row for row in table.rows if row["id"] in keep]
         table.update()
         own = [r for r in state["own"] if r in {history_label(x) for x in selected_runs()}]
@@ -13360,6 +13616,28 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         table = ui.table(columns=HISTORY_COLUMNS, rows=[], row_key="id", selection="multiple",
                          pagination={"rowsPerPage": 10, "sortBy": "started", "descending": True},
                          on_select=lambda _: apply_scale()).props("flat dense").classes("w-full")
+
+        def open_history_continue(key):
+            if VAST_INSTANCE is not None or not key:
+                return
+            try:
+                rec = fleet().load_run(key)
+            except Exception as exc:  # noqa: BLE001
+                ui.notify(f"Could not read that run: {exc}", type="negative", multi_line=True)
+                return
+            if not rec:
+                ui.notify("That run is not on the fleet's record any more.", type="warning")
+                return
+            ask_continue(rec, train_form=f, goto=goto)
+
+        table.add_slot("body-cell-continue", """
+            <q-td :props="props" auto-width>
+                <q-btn v-if="props.row.can_continue" flat dense no-caps label="Continue"
+                       @click.stop="() => $parent.$emit('continue', props.row.continue_key)">
+                    <q-tooltip>Continue this run from the training state downloaded here</q-tooltip>
+                </q-btn>
+            </q-td>""")
+        table.on("continue", lambda e: open_history_continue(e.args))
         with ui.row().classes("w-full items-center gap-2"):
             ui.button("Rename", icon="edit", on_click=rename).props("flat dense")
             ui.button("Export spreadsheet", icon="table_view", on_click=export_runs).props("flat dense") \
@@ -14411,6 +14689,9 @@ def fleet_event_text(e: dict) -> str:
     table = {"run_started": f"{job} started on {on}", "run_failed": f"{job} failed on {on}: {e.get('error')}",
              "run_ended": f"{job} ended early on {on} at step {e.get('step')}",
              "run_lost": f"{job} was lost with {on}", "dispatched": f"{job} sent to {on}",
+             "run_continued": f"{job} was queued to continue from its last training state on {on}",
+             "state_pulled": f"{job}'s training state" + (f" at step {e['step']:,}" if isinstance(e.get("step"), int)
+                                                          else "") + f" was downloaded from {on}",
              "dispatch_failed": f"{job} could not start on {on}: {e.get('error')}",
              "instance_down": f"{on} is out of reach: {e.get('error')}", "instance_up": f"{on} is back",
              "instance_gone": f"{on} is {e.get('status')}", "instance_added": f"{on} joined the fleet",
@@ -14505,7 +14786,9 @@ def fleet_run_rows(runs: list[dict]) -> list[dict]:
             "cost": f"${r['cost']:.2f}" if isinstance(r.get("cost"), (int, float)) else "",
             "ended": time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else "",
             "group": r.get("group") or "", "files": ", ".join(r.get("downloaded") or []),
-            "actions": ""})  # the download button is drawn by the table's body-cell-actions slot
+            "actions": "",
+            # Continue is drawn by the actions slot when a training state was downloaded and this is not an instance
+            "can_continue": VAST_INSTANCE is None and _pulled_folder_exists(r)})
     return rows
 
 
@@ -15152,7 +15435,7 @@ async def confirm_clear_queue(detail: str) -> bool:
     return bool(go)
 
 
-def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None):
+def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None, *, train_form=None, goto=None):
     """Fleet: every vast.ai instance's run on one page, a queue whose next run goes to the first idle instance,
     the download rules, the watches, and every run on record. All of it is scripts/vast/rulz_fleet.py's Fleet;
     this page draws its state and calls it."""
@@ -15999,18 +16282,31 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                              pagination={"rowsPerPage": 12, "sortBy": "ended", "descending": True},
                              on_select=lambda _: pick_changed()).props("flat dense").classes("w-full")
         run_filter.bind_value_to(run_table, "filter")
+        def open_fleet_continue(key):
+            rec = fl.load_run(key) if key else None
+            if rec is None:
+                ui.notify("That run is not on record any more.", type="warning")
+                return
+            ask_continue(rec, train_form=train_form, goto=goto)
+
         run_table.add_slot("body-cell-actions", """
             <q-td :props="props" auto-width>
+                <q-btn v-if="props.row.can_continue" flat dense no-caps label="Continue"
+                       @click.stop="() => $parent.$emit('continue', props.row.key)">
+                    <q-tooltip>Continue this run from the training state downloaded here</q-tooltip>
+                </q-btn>
                 <q-btn flat dense round icon="cloud_download"
                        @click.stop="() => $parent.$emit('download', props.row.key)">
                     <q-tooltip>Choose which files of this run to download now</q-tooltip>
                 </q-btn>
             </q-td>""")
         run_table.on("download", lambda e: ask_download(e.args))
+        run_table.on("continue", lambda e: open_fleet_continue(e.args))
         hint("Kept on this computer, so a run stays here after its instance is destroyed. Runs that were already "
              "on an instance when it joined are listed too, and their files are downloaded by the download rules. "
              "Tick a run for its numbers, charts and files, or two or more and click Compare to chart them "
-             "together; the cloud icon on a row downloads that run's files now. Run report makes a summary picture "
+             "together; the cloud icon on a row downloads that run's files now. Continue, on a run whose training "
+             "state was downloaded, carries that run on from it. Run report makes a summary picture "
              "and a PDF of each ticked run (downloading first what its folder lacks). Remove drops the ticked runs from "
              "this list and moves their downloaded files to the Recycle Bin.")
         run_multi = hint("")
@@ -17742,6 +18038,12 @@ def build_page(local: bool = True):
                                                              precision=0).classes("w-60")
                             path_input(f, "resume_state", "Resume from training state folder (state_XXXXXX, optional)",
                                        "dir", "", "w-[40rem]")
+                            w["resume_force"] = ui.checkbox(
+                                "Resume even when the model, rank or targets differ", value=d.resume_force) \
+                                .tooltip("Leave this off and a training state trained as a different model, network, "
+                                         "rank, LoKr factor, OFT block size, DoRA or target groups is refused. Turn "
+                                         "it on and those differences become warnings, and the run still starts. A "
+                                         "different transformer file or quantization only warns either way.")
 
                     # ---- Optimization
                     with sections.section("Basics", "Optimization", "Steps, learning rate, optimizer and timesteps",
@@ -19831,6 +20133,8 @@ def build_page(local: bool = True):
                     .props("rounded")
                 error_box = ui.label("").classes("rz-banner error")
                 error_box.visible = False
+                resume_box = ui.label("").classes("rz-banner warning")
+                resume_box.visible = False
                 disk_box = ui.label("").classes("rz-banner warning")
                 disk_box.visible = False
                 bucket_box = ui.label("").classes("rz-banner info")
@@ -20550,6 +20854,7 @@ def build_page(local: bool = True):
                     show("state", "Starting" if running else "Idle", _job_dir.name if _job_dir else "no job yet")
                     for key in ("stage", "step", "loss", "lr", "eta"):
                         show(key, "-")
+                    resume_box.visible = False
                     return
                 step, total = st.get("step", 0), st.get("total", 0) or 0
                 eta = st.get("eta")
@@ -20590,6 +20895,9 @@ def build_page(local: bool = True):
                 show("eta", eta_text(eta) if running else "-")
                 error_box.text = f"Error: {st['error']}" if st.get("error") else ""
                 error_box.visible = bool(st.get("error"))
+                notice = str(st.get("resume_notice") or "").strip()
+                resume_box.text = notice
+                resume_box.visible = bool(notice)
                 # before the first step the run's bar moves (the Stage tile says how far the stage is), so a long
                 # setup step does not sit at a still 0%
                 setup = act is not None and step == 0 and not str(st.get("stage") or "").startswith("training")
@@ -20883,7 +21191,8 @@ def build_page(local: bool = True):
         if tab_fleet is not None:
             with ui.tab_panel(tab_fleet):
                 with ui.column().classes("rz-page gap-4"):
-                    build_fleet_tab(form_config, charts, vast_ui.build_sends_card if vast_ui is not None else None)
+                    build_fleet_tab(form_config, charts, vast_ui.build_sends_card if vast_ui is not None else None,
+                                    train_form=f, goto=goto)
 
         # ------------------------------------------------------------ Rent GPUs
         if tab_rent is not None:
