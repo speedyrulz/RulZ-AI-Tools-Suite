@@ -299,7 +299,7 @@ def _file_size(path: str):
     return None
 
 
-def resume_identity(saved, current, force: bool = False) -> tuple[list[str], list[str]]:
+def resume_identity(saved, current, force: bool = False, arch_only: bool = False) -> tuple[list[str], list[str]]:
     """(refusals, warnings) for resuming `current` from a state's saved config.
 
     Refuse when the resolved model, network type, rank, LoKr factor, OFT block size, DoRA or resolved target
@@ -320,6 +320,14 @@ def resume_identity(saved, current, force: bool = False) -> tuple[list[str], lis
     resolved_arch = bool(current_cfg.model_arch and current_cfg.model_arch != "auto")
     if resolved_arch and saved_cfg.arch_name() != current_cfg.arch_name():
         refusals.append(f"the state was trained as {saved_cfg.arch_name()}, this run uses {current_cfg.arch_name()}")
+    saved_targets = tuple(sorted(saved_cfg.resolved_lora_targets()))
+    current_targets = tuple(sorted(current_cfg.resolved_lora_targets()))
+    if resolved_arch and saved_targets != current_targets:
+        refusals.append("the state was trained on target groups "
+                        f"{', '.join(saved_targets) or 'none'}, this run uses "
+                        f"{', '.join(current_targets) or 'none'}")
+    if arch_only:
+        return ([], refusals) if force or bool(getattr(current_cfg, "resume_force", False)) else (refusals, [])
     if str(saved_cfg.network_type) != str(current_cfg.network_type):
         refusals.append(f"the state was trained with network type {saved_cfg.network_type}, "
                         f"this run uses {current_cfg.network_type}")
@@ -335,12 +343,6 @@ def resume_identity(saved, current, force: bool = False) -> tuple[list[str], lis
     if bool(saved_cfg.dora) != bool(current_cfg.dora):
         refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
                         f"this run has DoRA {'on' if current_cfg.dora else 'off'}")
-    saved_targets = tuple(sorted(saved_cfg.resolved_lora_targets()))
-    current_targets = tuple(sorted(current_cfg.resolved_lora_targets()))
-    if resolved_arch and saved_targets != current_targets:
-        refusals.append("the state was trained on target groups "
-                        f"{', '.join(saved_targets) or 'none'}, this run uses "
-                        f"{', '.join(current_targets) or 'none'}")
     warnings = []
     for key, label in _RESUME_QUANT:
         old, new = str(getattr(saved_cfg, key) or "").strip(), str(getattr(current_cfg, key) or "").strip()

@@ -1064,8 +1064,12 @@ class Fleet:
                     try:
                         if any(not (folder / name).is_file() for name in ("lora.safetensors", "train_state.pt")):
                             raise Refused("The local folder is not a complete training state.")
-                        for name in ("lora.safetensors", "train_state.pt"):
-                            rulz_files.upload_file(target, folder / name, f"{state}/{name}")
+                        with tempfile.TemporaryDirectory(prefix=".rulz-marker-", dir=folder) as tmp:
+                            marker_file = Path(tmp) / "pulled.json"
+                            marker_file.write_text(json.dumps(marker or {"v": 1, "run": key}), encoding="utf-8")
+                            rulz_files.upload_file(target, marker_file, f"{state}/pulled.json")
+                            for name in ("lora.safetensors", "train_state.pt"):
+                                rulz_files.upload_file(target, folder / name, f"{state}/{name}")
                     finally:
                         lock.unlink(missing_ok=True)
                 except rulz_files.FilesError as e:
@@ -1552,6 +1556,8 @@ class Fleet:
 
     def states_mode(self, rec: dict, settings: dict) -> str:
         """Explicit run and fleet rules take precedence over the rental default."""
+        if (rec.get("config") or {}).get("race") or (rec.get("config") or {}).get("finetune"):
+            return "off"
         for rules in (rec.get("download") or {}, settings.get("download") or {}):
             if "states" in rules:
                 return rules["states"]
@@ -1592,6 +1598,13 @@ class Fleet:
             if problem:
                 raise ValueError(problem)
             if not files:
+                if final:
+                    self.update_run(key, lambda r: r.update(states_final=True, state_pull_fails=0,
+                                                             states_pulled_at=self.now(),
+                                                             state_pull_note="the run saved no training state"))
+                    entry.update(state="done", updated=self.now())
+                    self._download_write(entry)
+                    return {"note": "the run saved no training state"}
                 soft = True
                 raise ValueError("no complete training state is available")
             parts = [Path(f["path"].replace("\\", "/")).parts for f in files]
