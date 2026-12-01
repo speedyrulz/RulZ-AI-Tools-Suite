@@ -1,14 +1,27 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import type { QuantJob, QuantProbe, QuantSourceInfo, QuickQuantFormat, QuickQuantRecipe } from '@shared/quant'
+import type { QuantJob, QuantLpipsStatus, QuantProbe, QuantSourceInfo, QuickQuantFormat, QuickQuantRecipe } from '@shared/quant'
 import { call, errText, invoke } from '../lib/api'
 import { appendLog, buildQuantRecipe, defaultOutputName, mergeSnapshot, quantBlockReason, upsertQuantJob, type QuantBlockState } from '../lib/quant'
 import { useApp } from './app'
 
+/** The four parts of the Quantize page. */
+export type QuantSection = 'quick' | 'measure' | 'mixes' | 'verify'
+
+/** Job id of the lpips install on quant:log. */
+export const LPIPS_LOG_ID = 'lpips-install'
+let lpipsSeq = 0
+
 interface QuantStore {
+  section: QuantSection
+  setSection: (s: QuantSection) => void
   probe: QuantProbe | null
   probing: boolean
   probeError: string | null
+  /** Whether lpips is in the ComfyUI Python (null = not read yet or unknown). */
+  lpips: QuantLpipsStatus | null
+  lpipsInstalling: boolean
+  lpipsError: string | null
   models: string[]
   modelsLoading: boolean
   modelsError: string | null
@@ -26,6 +39,9 @@ interface QuantStore {
   /** Log text per job id. */
   logs: Record<string, string>
   runProbe: () => Promise<void>
+  loadLpips: () => Promise<void>
+  /** Runs pip install lpips (the user confirmed it); the pip lines arrive on logs['lpips-install']. */
+  installLpips: () => Promise<void>
   loadModels: () => Promise<void>
   setSource: (name: string | null) => void
   inspect: () => Promise<void>
@@ -77,9 +93,13 @@ export const blockState = (s: QuantStore): QuantBlockState => ({
 })
 
 export const useQuant = create<QuantStore>((set, get) => ({
+  section: 'quick',
   probe: null,
   probing: false,
   probeError: null,
+  lpips: null,
+  lpipsInstalling: false,
+  lpipsError: null,
   models: [],
   modelsLoading: false,
   modelsError: null,
@@ -94,6 +114,8 @@ export const useQuant = create<QuantStore>((set, get) => ({
   starting: false,
   logs: {},
 
+  setSection: (section) => set({ section }),
+
   runProbe: async () => {
     const seq = ++probeSeq
     set({ probing: true, probeError: null })
@@ -101,9 +123,35 @@ export const useQuant = create<QuantStore>((set, get) => ({
       const probe = await invoke('quant:probe')
       if (seq !== probeSeq) return
       set({ probe, probing: false })
+      if (probe.ok) void get().loadLpips()
     } catch (e) {
       if (seq !== probeSeq) return
       set({ probe: null, probing: false, probeError: errText(e) })
+    }
+  },
+
+  loadLpips: async () => {
+    const seq = ++lpipsSeq
+    try {
+      const status = await invoke('quant:lpipsStatus')
+      // The install that is running reports its own new status.
+      if (status && seq === lpipsSeq && !get().lpipsInstalling) set({ lpips: status })
+    } catch {
+      // Not known: the Engine card shows no install button.
+    }
+  },
+
+  installLpips: async () => {
+    if (get().lpipsInstalling) return
+    set({ lpipsInstalling: true, lpipsError: null, logs: { ...get().logs, [LPIPS_LOG_ID]: '' } })
+    try {
+      const status = await invoke('quant:installLpips')
+      lpipsSeq++
+      set({ lpips: status, lpipsInstalling: false })
+      if (status?.installed) toast.success('lpips installed')
+    } catch (e) {
+      lpipsSeq++
+      set({ lpipsInstalling: false, lpipsError: errText(e) })
     }
   },
 
@@ -169,7 +217,8 @@ export const useQuant = create<QuantStore>((set, get) => ({
   },
 
   replaceRecipe: (recipe) => {
-    set({ format: recipe.format, outputName: recipe.outputName, nameTouched: true, source: recipe.source, info: null, inspectError: null })
+    // A mix build has no quick format: the form keeps its own.
+    set({ format: recipe.format === 'mix' ? get().format : recipe.format, outputName: recipe.outputName, nameTouched: true, source: recipe.source, info: null, inspectError: null })
     void get().inspect()
   },
 
@@ -216,8 +265,9 @@ export const useQuant = create<QuantStore>((set, get) => ({
       let next = get().jobs
       for (const j of jobs) next = upsertQuantJob(next, j)
       set({ jobs: next })
-      // A page opened after a run started: fill in what was logged before.
-      for (const j of jobs) {
+      // A page opened after a run started: fill in what was logged before (measurements log here too).
+      const measures = (await call('quant:measureJobs')) ?? []
+      for (const j of [...jobs, ...measures]) {
         fetching.set(j.id, '')
         const snapshot = await call('quant:log', j.id)
         const live = fetching.get(j.id) ?? ''

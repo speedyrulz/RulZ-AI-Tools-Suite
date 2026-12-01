@@ -15,7 +15,14 @@ import { useGrid } from './grid'
 
 export type CompareMode = 'flip' | 'side'
 
+/** What the Results page lists: sweep grids or quantization verifications. */
+export type ResultsKind = 'grids' | 'verifications'
+
 interface ResultsStore {
+  /** Which list the page shows. The page falls back to the other one when this one is empty. */
+  kind: ResultsKind
+  /** The verification picked (null = the newest). */
+  verifyId: string | null
   /** Picked cells: first is A, second is B. */
   selection: GridCellRef[]
   /** Cell shown large in the overlay, or null. */
@@ -27,6 +34,10 @@ interface ResultsStore {
   starredOnly: boolean
   /** Forgets everything about the grid that was shown (another grid was opened). */
   reset: () => void
+  setKind: (kind: ResultsKind) => void
+  selectVerification: (id: string | null) => void
+  /** Shows one verification (Open in Results): the caller opens the page. */
+  showVerification: (id: string) => void
   toggleSelect: (cell: GridCellRef) => void
   assign: (slot: Slot, cell: GridCellRef) => void
   clearSelection: () => void
@@ -39,6 +50,8 @@ interface ResultsStore {
 }
 
 export const useResults = create<ResultsStore>((set, get) => ({
+  kind: 'grids',
+  verifyId: null,
   selection: [],
   open: null,
   mode: 'flip',
@@ -47,6 +60,9 @@ export const useResults = create<ResultsStore>((set, get) => ({
   starredOnly: false,
 
   reset: () => set({ selection: [], open: null, flipShows: 'A', view: RESET_VIEW }),
+  setKind: (kind) => set({ kind, selection: [], open: null, flipShows: 'A', view: RESET_VIEW }),
+  selectVerification: (verifyId) => set({ verifyId }),
+  showVerification: (id) => set({ kind: 'verifications', verifyId: id, selection: [], open: null, flipShows: 'A', view: RESET_VIEW }),
   toggleSelect: (cell) => set({ selection: toggleSelection(get().selection, cell) }),
   assign: (slot, cell) => set({ selection: assignSlot(get().selection, slot, cell) }),
   clearSelection: () => set({ selection: [], flipShows: 'A', view: RESET_VIEW }),

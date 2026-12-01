@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HISTORY_MAX_ENTRIES, type HistoryFile } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import { DEFAULT_RECIPE, type MergeJob } from '@shared/merge'
+import { DEFAULT_VERIFY, type QuantVerifyJob } from '@shared/quant'
 import { HistoryStore, type StoredEntry } from '../src/main/history/store'
 
 let dir: string
@@ -114,7 +115,8 @@ describe('history store', () => {
     expect(list).toHaveLength(HISTORY_MAX_ENTRIES)
     expect(list[0].job.id).toBe(`m${HISTORY_MAX_ENTRIES + 2}`)
     expect(list.at(-1)?.job.id).toBe('m3')
-  })
+    // 503 atomic file writes in a row: about 2 s alone, but over vitest's 5 s default when every test file runs at once.
+  }, 30000)
 
   it('removes an entry by kind and id and writes the file', async () => {
     const s = store()
@@ -237,5 +239,84 @@ describe('history store', () => {
     await s.remove('quantize', 'q1')
     expect((await s.list()).map((e) => e.kind)).toEqual(['merge'])
     expect((await readFileJson()).entries).toHaveLength(1)
+  })
+
+  it('stores, lists and removes measurement entries (their request stands where other kinds have a recipe)', async () => {
+    const measure = (id: string, status: 'running' | 'done' | 'error' = 'done'): StoredEntry => ({
+      kind: 'quantMeasure',
+      job: {
+        id,
+        kind: 'measure',
+        request: { source: 'x.safetensors', workflowPath: 'C:\w.json', prompts: ['a'], seeds: [1], steps: 8, timestepSamples: 4, maxTokensPerLayer: 512, benchmark: true, device: { kind: 'cpu' }, maxRamGb: null, minFreeRamGb: null, memCapGb: null, confirmed: [] },
+        status,
+        stage: 'measure',
+        createdAt: 7,
+        finishedAt: 8,
+        progress: { done: 1, total: 2 },
+        error: null,
+        runDir: '/home/x/.rulz-model-merger/quant/' + id,
+        captureBytes: 10,
+        reportId: 'r-1'
+      }
+    })
+    const s = store()
+    expect(await s.record(measure('m1', 'running'))).toBe(false)
+    expect(await s.record(measure('m1'))).toBe(true)
+    const list = await store().list()
+    expect(list.map((e) => `${e.kind}:${e.job.id}`)).toEqual(['quantMeasure:m1'])
+    expect(list[0].job.progress).toBeNull()
+    // a later update (captures deleted) replaces the entry
+    const later = measure('m1')
+    ;(later.job as { captureBytes: number }).captureBytes = 0
+    expect(await s.record(later)).toBe(true)
+    expect(((await store().list())[0].job as { captureBytes: number }).captureBytes).toBe(0)
+    // an entry without a request is dropped
+    const bad = measure('m2')
+    delete (bad.job as unknown as { request?: unknown }).request
+    expect(await s.record(bad)).toBe(false)
+    await s.remove('quantMeasure', 'm1')
+    expect(await store().list()).toEqual([])
+  })
+
+  it('records a verification by its request, keeps its result, clears progress and removes it by kind', async () => {
+    const verify = (id: string, status: QuantVerifyJob['status'] = 'done'): StoredEntry => ({
+      kind: 'quantVerify',
+      job: {
+        id,
+        kind: 'verify',
+        request: { ...DEFAULT_VERIFY, target: 'quantized/x.safetensors', workflowPath: 'C:\\w.json', prompts: ['a'], device: { kind: 'cpu' } },
+        source: 'x.safetensors',
+        targetLabel: 'int8_convrot',
+        status,
+        stage: 'render',
+        createdAt: 9,
+        finishedAt: 10,
+        progress: { done: 1, total: 6 },
+        error: null,
+        runDir: '/home/x/.rulz-model-merger/quant/' + id,
+        referenceBytes: 123,
+        result: null
+      }
+    })
+    const s = store()
+    expect(await s.record(verify('v1', 'running'))).toBe(false)
+    expect(await s.record(verify('v1'))).toBe(true)
+    const list = await store().list()
+    expect(list.map((e) => `${e.kind}:${e.job.id}`)).toEqual(['quantVerify:v1'])
+    expect(list[0].job.progress).toBeNull()
+    expect(((await readFileJson()).entries[0].job as QuantVerifyJob).referenceBytes).toBe(123)
+    // a later update (reference deleted) replaces the entry
+    const later = verify('v1')
+    ;(later.job as QuantVerifyJob).referenceBytes = null
+    expect(await s.record(later)).toBe(true)
+    expect(await s.record(later)).toBe(false)
+    // an entry without a request is dropped
+    const bad = verify('v2')
+    delete (bad.job as unknown as { request?: unknown }).request
+    expect(await s.record(bad)).toBe(false)
+    await s.remove('merge', 'v1')
+    expect(await store().list()).toHaveLength(1)
+    await s.remove('quantVerify', 'v1')
+    expect(await store().list()).toEqual([])
   })
 })

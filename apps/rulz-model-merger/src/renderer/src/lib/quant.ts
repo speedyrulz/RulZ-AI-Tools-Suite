@@ -1,5 +1,5 @@
 // Pure helpers for the Quantize page (no React, no IPC).
-import type { QuantFormat, QuantJob, QuantJobStatus, QuantProbe, QuantSourceInfo, QuickQuantFormat, QuickQuantRecipe } from '@shared/quant'
+import type { QuantFormat, QuantJob, QuantJobStatus, QuantMixRef, QuantProbe, QuantSourceInfo, QuickQuantFormat, QuickQuantRecipe } from '@shared/quant'
 import type { MergeJob } from '@shared/merge'
 import { splitName, validOutputName } from './merge'
 
@@ -26,12 +26,17 @@ export function sourceStem(source: string): string {
 
 /** "<source stem>_int8" or "_nvfp4", cleaned to the allowed characters. */
 export function defaultOutputName(source: string, format: QuickQuantFormat): string {
+  return nameWithSuffix(source, SUFFIX[format])
+}
+
+/** "<source stem><suffix>" cleaned to the allowed characters and at most QUANT_NAME_MAX long. */
+export function nameWithSuffix(source: string, suffix: string): string {
   const stem = sourceStem(source)
     .replace(/[^A-Za-z0-9._ -]+/g, '_')
     .replace(/^[.\s_]+/, '')
-    .slice(0, QUANT_NAME_MAX - SUFFIX[format].length)
+    .slice(0, Math.max(1, QUANT_NAME_MAX - suffix.length))
     .trim()
-  return `${stem || 'model'}${SUFFIX[format]}`
+  return `${stem || 'model'}${suffix}`
 }
 
 /** Bytes as "x.y GiB" or "n MiB". */
@@ -145,23 +150,46 @@ export interface QuantBlockState {
   outputName: string
   jobs: Array<Pick<QuantJob, 'status'>>
   starting: boolean
+  /** A measurement is running (the page adds it; the store does not know the measure store). */
+  measureBusy?: boolean
+  /** A verification is running. */
+  verifyBusy?: boolean
+  lpipsBusy?: boolean
 }
 
 /** Why Quantize cannot start now (one plain sentence), or null. */
 export function quantBlockReason(s: QuantBlockState): string | null {
+  if (s.lpipsBusy) return 'lpips is being installed.'
   if (s.jobs.some((j) => quantJobIsActive(j.status))) return 'A quantize run is going.'
+  if (s.measureBusy) return 'A measure run is going.'
+  if (s.verifyBusy) return 'A verify run is going.'
   if (s.starting) return 'Starting.'
+  const engine = engineBlockReason(s)
+  if (engine) return engine
+  return sourceBlockReason(s) ?? nameBlockReason(s.outputName)
+}
+
+/** Why the engine cannot be used now, or null. */
+export function engineBlockReason(s: Pick<QuantBlockState, 'probe' | 'probing' | 'probeError'>): string | null {
   if (s.probing) return 'The engine is being checked.'
   if (s.probeError) return `The engine could not be checked: ${s.probeError}`
   if (!s.probe) return 'The engine has not been checked yet.'
   if (!s.probe.ok) return s.probe.problems[0] ?? 'The engine is not ready.'
+  return null
+}
+
+/** Why the chosen source cannot be used now, or null. */
+export function sourceBlockReason(s: Pick<QuantBlockState, 'source' | 'info' | 'inspecting' | 'inspectError'>): string | null {
   if (!s.source) return 'Pick a source file.'
   if (s.inspecting) return 'The source is being read.'
   if (s.inspectError) return `The source could not be read: ${s.inspectError}`
   if (!s.info) return 'The source has not been read yet.'
   if (s.info.problems.length > 0) return 'Fix the problems with the source first.'
-  if (!validQuantName(s.outputName)) return `Give the output a valid name (letters, digits, spaces and - _ . only, at most ${QUANT_NAME_MAX} characters).`
   return null
+}
+
+function nameBlockReason(name: string): string | null {
+  return validQuantName(name) ? null : `Give the output a valid name (letters, digits, spaces and - _ . only, at most ${QUANT_NAME_MAX} characters).`
 }
 
 export function buildQuantRecipe(source: string, format: QuickQuantFormat, outputName: string): QuickQuantRecipe {
@@ -169,10 +197,16 @@ export function buildQuantRecipe(source: string, format: QuickQuantFormat, outpu
 }
 
 /** One line about a quantize recipe. */
-export function quantRecipeSummary(r: QuickQuantRecipe | null | undefined): string {
+export function quantRecipeSummary(r: QuickQuantRecipe | null | undefined, mix?: QuantMixRef | null): string {
   if (!r || typeof r.source !== 'string') return ''
-  const fmt = QUICK_FORMAT_LABEL[r.format] ?? String(r.format)
+  const fmt = quantFormatLabel(r.format, mix)
   return `${sourceStem(r.source)} to ${fmt}, saved as ${r.outputName}`
+}
+
+/** "int8" / "nvfp4", or "mix: <name>" for a mix build ("mix" alone when the name is unknown). */
+export function quantFormatLabel(format: QuickQuantFormat | 'mix' | string, mix?: QuantMixRef | null): string {
+  if (format === 'mix') return mix?.mixName ? `mix: ${mix.mixName}` : 'mix'
+  return QUICK_FORMAT_LABEL[format as QuickQuantFormat] ?? String(format)
 }
 
 /** "int8 1440, bf16 12" for a build summary (zero counts left out). */

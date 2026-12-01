@@ -1,6 +1,8 @@
 // Pure helpers for the History page (no React, no IPC): labels, summaries, filtering, and what Re-run checks.
 import { MAX_LORA_MERGE_INPUTS, type LoraMergeRecipe } from '@shared/loraMerge'
-import { QUICK_FORMAT_LABEL, QUANT_JOB_STATUS, quantJobIsActive, quantRecipeSummary, validQuantName } from './quant'
+import { QUANT_JOB_STATUS, quantFormatLabel, quantJobIsActive, quantRecipeSummary, validQuantName } from './quant'
+import { MEASURE_JOB_STATUS, measureJobIsActive, runsText } from './quantMeasure'
+import { VERIFY_JOB_STATUS, verifyJobIsActive, verifyMeanSsim, seedsText } from './quantVerify'
 import type { HistoryEntry } from '@shared/history'
 import type { MergeRecipe } from '@shared/merge'
 import { GRID_STATUS, formatDate, round4 } from './grid'
@@ -8,13 +10,15 @@ import { LORA_JOB_STATUS, loraJobIsActive, recipeSummary as loraRecipeSummary, v
 import { JOB_STATUS, jobIsActive, splitName, validOutputName } from './merge'
 import { gridRowKind, type GridJob, type GridRequest } from '@shared/grid'
 
-export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'quantize' | 'grids'
+export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'quantize' | 'measure' | 'verify' | 'grids'
 
 export const HISTORY_FILTERS: Array<{ value: HistoryFilter; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'merges', label: 'Merges' },
   { value: 'loraMerges', label: 'LoRA merges' },
   { value: 'quantize', label: 'Quantize' },
+  { value: 'measure', label: 'Measure' },
+  { value: 'verify', label: 'Verify' },
   { value: 'grids', label: 'Grids' }
 ]
 
@@ -30,7 +34,7 @@ function safe<T>(fn: () => T, fallback: T): T {
   }
 }
 
-const KINDS = ['merge', 'loraMerge', 'quantize', 'grid']
+const KINDS = ['merge', 'loraMerge', 'quantize', 'quantMeasure', 'quantVerify', 'grid']
 
 /** True when the entry has the shape the page needs at all: a known kind and a job with an id. */
 export function entryReadable(e: HistoryEntry | null | undefined): boolean {
@@ -64,6 +68,8 @@ const MERGE_KIND_LABEL: Record<MergeRecipe['mode'], string> = {
 export function entryKindLabel(e: HistoryEntry): string {
   return safe(() => {
     if (e.kind === 'merge') return MERGE_KIND_LABEL[e.job.recipe.mode] ?? 'Merge'
+    if (e.kind === 'quantMeasure') return 'Measure'
+    if (e.kind === 'quantVerify') return 'Verify'
     return e.kind === 'loraMerge' ? 'LoRA merge' : e.kind === 'quantize' ? 'Quantize' : e.kind === 'grid' ? 'Grid' : 'Entry'
   }, 'Entry')
 }
@@ -75,6 +81,8 @@ export function entryStatus(e: HistoryEntry): { label: string; tone: 'ok' | 'war
     if (e.kind === 'merge') return JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'loraMerge') return LORA_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'quantize') return QUANT_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
+    if (e.kind === 'quantMeasure') return MEASURE_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
+    if (e.kind === 'quantVerify') return VERIFY_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     return GRID_STATUS[e.job.status] ?? UNKNOWN_STATUS
   }, UNKNOWN_STATUS)
 }
@@ -85,7 +93,7 @@ const num = (v: unknown): string => String(round4(finite(v)))
 
 /** The setting a grid sweeps; its value is left out of the merge summary because every column differs. */
 export interface SweepOmit {
-  kind: 'ratio' | 'multiplier' | 'loraStrength'
+  kind: 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile'
   loraIndex: number | null
 }
 
@@ -125,6 +133,7 @@ function axisName(req: GridRequest | undefined): string {
   if (!a) return 'Setting'
   if (a.kind === 'ratio') return 'Ratio'
   if (a.kind === 'multiplier') return 'Multiplier'
+  if (a.kind === 'modelFile') return 'Model file'
   const l = a.loraIndex !== null && a.loraIndex !== undefined ? asArr(req?.recipe?.loras)[a.loraIndex] : undefined
   return `${l ? stem(l.name) : 'LoRA'} strength`
 }
@@ -135,7 +144,14 @@ export function entrySummary(e: HistoryEntry): string {
     if (e.kind === 'merge') return mergeRecipeSummary(e.job.recipe)
     if (e.kind === 'loraMerge') return loraRecipeSummary(e.job.recipe)
     if (e.kind === 'quantize') return quantEntrySummary(e.job)
+    if (e.kind === 'quantMeasure') return measureEntrySummary(e.job)
+    if (e.kind === 'quantVerify') return verifyEntrySummary(e.job)
     const req = e.job.request
+    if (req?.axis?.kind === 'modelFile') {
+      const rows = gridRows(req)
+      const names = asArr(req.axis.models).map((m) => stem(m)).join(', ')
+      return `Model file (${asArr(req.axis.models).length} files), ${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}. ${names}`
+    }
     const values = asArr(req?.axis?.values)
     const rows = gridRows(req)
     const rowText = `${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}`
@@ -154,6 +170,7 @@ export function entryOutput(e: HistoryEntry): string | null {
     }
     if (e.kind === 'loraMerge') return e.job.output?.wslPath ?? null
     if (e.kind === 'quantize') return e.job.output?.wslPath ?? null
+    if (e.kind === 'quantMeasure' || e.kind === 'quantVerify') return null
     const done = asArr(e.job.cells).filter((c) => c?.status === 'done').length
     if (done === 0) return null
     return `${asArr(e.job.request?.axis?.values).length} x ${gridRows(e.job.request)} grid, ${done} image${done === 1 ? '' : 's'}`
@@ -173,10 +190,14 @@ export function entrySearchText(e: HistoryEntry): string {
     } else if (e.kind === 'loraMerge') {
       parts.push(e.job.recipe?.outputName ?? '', ...asArr(e.job.recipe?.inputs).map((i) => i?.name ?? ''), e.job.output?.wslPath ?? '')
     } else if (e.kind === 'quantize') {
-      parts.push(e.job.recipe?.source ?? '', e.job.recipe?.outputName ?? '', e.job.output?.modelName ?? '', e.job.output?.wslPath ?? '', QUICK_FORMAT_LABEL[e.job.recipe?.format] ?? '')
+      parts.push(e.job.recipe?.source ?? '', e.job.recipe?.outputName ?? '', e.job.output?.modelName ?? '', e.job.output?.wslPath ?? '', quantFormatLabel(e.job.recipe?.format ?? '', e.job.mix), e.job.mix?.mixName ?? '')
+    } else if (e.kind === 'quantMeasure') {
+      parts.push(e.job.request?.source ?? '', e.job.request?.workflowPath ?? '')
+    } else if (e.kind === 'quantVerify') {
+      parts.push(e.job.request?.target ?? '', e.job.source ?? '', e.job.targetLabel ?? '', e.job.request?.workflowPath ?? '')
     } else {
       recipe(e.job.request?.recipe)
-      parts.push(e.job.templateName ?? '')
+      parts.push(e.job.templateName ?? '', ...asArr(e.job.request?.axis?.models))
     }
     parts.push(entryKindLabel(e))
     return parts.filter((p) => typeof p === 'string').join(' ').toLowerCase()
@@ -188,6 +209,8 @@ export function matchesFilter(e: HistoryEntry, filter: HistoryFilter): boolean {
   if (filter === 'merges') return e?.kind === 'merge'
   if (filter === 'loraMerges') return e?.kind === 'loraMerge'
   if (filter === 'quantize') return e?.kind === 'quantize'
+  if (filter === 'measure') return e?.kind === 'quantMeasure'
+  if (filter === 'verify') return e?.kind === 'quantVerify'
   return e?.kind === 'grid'
 }
 
@@ -281,10 +304,36 @@ export function mergeStartReason(s: MergeStartState): string | null {
 
 /** Summary line of a quantize entry: its recipe, and the size of the file when it finished. */
 export function quantEntrySummary(job: Extract<HistoryEntry, { kind: 'quantize' }>['job']): string {
-  const base = quantRecipeSummary(job.recipe)
+  const base = quantRecipeSummary(job.recipe, job.mix)
   const out = job.output
   return out && typeof out.sizeBytes === 'number' ? `${base}, ${(out.sizeBytes / 1024 ** 3).toFixed(1)} GiB` : base
 }
+
+/** Summary line of a measurement entry: the source, its calibration runs and how it ended. */
+export function measureEntrySummary(job: Extract<HistoryEntry, { kind: 'quantMeasure' }>['job']): string {
+  const r = job.request
+  if (!r || typeof r.source !== 'string') return ''
+  const runs = Math.max(asArr(r.prompts).length, asArr(r.seeds).length)
+  const status = (MEASURE_JOB_STATUS[job.status] ?? UNKNOWN_STATUS).label.toLowerCase()
+  return `${stem(r.source)}, ${runsText(runs)}, ${status}`
+}
+
+/** Summary line of a verification entry: the file and its label, seeds, how it ended and the mean SSIM when done. */
+export function verifyEntrySummary(job: Extract<HistoryEntry, { kind: 'quantVerify' }>['job']): string {
+  const r = job.request
+  if (!r || typeof r.target !== 'string') return ''
+  const status = (VERIFY_JOB_STATUS[job.status] ?? UNKNOWN_STATUS).label.toLowerCase()
+  const label = job.targetLabel ? ` (${job.targetLabel})` : ''
+  const ssim = job.status === 'done' ? verifyMeanSsim(job) : null
+  return `${stem(r.target)}${label}, ${seedsText(asArr(r.seeds).length)}, ${status}${ssim ? `, mean SSIM ${ssim}` : ''}`
+}
+
+/** True for a quantize entry that built a mix: it cannot be re-run from History. */
+export function isMixBuild(e: HistoryEntry): boolean {
+  return e?.kind === 'quantize' && e.job?.recipe?.format === 'mix'
+}
+
+export const MIX_RERUN_TEXT = 'Build it again from the Mixes section.'
 
 export interface RerunContext {
   /** ComfyUI reachable and (own server, or shared queue accepted). */
@@ -293,6 +342,10 @@ export interface RerunContext {
   loraMerges: Array<{ status: Parameters<typeof loraJobIsActive>[0] }>
   /** Quantize runs of this session (optional so older callers keep working). */
   quantizes?: Array<{ status: Parameters<typeof quantJobIsActive>[0] }>
+  /** Measurements of this session. */
+  measures?: Array<{ status: Parameters<typeof measureJobIsActive>[0] }>
+  /** Verifications of this session. */
+  verifies?: Array<{ status: Parameters<typeof verifyJobIsActive>[0] }>
 }
 
 /** Why Re-run would be refused before the page's own start action is pressed, or null. Grids are checked on the Sweep
@@ -309,7 +362,22 @@ export function rerunBlockReason(e: HistoryEntry, ctx: RerunContext): string | n
     if (!validLoraOutputName(e.job.recipe.outputName)) return 'The output name of this merge is not valid. Reopen it and give the output a valid name.'
     return null
   }
+  if (e.kind === 'quantVerify') {
+    if (
+      (ctx.verifies ?? []).some((j) => verifyJobIsActive(j.status)) ||
+      (ctx.measures ?? []).some((j) => measureJobIsActive(j.status)) ||
+      (ctx.quantizes ?? []).some((j) => quantJobIsActive(j.status))
+    )
+      return 'A quantize, measure or verify run is going.'
+    return null
+  }
+  if (e.kind === 'quantMeasure') {
+    if ((ctx.measures ?? []).some((j) => measureJobIsActive(j.status)) || (ctx.quantizes ?? []).some((j) => quantJobIsActive(j.status))) return 'A quantize or measure run is going.'
+    return null
+  }
   if (e.kind === 'quantize') {
+    if (e.job.recipe.format === 'mix') return MIX_RERUN_TEXT
+    if ((ctx.measures ?? []).some((j) => measureJobIsActive(j.status))) return 'A measure run is going.'
     if ((ctx.quantizes ?? []).some((j) => quantJobIsActive(j.status))) return 'A quantize run is going.'
     if (!validQuantName(e.job.recipe.outputName)) return 'The output name of this run is not valid. Reopen it and give the output a valid name.'
     return null

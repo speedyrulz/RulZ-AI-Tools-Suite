@@ -1,0 +1,240 @@
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_SETTINGS } from '@shared/types'
+import { DEFAULT_MEASURE, type QuantMeasureRequest } from '@shared/quant'
+import { buildMeasureWorkflow, inspectTemplate } from '../src/main/grid/template'
+import {
+  buildCaptureSizeScript,
+  buildCheckEnvScript,
+  buildDeleteCapturesScript,
+  buildFindFilesScript,
+  buildJobJson,
+  buildMeasureScript,
+  deviceIssues,
+  flattenLoaderNames,
+  measureRuns,
+  measureWarnings,
+  nameClashes,
+  parseCaptureSize,
+  parseCheckEnv,
+  parseComputeCaps,
+  parseFoundFiles,
+  parseMeasureLine,
+  safeModelName,
+  validateMeasureRequest,
+  workflowFiles
+} from '../src/main/quant/measure'
+
+const s = { ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }
+const RUN = '/home/jeff/.rulz-model-merger/quant/q-1'
+
+const qwenWorkflow = (): Record<string, unknown> => ({
+  '1': { class_type: 'UNETLoader', inputs: { unet_name: 'a.safetensors', weight_dtype: 'default' } },
+  '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'sub/enc.safetensors', type: 'qwen_image', device: 'default' } },
+  '3': { class_type: 'VAELoader', inputs: { vae_name: 'vae.safetensors' } },
+  '4': { class_type: 'CLIPTextEncode', inputs: { text: 'a fox', clip: ['2', 0] } },
+  '5': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } },
+  '6': { class_type: 'CFGGuider', inputs: { model: ['1', 0], positive: ['4', 0], negative: ['5', 0], cfg: 1 } },
+  '7': { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+  '8': { class_type: 'ManualSigmas', inputs: { sigmas: '1.0, 0.5, 0' } },
+  '9': { class_type: 'RandomNoise', inputs: { noise_seed: 1 } },
+  '10': { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+  '11': { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['9', 0], guider: ['6', 0], sampler: ['7', 0], sigmas: ['8', 0], latent_image: ['10', 0] } },
+  '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
+  '13': { class_type: 'SaveImage', inputs: { images: ['12', 0], filename_prefix: 'x' } },
+  '20': { class_type: 'LoraLoaderModelOnly', inputs: { model: ['1', 0], lora_name: 'unused.safetensors', strength_model: 1 } }
+})
+
+const req = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => ({
+  ...DEFAULT_MEASURE,
+  source: 'x.safetensors',
+  workflowPath: 'C:\\w.json',
+  prompts: ['a fox'],
+  seeds: [1, 2],
+  device: { kind: 'gpu', index: 1 },
+  ...over
+})
+
+describe('validateMeasureRequest', () => {
+  it('accepts a good request', () => {
+    expect(validateMeasureRequest(req())).toEqual([])
+    expect(measureRuns(req({ prompts: ['a', 'b', 'c'], seeds: [1] }))).toBe(3)
+  })
+  it('rejects every out-of-range field', () => {
+    const bad: Array<Partial<QuantMeasureRequest>> = [
+      { prompts: [] },
+      { prompts: ['a', ' '] },
+      { prompts: Array(9).fill('x') },
+      { seeds: [] },
+      { seeds: [1.5] },
+      { seeds: [-1] },
+      { seeds: Array(9).fill(1) },
+      { steps: 0 },
+      { steps: 201 },
+      { timestepSamples: 9 },
+      { timestepSamples: 0 },
+      { maxTokensPerLayer: 15 },
+      { maxTokensPerLayer: 4097 },
+      { device: { kind: 'gpu', index: -1 } },
+      { maxRamGb: 0 },
+      { memCapGb: -3 },
+      { source: ' ' },
+      { workflowPath: '' }
+    ]
+    for (const o of bad) expect(validateMeasureRequest(req(o)), JSON.stringify(o)).not.toEqual([])
+    expect(validateMeasureRequest(req({ seeds: [Number.MAX_SAFE_INTEGER] }))).toEqual([])
+  })
+})
+
+describe('workflow files', () => {
+  it('lists the loaders of the pruned workflow, not the unused LoRA, and flattens folder names', () => {
+    const wf = qwenWorkflow()
+    const info = inspectTemplate(wf, 'C:\\w.json')
+    expect(info.error).toBeNull()
+    const pruned = buildMeasureWorkflow(wf, info, 'hello')
+    expect(Object.keys(pruned)).not.toContain('20')
+    expect((pruned['13'] as { class_type: string }).class_type).toBe('PreviewImage')
+    expect((pruned['4'] as { inputs: { text: string } }).inputs.text).toBe('hello')
+    const found = workflowFiles(pruned as never, '1')
+    expect(found.unknown).toEqual([])
+    expect(found.files.map((f) => `${f.comfyFolder}:${f.name}`)).toEqual(['text_encoders:sub/enc.safetensors', 'vae:vae.safetensors'])
+    expect(found.files[0].candidates).toEqual(['text_encoders/sub/enc.safetensors', 'clip/sub/enc.safetensors'])
+    const flat = flattenLoaderNames(pruned, found.files) as Record<string, { inputs: Record<string, unknown> }>
+    expect(flat['2'].inputs.clip_name).toBe('enc.safetensors')
+    expect(flat['1'].inputs.unet_name).toBe('a.safetensors')
+  })
+
+  it('names unknown loader classes, rejects bad names and clashes', () => {
+    const nodes = {
+      '1': { class_type: 'UNETLoader', inputs: { unet_name: 'a.safetensors' } },
+      '2': { class_type: 'MysteryLoader', inputs: { thing_name: 'm.safetensors' } },
+      '3': { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+      '4': { class_type: 'LoraLoader', inputs: { lora_name: 'x/l.safetensors' } },
+      '5': { class_type: 'LoraLoader', inputs: { lora_name: 'y/l.safetensors' } }
+    }
+    const found = workflowFiles(nodes, '1')
+    expect(found.unknown).toEqual(['MysteryLoader'])
+    expect(nameClashes(found.files)).toEqual(['l.safetensors'])
+    for (const n of ['../a.safetensors', '/abs/a.safetensors', 'C:\\a.safetensors', 'a/../b', '', 'a//b']) expect(safeModelName(n), n).toBe(false)
+    expect(safeModelName('sub\\dir/a.safetensors')).toBe(true)
+  })
+
+  it('checks the first existing candidate per file in one script', () => {
+    const script = buildFindFilesScript('/m/', [['text_encoders/a.safetensors', "clip/it's.safetensors"], ['vae/v.safetensors']])
+    expect(script).toContain("for P in '/m/text_encoders/a.safetensors' '/m/clip/it'\\''s.safetensors'; do")
+    expect(script).toContain('RULZ_XFILE|1|$P')
+    expect(parseFoundFiles('RULZ_XFILE|0|/m/clip/a.safetensors\r\nnoise\nRULZ_XFILE|1|/m/vae/v.safetensors\n')).toEqual(
+      new Map([
+        [0, '/m/clip/a.safetensors'],
+        [1, '/m/vae/v.safetensors']
+      ])
+    )
+  })
+})
+
+describe('job.json', () => {
+  it('follows the mqo contract and holds no secret', () => {
+    const job = buildJobJson(
+      req({ maxRamGb: 40, minFreeRamGb: 8, prompts: [' a ', 'b'] }),
+      { name: 'measure-x', modelPath: '/m/diffusion_models/x.safetensors', modelNode: '1', extraFiles: [{ comfy_folder: 'vae', name: 'v.safetensors', source: '/m/vae/v.safetensors' }], runDir: RUN, comfyRoot: '/home/jeff/ComfyUI' },
+      true
+    )
+    expect(job).toEqual({
+      schema: 'mqo/1',
+      kind: 'job',
+      name: 'measure-x',
+      target: 'local',
+      model: { source: '/m/diffusion_models/x.safetensors' },
+      workflow: 'workflow.json',
+      extra_files: [{ comfy_folder: 'vae', name: 'v.safetensors', source: '/m/vae/v.safetensors' }],
+      model_node: '1',
+      calibration: { prompts: ['a', 'b'], seeds: [1, 2], steps: 8, max_tokens_per_layer: 512, timestep_samples: 4 },
+      measure: { formats: ['int8_convrot', 'nvfp4'], benchmark: true, bench_iters: 20 },
+      verify: { enabled: false },
+      output: { dir: RUN },
+      local: { comfy_root: '/home/jeff/ComfyUI', load_custom_nodes: true, cuda_device: 1, max_ram_gb: 40, min_free_ram_gb: 8 }
+    })
+    const cpu = buildJobJson(req({ device: { kind: 'cpu' } }), { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }, false) as { local: Record<string, unknown> }
+    expect(cpu.local).toEqual({ comfy_root: '/c', load_custom_nodes: false })
+  })
+})
+
+describe('run script', () => {
+  const base = { cwd: RUN, installDir: '/i/abc', args: ['run', 'job.json'] }
+  it('GPU run keeps CUDA_VISIBLE_DEVICES to mqo and uses PCI bus order', () => {
+    const sc = buildMeasureScript(s, { ...base, device: { kind: 'gpu', index: 1 }, memCapGb: null, systemdRun: true })
+    expect(sc).not.toContain('CUDA_VISIBLE_DEVICES')
+    expect(sc).toContain('export CUDA_DEVICE_ORDER=PCI_BUS_ID')
+    expect(sc).toContain('export PYTHONPATH=\'/i/abc\'')
+    expect(sc).toContain('export MQO_COMFY_ROOT="$RULZ_COMFY"')
+    expect(sc.indexOf('RULZ_PID=')).toBeLessThan(sc.indexOf('exec '))
+    expect(sc).toContain(`exec "$RULZ_COMFY"/'venv/bin/python' -m mqo 'run' 'job.json'`)
+    expect(sc).not.toContain('systemd-run')
+    expect(sc).not.toContain('\r')
+  })
+  it('CPU run empties CUDA_VISIBLE_DEVICES; a cap wraps the command in systemd-run only when it works', () => {
+    const cpu = buildMeasureScript(s, { ...base, device: { kind: 'cpu' }, memCapGb: 48, systemdRun: true })
+    expect(cpu).toContain('export CUDA_VISIBLE_DEVICES=\n')
+    expect(cpu).toContain(`exec systemd-run --user --scope -q -p MemoryMax=48G -p MemorySwapMax=0 -- "$RULZ_COMFY"/'venv/bin/python' -m mqo`)
+    expect(buildMeasureScript(s, { ...base, device: { kind: 'cpu' }, memCapGb: 48, systemdRun: false })).not.toContain('systemd-run')
+  })
+  it('check, capture and delete scripts', () => {
+    expect(buildCheckEnvScript(s)).toContain('RULZ_CHK_SYSTEMD')
+    expect(parseCheckEnv('RULZ_CHK_SYSTEMD=1\nRULZ_CHK_LPIPS=0.1.4\n')).toEqual({ systemdRun: true, lpips: '0.1.4' })
+    expect(parseCheckEnv('RULZ_CHK_SYSTEMD=0\nRULZ_CHK_LPIPS=\n')).toEqual({ systemdRun: false, lpips: null })
+    expect(buildCaptureSizeScript(RUN)).toContain(`'${RUN}/calibration'`)
+    expect(parseCaptureSize('RULZ_DU=1234\n')).toBe(1234)
+    const del = buildDeleteCapturesScript(RUN)
+    expect(del).toContain(`'${RUN}/calibration'`)
+    expect(del).not.toMatch(/rm -rf -- "\$D"\/|\*/)
+    // Nothing is deleted when the run folder's physical path is no longer the recorded one (a link in its parents).
+    expect(del).toContain('cd -P -- "$RUN"')
+    expect(del.indexOf('"$REAL" != "$RUN"')).toBeLessThan(del.indexOf('rm -rf'))
+  })
+})
+
+describe('progress and device issues', () => {
+  it('parses calibration and measure lines', () => {
+    expect(parseMeasureLine('[mqo] calibration run 2/6 seed=1')).toEqual({ stage: 'calibrate', done: 1, total: 6 })
+    expect(parseMeasureLine('[mqo] measured 10/312 layers')).toEqual({ stage: 'measure', done: 10, total: 312 })
+    expect(parseMeasureLine('[mqo] quantized 10/312 layers')).toBeNull()
+  })
+
+  const gpu = (over = {}) => ({ index: 1, name: 'NVIDIA GeForce RTX 5090', busId: 'x', memoryUsedMiB: 1000, memoryTotalMiB: 32000, utilizationPct: 0, temperatureC: 40, ...over })
+  const facts = (over = {}) => ({ gpus: [gpu()], computeCaps: {}, ownServerGpu: null, systemdRun: true, lpips: '0.1', ...over })
+  const codes = (r: QuantMeasureRequest, f = facts()) => deviceIssues(r, f).map((i) => `${i.level}:${i.code}`)
+
+  it('a healthy Blackwell card gives no issue', () => {
+    expect(codes(req())).toEqual([])
+  })
+  it('cpu, own server, busy card, no cap, missing lpips, non-Blackwell', () => {
+    expect(codes(req({ device: { kind: 'cpu' } }))).toEqual(['confirm:cpu-slow'])
+    expect(codes(req(), facts({ ownServerGpu: 1 }))).toEqual(['confirm:gpu-own-server'])
+    const busy = deviceIssues(req(), facts({ gpus: [gpu({ memoryUsedMiB: 30000 })] }))
+    expect(busy.map((i) => i.code)).toEqual(['gpu-busy'])
+    expect(busy[0].message).toContain('29.3 GiB of 31.3 GiB')
+    expect(codes(req(), facts({ systemdRun: false }))).toEqual(['confirm:no-mem-cap'])
+    expect(codes(req({ memCapGb: null }), facts({ systemdRun: false }))).toEqual([])
+    expect(codes(req(), facts({ lpips: null }))).toEqual(['info:lpips-missing'])
+    expect(codes(req(), facts({ gpus: [gpu({ name: 'NVIDIA GeForce RTX 4090' })] }))).toEqual(['info:no-nvfp4-speed'])
+    expect(codes(req({ benchmark: false }), facts({ gpus: [gpu({ name: 'NVIDIA GeForce RTX 4090' })] }))).toEqual([])
+    // compute capability wins over the name
+    expect(codes(req(), facts({ gpus: [gpu({ name: 'Mystery' })], computeCaps: { 1: 12 } }))).toEqual([])
+    expect(codes(req(), facts({ gpus: [gpu({ name: 'RTX 5090' })], computeCaps: { 1: 8.9 } }))).toEqual(['info:no-nvfp4-speed'])
+    expect(codes(req({ device: { kind: 'gpu', index: 7 } }))).toEqual(['block:gpu-missing'])
+    expect(parseComputeCaps('0, 8.9\n1, 12.0\nbad\n')).toEqual({ 0: 8.9, 1: 12 })
+  })
+  it('rewords the Sweep warnings for a measurement', () => {
+    expect(
+      measureWarnings([
+        'The template loads a diffusion model (UNETLoader), so only diffusion-model merges fit it.',
+        'The template has its own LoRA loaders. They run after the merge and are applied on top of it.',
+        'The prompt comes from X; the grid replaces it with your prompts.',
+        'Only 13 (SaveImage) is rendered; other outputs are left out.'
+      ])
+    ).toEqual([
+      'The workflow has its own LoRA loaders; they are part of the model that is measured.',
+      'The prompt comes from X; the measurement replaces it with your prompts.',
+      'Only 13 (SaveImage) is rendered; other outputs are left out.'
+    ])
+  })
+})

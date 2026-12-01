@@ -17,6 +17,9 @@ import { useHistory } from './stores/history'
 import { useLoraMerge } from './stores/loraMerge'
 import { useMerge } from './stores/merge'
 import { useQuant } from './stores/quant'
+import { useMeasure } from './stores/quantMeasure'
+import { useMix } from './stores/quantMix'
+import { useVerify } from './stores/quantVerify'
 
 function CurrentPage({ page }: { page: Page }) {
   switch (page) {
@@ -51,6 +54,9 @@ export function App() {
   useEffect(() => useMerge.getState().init(), [])
   useEffect(() => useLoraMerge.getState().init(), [])
   useEffect(() => useQuant.getState().init(), [])
+  useEffect(() => useMeasure.getState().init(), [])
+  useEffect(() => useMix.getState().init(), [])
+  useEffect(() => useVerify.getState().init(), [])
   useEffect(() => useGrid.getState().init(), [])
   useEffect(() => useHistory.getState().init(), [])
 

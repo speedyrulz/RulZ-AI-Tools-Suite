@@ -1,6 +1,7 @@
 // Live list of NVIDIA cards from the Windows nvidia-smi (so looking at GPUs never starts WSL).
 import { execFile } from 'node:child_process'
 import type { GpuInfo } from '@shared/types'
+import { parseComputeCaps } from '../quant/measure'
 
 export const NVIDIA_SMI_ARGS = [
   '--query-gpu=index,name,pci.bus_id,memory.used,memory.total,utilization.gpu,temperature.gpu',
@@ -50,5 +51,15 @@ export async function listGpus(exec: (file: string, args: string[]) => Promise<s
     return parseNvidiaSmi(await exec('nvidia-smi.exe', NVIDIA_SMI_ARGS))
   } catch {
     return []
+  }
+}
+
+/** Compute capability per GPU index (`nvidia-smi --query-gpu=index,compute_cap`); {} when the driver is too old to say. */
+export async function listComputeCaps(exec: (file: string, args: string[]) => Promise<string> = defaultExec): Promise<Record<number, number>> {
+  try {
+    const csv = await exec('nvidia-smi.exe', ['--query-gpu=index,compute_cap', '--format=csv,noheader,nounits'])
+    return parseComputeCaps(csv)
+  } catch {
+    return {}
   }
 }

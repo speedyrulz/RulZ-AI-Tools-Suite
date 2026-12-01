@@ -1,0 +1,4859 @@
+{
+  "schema": "mqo/1",
+  "kind": "report",
+  "created": "2026-11-23T16:44:59Z",
+  "job_name": "flux2-klein-9b-mix",
+  "model": {
+    "name": "flux-2-klein-9b.safetensors",
+    "source": "/home/jeff/ComfyUI/models/diffusion_models/flux2klein/flux-2-klein-9b.safetensors",
+    "sha256": "0975d6b77b5f510b99547d6724a208e36527df654e8f6134f59ece3f9f30da58",
+    "arch": "flux",
+    "total_params": 9078581248,
+    "orig_dtype": "bf16"
+  },
+  "run": {
+    "target": "local",
+    "gpu": "NVIDIA GeForce RTX 5060 Ti",
+    "compute_capability": "12.0",
+    "torch": "2.15.0+cu132",
+    "comfy_version": "0.46.0",
+    "comfy_kitchen": "0.2.41",
+    "duration_s": 719.9,
+    "cost_usd": null
+  },
+  "formats": [
+    "bf16",
+    "int8_convrot",
+    "nvfp4"
+  ],
+  "non_quantizable_bytes": 708857856,
+  "calibration_coverage": {
+    "matched": 112,
+    "total": 112,
+    "fraction": 1.0
+  },
+  "baseline_step_ms": null,
+  "layers": [
+    {
+      "name": "double_blocks.0.img_attn.proj",
+      "block": "double_blocks.0",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.0064e-05,
+          "cosine": 0.999975
+        },
+        "nvfp4": {
+          "rel_mse": 0.00411554,
+          "cosine": 0.9979427
+        }
+      },
+      "time_ms": {
+        "bf16": 2.88884,
+        "int8_convrot": 1.00853,
+        "nvfp4": 0.86614
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.0.img_attn.qkv",
+      "block": "double_blocks.0",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 2.5628e-05,
+          "cosine": 0.9999872
+        },
+        "nvfp4": {
+          "rel_mse": 0.002186198,
+          "cosine": 0.998915
+        }
+      },
+      "time_ms": {
+        "bf16": 8.24309,
+        "int8_convrot": 2.44808,
+        "nvfp4": 1.71611
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.0.img_mlp.0",
+      "block": "double_blocks.0",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.1517e-05,
+          "cosine": 0.9999792
+        },
+        "nvfp4": {
+          "rel_mse": 0.003989928,
+          "cosine": 0.9980124
+        }
+      },
+      "time_ms": {
+        "bf16": 16.60052,
+        "int8_convrot": 4.62752,
+        "nvfp4": 3.02359
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.0.img_mlp.2",
+      "block": "double_blocks.0",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.4775e-05,
+          "cosine": 0.9999826
+        },
+        "nvfp4": {
+          "rel_mse": 0.002624522,
+          "cosine": 0.9987051
+        }
+      },
+      "time_ms": {
+        "bf16": 8.12276,
+        "int8_convrot": 3.03538,
+        "nvfp4": 2.23257
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.0.txt_attn.proj",
+      "block": "double_blocks.0",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.9602e-05,
+          "cosine": 0.9999652
+        },
+        "nvfp4": {
+          "rel_mse": 0.002694817,
+          "cosine": 0.9986982
+        }
+      },
+      "time_ms": {
+        "bf16": 0.386,
+        "int8_convrot": 0.33397,
+        "nvfp4": 0.65636
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.0.txt_attn.qkv",
+      "block": "double_blocks.0",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 9.789e-06,
+          "cosine": 0.9999951
+        },
+        "nvfp4": {
+          "rel_mse": 0.000539843,
+          "cosine": 0.9997597
+        }
+      },
+      "time_ms": {
+        "bf16": 1.03782,
+        "int8_convrot": 0.3594,
+        "nvfp4": 0.66565
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.0.txt_mlp.0",
+      "block": "double_blocks.0",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.0275e-05,
+          "cosine": 0.9999799
+        },
+        "nvfp4": {
+          "rel_mse": 0.003991733,
+          "cosine": 0.9980146
+        }
+      },
+      "time_ms": {
+        "bf16": 2.06335,
+        "int8_convrot": 0.62469,
+        "nvfp4": 0.66444
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.0.txt_mlp.2",
+      "block": "double_blocks.0",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 7.9354e-05,
+          "cosine": 0.9999604
+        },
+        "nvfp4": {
+          "rel_mse": 0.004689645,
+          "cosine": 0.9976575
+        }
+      },
+      "time_ms": {
+        "bf16": 1.09567,
+        "int8_convrot": 0.47013,
+        "nvfp4": 0.57144
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.1.img_attn.proj",
+      "block": "double_blocks.1",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 8.6174e-05,
+          "cosine": 0.9999569
+        },
+        "nvfp4": {
+          "rel_mse": 0.006715635,
+          "cosine": 0.9966393
+        }
+      },
+      "time_ms": {
+        "bf16": 2.72511,
+        "int8_convrot": 0.9858,
+        "nvfp4": 0.80343
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.1.img_attn.qkv",
+      "block": "double_blocks.1",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.7697e-05,
+          "cosine": 0.9999812
+        },
+        "nvfp4": {
+          "rel_mse": 0.003585963,
+          "cosine": 0.998236
+        }
+      },
+      "time_ms": {
+        "bf16": 8.34526,
+        "int8_convrot": 2.43556,
+        "nvfp4": 1.66905
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.1.img_mlp.0",
+      "block": "double_blocks.1",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.0102e-05,
+          "cosine": 0.9999699
+        },
+        "nvfp4": {
+          "rel_mse": 0.006095166,
+          "cosine": 0.9969491
+        }
+      },
+      "time_ms": {
+        "bf16": 16.68489,
+        "int8_convrot": 4.66072,
+        "nvfp4": 2.99536
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.1.img_mlp.2",
+      "block": "double_blocks.1",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 8.6203e-05,
+          "cosine": 0.9999569
+        },
+        "nvfp4": {
+          "rel_mse": 0.006761008,
+          "cosine": 0.996614
+        }
+      },
+      "time_ms": {
+        "bf16": 8.15518,
+        "int8_convrot": 3.01923,
+        "nvfp4": 2.22801
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.1.txt_attn.proj",
+      "block": "double_blocks.1",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 8.7806e-05,
+          "cosine": 0.9999562
+        },
+        "nvfp4": {
+          "rel_mse": 0.004417232,
+          "cosine": 0.9978074
+        }
+      },
+      "time_ms": {
+        "bf16": 0.38152,
+        "int8_convrot": 0.24916,
+        "nvfp4": 0.521
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.1.txt_attn.qkv",
+      "block": "double_blocks.1",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 2.2091e-05,
+          "cosine": 0.999989
+        },
+        "nvfp4": {
+          "rel_mse": 0.001519066,
+          "cosine": 0.9992635
+        }
+      },
+      "time_ms": {
+        "bf16": 1.03719,
+        "int8_convrot": 0.35695,
+        "nvfp4": 0.6017
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.1.txt_mlp.0",
+      "block": "double_blocks.1",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.581e-05,
+          "cosine": 0.9999771
+        },
+        "nvfp4": {
+          "rel_mse": 0.004354245,
+          "cosine": 0.9978319
+        }
+      },
+      "time_ms": {
+        "bf16": 2.05807,
+        "int8_convrot": 0.62566,
+        "nvfp4": 0.54342
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.1.txt_mlp.2",
+      "block": "double_blocks.1",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.3376e-05,
+          "cosine": 0.9999833
+        },
+        "nvfp4": {
+          "rel_mse": 0.001649473,
+          "cosine": 0.9991853
+        }
+      },
+      "time_ms": {
+        "bf16": 1.10423,
+        "int8_convrot": 0.49908,
+        "nvfp4": 0.82676
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.2.img_attn.proj",
+      "block": "double_blocks.2",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.00012427,
+          "cosine": 0.9999379
+        },
+        "nvfp4": {
+          "rel_mse": 0.010390769,
+          "cosine": 0.9947913
+        }
+      },
+      "time_ms": {
+        "bf16": 2.72386,
+        "int8_convrot": 1.00001,
+        "nvfp4": 0.99278
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.2.img_attn.qkv",
+      "block": "double_blocks.2",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.3583e-05,
+          "cosine": 0.9999782
+        },
+        "nvfp4": {
+          "rel_mse": 0.004183556,
+          "cosine": 0.9979233
+        }
+      },
+      "time_ms": {
+        "bf16": 8.19341,
+        "int8_convrot": 2.45558,
+        "nvfp4": 1.66535
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.2.img_mlp.0",
+      "block": "double_blocks.2",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.3876e-05,
+          "cosine": 0.9999681
+        },
+        "nvfp4": {
+          "rel_mse": 0.006605813,
+          "cosine": 0.9966951
+        }
+      },
+      "time_ms": {
+        "bf16": 16.60033,
+        "int8_convrot": 4.66615,
+        "nvfp4": 2.99536
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.2.img_mlp.2",
+      "block": "double_blocks.2",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 9.8458e-05,
+          "cosine": 0.9999508
+        },
+        "nvfp4": {
+          "rel_mse": 0.008057057,
+          "cosine": 0.9959633
+        }
+      },
+      "time_ms": {
+        "bf16": 8.12806,
+        "int8_convrot": 3.01912,
+        "nvfp4": 2.22576
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.2.txt_attn.proj",
+      "block": "double_blocks.2",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000109613,
+          "cosine": 0.9999452
+        },
+        "nvfp4": {
+          "rel_mse": 0.006066469,
+          "cosine": 0.9969683
+        }
+      },
+      "time_ms": {
+        "bf16": 0.38055,
+        "int8_convrot": 0.24667,
+        "nvfp4": 0.50836
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.2.txt_attn.qkv",
+      "block": "double_blocks.2",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 2.9903e-05,
+          "cosine": 0.9999851
+        },
+        "nvfp4": {
+          "rel_mse": 0.002353019,
+          "cosine": 0.9988388
+        }
+      },
+      "time_ms": {
+        "bf16": 1.03466,
+        "int8_convrot": 0.34734,
+        "nvfp4": 0.64666
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.2.txt_mlp.0",
+      "block": "double_blocks.2",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.4872e-05,
+          "cosine": 0.9999726
+        },
+        "nvfp4": {
+          "rel_mse": 0.005355663,
+          "cosine": 0.997324
+        }
+      },
+      "time_ms": {
+        "bf16": 2.05249,
+        "int8_convrot": 0.61312,
+        "nvfp4": 0.51759
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.2.txt_mlp.2",
+      "block": "double_blocks.2",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.0723e-05,
+          "cosine": 0.9999803
+        },
+        "nvfp4": {
+          "rel_mse": 0.002339053,
+          "cosine": 0.9988613
+        }
+      },
+      "time_ms": {
+        "bf16": 1.08978,
+        "int8_convrot": 0.44977,
+        "nvfp4": 0.51344
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.3.img_attn.proj",
+      "block": "double_blocks.3",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000104741,
+          "cosine": 0.9999476
+        },
+        "nvfp4": {
+          "rel_mse": 0.008938199,
+          "cosine": 0.9955211
+        }
+      },
+      "time_ms": {
+        "bf16": 2.72476,
+        "int8_convrot": 0.9939,
+        "nvfp4": 0.79084
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.3.img_attn.qkv",
+      "block": "double_blocks.3",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.8235e-05,
+          "cosine": 0.9999809
+        },
+        "nvfp4": {
+          "rel_mse": 0.003615909,
+          "cosine": 0.9982138
+        }
+      },
+      "time_ms": {
+        "bf16": 8.15607,
+        "int8_convrot": 2.42908,
+        "nvfp4": 1.64558
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.3.img_mlp.0",
+      "block": "double_blocks.3",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.5731e-05,
+          "cosine": 0.9999671
+        },
+        "nvfp4": {
+          "rel_mse": 0.006867452,
+          "cosine": 0.9965617
+        }
+      },
+      "time_ms": {
+        "bf16": 16.55648,
+        "int8_convrot": 4.67284,
+        "nvfp4": 3.00365
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.3.img_mlp.2",
+      "block": "double_blocks.3",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000106312,
+          "cosine": 0.9999469
+        },
+        "nvfp4": {
+          "rel_mse": 0.008584654,
+          "cosine": 0.9956988
+        }
+      },
+      "time_ms": {
+        "bf16": 8.24482,
+        "int8_convrot": 3.04562,
+        "nvfp4": 2.33121
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.3.txt_attn.proj",
+      "block": "double_blocks.3",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000122729,
+          "cosine": 0.9999387
+        },
+        "nvfp4": {
+          "rel_mse": 0.007801215,
+          "cosine": 0.9960928
+        }
+      },
+      "time_ms": {
+        "bf16": 0.39111,
+        "int8_convrot": 0.41842,
+        "nvfp4": 0.78038
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.3.txt_attn.qkv",
+      "block": "double_blocks.3",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.2704e-05,
+          "cosine": 0.9999788
+        },
+        "nvfp4": {
+          "rel_mse": 0.003805171,
+          "cosine": 0.9981087
+        }
+      },
+      "time_ms": {
+        "bf16": 1.03731,
+        "int8_convrot": 0.3545,
+        "nvfp4": 0.77583
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.3.txt_mlp.0",
+      "block": "double_blocks.3",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.3079e-05,
+          "cosine": 0.9999735
+        },
+        "nvfp4": {
+          "rel_mse": 0.005220925,
+          "cosine": 0.9973915
+        }
+      },
+      "time_ms": {
+        "bf16": 2.05437,
+        "int8_convrot": 0.64102,
+        "nvfp4": 0.52121
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.3.txt_mlp.2",
+      "block": "double_blocks.3",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000128203,
+          "cosine": 0.9999359
+        },
+        "nvfp4": {
+          "rel_mse": 0.00871213,
+          "cosine": 0.9956377
+        }
+      },
+      "time_ms": {
+        "bf16": 1.0946,
+        "int8_convrot": 0.46898,
+        "nvfp4": 0.61726
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.4.img_attn.proj",
+      "block": "double_blocks.4",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000148815,
+          "cosine": 0.9999256
+        },
+        "nvfp4": {
+          "rel_mse": 0.010086904,
+          "cosine": 0.994945
+        }
+      },
+      "time_ms": {
+        "bf16": 2.73382,
+        "int8_convrot": 0.98828,
+        "nvfp4": 0.77637
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.4.img_attn.qkv",
+      "block": "double_blocks.4",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.8751e-05,
+          "cosine": 0.9999806
+        },
+        "nvfp4": {
+          "rel_mse": 0.003679785,
+          "cosine": 0.9981788
+        }
+      },
+      "time_ms": {
+        "bf16": 8.2755,
+        "int8_convrot": 2.43748,
+        "nvfp4": 1.66521
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.4.img_mlp.0",
+      "block": "double_blocks.4",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.4163e-05,
+          "cosine": 0.9999679
+        },
+        "nvfp4": {
+          "rel_mse": 0.006677501,
+          "cosine": 0.9966569
+        }
+      },
+      "time_ms": {
+        "bf16": 16.60906,
+        "int8_convrot": 4.65437,
+        "nvfp4": 3.02347
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.4.img_mlp.2",
+      "block": "double_blocks.4",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000115346,
+          "cosine": 0.9999423
+        },
+        "nvfp4": {
+          "rel_mse": 0.008887563,
+          "cosine": 0.9955473
+        }
+      },
+      "time_ms": {
+        "bf16": 8.12937,
+        "int8_convrot": 3.03039,
+        "nvfp4": 2.22918
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.4.txt_attn.proj",
+      "block": "double_blocks.4",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000142787,
+          "cosine": 0.9999286
+        },
+        "nvfp4": {
+          "rel_mse": 0.009073155,
+          "cosine": 0.9954531
+        }
+      },
+      "time_ms": {
+        "bf16": 0.38579,
+        "int8_convrot": 0.24953,
+        "nvfp4": 0.50056
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.4.txt_attn.qkv",
+      "block": "double_blocks.4",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.9242e-05,
+          "cosine": 0.9999754
+        },
+        "nvfp4": {
+          "rel_mse": 0.004592923,
+          "cosine": 0.9977082
+        }
+      },
+      "time_ms": {
+        "bf16": 1.03585,
+        "int8_convrot": 0.34625,
+        "nvfp4": 0.64168
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.4.txt_mlp.0",
+      "block": "double_blocks.4",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.3062e-05,
+          "cosine": 0.9999735
+        },
+        "nvfp4": {
+          "rel_mse": 0.005248517,
+          "cosine": 0.9973815
+        }
+      },
+      "time_ms": {
+        "bf16": 2.06153,
+        "int8_convrot": 0.63647,
+        "nvfp4": 0.75967
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.4.txt_mlp.2",
+      "block": "double_blocks.4",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.00012937,
+          "cosine": 0.9999355
+        },
+        "nvfp4": {
+          "rel_mse": 0.007220712,
+          "cosine": 0.9963843
+        }
+      },
+      "time_ms": {
+        "bf16": 1.09207,
+        "int8_convrot": 0.45166,
+        "nvfp4": 0.49234
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.5.img_attn.proj",
+      "block": "double_blocks.5",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000153731,
+          "cosine": 0.9999231
+        },
+        "nvfp4": {
+          "rel_mse": 0.011062816,
+          "cosine": 0.9944546
+        }
+      },
+      "time_ms": {
+        "bf16": 2.72495,
+        "int8_convrot": 0.99527,
+        "nvfp4": 0.78323
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.5.img_attn.qkv",
+      "block": "double_blocks.5",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.9723e-05,
+          "cosine": 0.9999801
+        },
+        "nvfp4": {
+          "rel_mse": 0.003823227,
+          "cosine": 0.9981043
+        }
+      },
+      "time_ms": {
+        "bf16": 8.14785,
+        "int8_convrot": 2.43224,
+        "nvfp4": 1.66782
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.5.img_mlp.0",
+      "block": "double_blocks.5",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.213e-05,
+          "cosine": 0.9999689
+        },
+        "nvfp4": {
+          "rel_mse": 0.006505802,
+          "cosine": 0.9967445
+        }
+      },
+      "time_ms": {
+        "bf16": 16.55657,
+        "int8_convrot": 4.64986,
+        "nvfp4": 3.03823
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.5.img_mlp.2",
+      "block": "double_blocks.5",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000124915,
+          "cosine": 0.9999376
+        },
+        "nvfp4": {
+          "rel_mse": 0.009369393,
+          "cosine": 0.9953059
+        }
+      },
+      "time_ms": {
+        "bf16": 8.17257,
+        "int8_convrot": 3.02382,
+        "nvfp4": 2.23136
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.5.txt_attn.proj",
+      "block": "double_blocks.5",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000134457,
+          "cosine": 0.9999328
+        },
+        "nvfp4": {
+          "rel_mse": 0.009641723,
+          "cosine": 0.9951675
+        }
+      },
+      "time_ms": {
+        "bf16": 0.38361,
+        "int8_convrot": 0.24676,
+        "nvfp4": 0.56489
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.5.txt_attn.qkv",
+      "block": "double_blocks.5",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.6272e-05,
+          "cosine": 0.9999769
+        },
+        "nvfp4": {
+          "rel_mse": 0.004317243,
+          "cosine": 0.997846
+        }
+      },
+      "time_ms": {
+        "bf16": 1.03838,
+        "int8_convrot": 0.35109,
+        "nvfp4": 0.53664
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.5.txt_mlp.0",
+      "block": "double_blocks.5",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.0571e-05,
+          "cosine": 0.9999697
+        },
+        "nvfp4": {
+          "rel_mse": 0.006070433,
+          "cosine": 0.9969633
+        }
+      },
+      "time_ms": {
+        "bf16": 2.05295,
+        "int8_convrot": 0.6269,
+        "nvfp4": 0.53771
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.5.txt_mlp.2",
+      "block": "double_blocks.5",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 9.8107e-05,
+          "cosine": 0.999951
+        },
+        "nvfp4": {
+          "rel_mse": 0.005424258,
+          "cosine": 0.9972889
+        }
+      },
+      "time_ms": {
+        "bf16": 1.0963,
+        "int8_convrot": 0.71989,
+        "nvfp4": 2.0849
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.6.img_attn.proj",
+      "block": "double_blocks.6",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000183857,
+          "cosine": 0.9999081
+        },
+        "nvfp4": {
+          "rel_mse": 0.012618593,
+          "cosine": 0.9936761
+        }
+      },
+      "time_ms": {
+        "bf16": 2.74127,
+        "int8_convrot": 0.99841,
+        "nvfp4": 1.6701
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.6.img_attn.qkv",
+      "block": "double_blocks.6",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.4152e-05,
+          "cosine": 0.9999779
+        },
+        "nvfp4": {
+          "rel_mse": 0.004231626,
+          "cosine": 0.9978975
+        }
+      },
+      "time_ms": {
+        "bf16": 8.2466,
+        "int8_convrot": 2.44671,
+        "nvfp4": 2.1103
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.6.img_mlp.0",
+      "block": "double_blocks.6",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.044e-05,
+          "cosine": 0.9999698
+        },
+        "nvfp4": {
+          "rel_mse": 0.006346131,
+          "cosine": 0.9968264
+        }
+      },
+      "time_ms": {
+        "bf16": 16.5675,
+        "int8_convrot": 4.6951,
+        "nvfp4": 3.0532
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.6.img_mlp.2",
+      "block": "double_blocks.6",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000127198,
+          "cosine": 0.9999364
+        },
+        "nvfp4": {
+          "rel_mse": 0.009525876,
+          "cosine": 0.9952294
+        }
+      },
+      "time_ms": {
+        "bf16": 8.27646,
+        "int8_convrot": 3.07661,
+        "nvfp4": 2.35467
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.6.txt_attn.proj",
+      "block": "double_blocks.6",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000137345,
+          "cosine": 0.9999313
+        },
+        "nvfp4": {
+          "rel_mse": 0.008717346,
+          "cosine": 0.9956323
+        }
+      },
+      "time_ms": {
+        "bf16": 0.3931,
+        "int8_convrot": 0.6765,
+        "nvfp4": 2.31595
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.6.txt_attn.qkv",
+      "block": "double_blocks.6",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.5796e-05,
+          "cosine": 0.9999821
+        },
+        "nvfp4": {
+          "rel_mse": 0.003303332,
+          "cosine": 0.9983638
+        }
+      },
+      "time_ms": {
+        "bf16": 1.05155,
+        "int8_convrot": 0.37793,
+        "nvfp4": 1.90561
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.6.txt_mlp.0",
+      "block": "double_blocks.6",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 7.9957e-05,
+          "cosine": 0.99996
+        },
+        "nvfp4": {
+          "rel_mse": 0.00819211,
+          "cosine": 0.9958962
+        }
+      },
+      "time_ms": {
+        "bf16": 2.08121,
+        "int8_convrot": 0.82005,
+        "nvfp4": 2.28964
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.6.txt_mlp.2",
+      "block": "double_blocks.6",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000176722,
+          "cosine": 0.9999116
+        },
+        "nvfp4": {
+          "rel_mse": 0.008011772,
+          "cosine": 0.9959891
+        }
+      },
+      "time_ms": {
+        "bf16": 1.09797,
+        "int8_convrot": 0.77234,
+        "nvfp4": 1.99639
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.7.img_attn.proj",
+      "block": "double_blocks.7",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000141727,
+          "cosine": 0.9999291
+        },
+        "nvfp4": {
+          "rel_mse": 0.011329017,
+          "cosine": 0.9943208
+        }
+      },
+      "time_ms": {
+        "bf16": 2.7612,
+        "int8_convrot": 0.99751,
+        "nvfp4": 1.649
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.7.img_attn.qkv",
+      "block": "double_blocks.7",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.7103e-05,
+          "cosine": 0.9999764
+        },
+        "nvfp4": {
+          "rel_mse": 0.004571148,
+          "cosine": 0.9977294
+        }
+      },
+      "time_ms": {
+        "bf16": 8.20407,
+        "int8_convrot": 2.46115,
+        "nvfp4": 1.68076
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.7.img_mlp.0",
+      "block": "double_blocks.7",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.7835e-05,
+          "cosine": 0.9999711
+        },
+        "nvfp4": {
+          "rel_mse": 0.005930273,
+          "cosine": 0.997037
+        }
+      },
+      "time_ms": {
+        "bf16": 16.5829,
+        "int8_convrot": 4.65043,
+        "nvfp4": 3.01434
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.7.img_mlp.2",
+      "block": "double_blocks.7",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.2365e-05,
+          "cosine": 0.9999688
+        },
+        "nvfp4": {
+          "rel_mse": 0.004349126,
+          "cosine": 0.9978368
+        }
+      },
+      "time_ms": {
+        "bf16": 8.11085,
+        "int8_convrot": 3.08114,
+        "nvfp4": 2.48478
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4096
+    },
+    {
+      "name": "double_blocks.7.txt_attn.proj",
+      "block": "double_blocks.7",
+      "kind": "attn_out",
+      "shape": [
+        4096,
+        4096
+      ],
+      "params": 16777216,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 33554432,
+        "int8_convrot": 16793672,
+        "nvfp4": 9437207
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 8.6674e-05,
+          "cosine": 0.9999567
+        },
+        "nvfp4": {
+          "rel_mse": 0.005494492,
+          "cosine": 0.9972531
+        }
+      },
+      "time_ms": {
+        "bf16": 0.39277,
+        "int8_convrot": 0.49387,
+        "nvfp4": 1.92287
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.7.txt_attn.qkv",
+      "block": "double_blocks.7",
+      "kind": "attn_qkv",
+      "shape": [
+        12288,
+        4096
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50380872,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.7201e-05,
+          "cosine": 0.9999814
+        },
+        "nvfp4": {
+          "rel_mse": 0.003394989,
+          "cosine": 0.9983147
+        }
+      },
+      "time_ms": {
+        "bf16": 1.05125,
+        "int8_convrot": 0.49364,
+        "nvfp4": 2.12657
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.7.txt_mlp.0",
+      "block": "double_blocks.7",
+      "kind": "mlp_in",
+      "shape": [
+        24576,
+        4096
+      ],
+      "params": 100663296,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 201326592,
+        "int8_convrot": 100761672,
+        "nvfp4": 56623127
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 8.4092e-05,
+          "cosine": 0.999958
+        },
+        "nvfp4": {
+          "rel_mse": 0.00870657,
+          "cosine": 0.9956372
+        }
+      },
+      "time_ms": {
+        "bf16": 2.06723,
+        "int8_convrot": 0.79877,
+        "nvfp4": 2.40305
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "double_blocks.7.txt_mlp.2",
+      "block": "double_blocks.7",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        12288
+      ],
+      "params": 50331648,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 100663296,
+        "int8_convrot": 50348104,
+        "nvfp4": 28311575
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 2.7321e-05,
+          "cosine": 0.9999865
+        },
+        "nvfp4": {
+          "rel_mse": 0.000916342,
+          "cosine": 0.9995844
+        }
+      },
+      "time_ms": {
+        "bf16": 1.10588,
+        "int8_convrot": 0.53456,
+        "nvfp4": 2.14019
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 512
+    },
+    {
+      "name": "single_blocks.0.linear1",
+      "block": "single_blocks.0",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.0361e-05,
+          "cosine": 0.9999698
+        },
+        "nvfp4": {
+          "rel_mse": 0.005609852,
+          "cosine": 0.9971925
+        }
+      },
+      "time_ms": {
+        "bf16": 28.2534,
+        "int8_convrot": 7.75272,
+        "nvfp4": 4.68275
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.0.linear2",
+      "block": "single_blocks.0",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000256528,
+          "cosine": 0.9998718
+        },
+        "nvfp4": {
+          "rel_mse": 0.008298855,
+          "cosine": 0.995842
+        }
+      },
+      "time_ms": {
+        "bf16": 12.23839,
+        "int8_convrot": 4.34113,
+        "nvfp4": 4.76507
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.1.linear1",
+      "block": "single_blocks.1",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 3.8457e-05,
+          "cosine": 0.9999808
+        },
+        "nvfp4": {
+          "rel_mse": 0.003536857,
+          "cosine": 0.998239
+        }
+      },
+      "time_ms": {
+        "bf16": 28.2544,
+        "int8_convrot": 7.79117,
+        "nvfp4": 4.68819
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.1.linear2",
+      "block": "single_blocks.1",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000176619,
+          "cosine": 0.9999117
+        },
+        "nvfp4": {
+          "rel_mse": 0.007312475,
+          "cosine": 0.9963376
+        }
+      },
+      "time_ms": {
+        "bf16": 12.29844,
+        "int8_convrot": 4.35083,
+        "nvfp4": 4.75739
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.2.linear1",
+      "block": "single_blocks.2",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.7393e-05,
+          "cosine": 0.9999763
+        },
+        "nvfp4": {
+          "rel_mse": 0.004587069,
+          "cosine": 0.9977107
+        }
+      },
+      "time_ms": {
+        "bf16": 28.29558,
+        "int8_convrot": 7.79353,
+        "nvfp4": 4.67184
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.2.linear2",
+      "block": "single_blocks.2",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000141395,
+          "cosine": 0.9999293
+        },
+        "nvfp4": {
+          "rel_mse": 0.005099589,
+          "cosine": 0.9974504
+        }
+      },
+      "time_ms": {
+        "bf16": 12.29383,
+        "int8_convrot": 4.33176,
+        "nvfp4": 4.75793
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.3.linear1",
+      "block": "single_blocks.3",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.3948e-05,
+          "cosine": 0.999973
+        },
+        "nvfp4": {
+          "rel_mse": 0.005256922,
+          "cosine": 0.9973722
+        }
+      },
+      "time_ms": {
+        "bf16": 28.29321,
+        "int8_convrot": 7.79018,
+        "nvfp4": 4.69482
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.3.linear2",
+      "block": "single_blocks.3",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000289125,
+          "cosine": 0.9998555
+        },
+        "nvfp4": {
+          "rel_mse": 0.011480292,
+          "cosine": 0.9942472
+        }
+      },
+      "time_ms": {
+        "bf16": 12.4266,
+        "int8_convrot": 4.34386,
+        "nvfp4": 4.76634
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.4.linear1",
+      "block": "single_blocks.4",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.2708e-05,
+          "cosine": 0.9999737
+        },
+        "nvfp4": {
+          "rel_mse": 0.005166817,
+          "cosine": 0.9974165
+        }
+      },
+      "time_ms": {
+        "bf16": 28.31658,
+        "int8_convrot": 7.87885,
+        "nvfp4": 4.7601
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.4.linear2",
+      "block": "single_blocks.4",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000321537,
+          "cosine": 0.9998392
+        },
+        "nvfp4": {
+          "rel_mse": 0.009976354,
+          "cosine": 0.995
+        }
+      },
+      "time_ms": {
+        "bf16": 12.42949,
+        "int8_convrot": 4.34548,
+        "nvfp4": 4.76793
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.5.linear1",
+      "block": "single_blocks.5",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.2883e-05,
+          "cosine": 0.9999736
+        },
+        "nvfp4": {
+          "rel_mse": 0.005100748,
+          "cosine": 0.9974484
+        }
+      },
+      "time_ms": {
+        "bf16": 28.36269,
+        "int8_convrot": 7.79212,
+        "nvfp4": 4.67548
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.5.linear2",
+      "block": "single_blocks.5",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000254256,
+          "cosine": 0.9998729
+        },
+        "nvfp4": {
+          "rel_mse": 0.012463562,
+          "cosine": 0.993756
+        }
+      },
+      "time_ms": {
+        "bf16": 12.36254,
+        "int8_convrot": 4.35561,
+        "nvfp4": 4.7646
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.6.linear1",
+      "block": "single_blocks.6",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.7058e-05,
+          "cosine": 0.9999715
+        },
+        "nvfp4": {
+          "rel_mse": 0.005272508,
+          "cosine": 0.9973606
+        }
+      },
+      "time_ms": {
+        "bf16": 28.33896,
+        "int8_convrot": 7.90105,
+        "nvfp4": 4.65076
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.6.linear2",
+      "block": "single_blocks.6",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000370153,
+          "cosine": 0.999815
+        },
+        "nvfp4": {
+          "rel_mse": 0.013702796,
+          "cosine": 0.9931372
+        }
+      },
+      "time_ms": {
+        "bf16": 12.29187,
+        "int8_convrot": 4.33423,
+        "nvfp4": 4.75773
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.7.linear1",
+      "block": "single_blocks.7",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.9715e-05,
+          "cosine": 0.9999701
+        },
+        "nvfp4": {
+          "rel_mse": 0.005768325,
+          "cosine": 0.9971124
+        }
+      },
+      "time_ms": {
+        "bf16": 28.29805,
+        "int8_convrot": 7.8284,
+        "nvfp4": 4.71097
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.7.linear2",
+      "block": "single_blocks.7",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000302523,
+          "cosine": 0.9998488
+        },
+        "nvfp4": {
+          "rel_mse": 0.01433397,
+          "cosine": 0.9928241
+        }
+      },
+      "time_ms": {
+        "bf16": 12.44836,
+        "int8_convrot": 4.34952,
+        "nvfp4": 4.76196
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.8.linear1",
+      "block": "single_blocks.8",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.5328e-05,
+          "cosine": 0.9999673
+        },
+        "nvfp4": {
+          "rel_mse": 0.006467078,
+          "cosine": 0.996762
+        }
+      },
+      "time_ms": {
+        "bf16": 28.3024,
+        "int8_convrot": 7.83155,
+        "nvfp4": 4.73007
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.8.linear2",
+      "block": "single_blocks.8",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000327588,
+          "cosine": 0.9998362
+        },
+        "nvfp4": {
+          "rel_mse": 0.014976162,
+          "cosine": 0.9925034
+        }
+      },
+      "time_ms": {
+        "bf16": 12.29909,
+        "int8_convrot": 4.33709,
+        "nvfp4": 4.75891
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.9.linear1",
+      "block": "single_blocks.9",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.8283e-05,
+          "cosine": 0.9999659
+        },
+        "nvfp4": {
+          "rel_mse": 0.006814776,
+          "cosine": 0.9965871
+        }
+      },
+      "time_ms": {
+        "bf16": 28.3279,
+        "int8_convrot": 7.83237,
+        "nvfp4": 4.72484
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.9.linear2",
+      "block": "single_blocks.9",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000364546,
+          "cosine": 0.9998177
+        },
+        "nvfp4": {
+          "rel_mse": 0.014676737,
+          "cosine": 0.9926529
+        }
+      },
+      "time_ms": {
+        "bf16": 12.45072,
+        "int8_convrot": 4.37325,
+        "nvfp4": 4.75938
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.10.linear1",
+      "block": "single_blocks.10",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.5251e-05,
+          "cosine": 0.9999674
+        },
+        "nvfp4": {
+          "rel_mse": 0.0064067,
+          "cosine": 0.9967937
+        }
+      },
+      "time_ms": {
+        "bf16": 28.35591,
+        "int8_convrot": 7.82032,
+        "nvfp4": 4.70445
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.10.linear2",
+      "block": "single_blocks.10",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000252607,
+          "cosine": 0.9998737
+        },
+        "nvfp4": {
+          "rel_mse": 0.011792946,
+          "cosine": 0.9940927
+        }
+      },
+      "time_ms": {
+        "bf16": 12.43114,
+        "int8_convrot": 4.34795,
+        "nvfp4": 4.76649
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.11.linear1",
+      "block": "single_blocks.11",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.8272e-05,
+          "cosine": 0.9999709
+        },
+        "nvfp4": {
+          "rel_mse": 0.00567379,
+          "cosine": 0.997162
+        }
+      },
+      "time_ms": {
+        "bf16": 28.34519,
+        "int8_convrot": 7.807,
+        "nvfp4": 4.71174
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.11.linear2",
+      "block": "single_blocks.11",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000290553,
+          "cosine": 0.9998547
+        },
+        "nvfp4": {
+          "rel_mse": 0.014652714,
+          "cosine": 0.9926664
+        }
+      },
+      "time_ms": {
+        "bf16": 12.34817,
+        "int8_convrot": 4.38858,
+        "nvfp4": 4.75064
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.12.linear1",
+      "block": "single_blocks.12",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.1571e-05,
+          "cosine": 0.9999692
+        },
+        "nvfp4": {
+          "rel_mse": 0.006062683,
+          "cosine": 0.9969652
+        }
+      },
+      "time_ms": {
+        "bf16": 28.37909,
+        "int8_convrot": 7.81881,
+        "nvfp4": 4.71251
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.12.linear2",
+      "block": "single_blocks.12",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.00027657,
+          "cosine": 0.9998617
+        },
+        "nvfp4": {
+          "rel_mse": 0.015596234,
+          "cosine": 0.9921973
+        }
+      },
+      "time_ms": {
+        "bf16": 12.447,
+        "int8_convrot": 4.3701,
+        "nvfp4": 4.77017
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.13.linear1",
+      "block": "single_blocks.13",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 5.8426e-05,
+          "cosine": 0.9999708
+        },
+        "nvfp4": {
+          "rel_mse": 0.00572117,
+          "cosine": 0.997136
+        }
+      },
+      "time_ms": {
+        "bf16": 28.36298,
+        "int8_convrot": 7.84425,
+        "nvfp4": 4.73159
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.13.linear2",
+      "block": "single_blocks.13",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000298735,
+          "cosine": 0.9998507
+        },
+        "nvfp4": {
+          "rel_mse": 0.015994256,
+          "cosine": 0.9919979
+        }
+      },
+      "time_ms": {
+        "bf16": 12.32882,
+        "int8_convrot": 4.35314,
+        "nvfp4": 4.80335
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.14.linear1",
+      "block": "single_blocks.14",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.148e-05,
+          "cosine": 0.9999693
+        },
+        "nvfp4": {
+          "rel_mse": 0.006060128,
+          "cosine": 0.9969662
+        }
+      },
+      "time_ms": {
+        "bf16": 28.36267,
+        "int8_convrot": 7.87955,
+        "nvfp4": 4.79975
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.14.linear2",
+      "block": "single_blocks.14",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000246139,
+          "cosine": 0.999877
+        },
+        "nvfp4": {
+          "rel_mse": 0.01527084,
+          "cosine": 0.9923637
+        }
+      },
+      "time_ms": {
+        "bf16": 12.31719,
+        "int8_convrot": 4.34592,
+        "nvfp4": 5.0283
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.15.linear1",
+      "block": "single_blocks.15",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.3143e-05,
+          "cosine": 0.9999684
+        },
+        "nvfp4": {
+          "rel_mse": 0.006294029,
+          "cosine": 0.9968495
+        }
+      },
+      "time_ms": {
+        "bf16": 27.98995,
+        "int8_convrot": 7.74264,
+        "nvfp4": 5.14961
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.15.linear2",
+      "block": "single_blocks.15",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000273623,
+          "cosine": 0.9998632
+        },
+        "nvfp4": {
+          "rel_mse": 0.015440207,
+          "cosine": 0.9922725
+        }
+      },
+      "time_ms": {
+        "bf16": 12.37744,
+        "int8_convrot": 4.44428,
+        "nvfp4": 4.80715
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.16.linear1",
+      "block": "single_blocks.16",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.6504e-05,
+          "cosine": 0.9999667
+        },
+        "nvfp4": {
+          "rel_mse": 0.006697131,
+          "cosine": 0.9966466
+        }
+      },
+      "time_ms": {
+        "bf16": 28.16089,
+        "int8_convrot": 7.77748,
+        "nvfp4": 4.63768
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.16.linear2",
+      "block": "single_blocks.16",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000266889,
+          "cosine": 0.9998666
+        },
+        "nvfp4": {
+          "rel_mse": 0.016097412,
+          "cosine": 0.9919507
+        }
+      },
+      "time_ms": {
+        "bf16": 12.3042,
+        "int8_convrot": 4.34535,
+        "nvfp4": 4.74469
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.17.linear1",
+      "block": "single_blocks.17",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.8828e-05,
+          "cosine": 0.9999656
+        },
+        "nvfp4": {
+          "rel_mse": 0.006991904,
+          "cosine": 0.9964981
+        }
+      },
+      "time_ms": {
+        "bf16": 28.3239,
+        "int8_convrot": 7.87056,
+        "nvfp4": 4.69259
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.17.linear2",
+      "block": "single_blocks.17",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000241084,
+          "cosine": 0.9998795
+        },
+        "nvfp4": {
+          "rel_mse": 0.016125455,
+          "cosine": 0.9919345
+        }
+      },
+      "time_ms": {
+        "bf16": 12.31752,
+        "int8_convrot": 4.37088,
+        "nvfp4": 4.75141
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.18.linear1",
+      "block": "single_blocks.18",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.9442e-05,
+          "cosine": 0.9999653
+        },
+        "nvfp4": {
+          "rel_mse": 0.007059458,
+          "cosine": 0.9964644
+        }
+      },
+      "time_ms": {
+        "bf16": 28.34439,
+        "int8_convrot": 7.82162,
+        "nvfp4": 4.70523
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.18.linear2",
+      "block": "single_blocks.18",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000238471,
+          "cosine": 0.9998808
+        },
+        "nvfp4": {
+          "rel_mse": 0.015707814,
+          "cosine": 0.9921501
+        }
+      },
+      "time_ms": {
+        "bf16": 12.29615,
+        "int8_convrot": 4.34279,
+        "nvfp4": 4.75733
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.19.linear1",
+      "block": "single_blocks.19",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.6988e-05,
+          "cosine": 0.9999665
+        },
+        "nvfp4": {
+          "rel_mse": 0.006627173,
+          "cosine": 0.996682
+        }
+      },
+      "time_ms": {
+        "bf16": 28.31298,
+        "int8_convrot": 7.83083,
+        "nvfp4": 4.69586
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.19.linear2",
+      "block": "single_blocks.19",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000252145,
+          "cosine": 0.9998739
+        },
+        "nvfp4": {
+          "rel_mse": 0.015718134,
+          "cosine": 0.9921419
+        }
+      },
+      "time_ms": {
+        "bf16": 12.39548,
+        "int8_convrot": 4.37785,
+        "nvfp4": 4.75667
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.20.linear1",
+      "block": "single_blocks.20",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 7.0759e-05,
+          "cosine": 0.9999646
+        },
+        "nvfp4": {
+          "rel_mse": 0.006996337,
+          "cosine": 0.9964962
+        }
+      },
+      "time_ms": {
+        "bf16": 28.34823,
+        "int8_convrot": 7.88991,
+        "nvfp4": 4.76677
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.20.linear2",
+      "block": "single_blocks.20",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000249287,
+          "cosine": 0.9998754
+        },
+        "nvfp4": {
+          "rel_mse": 0.015626534,
+          "cosine": 0.9921828
+        }
+      },
+      "time_ms": {
+        "bf16": 12.38534,
+        "int8_convrot": 4.40006,
+        "nvfp4": 4.75535
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.21.linear1",
+      "block": "single_blocks.21",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 6.9443e-05,
+          "cosine": 0.9999653
+        },
+        "nvfp4": {
+          "rel_mse": 0.00678074,
+          "cosine": 0.996605
+        }
+      },
+      "time_ms": {
+        "bf16": 28.39775,
+        "int8_convrot": 7.8357,
+        "nvfp4": 4.73423
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.21.linear2",
+      "block": "single_blocks.21",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.00023609,
+          "cosine": 0.999882
+        },
+        "nvfp4": {
+          "rel_mse": 0.015726018,
+          "cosine": 0.9921303
+        }
+      },
+      "time_ms": {
+        "bf16": 12.36093,
+        "int8_convrot": 4.35561,
+        "nvfp4": 4.75733
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.22.linear1",
+      "block": "single_blocks.22",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 7.1977e-05,
+          "cosine": 0.999964
+        },
+        "nvfp4": {
+          "rel_mse": 0.007012449,
+          "cosine": 0.9964889
+        }
+      },
+      "time_ms": {
+        "bf16": 28.37444,
+        "int8_convrot": 7.88153,
+        "nvfp4": 4.67274
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.22.linear2",
+      "block": "single_blocks.22",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000196535,
+          "cosine": 0.9999017
+        },
+        "nvfp4": {
+          "rel_mse": 0.012718954,
+          "cosine": 0.9936408
+        }
+      },
+      "time_ms": {
+        "bf16": 12.46786,
+        "int8_convrot": 4.33609,
+        "nvfp4": 4.78164
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.23.linear1",
+      "block": "single_blocks.23",
+      "kind": "mlp_in",
+      "shape": [
+        36864,
+        4096
+      ],
+      "params": 150994944,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 301989888,
+        "int8_convrot": 151142472,
+        "nvfp4": 84934679
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 0.000106207,
+          "cosine": 0.9999469
+        },
+        "nvfp4": {
+          "rel_mse": 0.009877788,
+          "cosine": 0.9950492
+        }
+      },
+      "time_ms": {
+        "bf16": 28.39008,
+        "int8_convrot": 7.78324,
+        "nvfp4": 4.69643
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    },
+    {
+      "name": "single_blocks.23.linear2",
+      "block": "single_blocks.23",
+      "kind": "mlp_out",
+      "shape": [
+        4096,
+        16384
+      ],
+      "params": 67108864,
+      "calls_per_step": 1,
+      "allowed": [
+        "bf16",
+        "int8_convrot",
+        "nvfp4"
+      ],
+      "bytes": {
+        "bf16": 134217728,
+        "int8_convrot": 67125320,
+        "nvfp4": 37748759
+      },
+      "error": {
+        "bf16": {
+          "rel_mse": 0.0,
+          "cosine": 1.0
+        },
+        "int8_convrot": {
+          "rel_mse": 4.583e-05,
+          "cosine": 0.9999775
+        },
+        "nvfp4": {
+          "rel_mse": 0.00242451,
+          "cosine": 0.9988064
+        }
+      },
+      "time_ms": {
+        "bf16": 12.44944,
+        "int8_convrot": 4.33701,
+        "nvfp4": 4.79441
+      },
+      "error_source": "captured",
+      "rows": 512,
+      "bench_tokens": 4608
+    }
+  ],
+  "notes": [
+    "hook coverage: 112 of 112 quantizable layers matched to nn.Linear modules",
+    "int8_convrot error measured with ComfyUI's real CUDA kernel",
+    "nvfp4 error measured with ComfyUI's real CUDA kernel"
+  ]
+}

@@ -1,7 +1,14 @@
-import { RefreshCw } from 'lucide-react'
+import { CheckCircle2, Download, Loader2, RefreshCw } from 'lucide-react'
+import { useState } from 'react'
 import type { QuantProbe } from '@shared/quant'
-import { useQuant } from '../../stores/quant'
-import { Button, Card, StatusChip } from '../ui'
+import { quantJobIsActive } from '../../lib/quant'
+import { measureJobIsActive } from '../../lib/quantMeasure'
+import { verifyJobIsActive } from '../../lib/quantVerify'
+import { LPIPS_LOG_ID, useQuant } from '../../stores/quant'
+import { useMeasure } from '../../stores/quantMeasure'
+import { useVerify } from '../../stores/quantVerify'
+import { Button, Card, Dialog, StatusChip } from '../ui'
+import { QuantLog } from './RunCard'
 
 function versions(p: QuantProbe): string {
   const parts: Array<[string, string | null]> = [
@@ -17,8 +24,79 @@ function versions(p: QuantProbe): string {
     .join(', ')
 }
 
+/** Adds the lpips package to the ComfyUI Python, only when the user asks. Shown while lpips is missing. */
+function LpipsInstall() {
+  const lpips = useQuant((s) => s.lpips)
+  const installing = useQuant((s) => s.lpipsInstalling)
+  const error = useQuant((s) => s.lpipsError)
+  const log = useQuant((s) => s.logs[LPIPS_LOG_ID] ?? '')
+  const python = useQuant((s) => s.probe?.python ?? null)
+  const quantBusy = useQuant((s) => s.jobs.some((j) => quantJobIsActive(j.status)))
+  const measureBusy = useMeasure((s) => s.jobs.some((j) => measureJobIsActive(j.status)))
+  const verifyBusy = useVerify((s) => s.jobs.some((j) => verifyJobIsActive(j.status)))
+  const [confirm, setConfirm] = useState(false)
+  const busy = quantBusy || measureBusy || verifyBusy
+  const missing = !!lpips && !lpips.installed
+  // The log of the install stays on screen after it ended until the next one starts.
+  const showLog = installing || log !== '' || error !== null
+  if (!missing && !showLog) return null
+  return (
+    <div className="space-y-2 border-t border-border pt-3">
+      {missing && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button size="sm" disabled={installing || busy} onClick={() => setConfirm(true)}>
+            {installing ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+            Install lpips
+          </Button>
+          <span className="min-w-0 flex-1 text-xs text-faint">
+            {busy && !installing
+              ? 'A quantize, measure or verify run is going. Install lpips when it ends.'
+              : 'Adds the lpips package to your ComfyUI Python so verify can score LPIPS. Needs the internet once.'}
+          </span>
+        </div>
+      )}
+      {lpips?.installed && !installing && (
+        <p className="inline-flex items-center gap-1.5 text-[13px] text-ok">
+          <CheckCircle2 size={14} />
+          lpips {lpips.version ?? ''} installed
+        </p>
+      )}
+      {error && <p className="text-[13px] break-words text-danger-text">{error}</p>}
+      {showLog && <QuantLog text={log} height="h-28" label="lpips install log" />}
+      <Dialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title="Install lpips?"
+        footer={
+          <>
+            <Button onClick={() => setConfirm(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setConfirm(false)
+                void useQuant.getState().installLpips()
+              }}
+            >
+              <Download size={14} />
+              Install lpips
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-[13px] text-muted">
+          <p>This runs the command below in the ComfyUI folder in WSL. It downloads lpips and its dependencies from the Python package index, so it needs the internet.</p>
+          <code className="block rounded-md border border-border bg-panel px-2 py-1 font-mono text-xs break-all select-text">&lt;python&gt; -m pip install lpips</code>
+          <p>
+            &lt;python&gt; is the Python of your ComfyUI environment{python ? ` (Python ${python})` : ''}. Nothing else is installed or changed.
+          </p>
+        </div>
+      </Dialog>
+    </div>
+  )
+}
+
 /** Result of the engine check in WSL. */
-export function EngineCard() {
+export function EngineCard({ compact = false }: { compact?: boolean }) {
   const probe = useQuant((s) => s.probe)
   const probing = useQuant((s) => s.probing)
   const probeError = useQuant((s) => s.probeError)
@@ -37,7 +115,7 @@ export function EngineCard() {
   return (
     <Card
       title="Engine"
-      description="Quantizing runs in WSL with your ComfyUI Python, on the CPU. The first check copies the bundled engine in."
+      description={compact ? undefined : 'Quantizing runs in WSL with your ComfyUI Python, on the CPU. The first check copies the bundled engine in.'}
       actions={
         <Button size="sm" disabled={probing} onClick={() => void runProbe()}>
           <RefreshCw size={14} className={probing ? 'animate-spin' : undefined} />
@@ -48,7 +126,7 @@ export function EngineCard() {
       <div className="space-y-2">
         <StatusChip tone={status.tone} label={status.label} busy={status.busy} />
         {probeError && <p className="text-[13px] break-words text-danger-text">{probeError}</p>}
-        {probe && <p className="text-xs text-faint tabular-nums">{versions(probe) || 'No versions reported.'}</p>}
+        {probe && !compact && <p className="text-xs text-faint tabular-nums">{versions(probe) || 'No versions reported.'}</p>}
         {probe?.problems.map((p) => (
           <p key={p} className="text-[13px] break-words text-danger-text">
             {p}
@@ -59,6 +137,7 @@ export function EngineCard() {
             {w}
           </p>
         ))}
+        {probe?.ok && <LpipsInstall />}
       </div>
     </Card>
   )

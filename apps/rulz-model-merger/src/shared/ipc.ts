@@ -12,7 +12,25 @@ import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe } from './m
 import type { LoraMergeCheck, LoraMergeInspectRequest, LoraMergeJob, LoraMergeRecipe } from './loraMerge'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
 import type { HistoryEntry } from './history'
-import type { QuantJob, QuantLogEvent, QuantProbe, QuantSourceInfo, QuickQuantRecipe } from './quant'
+import type {
+  QuantJob,
+  QuantLogEvent,
+  QuantMeasureCheck,
+  QuantMeasureJob,
+  QuantMeasureRequest,
+  QuantMix,
+  QuantMixBuildRequest,
+  QuantProbe,
+  QuantReport,
+  QuantReportMeta,
+  QuantSourceInfo,
+  QuantLpipsStatus,
+  QuantVerifyCheck,
+  QuantVerifyJob,
+  QuantVerifyRequest,
+  QuickQuantRecipe
+} from './quant'
+import type { GridTemplateInfo as QuantWorkflowInfo } from './grid'
 
 /** Request/response channels (renderer -> main). */
 export interface IpcInvoke {
@@ -78,7 +96,7 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge' | 'quantize', jobId: string) => void
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
   /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
   'quant:probe': () => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
@@ -91,8 +109,58 @@ export interface IpcInvoke {
   'quant:cancel': (jobId: string) => QuantJob
   /** Quantize runs of this session, newest first. */
   'quant:jobs': () => QuantJob[]
-  /** The log of one run of this session (for a page opened after it started). */
+  /** The log of one run of this session (for a page opened after it started); quick, mix and measure runs alike. */
   'quant:log': (jobId: string) => string
+  /** Reads a calibration workflow (API-format JSON) like the Sweep page does. No path opens a file dialog; null if
+   *  cancelled. */
+  'quant:loadWorkflow': (path?: string) => QuantWorkflowInfo | null
+  /** Checks a measurement before it starts: source, workflow, the files it loads, GPU and memory. Never loads weights. */
+  'quant:checkMeasure': (req: QuantMeasureRequest) => QuantMeasureCheck
+  /** Starts a measurement. Rejects when a check blocks, a confirm code is missing, or any quantize run is going. */
+  'quant:startMeasure': (req: QuantMeasureRequest) => QuantMeasureJob
+  'quant:cancelMeasure': (jobId: string) => QuantMeasureJob
+  /** Measurements of this session, newest first. */
+  'quant:measureJobs': () => QuantMeasureJob[]
+  /** Deletes the calibration captures of a finished measurement (its report stays). Returns the updated job. */
+  'quant:deleteCaptures': (jobId: string) => QuantMeasureJob
+  /** Reports kept by the app, newest first. */
+  'quant:reports': () => QuantReportMeta[]
+  /** One report and its saved mixes. */
+  'quant:report': (reportId: string) => { meta: QuantReportMeta; report: QuantReport; mixes: QuantMix[] }
+  /** Imports an mqo report.json (file dialog when no path; null if cancelled). */
+  'quant:importReport': (path?: string) => QuantReportMeta | null
+  /** Sets the source file of a report (relative to diffusion_models); the file's sha256 must match the report's. */
+  'quant:setReportSource': (reportId: string, source: string) => QuantReportMeta
+  /** Replaces the saved mixes of a report (names 1..80 characters, unique; at most 50 mixes). Returns what was kept. */
+  'quant:saveMixes': (reportId: string, mixes: QuantMix[]) => QuantMix[]
+  /** Removes a report and its mixes from the app (built files stay). */
+  'quant:deleteReport': (reportId: string) => void
+  /** Writes a mix's mqo recipe.json through a save dialog; returns the path, or null if cancelled. */
+  'quant:exportRecipe': (reportId: string, mixId: string) => string | null
+  /** Builds a saved mix into a model file (CPU), like a quick quantize; the job has kind 'mix'. */
+  'quant:buildMix': (req: QuantMixBuildRequest) => QuantJob
+  /** Quantized files this app built that can be verified (relative to diffusion_models; they have a .recipe.json). */
+  'quant:verifiableFiles': () => string[]
+  /** Checks a verification before it starts (target sidecar, source present and matching, workflow, files, GPU). */
+  'quant:checkVerify': (req: QuantVerifyRequest) => QuantVerifyCheck
+  /** Starts a verification. Rejects on a block, an unconfirmed confirm code, or any other quantize run going. */
+  'quant:startVerify': (req: QuantVerifyRequest) => QuantVerifyJob
+  'quant:cancelVerify': (jobId: string) => QuantVerifyJob
+  /** Verifications of this session and earlier ones (read from <userData>/quant/verify/), newest first. */
+  'quant:verifications': () => QuantVerifyJob[]
+  /** One image of a finished verification as a data: URL. */
+  'quant:verifyImage': (jobId: string, file: string) => string
+  /** Deletes the all-int8 reference file a verification left in its run folder (results stay). */
+  'quant:deleteVerifyFiles': (jobId: string) => QuantVerifyJob
+  /** Removes a stored verification (its folder in the app's data); the quantized file stays. */
+  'quant:deleteVerification': (jobId: string) => void
+  /** Whether lpips is in the ComfyUI venv. */
+  'quant:lpipsStatus': () => QuantLpipsStatus
+  /** Runs `<python> -m pip install lpips` in the ComfyUI venv (only on this explicit request); log on quant:log with
+   *  jobId 'lpips-install'. Resolves with the new status; rejects with pip's last lines on failure. */
+  'quant:installLpips': () => QuantLpipsStatus
+  /** Diffusion-model files for the Sweep's "Model file" columns (relative to diffusion_models), from disk. */
+  'grid:listModelFiles': () => string[]
 }
 
 /** Push channels (main -> renderer). */
@@ -107,6 +175,10 @@ export interface IpcEvents {
   'history:changed': null
   'quant:job': QuantJob
   'quant:log': QuantLogEvent
+  'quant:measureJob': QuantMeasureJob
+  'quant:verifyJob': QuantVerifyJob
+  /** The list of kept reports changed (a measurement finished, an import, a delete). */
+  'quant:reportsChanged': null
 }
 
 export type InvokeChannel = keyof IpcInvoke

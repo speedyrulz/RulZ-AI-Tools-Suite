@@ -4,7 +4,7 @@ import type { GridJob } from '@shared/grid'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
-import type { QuantJob, QuantLogEvent } from '@shared/quant'
+import type { QuantJob, QuantLogEvent, QuantMeasureJob, QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
@@ -13,8 +13,9 @@ import { HistoryStore } from './history/store'
 import { broadcast, handle } from './ipc'
 import { LoraMergeService } from './loras/service'
 import loraWorkerPath from './loras/worker?modulePath'
-import { listGpus } from './server/gpus'
+import { listComputeCaps, listGpus } from './server/gpus'
 import { MergeRunner } from './merge/runner'
+import { QuantReportStore } from './quant/reports'
 import { QuantService } from './quant/service'
 import { OwnServer } from './server/ownServer'
 import { runPreflight } from './server/preflight'
@@ -169,6 +170,30 @@ function registerIpc(): void {
   handle('quant:cancel', (id) => quant.cancel(id))
   handle('quant:jobs', () => quant.jobs())
   handle('quant:log', (id) => quant.log(id))
+  handle('quant:loadWorkflow', (path) => quant.loadWorkflow(path))
+  handle('quant:checkMeasure', (req) => quant.checkMeasure(req))
+  handle('quant:startMeasure', (req) => quant.startMeasure(req))
+  handle('quant:cancelMeasure', (id) => quant.cancelMeasure(id))
+  handle('quant:measureJobs', () => quant.measureJobs())
+  handle('quant:deleteCaptures', (id) => quant.deleteCaptures(id))
+  handle('quant:reports', () => quant.reports())
+  handle('quant:report', (id) => quant.report(id))
+  handle('quant:importReport', (path) => quant.importReport(path))
+  handle('quant:setReportSource', (id, source) => quant.setReportSource(id, source))
+  handle('quant:saveMixes', (id, mixes) => quant.saveMixes(id, mixes))
+  handle('quant:deleteReport', (id) => quant.deleteReport(id))
+  handle('quant:exportRecipe', (reportId, mixId) => quant.exportRecipe(reportId, mixId))
+  handle('quant:buildMix', (req) => quant.buildMix(req))
+  handle('quant:verifiableFiles', () => quant.verifiableFiles())
+  handle('quant:checkVerify', (req) => quant.checkVerify(req))
+  handle('quant:startVerify', (req) => quant.startVerify(req))
+  handle('quant:cancelVerify', (id) => quant.cancelVerify(id))
+  handle('quant:verifications', () => quant.verifications())
+  handle('quant:verifyImage', (id, file) => quant.verifyImage(id, file))
+  handle('quant:deleteVerifyFiles', (id) => quant.deleteVerifyFiles(id))
+  handle('quant:deleteVerification', (id) => quant.deleteVerification(id))
+  handle('quant:lpipsStatus', () => quant.lpipsStatus())
+  handle('quant:installLpips', () => quant.installLpips())
   handle('grid:loadTemplate', (path) => grids.loadTemplate(path))
   handle('grid:start', (req) => grids.start(req))
   handle('grid:cancel', (id) => grids.cancel(id))
@@ -178,13 +203,16 @@ function registerIpc(): void {
   handle('grid:openFolder', (id) => grids.openFolder(id))
   handle('grid:delete', (id) => grids.delete(id))
   handle('grid:setFavourites', (id, cells) => grids.setFavourites(id, cells))
+  handle('grid:listModelFiles', () => grids.listModelFiles())
   handle('history:list', async () => {
     const entries: HistoryEntry[] = [...(await history.list())]
     for (const job of await grids.list()) if (job.status !== 'running') entries.push({ kind: 'grid', job })
     return entries.sort((a, b) => b.job.createdAt - a.job.createdAt)
   })
   handle('history:remove', async (kind, id) => {
-    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'quantize') throw new Error('Only merges, LoRA merges and quantize runs can be removed here.')
+    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
+      throw new Error('Only merges, LoRA merges, quantize runs, measurements and verifications can be removed here.')
+    }
     if (typeof id !== 'string' || id === '') throw new Error('That entry is not known.')
     await history.remove(kind, id)
     broadcast('history:changed', null)
@@ -293,7 +321,12 @@ async function main(): Promise<void> {
   /** Keeps history.json in step with a merge or LoRA merge in a final status (also later updates such as
    *  Move into models). The store ignores identical updates, so only real changes are broadcast. */
   const recordFinal = (
-    entry: { kind: 'merge'; job: MergeJob } | { kind: 'loraMerge'; job: LoraMergeJob } | { kind: 'quantize'; job: QuantJob }
+    entry:
+      | { kind: 'merge'; job: MergeJob }
+      | { kind: 'loraMerge'; job: LoraMergeJob }
+      | { kind: 'quantize'; job: QuantJob }
+      | { kind: 'quantMeasure'; job: QuantMeasureJob }
+      | { kind: 'quantVerify'; job: QuantVerifyJob }
   ): void => {
     if (!FINAL.includes(entry.job.status)) return
     const write = history
@@ -325,12 +358,42 @@ async function main(): Promise<void> {
     wsl,
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
-    engineDir: () => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'))
+    engineDir: () => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine')),
+    reports: new QuantReportStore({ dir: join(app.getPath('userData'), 'quant', 'reports') }),
+    verifyDir: join(app.getPath('userData'), 'quant', 'verify'),
+    listGpus: () => listGpus(),
+    computeCaps: () => listComputeCaps(),
+    ownServerGpu: () => {
+      const st = ownServer.state()
+      return (st.status === 'starting' || st.status === 'running') && st.device?.kind === 'gpu' ? st.device.index : null
+    },
+    pickOpen: async (what) => {
+      const opts =
+        what === 'workflow'
+          ? { title: 'Choose a ComfyUI workflow (API format)', properties: ['openFile' as const], filters: [{ name: 'Workflow JSON', extensions: ['json'] }] }
+          : { title: 'Choose an mqo report', properties: ['openFile' as const], filters: [{ name: 'Report JSON', extensions: ['json'] }] }
+      const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+    },
+    pickSave: async (defaultName) => {
+      const opts = { title: 'Save the mqo recipe', defaultPath: defaultName, filters: [{ name: 'Recipe JSON', extensions: ['json'] }] }
+      const r = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts)
+      return r.canceled || !r.filePath ? null : r.filePath
+    }
   })
   quant.on('job', (job: QuantJob) => {
     broadcast('quant:job', job)
     recordFinal({ kind: 'quantize', job })
   })
+  quant.on('measureJob', (job: QuantMeasureJob) => {
+    broadcast('quant:measureJob', job)
+    recordFinal({ kind: 'quantMeasure', job })
+  })
+  quant.on('verifyJob', (job: QuantVerifyJob) => {
+    broadcast('quant:verifyJob', job)
+    recordFinal({ kind: 'quantVerify', job })
+  })
+  quant.on('reportsChanged', () => broadcast('quant:reportsChanged', null))
   quant.on('log', (ev: QuantLogEvent) => broadcast('quant:log', ev))
 
   grids = new GridService({
@@ -338,6 +401,7 @@ async function main(): Promise<void> {
     getConnection: () => connectionStatus(),
     appVersion: app.getVersion(),
     gridsDir: join(app.getPath('userData'), 'grids'),
+    listModelFiles: () => quant.list(),
     pickFile: async () => {
       const opts = { title: 'Choose a ComfyUI workflow (API format)', properties: ['openFile' as const], filters: [{ name: 'Workflow JSON', extensions: ['json'] }] }
       const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)

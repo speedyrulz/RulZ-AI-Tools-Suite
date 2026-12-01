@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  addModel,
   addSeed,
+  axisPickerOptions,
   buildGridRequest,
+  columnValueUnavailable,
+  filterModels,
+  modelsError,
+  moveModel,
+  removeModel,
   formFromRequest,
   gridDims,
   randomSeeds,
@@ -366,5 +373,79 @@ describe('labels', () => {
     expect(recipeForValue(r, axis, 0.8).loras[0].strength).toBe(0.8)
     expect(recipeForValue(r, { kind: 'ratio', loraIndex: null, values: [] }, 0.25).ratio).toBe(0.25)
     expect(recipeForValue(r, { kind: 'multiplier', loraIndex: null, values: [] }, 1.5).multiplier).toBe(1.5)
+  })
+})
+
+describe('model file sweeps (form helpers)', () => {
+  const tpl = (classType: string) =>
+    ({ path: 'T', name: 'T', error: null, warnings: [], modelLoader: { id: '1', classType }, promptInput: null, seedInputs: [], imageOutputs: [], defaultPrompt: null }) as GridTemplateInfo
+  const mfState = (over: Record<string, unknown> = {}) =>
+    ({
+      connected: true,
+      template: tpl('UNETLoader'),
+      recipe: recipe({ a: '', b: '' }),
+      axis: resolveAxisOption(recipe(), 'modelFile'),
+      valuesText: '0, 1',
+      models: ['a.safetensors', 'b.safetensors'],
+      prompts: ['x'],
+      seed: 1,
+      grids: [],
+      starting: false,
+      ...over
+    }) as Parameters<typeof gridBlockReason>[0]
+
+  it('offers Model file in the picker but not in the merge settings', () => {
+    expect(axisPickerOptions(recipe({ mode: 'weighted' })).map((o) => o.key)).toEqual(['ratio', 'modelFile'])
+    expect(axisPickerOptions(recipe({ mode: 'bake' })).map((o) => o.key)).toEqual(['modelFile'])
+    expect(resolveAxisOption(recipe({ mode: 'bake' }), 'modelFile')?.axis.kind).toBe('modelFile')
+    expect(resolveAxisOption(recipe({ mode: 'bake' }), 'ratio')).toBeNull()
+  })
+
+  it('builds the request with models and 0..n-1 values, and reads it back', () => {
+    const opt = resolveAxisOption(recipe(), 'modelFile')!
+    const r = buildGridRequest({
+      recipe: recipe(),
+      axis: opt,
+      valuesText: 'ignored',
+      models: ['a.safetensors', 'q/b.safetensors', 'q/c.safetensors'],
+      rowKind: 'prompts',
+      prompts: ['cat'],
+      seeds: [1, 2],
+      seed: 7,
+      templatePath: 'T'
+    })
+    expect(r.axis).toEqual({ kind: 'modelFile', loraIndex: null, values: [0, 1, 2], models: ['a.safetensors', 'q/b.safetensors', 'q/c.safetensors'] })
+    const f = formFromRequest(r)
+    expect(f.axisKey).toBe('modelFile')
+    expect(f.models).toEqual(r.axis.models)
+    expect(f.steps).toBe(3)
+    expect(formFromRequest({ ...r, axis: { kind: 'ratio', loraIndex: null, values: [0, 1] } }).models).toBeNull()
+  })
+
+  it('edits the file list', () => {
+    expect(addModel(['a'], 'b')).toEqual(['a', 'b'])
+    expect(addModel(['a'], 'a')).toEqual(['a'])
+    expect(addModel(Array.from({ length: 8 }, (_, i) => `f${i}`), 'x')).toHaveLength(8)
+    expect(removeModel(['a', 'b'], 0)).toEqual(['b'])
+    expect(moveModel(['a', 'b', 'c'], 0, 1)).toEqual(['b', 'a', 'c'])
+    expect(moveModel(['a', 'b', 'c'], 0, -1)).toEqual(['a', 'b', 'c'])
+    expect(filterModels(['q/Flux_int8.safetensors', 'flux.safetensors', 'z.safetensors'], 'FLUX int8')).toEqual(['q/Flux_int8.safetensors'])
+    expect(modelsError(['a'])).toMatch(/2 to 8/)
+    expect(modelsError(['a', 'a'])).toMatch(/different/)
+    expect(modelsError(['a', 'b'])).toBeNull()
+  })
+
+  it('gates Start without needing a merge, but needs a UNETLoader template and 2 to 8 files', () => {
+    expect(gridBlockReason(mfState())).toBeNull()
+    expect(gridBlockReason(mfState({ models: ['a.safetensors'] }))).toMatch(/2 to 8/)
+    expect(gridBlockReason(mfState({ template: tpl('CheckpointLoaderSimple') }))).toMatch(/Load Diffusion Model/)
+    expect(templateFit(tpl('CheckpointLoaderSimple'), recipe(), 'modelFile')).toMatch(/CheckpointLoaderSimple/)
+    expect(templateFit(tpl('UNETLoader'), recipe({ kind: 'checkpoint' }), 'modelFile')).toBeNull()
+  })
+
+  it('says a column value cannot go back to the Merge page for model file grids', () => {
+    const r = { request: { axis: { kind: 'modelFile', loraIndex: null, values: [0, 1], models: ['a', 'b'] } } } as GridJob
+    expect(columnValueUnavailable(r)).toMatch(/model files/)
+    expect(columnValueUnavailable({ request: { axis: { kind: 'ratio', loraIndex: null, values: [0, 1] } } } as GridJob)).toBeNull()
   })
 })

@@ -1,4 +1,4 @@
-import { Copy, Square } from 'lucide-react'
+import { Copy, ShieldCheck, Square } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { QuantJob } from '@shared/quant'
@@ -6,19 +6,20 @@ import { cn } from '../../lib/format'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import {
   QUANT_JOB_STATUS,
-  QUICK_FORMAT_LABEL,
   formatBytes,
   layerCountsText,
   quantFraction,
   quantJobIsActive,
+  quantFormatLabel,
   quantRecipeSummary,
   stageText
 } from '../../lib/quant'
 import { TerminalBuffer } from '../../lib/terminal'
 import { useQuant } from '../../stores/quant'
+import { useVerify } from '../../stores/quantVerify'
 import { Button, Card, IconButton, StatusChip } from '../ui'
 
-function useNow(active: boolean): number {
+export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!active) return
@@ -29,7 +30,7 @@ function useNow(active: boolean): number {
   return now
 }
 
-function copyText(text: string, done: string): void {
+export function copyText(text: string, done: string): void {
   navigator.clipboard.writeText(text).then(
     () => toast.success(done),
     () => toast.error('Could not copy.')
@@ -37,7 +38,7 @@ function copyText(text: string, done: string): void {
 }
 
 /** The log of one run, drawn the way a terminal draws it (progress lines update in place). */
-function QuantLog({ text }: { text: string }) {
+export function QuantLog({ text, height = 'h-72', label = 'Quantize log' }: { text: string; height?: string; label?: string }) {
   const rendered = useMemo(() => {
     const t = new TerminalBuffer(2000)
     t.write(text)
@@ -54,12 +55,12 @@ function QuantLog({ text }: { text: string }) {
       <pre
         ref={box}
         tabIndex={0}
-        aria-label="Quantize log"
+        aria-label={label}
         onScroll={(e) => {
           const el = e.currentTarget
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
         }}
-        className="h-72 overflow-auto rounded-lg border border-border bg-black/[0.03] p-3 font-mono text-xs leading-relaxed whitespace-pre text-body dark:bg-black/40"
+        className={cn(height, 'overflow-auto rounded-lg border border-border bg-black/[0.03] p-3 font-mono text-xs leading-relaxed whitespace-pre text-body dark:bg-black/40')}
       >
         {rendered || <span className="text-faint">The log of this run appears here.</span>}
       </pre>
@@ -88,10 +89,17 @@ function Result({ job }: { job: QuantJob }) {
       <p className="text-xs text-faint tabular-nums">
         {formatBytes(out.sizeBytes)}
         {counts ? `, layers: ${counts}` : ''}
+        {job.mix ? `. Expected ${formatBytes(job.mix.estimate.bytes)}.` : ''}
       </p>
       <p className="text-[13px] text-muted">
         It is in diffusion_models/quantized/. ComfyUI lists it under the name above; load it with a diffusion model loader.
       </p>
+      {job.status === 'done' && (
+        <Button size="sm" onClick={() => useVerify.getState().openWithTarget(out.modelName)}>
+          <ShieldCheck size={14} />
+          Verify this
+        </Button>
+      )}
     </div>
   )
 }
@@ -102,7 +110,7 @@ function JobHead({ job, now, cancel }: { job: QuantJob; now: number; cancel?: (i
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
         <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
-        <span className="font-mono text-xs">{QUICK_FORMAT_LABEL[job.recipe.format] ?? job.recipe.format}</span>
+        <span className="font-mono text-xs">{quantFormatLabel(job.recipe.format, job.mix)}</span>
         <span className="text-xs text-faint tabular-nums">{formatElapsed(jobElapsed(job, now))}</span>
       </div>
       {cancel && job.status === 'running' && (
@@ -120,7 +128,7 @@ function Current({ job, now }: { job: QuantJob; now: number }) {
   const log = useQuant((s) => s.logs[job.id] ?? '')
   const active = quantJobIsActive(job.status)
   const frac = quantFraction(job)
-  const summary = quantRecipeSummary(job.recipe)
+  const summary = quantRecipeSummary(job.recipe, job.mix)
   return (
     <div>
       <div className="rounded-lg border border-border bg-panel-2 p-4">
@@ -159,7 +167,7 @@ function Current({ job, now }: { job: QuantJob; now: number }) {
 }
 
 function Earlier({ job, now }: { job: QuantJob; now: number }) {
-  const summary = quantRecipeSummary(job.recipe)
+  const summary = quantRecipeSummary(job.recipe, job.mix)
   return (
     <li className="rounded-lg border border-border bg-panel-2 p-4">
       <JobHead job={job} now={now} />

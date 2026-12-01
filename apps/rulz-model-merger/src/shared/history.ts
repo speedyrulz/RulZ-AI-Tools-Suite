@@ -4,7 +4,7 @@
 import type { MergeJob } from './merge'
 import type { LoraMergeJob } from './loraMerge'
 import type { GridJob } from './grid'
-import type { QuantJob } from './quant'
+import type { QuantJob, QuantMeasureJob, QuantVerifyJob } from './quant'
 
 /** Most entries kept in history.json (oldest dropped first). Grids are not counted: they live in their folders. */
 export const HISTORY_MAX_ENTRIES = 500
@@ -15,12 +15,14 @@ export type HistoryEntry =
   | { kind: 'loraMerge'; job: LoraMergeJob }
   | { kind: 'grid'; job: GridJob }
   | { kind: 'quantize'; job: QuantJob }
+  | { kind: 'quantMeasure'; job: QuantMeasureJob }
+  | { kind: 'quantVerify'; job: QuantVerifyJob }
 
 export type HistoryKind = HistoryEntry['kind']
 
 /** history.json */
 export interface HistoryFile {
   version: 1
-  /** Merge, LoRA merge and quantize entries only, newest first. */
-  entries: Array<Extract<HistoryEntry, { kind: 'merge' | 'loraMerge' | 'quantize' }>>
+  /** Merge, LoRA merge, quantize and measurement entries only, newest first. */
+  entries: Array<Extract<HistoryEntry, { kind: 'merge' | 'loraMerge' | 'quantize' | 'quantMeasure' | 'quantVerify' }>>
 }

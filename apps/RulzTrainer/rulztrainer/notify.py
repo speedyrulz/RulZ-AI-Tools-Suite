@@ -40,9 +40,13 @@ FLEET_KINDS = {
     "fleet_watch": "A watch you set went off",
     "fleet_send_alert": "A send to vast.ai needs you",
 }
-EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS}
+SPEND_KINDS = {
+    "budget": "vast.ai spend passed your daily budget",
+    "credit_low": "vast.ai credit is running low",
+}
+EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS, **SPEND_KINDS}
 DEFAULT_EVENTS = ["run_finished", "run_failed", "fleet_run_done", "fleet_run_failed", "fleet_run_lost",
-                  "queue_empty", "fleet_watch"]
+                  "queue_empty", "fleet_watch", "budget", "credit_low"]
 
 DEFAULTS = {"channels": [], "fleet_cursor_owner": ""}
 RETRIES = 2  # after the first try
@@ -179,6 +183,12 @@ def message(event: dict) -> tuple[str, str]:
         if kind == "queue_empty":
             more = f". {_plain(event.get('countdown'))} (cancel it on the Monitor)" if event.get("countdown") else ""
             return "Queue empty", "The queue is empty: every run has ended and nothing is waiting" + more
+        if kind == "budget":
+            return "Daily budget passed", (f"vast.ai spend today is about ${float(event.get('spent') or 0):.2f}, over "
+                                           f"your daily budget of ${float(event.get('limit') or 0):.2f}")
+        if kind == "credit_low":
+            return "vast.ai credit low", (f"Your vast.ai credit lasts about {float(event.get('hours_left') or 0):.1f} "
+                                          f"more hours, under the {float(event.get('limit') or 0):g} you set")
         if kind == "test":
             return "Test message", "This is a test message from RulZ AI Trainer"
         return "RulZ AI Trainer", extra or kind.replace("_", " ")

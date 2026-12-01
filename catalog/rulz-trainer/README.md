@@ -104,10 +104,12 @@ python webui.py --port 7870
 
 Open http://127.0.0.1:7870.
 
-New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA in seven short pages:
+New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA (or, since 4.19.0, a style or an
+object) in seven short pages:
 
-1. **Start:** the job name, the trigger word, and what the likeness should cover (face focus, the recommended one;
-   face and body; face only; *Advanced* adds body focus and body only).
+1. **Start:** what you are training (character / person, style or object), the job name, the trigger word, and for a
+   character what the likeness should cover (face focus, the recommended one; face and body; face only; *Advanced*
+   adds body focus and body only).
 2. **Model:** the base model (the ones meant for training; *Advanced* adds the rest, a custom model and the model
    files).
 3. **Photos:** the datasets, a check of your photos and their captions. The photos also become the likeness
@@ -124,6 +126,19 @@ New to LoRA training? Start on the **Wizard** tab. It sets up a character / pers
 The basics are filled in for you: the identity recipe (see [Identity training](#identity-training-what-each-step-teaches-character-loras))
 with LoRA rank 32 / alpha 32, adamw8bit at 1e-4, and recommendations worked out from your GPUs (memory) and your
 photos (count and size) for the hardware, resolution, steps and samples. *Reset* puts that setup back.
+
+**Style and object goals (since 4.19.0).** *Style* is for an art or photo style that applies to anything, *Object* for an
+animal, product or thing. Neither uses the identity recipe or likeness probes: the wizard leaves the face and body
+references and probe prompts empty, sets `probe_every` 0 and keeps the probe-dependent options off (probe checks, best
+checkpoint thresholds, the race, block audit, resolution step-up), and marks each picked dataset's Kind as `style` or
+`thing`. It still turns on sample pictures at every checkpoint, so you have something to judge by. A style starts at
+rank 32 with the style-friendly `logsnr` timestep sampler and mirrored copies on; an object starts from the generic
+concept values (rank 16, 1e-4) with mirrored copies on, which you should turn off if the object is not symmetric (text,
+a logo). The object values are starting values, not measured; the Qwen-Image 2.1 and Klein recipes are the models' own.
+**There is no automatic likeness score** (a planned automatic look score did not pass its measurement), so you pick the
+best checkpoint by eye: from the samples, on the **Test LoRAs** tab, or with **Blind compare** on **Previous Runs**.
+The Samples page then has no likeness-check controls, and the Extras page leaves out the likeness boosters and the
+configuration race.
 
 **MOSS-Image defaults (since 3.54.0, from MOSS users' posts in the community Discord logs; not compared against the
 old values in RulZ AI Trainer).** For a character on MOSS-Image the wizard also sets: `timestep_sampling: reference`
@@ -417,6 +432,20 @@ your vast.ai account (the rent dialog can add it). Nothing of this shows on an i
 - **Credit**: what is left, what bills now per hour (running instances and the disks of stopped ones apart) and when the
   credit runs out at that rate. A chip at the top right shows it on every tab while anything bills: amber under 6 hours,
   red under 1. Traffic is not included.
+- **Spend** (new in 4.20.0): what your rentals cost today, over the last 7 days and the last 30, per instance and per
+  run, with the idle time (an instance running with no run on it) and the disks of stopped instances apart, such as
+  "4.2 h idle this week cost $3.10". While the WebUI is open it notes your account once a minute in `ledger.jsonl` in
+  the vast folder (`~/.rulz_vast`, or `RULZ_VAST_HOME`; no extra call to vast.ai) and adds up the hourly price over the
+  time between notes: that is an **estimate**. The **Billed** column is vast.ai's own charges, read with one read-only
+  request at most every 15 minutes (`charges_cache.json`); it is used whenever vast.ai answers, and the card says which
+  one it shows. Traffic is only in the billed charges and in the credit-drop line (how far your credit fell this
+  week, a top-up left out); the estimate leaves it out. While the WebUI is closed nothing is noted: that time is a
+  gap, listed on the card and not guessed (the credit drop and the billed charges still cover it). A run's cost is what
+  its instance billed while the run was on it; two runs at once on one instance share it. Previous Runs shows it in
+  the Where column of a vast.ai run. Set a **Daily budget** and, if you like, a number of hours the credit must last:
+  Notifications sends `vast.ai spend passed your daily budget` once a day and `vast.ai credit is running low` once
+  each time the credit drops under that many hours (choose them in the channel's list). The budget compares today's
+  estimate.
 - **Your instances**: Start, Stop and Destroy, each after a question that says what it costs or what is lost.
 - **Search**: every filter of vast.ai's own search page (rental type, number and model of GPUs, region and countries,
   container size, reliability, duration, secure cloud, unverified / incompatible / unavailable offers, static IP, CUDA,

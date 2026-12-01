@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RECIPE, type MergeRecipe } from '@shared/merge'
 import { buildMergeGraph, buildMergeModelSubgraph } from '../src/main/merge/graph'
-import { buildGridPrompt, checkTemplateForRecipe, inspectTemplate } from '../src/main/grid/template'
+import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from '../src/main/grid/template'
 
 type Api = Record<string, { class_type: string; inputs: Record<string, unknown> }>
 
@@ -644,5 +644,32 @@ describe('encoders with sibling prompt inputs', () => {
     const p = buildGridPrompt(t, info, recipe(), 'edit', 1) as Api
     expect(p['10'].inputs.prompt).toBe('edit')
     expect(p['10'].inputs.negative_prompt).toBe('')
+  })
+})
+
+describe('model file sweeps', () => {
+  it('points the template UNETLoader at the file and keeps weight_dtype', () => {
+    const t = diffusionTemplate()
+    t['1'].inputs.weight_dtype = 'fp8_e4m3fn'
+    const info = inspectTemplate(t, 'd.json')
+    const p = buildModelFilePrompt(t, info, 'quantized/m_int8.safetensors', 'a cat', 9) as Api
+    expect(p['1'].inputs).toEqual({ unet_name: 'quantized/m_int8.safetensors', weight_dtype: 'fp8_e4m3fn' })
+    expect(p['5'].inputs.text).toBe('a cat')
+    expect(p['8'].inputs.seed).toBe(9)
+    expect(p['11'].class_type).toBe('PreviewImage')
+    // no merge graph, the template's own LoRA loader stays
+    expect(Object.keys(p).some((k) => k.startsWith('mm'))).toBe(false)
+    expect(p['2'].class_type).toBe('LoraLoaderModelOnly')
+    expect(p['2'].inputs.model).toEqual(['1', 0])
+    // the template itself is not changed
+    expect(t['1'].inputs.unet_name).toBe('x.safetensors')
+  })
+
+  it('refuses a checkpoint template', () => {
+    const t = checkpointTemplate()
+    const info = inspectTemplate(t, 'c.json')
+    expect(checkTemplateForModelFile(info)).toMatch(/UNETLoader/)
+    expect(() => buildModelFilePrompt(t, info, 'a.safetensors', 'x', 1)).toThrow(/checkpoint/)
+    expect(checkTemplateForModelFile(inspectTemplate(diffusionTemplate(), 'd.json'))).toBeNull()
   })
 })

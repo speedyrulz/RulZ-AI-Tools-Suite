@@ -1,7 +1,8 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Save, X } from 'lucide-react'
-import type { GridJob } from '@shared/grid'
-import { cellAt } from '../../lib/grid'
+import type { ReactNode } from 'react'
+import type { GridCellRef, GridJob } from '@shared/grid'
+import { cellAt, columnValueUnavailable } from '../../lib/grid'
 import { columnLabel, gridDimensions, keyDirection, neighbour, rowLabel, sameCell, slotOf } from '../../lib/results'
 import { useResults } from '../../stores/results'
 import { Badge, Button } from '../ui'
@@ -12,11 +13,73 @@ import { CellImage, StarButton } from './parts'
 export function FullSizeOverlay({ job }: { job: GridJob }) {
   const open = useResults((s) => s.open)
   const setOpen = useResults((s) => s.setOpen)
+  const { cols, rows } = gridDimensions(job)
+  const done = open ? cellAt(job, open.col, open.row)?.status === 'done' : false
+  const noMix = columnValueUnavailable(job)
+
+  return (
+    <FullSizeFrame
+      cols={cols}
+      rows={rows}
+      title={open ? columnLabel(job, open.col) : ''}
+      description={open ? rowLabel(job, open.row, 200) : ''}
+      done={done}
+      headerExtra={open ? <StarButton job={job} cell={open} /> : null}
+      image={open ? <CellImage job={job} cell={open} className="mx-auto max-h-[calc(100vh-190px)] w-auto max-w-full object-contain" /> : null}
+      footerExtra={
+        open ? (
+          <>
+            <Button size="sm" disabled={!done} onClick={() => void saveCellImage(job, open)}>
+              <Save size={14} />
+              Save image
+            </Button>
+            <Button
+              size="sm"
+              disabled={!done || noMix !== null}
+              title={noMix ?? undefined}
+              onClick={() => {
+                setOpen(null)
+                saveMix(job, open)
+              }}
+            >
+              Save this mix
+            </Button>
+          </>
+        ) : null
+      }
+      footerNote={noMix}
+    />
+  )
+}
+
+/** The open cell large, for any source of pictures. Arrow keys move along the row and column, Esc closes. */
+export function FullSizeFrame({
+  cols,
+  rows,
+  title,
+  description,
+  done,
+  headerExtra,
+  image,
+  footerExtra,
+  footerNote
+}: {
+  cols: number
+  rows: number
+  title: string
+  description: string
+  /** The open cell has its picture (it can be picked for comparing). */
+  done: boolean
+  headerExtra?: ReactNode
+  image: ReactNode
+  footerExtra?: ReactNode
+  footerNote?: string | null
+}) {
+  const open: GridCellRef | null = useResults((s) => s.open)
+  const setOpen = useResults((s) => s.setOpen)
   const selection = useResults((s) => s.selection)
   const assign = useResults((s) => s.assign)
-  const { cols, rows } = gridDimensions(job)
   const slot = open ? slotOf(selection, open) : null
-  const done = open ? cellAt(job, open.col, open.row)?.status === 'done' : false
 
   return (
     <DialogPrimitive.Root open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
@@ -37,10 +100,10 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
               <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3">
                 <div className="min-w-0">
                   <DialogPrimitive.Title className="font-[family-name:var(--font-display)] text-base font-semibold tabular-nums">
-                    {columnLabel(job, open.col)}
+                    {title}
                   </DialogPrimitive.Title>
                   <DialogPrimitive.Description className="mt-0.5 text-[13px] break-words text-muted">
-                    {rowLabel(job, open.row, 200)}
+                    {description}
                   </DialogPrimitive.Description>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -48,17 +111,17 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
                   <span className="text-xs text-faint tabular-nums">
                     Column {open.col + 1} of {cols}, row {open.row + 1} of {rows}
                   </span>
-                  <StarButton job={job} cell={open} />
+                  {headerExtra}
                   <DialogPrimitive.Close className="rounded-md p-1.5 text-muted hover:bg-hover hover:text-text" aria-label="Close">
                     <X size={16} />
                   </DialogPrimitive.Close>
                 </div>
               </div>
               <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
-                <CellImage job={job} cell={open} className="mx-auto max-h-[calc(100vh-190px)] w-auto max-w-full object-contain" />
+                {image}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3">
-                <p className="text-xs text-faint">Arrow keys move to the next cell. Esc closes.</p>
+                <p className="text-xs text-faint">Arrow keys move to the next cell. Esc closes.{footerNote ? ` ${footerNote}` : ''}</p>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" disabled={!done} aria-pressed={slot === 'A'} onClick={() => assign('A', open)}>
                     Set as A
@@ -71,20 +134,7 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
                   >
                     Set as B
                   </Button>
-                  <Button size="sm" disabled={!done} onClick={() => void saveCellImage(job, open)}>
-                    <Save size={14} />
-                    Save image
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={!done}
-                    onClick={() => {
-                      setOpen(null)
-                      saveMix(job, open)
-                    }}
-                  >
-                    Save this mix
-                  </Button>
+                  {footerExtra}
                 </div>
               </div>
             </>
