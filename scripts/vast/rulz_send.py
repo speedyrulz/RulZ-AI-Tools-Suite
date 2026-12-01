@@ -1627,7 +1627,9 @@ class SendManager:
             return
         if s["after"] == "destroy":
             self._ensure_downloads(rec)
-        if rec.get("final_pull") or self.fleet.downloading(rec["key"]):
+            rec = self._run_of(s) or rec
+        if rec.get("final_pull") or self.fleet.downloading(rec["key"]) or (
+                s["after"] == "destroy" and self._states_due(rec, self.fleet.read()["settings"])):
             self._note(sid, "downloading the run's files", waiting=True)
             return
         if rec.get("pulled_final"):
@@ -1638,11 +1640,21 @@ class SendManager:
             text = "nothing to download"
         self._advance(sid, "download", text)
 
+    def _states_due(self, rec: dict, settings: dict) -> bool:
+        return (not rec.get("imported") and self.fleet.states_mode(rec, settings) != "off" and
+                not rec.get("states_final") and rec.get("state_pull_fails", 0) < rulz_fleet.PULL_RETRIES and
+                not rec.get("state_pull_unsupported"))
+
+    def _states_failed(self, rec: dict, settings: dict) -> bool:
+        return (not rec.get("imported") and self.fleet.states_mode(rec, settings) != "off" and
+                not rec.get("states_final") and not rec.get("state_pull_unsupported") and
+                rec.get("state_pull_fails", 0) >= rulz_fleet.PULL_RETRIES)
+
     def _ensure_downloads(self, rec: dict) -> None:
         """Destroy is chosen: every kind of file is downloaded at least at the end (once; a download that was off
         and is not now is asked for again)."""
         modes = {**self.fleet.read()["settings"]["download"], **(rec.get("download") or {})}
-        raised = {k: "end" for k in rulz_fleet.DOWNLOAD_KINDS if modes.get(k, "off") == "off"}
+        raised = {k: "end" for k in rulz_fleet.DOWNLOAD_KINDS if k != "states" and modes.get(k, "off") == "off"}
         if not raised:
             return
         self.fleet.update_run(rec["key"], lambda r: r.update(download={**(r.get("download") or {}), **raised}))
@@ -1725,7 +1737,8 @@ class SendManager:
                  "queue_empty": ok and not (snap.get("queue") or {}).get("waiting"),
                  "no_tests": ok and not snap.get("tests_running"), "no_entries": not entries_on(st, iid),
                  "no_download": not self._downloading(iid),
-                 "finals_done": all(not r.get("final_pull") and r.get("state") != "running" for r in runs),
+                 "finals_done": all(not r.get("final_pull") and r.get("state") != "running" and
+                                    (action != "destroy" or not self._states_due(r, st["settings"])) for r in runs),
                  "not_rebooting": not self.fleet._rebooting(inst), "not_updating": not self.fleet._updating(inst, snap)}
         if action != "destroy":
             return facts
@@ -1756,6 +1769,8 @@ class SendManager:
                 facts["check_pending"] = True
                 return facts
         facts.update(no_foreign=check["no_foreign"], tests_empty=check["tests_empty"], tree_ok=check["tree_ok"])
+        if any(self._states_failed(r, st["settings"]) for r in ours):
+            facts["tree_ok"] = False
         return facts
 
     def _missing(self, target, recs: list[dict]) -> list[str]:
@@ -1804,7 +1819,10 @@ class SendManager:
         group = [s for s in group if s["id"] in {x["id"] for x in live}]
         ids = [s["id"] for s in group]
         recs = [r for s in group for r in [self._run_of(s)] if r]
-        lost_files = any(r.get("pull_error") and not r.get("pulled_final") for r in recs)
+        settings = self.fleet.read()["settings"]
+        lost_files = any((r.get("pull_error") and not r.get("pulled_final")) or
+                         self._states_failed(r, settings)
+                         for r in recs)
         reason = decision.get("downgrade") or ""
         if action == "destroy":
             try:

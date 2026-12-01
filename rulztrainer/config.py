@@ -938,6 +938,10 @@ class TrainConfig:
     save_state_every: int = 0  # steps between state saves; 0 = same as save_every
     keep_states: int = 1  # rolling number of state folders to keep; 0 = keep all
     resume_state: str = ""  # path to a state_XXXXXX directory to resume training from
+    # off: resuming refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA
+    # or target groups (runplan.resume_identity). On: those differences are warnings and the run still starts.
+    # A different transformer file or quantization only warns either way, so an int8 run can continue on nvfp4.
+    resume_force: bool = False
     # a run that ends because GPU or system memory ran out is started again by the WebUI, at most this many times
     # (oom_recovery.py: from its newest state, then one step lighter); 0 = off. The trainer itself does not read it
     oom_retries: int = 3
