@@ -7655,6 +7655,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["flip_augment"] = (False, "faces are not symmetric (hair parting, moles, logos); mirrored copies blur them")
     elif goal == "style":
         r["flip_augment"] = (True, "a mirrored image has the same style, so this doubles the variety for free")
+    elif goal == "object":
+        r["flip_augment"] = (True, "a mirrored photo of most animals and things is still a good photo of them, so this "
+                                   "doubles the variety; turn it off if the object is not symmetric (text, a logo, a "
+                                   "one-sided design). A starting value, not measured")
     else:
         r["flip_augment"] = (False, "only worth it if your subject looks the same mirrored (no text or logos)")
     ds_paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
@@ -7740,6 +7744,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["learning_rate"] = (1e-4, "the usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy")
             if qwen and cfg.network_type == "lora":
                 r["learning_rate"] = ((1.5e-4, "Fizgig's Qwen-Image 2.1 style preset (rank 16)") if goal == "style" else
+                                      (2e-4, "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too "
+                                             "(not measured on objects): rank 8 from 2e-4") if goal == "object" else
                                       (2e-4, "Fizgig's fastest-to-likeness Qwen-Image 2.1 recipe: rank 8 from 2e-4"))
             if qwen and cfg.network_type == "oft":
                 r["learning_rate"] = (5e-5, "OFT on Qwen-Image 2.1 overtrained at 1e-4 with adamw8bit and with muon "
@@ -7769,6 +7775,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             if qwen:
                 rank = 16 if goal == "style" else 8
                 r["lora_rank"] = (rank, "Fizgig's Qwen-Image 2.1 style preset" if goal == "style" else
+                                  "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too (not "
+                                  "measured on objects): rank 8 held skin detail best; 16 at the same rate overcooked"
+                                  if goal == "object" else
                                   "Fizgig's Qwen-Image 2.1 recipe: rank 8 held skin detail best; 16 at the same rate "
                                   "overcooked")
             if klein:
@@ -8291,6 +8300,9 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     return out
 
 
+NO_LIKENESS_GOALS = ("style", "object")  # the wizard goals with no likeness probes (nothing scores a look or a thing)
+
+
 def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus: int,
                   remote: bool = False) -> list[tuple[str, str]]:
     """What the wizard's last step points out before starting: (error | warning | info, text). `remote`: the run goes
@@ -8392,7 +8404,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             "text-to-image LoRAs, not edit LoRAs."))
     if cfg.multi_gpu != "off" and n_gpus < 2:
         out.append(("error", "Multi-GPU is on, but only one GPU was found."))
-    if goal == "character" or cfg.preset == "identity":
+    no_likeness = goal in NO_LIKENESS_GOALS  # a style or an object: nothing scores the look, so no probes
+    if not no_likeness and (goal == "character" or cfg.preset == "identity"):
         if not (cfg.face_refs or cfg.body_refs):
             out.append(("warning", "No face or body references: likeness scores, the best checkpoint and early stop "
                                    "need them (Photos page, Advanced)."))
@@ -8403,13 +8416,19 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         elif character_focus(cfg) != "body_only" and not cfg.face_refs:
             out.append(("info", "This focus scores the face, but there are no face references: the face probe goes "
                                 "unscored (Photos page, Advanced)."))
-    if goal == "character" or cfg.preset == "identity":
+    if not no_likeness and (goal == "character" or cfg.preset == "identity"):
         if (cfg.probe_every > 0 and cfg.probe_steps <= 10
                 and not (turbo_lora_applies(cfg) or cfg.samples_on_distilled_model())):
             out.append(("warning", f"Probes render in {cfg.probe_steps} steps without a turbo LoRA, so they come out "
                                    "unfinished and their likeness scores mean little. Set a turbo LoRA or raise the "
                                    "probe steps (Samples & probes page, Advanced)."))
-    if cfg.sample_every <= 0 or not cfg.sample_prompts:
+    if no_likeness:
+        out.append(("info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the "
+                            "samples, Test LoRAs, or Blind compare on Previous Runs."))
+        if cfg.sample_every <= 0 or not cfg.sample_prompts:
+            out.append(("warning", "No sample prompts (or sampling is off): without preview pictures there is nothing "
+                                   "to judge the checkpoints by (Samples & probes page)."))
+    elif cfg.sample_every <= 0 or not cfg.sample_prompts:
         out.append(("info", "No sample prompts (or sampling is off): there will be no preview images while training."))
     if cfg.save_every > cfg.steps:
         out.append(("info", "Save every is more than the number of steps, so only the final LoRA is saved."))
@@ -8492,6 +8511,63 @@ MODEL_AUTO_OFF = {"timestep_sampling": "logit_normal",  # the identity recipe's,
                   "network_type": WIZARD_BASICS["network_type"], "lokr_factor": TrainConfig.lokr_factor,
                   "optimizer": WIZARD_BASICS["optimizer"], "learning_rate": WIZARD_BASICS["learning_rate"],
                   "turbo_mode": "auto"}
+# The wizard's goals: (icon, title, what it trains). Character / person is the identity recipe with likeness probes;
+# a style or an object runs without probes (no automatic score for a look), so its best checkpoint is picked by eye.
+WIZARD_GOALS = {
+    "character": ("person", "Character / person", "A particular person or character, drawn whenever the trigger word is "
+                                                  "in the prompt. Scored by likeness checks."),
+    "style": ("palette", "Style", "An art or photo style that applies to anything."),
+    "object": ("category", "Object", "An animal, product or thing."),
+}
+GOAL_KIND = {"style": "style", "object": "thing"}  # the dataset Kind (LoRA Isolation) each goal picks
+GOAL_WIZARD_TITLE = {"character": "Character / person LoRA wizard", "style": "Style LoRA wizard",
+                     "object": "Object LoRA wizard"}
+# the Start page's heading and text under the goal cards: (title, text)
+GOAL_START = {
+    "character": ("Who are you training?", "A LoRA that draws one particular person or character whenever its trigger "
+                                            "word is in the prompt. Give the run a name and a trigger word, and pick "
+                                            "what the likeness should cover."),
+    "style": ("What style?", "A LoRA that gives a picture an art or photo style whenever its trigger word is in the "
+                             "prompt. Give the run a name and a trigger word. Nothing scores a look automatically, so "
+                             "you pick the best checkpoint by eye from the samples."),
+    "object": ("What object?", "A LoRA that draws one particular animal, product or thing whenever its trigger word is "
+                               "in the prompt. Give the run a name and a trigger word. Nothing scores a look "
+                               "automatically, so you pick the best checkpoint by eye from the samples."),
+}
+GOAL_PHOTOS = {  # the Photos page's heading and text
+    "character": ("Your photos", "15-50 sharp photos of the person, from different days, angles and distances, work "
+                                 "best. Each can have a same-name .txt caption."),
+    "style": ("Your pictures", "Pictures in the style, of many different subjects, so the model learns the style and "
+                               "not what is in them. Each can have a same-name .txt caption."),
+    "object": ("Your photos", "Sharp photos of the object from different angles, distances, backgrounds and lighting, "
+                              "so the model learns the object and not one setting. Each can have a same-name .txt "
+                              "caption."),
+}
+_BY_EYE = "with no likeness probes, you pick the best checkpoint by eye from the saved ones"
+GOAL_TRAINING = {  # the Training page's text
+    "character": "How long and how strongly to train. The values here are a good start for most people; the likeness "
+                 "probes keep the best checkpoint either way.",
+    "style": f"How long and how strongly to train. The values here are a good start for most people; {_BY_EYE}.",
+    "object": f"How long and how strongly to train. The values here are a good start for most people; {_BY_EYE}.",
+}
+GOAL_SAMPLES = {  # the Samples page's heading and text
+    "character": ("Samples and likeness checks", "Preview pictures show how training is going, and quick likeness "
+                                                  "checks (probes) score each checkpoint against your photos, keep the "
+                                                  "best one and stop when it no longer improves."),
+    "style": ("Samples", "Preview pictures show how training is going. A style has no likeness checks, because "
+                         "nothing scores a look automatically: pick the best checkpoint by eye from the samples, Test "
+                         "LoRAs, or Blind compare on Previous Runs."),
+    "object": ("Samples", "Preview pictures show how training is going. An object has no likeness checks, because "
+                          "nothing scores a look automatically: pick the best checkpoint by eye from the samples, Test "
+                          "LoRAs, or Blind compare on Previous Runs."),
+}
+# What a style or object set-up puts over the identity recipe's likeness settings: the probes and everything that reads
+# them, off (the identity preset's own keys go back to the config's defaults as well). Lists are emptied.
+NO_LIKENESS_OFF = {"probe_every": 0, "probe_checks": [], "face_refs": "", "body_refs": "", "probe_face_prompt": "",
+                   "probe_body_prompt": "", "likeness_best_min_kept": 0.0, "race_drop_drift": 0.0,
+                   "block_audit_every": 0, "resolution_step_up": False, "race": False, "likeness_lr_control": False,
+                   "likeness_curriculum": False, "likeness_patience": 0, "region_weights": False,
+                   "crop_augment": "none"}
 MOSS_MIXED_RESOLUTIONS = (0.25, 0.5, 1.0)  # 512 / 768 / 1024 px buckets
 WIZARD_AUTO = ("multi_gpu", "dp_balance", "transformer_quant", "text_encoder_quant", "gradient_checkpointing",
                "checkpoint_keep_blocks", "block_swap", "compile_model", "resolutions", "enable_buckets",
@@ -8514,6 +8590,7 @@ EVIDENCE = {
 }
 EXPERIMENT_GROUPS = ("Adapter and optimizer", "Likeness boosters", "How noise levels are trained",
                      "Compare setups")
+LIKENESS_GROUPS = ("Likeness boosters", "Compare setups")  # extras that need likeness probes (character goal only)
 # The experimental extras on the wizard's Extras page. key: the form key; off: its value with the extra off (set again
 # when the user answers No); control: switch | select (options, or None for the form's own) | number | text; evidence:
 # a key of EVIDENCE; what / tested / cost: the explanation dialog (from the README's measurements, with its numbers)
@@ -8858,7 +8935,9 @@ class Wizard:
         self.start = start  # start_job(): starts training from the form, True when it started
         self.enqueue = enqueue  # queue_job(): adds the form's run to the training queue
         self.goto = goto  # goto(tab name)
-        self.goal = "character"  # the wizard sets up identity runs (recommendations and review read it)
+        self.goal = "character"  # a key of WIZARD_GOALS (the Start page's choice; recommendations and review read it)
+        self.goal_cards: dict[str, ui.card] = {}
+        self.kind_set: set[str] = set()  # dataset rows whose Kind this wizard set for the goal (given back on Character)
         self.focus = "face_focus"  # a key of CHARACTER_FOCUS; follows the form (character_focus)
         self.focus_stash: dict = {}  # references and probe prompts from before a face only / body only pick
         self.adv = False  # the Advanced switch: every setting on every page
@@ -9047,13 +9126,13 @@ class Wizard:
     # ------------------------------------------------------------ recommendations
 
     def is_character(self) -> bool:
-        return True
+        return self.goal == "character"
 
     def has_face(self) -> bool:
-        return self.focus != "body_only"
+        return self.is_character() and self.focus != "body_only"
 
     def has_body(self) -> bool:
-        return self.focus != "face_only"
+        return self.is_character() and self.focus != "face_only"
 
     def is_lora(self) -> bool:
         return not self.w["finetune"].value and self.w["network_type"].value == "lora"
@@ -9142,12 +9221,16 @@ class Wizard:
         if self.set_up and not force:
             return
         self.set_up = True
-        if self.w["preset_toggle"].value and not force:
+        character = self.is_character()
+        if character and self.w["preset_toggle"].value and not force:
             self.model_auto_loads = -1  # stale on purpose: the refresh notes the family and applies nothing
             self.refresh()  # a loaded identity config keeps its own values
             return
-        if not self.w["preset_toggle"].value:
-            self.w["preset_toggle"].value = True  # applies the identity recipe (the Train tab's switch)
+        if character:
+            if not self.w["preset_toggle"].value:
+                self.w["preset_toggle"].value = True  # applies the identity recipe (the Train tab's switch)
+        else:
+            self.drop_identity()
         # the family values go on again below, for the model now picked; the preset's load is the wizard's own
         self.model_auto_family, self.model_auto_applied, self.model_auto_prev = "", {}, {}
         self.model_auto_loads = getattr(self.f, "loads", 0)
@@ -9155,16 +9238,102 @@ class Wizard:
         for key, value in WIZARD_BASICS.items():
             self.w[key].value = value
         self.experiments_off()
-        self.apply_focus()
+        if character:
+            self.apply_focus()
+        else:
+            self.drop_likeness()
+        self.apply_kind()
         if not (self.w["sample_prompts"].value or "").strip():
             self.w["sample_prompts"].value = "\n".join(suggested_prompts(
                 self.goal, (self.w["trigger_word"].value or "").strip(), self.focus))
         self.refresh()
         self.apply([k for k in WIZARD_AUTO if k in self.recs])
+        if not character:  # nothing to score, so the goal's own starting values (WIZARD_BASICS has the person's)
+            self.apply([k for k in ("network_type", "lora_rank", "lora_alpha", "learning_rate", "optimizer",
+                                    "timestep_sampling") if k in self.recs])
         self.follow_model_auto()
         # the family's values may change what the previews take (Ideogram 4: no turbo LoRA): once more
         self.apply([k for k in ("sample_steps", "sample_cfg", "probe_steps", "probe_cfg") if k in self.recs])
-        ui.notify("Set up for a character / person LoRA with the recommended settings", type="info")
+        ui.notify("Set up for " + {"style": "a style", "object": "an object"}.get(self.goal, "a character / person")
+                  + " LoRA with the recommended settings", type="info")
+
+    def drop_identity(self):
+        """A style or object set-up on a form that has the identity recipe: the switch goes off without restoring the
+        snapshot from before it (that would also put back the model and datasets of that moment), and the recipe's
+        own settings go back to the config's defaults."""
+        toggle = self.w["preset_toggle"]
+        if toggle.value:
+            self.f.preset_sync = True  # a sync, not a click: no restore of the snapshot
+            try:
+                toggle.value = False
+            finally:
+                self.f.preset_sync = False
+        defaults = TrainConfig()
+        for key in (*PRESETS["identity"], "face_weight", "body_weight"):
+            if key in self.w:
+                self.w[key].value = getattr(defaults, key)
+
+    def drop_likeness(self):
+        """A style or an object has no likeness probes: the references, probe prompts and every setting that needs the
+        probes are off (they would refuse to validate without them)."""
+        for key, value in NO_LIKENESS_OFF.items():
+            if key in self.w:
+                self.w[key].value = list(value) if isinstance(value, list) else value
+
+    def apply_kind(self):
+        """Style or object: each picked dataset's Kind is style or thing (one left on auto, or on the other goal's kind;
+        a Kind you chose yourself stays). Character: the Kinds this wizard set go back to auto."""
+        if not self.set_up:
+            return
+        want = GOAL_KIND.get(self.goal)
+        for key, row in self.w["datasets"].rows.items():
+            kind = row["kind"]
+            if want is None:
+                if key in self.kind_set and kind.value in GOAL_KIND.values():
+                    kind.value = "auto"
+                self.kind_set.discard(key)
+            elif row["use"].value and (kind.value == "auto" or kind.value in GOAL_KIND.values()):
+                kind.value = want
+                self.kind_set.add(key)
+
+    def set_goal(self, goal: str):
+        """The Start page's choice. Before the set-up has run only the choice changes (the set-up applies it when you
+        leave the page); after it, the recommended setup for the new goal goes in, as Reset does, and sample prompts
+        that were the old goal's suggestions are replaced by the new goal's."""
+        if goal not in WIZARD_GOALS or goal == self.goal:
+            self.mark_goal()
+            return
+        trigger = (self.w["trigger_word"].value or "").strip()
+        was_suggested = (self.w["sample_prompts"].value or "").strip() == "\n".join(
+            suggested_prompts(self.goal, trigger, self.focus))
+        self.goal = goal
+        self.mark_goal()
+        if self.set_up:
+            self.reset()
+            if was_suggested:
+                self.w["sample_prompts"].value = "\n".join(suggested_prompts(goal, trigger, self.focus))
+        self.refresh()
+
+    def restore_goal(self, goal) -> None:
+        """The goal saved with the page (a reload): the choice only, without setting anything up."""
+        self.goal = goal if goal in WIZARD_GOALS else "character"
+        self.mark_goal()
+
+    def mark_goal(self):
+        for key, c in self.goal_cards.items():
+            c.classes(add="selected") if key == self.goal else c.classes(remove="selected")
+        if hasattr(self, "start_title"):
+            title, text = GOAL_START[self.goal]
+            self.start_title.text, self.start_hint.text = title, text
+        if hasattr(self, "wizard_title"):
+            self.wizard_title.text = GOAL_WIZARD_TITLE[self.goal]
+        if hasattr(self, "photos_title"):
+            self.photos_title.text, self.photos_hint.text = GOAL_PHOTOS[self.goal]
+        if hasattr(self, "training_hint"):
+            self.training_hint.text = GOAL_TRAINING[self.goal]
+        if hasattr(self, "samples_title"):
+            self.samples_title.text, self.samples_hint.text = GOAL_SAMPLES[self.goal]
+        self.update_visibility()
 
     def model_auto_stale(self) -> bool:
         """A config was loaded into the form since the wizard put its family values there: they are not its any more."""
@@ -9206,14 +9375,14 @@ class Wizard:
             with card():
                 with ui.row().classes("w-full items-center gap-4"):
                     with ui.column().classes("gap-1 flex-1 min-w-[16rem]"):
-                        ui.label("Character / person LoRA wizard").classes("rz-title")
+                        self.wizard_title = ui.label(GOAL_WIZARD_TITLE[self.goal]).classes("rz-title")
                         hint("Seven short pages with the basics filled in. Advanced shows every setting on every "
                              "page. These are the same settings as the Train tab's.")
                     self.adv_switch = ui.switch("Advanced", value=self.adv, on_change=lambda e: self.set_adv(e.value)) \
                         .tooltip("Show every setting on every page (for experienced users)")
                     ui.button("Reset", icon="restart_alt", on_click=self.reset).props("flat") \
-                        .tooltip("Put the recommended setup back: the identity recipe, rank 32, adamw8bit at 1e-4, "
-                                 "experimental extras off")
+                        .tooltip("Put the recommended setup for the chosen goal back (a character: the identity recipe, "
+                                 "rank 32, adamw8bit at 1e-4), experimental extras off")
                     ui.button("All settings", icon="tune", on_click=lambda: self.goto("Train")).props("outline")
                     ui.button("Review & start", icon="fact_check", on_click=lambda: self.move_to(self.LAST_STEP),
                               color=None).props("flat no-caps").tooltip("Jump to the last page: what the run will do, "
@@ -9227,6 +9396,7 @@ class Wizard:
         self.w["preset_toggle"].on_value_change(lambda _: self.refresh())
         self.w["model_preset"].on_value_change(lambda _: (self.mark_model(), self.refresh(), self.follow_model_auto()))
         self.w["race"].on_value_change(lambda _: (self.mark_race(), self.refresh()))
+        self.w["datasets"].tick_listeners.append(self.apply_kind)  # a dataset picked anywhere gets the goal's Kind
         self.w["region_weights"].on_value_change(lambda _: self.update_visibility())  # hides Region class weights
         self.mark_model()
         self.mark_race()
@@ -9257,9 +9427,24 @@ class Wizard:
 
     # ---- 1 start
     def step_start(self):
-        self.heading("Who are you training?", "A LoRA that draws one particular person or character whenever its "
-                                               "trigger word is in the prompt. Give the run a name and a trigger "
-                                               "word, and pick what the likeness should cover.")
+        ui.label("What do you want to train?").classes("rz-step-title")
+        hint("It sets up the pages that follow. You can change it later: the recommended setup for the new goal then "
+             "goes in, as Reset does.")
+        with ui.element("div").classes("rz-choices"):
+            for key, (icon, title, text) in WIZARD_GOALS.items():
+                with ui.card().props("flat").classes("rz-choice") as c:
+                    with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                        ui.icon(icon).classes("rz-choice-icon")
+                        ui.label(title).classes("rz-setting-title")
+                        ui.space()
+                        ui.icon("check_circle").classes("rz-check")
+                    ui.label(text).classes("rz-hint")
+                c.on("click", lambda _, k=key: self.set_goal(k))
+                self.goal_cards[key] = c
+        title, text = GOAL_START[self.goal]
+        self.start_title = ui.label(title).classes("rz-step-title pt-2")
+        self.start_hint = hint(text)
+        self.mark_goal()
         with self.setting(None, "Job name", "The name of this run. The LoRA files are saved in output/<job name>/."):
             self.bind(ui.input("Job name"), "job_name").classes("w-full") \
                 .on("keydown.enter", lambda _: self.move(1))
@@ -9267,9 +9452,10 @@ class Wizard:
             self.job_note.visible = False
             self.w["job_name"].on_value_change(lambda _: self.job_name_changed())
         with self.setting(None, "Trigger word",
-                          "A word you put in your prompts to call the person up, added to the front of every caption. "
-                          "Pick one the model does not know, such as 'zxq woman'. Leave it empty only if your "
-                          "captions already contain one; then put that word in the sample and probe prompts yourself. "
+                          "A word you put in your prompts to call the subject up, added to the front of every caption. "
+                          "Pick one the model does not know, such as 'zxq woman' for a person, 'zxq style' for a style "
+                          "or 'zxq dog' for an object. Leave it empty only if your captions already contain one; then "
+                          "put that word in the sample prompts yourself (and the probe prompts, for a character). "
                           "Without a trigger word, LoRA Isolation is off."):
             self.bind(ui.input("Trigger word"), "trigger_word").classes("w-full") \
                 .on("keydown.enter", lambda _: self.move(1))
@@ -9278,25 +9464,28 @@ class Wizard:
                           "Community reports: a plain 'woman' or 'man' (or the person's real name) works better than "
                           "a made-up token, which Ideogram 4 printed as text in the picture. Not tested in RulZ AI "
                           "Trainer; what you type above is used as it is.",
+                          when=self.is_character,
                           show_if=("model_preset",
                                    lambda p: preset_arch(p, self.w["model_path"].value) == "ideogram4")):
             pass
-        ui.label("What should the likeness cover?").classes("rz-setting-title pt-2")
-        with ui.element("div").classes("rz-choices"):
-            for key, (icon, title, text) in CHARACTER_FOCUS.items():
-                with ui.card().props("flat").classes("rz-choice") as c:
-                    with ui.row().classes("w-full items-center gap-2 no-wrap"):
-                        ui.icon(icon).classes("rz-choice-icon")
-                        ui.label(title).classes("rz-setting-title")
-                        if key == "face_focus":
-                            ui.label("Recommended").classes("rz-badge")
-                        ui.space()
-                        ui.icon("check_circle").classes("rz-check")
-                    ui.label(text).classes("rz-hint")
-                c.on("click", lambda _, k=key: self.set_focus(k))
-                self.show_when(c, lambda k=key: k in WIZARD_FOCUS or self.adv or k == self.focus)
-                self.focus_cards[key] = c
-        self.show_when(hint("Advanced also offers body focus and body only."), lambda: not self.adv)
+        with ui.column().classes("w-full gap-2") as focus_box:  # a character's only: nothing else is scored
+            ui.label("What should the likeness cover?").classes("rz-setting-title pt-2")
+            with ui.element("div").classes("rz-choices"):
+                for key, (icon, title, text) in CHARACTER_FOCUS.items():
+                    with ui.card().props("flat").classes("rz-choice") as c:
+                        with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                            ui.icon(icon).classes("rz-choice-icon")
+                            ui.label(title).classes("rz-setting-title")
+                            if key == "face_focus":
+                                ui.label("Recommended").classes("rz-badge")
+                            ui.space()
+                            ui.icon("check_circle").classes("rz-check")
+                        ui.label(text).classes("rz-hint")
+                    c.on("click", lambda _, k=key: self.set_focus(k))
+                    self.show_when(c, lambda k=key: k in WIZARD_FOCUS or self.adv or k == self.focus)
+                    self.focus_cards[key] = c
+            self.show_when(hint("Advanced also offers body focus and body only."), lambda: not self.adv)
+        self.show_when(focus_box, self.is_character)
         self.nav(back=False)
 
     def job_name_changed(self):
@@ -9448,8 +9637,9 @@ class Wizard:
 
     # ---- 3 photos
     def step_dataset(self):
-        self.heading("Your photos", "15-50 sharp photos of the person, from different days, angles and distances, "
-                                    "work best. Each can have a same-name .txt caption.")
+        title, text = GOAL_PHOTOS[self.goal]
+        self.photos_title = ui.label(title).classes("rz-step-title")
+        self.photos_hint = hint(text)
         with self.setting(None, "Datasets", "The folders of photos to train on. Create them, upload photos and write "
                                             "captions on the Dataset tab."):
             picker = self.w["datasets"]
@@ -9475,11 +9665,17 @@ class Wizard:
         self.scan_box = ui.column().classes("w-full gap-3")
         with self.setting(None, "Captions",
                           "Optional. Describe what should stay changeable: clothes, background, pose, lighting. Do not "
-                          "describe the face: what you leave out is what the trigger word learns."):
+                          "describe the face: what you leave out is what the trigger word learns.",
+                          when=self.is_character):
+            ui.button("Edit captions", icon="edit_note", on_click=lambda: self.goto("Dataset")).props("outline")
+        with self.setting(None, "Captions",
+                          "Optional. Describe what is in each picture (the subject, the scene) and leave out what the "
+                          "trigger word should learn: the style itself for a style, the object itself for an object.",
+                          when=lambda: not self.is_character()):
             ui.button("Edit captions", icon="edit_note", on_click=lambda: self.goto("Dataset")).props("outline")
         refs_note = hint("")
         self.refs_note = refs_note
-        self.show_when(refs_note, lambda: not self.adv)
+        self.show_when(refs_note, lambda: not self.adv and self.is_character())
         with self.setting(None, "Ideogram 4 captions",
                           "Ideogram 4 was trained on structured JSON captions, but for one character several trainers "
                           "report equal or better results from plain captions (community reports, not tested here). "
@@ -9578,9 +9774,12 @@ class Wizard:
                 if not n:
                     ui.label("No photos in these datasets yet. Add them on the Dataset tab (upload them, or copy a "
                              "folder), then check again.").classes("rz-banner warning")
-                elif n < 15:
+                elif n < 15 and self.is_character():
                     ui.label(f"Only {n} photos: 15 or more, from different days and angles, give a much steadier "
                              "likeness.").classes("rz-banner warning")
+                elif n < 15:
+                    ui.label(f"Only {n} photos: a small set is easy to overtrain, so watch the samples.") \
+                        .classes("rz-banner warning")
                 elif cap < n:
                     ui.label(uncaptioned_text(n - cap, (self.w["trigger_word"].value or "").strip())) \
                         .classes("rz-banner info")
@@ -9596,7 +9795,7 @@ class Wizard:
                                      "filter).").classes("rz-banner warning")
                         elif self.data["scanned"]:
                             ui.label("The saved look scans found no outliers.").classes("rz-banner ok")
-                        else:
+                        elif self.is_character():
                             ui.label("Tip: the Dataset tab's Look consistency filter finds photos whose face or body "
                                      "does not match the rest.").classes("rz-banner info")
                         ui.button("Dataset tab", icon="photo_library", on_click=lambda: self.goto("Dataset")) \
@@ -9620,12 +9819,12 @@ class Wizard:
         self.refresh()
 
     def step_training(self):
-        self.heading("How to train", "How long and how strongly to train. The values here are a good start for most "
-                                     "people; the likeness probes keep the best checkpoint either way.")
+        ui.label("How to train").classes("rz-step-title")
+        self.training_hint = hint(GOAL_TRAINING[self.goal])
         with self.setting("steps", "Training steps",
                           "Each step trains on one photo at the default batch size of 1. Too few steps give a weak "
-                          "LoRA; too many make it copy the photos. The best checkpoint is kept, so a few too many is "
-                          "safe."):
+                          "LoRA; too many make it copy the photos. A character run keeps its best checkpoint, so a few "
+                          "too many is safe there; a style or object run saves checkpoints for you to choose from."):
             self.bind(ui.number("Steps", min=1, precision=0), "steps").classes("w-full")
         with self.setting(None, "Learning rate",
                           "How big each update is. Too high gives burnt, noisy samples; too low learns slowly. The "
@@ -9639,9 +9838,10 @@ class Wizard:
             self.alpha_scale_why = hint("")  # why the checkbox is greyed out
             self.alpha_scale_why.visible = False
         with self.setting("lora_rank", "LoRA rank",
-                          "The LoRA's size. A bigger rank leaves room for a face's detail; higher mostly adds file "
-                          "size and copies the photos more easily. The wizard starts at 32; the recommendation below shows "
-                          "your model's own. Alpha follows the rank unless you change it under Advanced.",
+                          "The LoRA's size. A bigger rank leaves room for finer detail (a face, a style's variety); "
+                          "higher mostly adds file size and copies the photos more easily. The recommendation below "
+                          "shows your model's own for this goal. Alpha follows the rank unless you change it under "
+                          "Advanced.",
                           when=self.is_lora):
             rank = self.bind(ui.number("Rank", min=1, max=256, precision=0), "lora_rank").classes("w-full")
             rank.on_value_change(lambda e: self.follow_rank(e.value))
@@ -9749,15 +9949,15 @@ class Wizard:
 
     # ---- 5 samples and probes
     def step_samples(self):
-        self.heading("Samples and likeness checks", "Preview pictures show how training is going, and quick likeness "
-                                                    "checks (probes) score each checkpoint against your photos, keep "
-                                                    "the best one and stop when it no longer improves.")
+        title, text = GOAL_SAMPLES[self.goal]
+        self.samples_title = ui.label(title).classes("rz-step-title")
+        self.samples_hint = hint(text)
         self.keep_note = hint("")  # the two settings made without a control here (Advanced has them)
         self.show_when(self.keep_note, lambda: not self.adv)
         with self.setting(None, "Sample prompts",
                           "One prompt per line, drawn at every sample step with a fixed seed, so the pictures compare "
-                          "over time. Use your trigger word and vary the scene to see that the person carries over to "
-                          "new situations."):
+                          "over time. Use your trigger word and vary the scene to see that the person, style or object "
+                          "carries over to new situations."):
             self.bind(ui.textarea("Sample prompts (one per line)"), "sample_prompts").classes("w-full")
             ui.button("Suggest prompts", icon="lightbulb", on_click=self.suggest).props("flat")
         with self.setting("sample_every", "Preview pictures every",
@@ -9765,12 +9965,13 @@ class Wizard:
                           "Monitor and Samples tabs."):
             self.bind(ui.number("Sample every", min=0, precision=0, suffix="steps"), "sample_every").classes("w-full")
         with self.setting("save_every", "Save a checkpoint every",
-                          "Steps between saved LoRAs. Several of them let you pick a different one afterwards; the best "
-                          "by likeness is saved as <job>_best.safetensors anyway."):
+                          "Steps between saved LoRAs. Several of them let you pick a different one afterwards; on a "
+                          "character run the best by likeness is saved as <job>_best.safetensors anyway."):
             self.bind(ui.number("Save every", min=1, precision=0, suffix="steps"), "save_every").classes("w-full")
         with self.setting("probe_every", "Likeness check every",
                           "A quick, small headshot (and full-body shot) every N steps, scored against your photos. "
-                          "Frequent checks pick the best checkpoint more precisely; each takes a few seconds."):
+                          "Frequent checks pick the best checkpoint more precisely; each takes a few seconds.",
+                          when=self.is_character):
             self.bind(ui.number("Probe every", min=0, precision=0, suffix="steps"), "probe_every").classes("w-full")
         adv_keys = ["sample_every", "save_every", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode",
                     "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt"]
@@ -9779,7 +9980,7 @@ class Wizard:
         self.show_when(bar, None, adv=True)
         with self.setting(None, "Early stop", "Stop after this many likeness checks in a row without improvement "
                                               "(0 = never: run all the steps). The best checkpoint is kept either way.",
-                          adv=True):
+                          adv=True, when=self.is_character):
             self.bind(ui.number("Checks without improvement", min=0, precision=0), "likeness_patience") \
                 .classes("w-full")
         with self.setting("keep_checkpoints", "Checkpoints to keep",
@@ -9816,9 +10017,11 @@ class Wizard:
             self.bind(ui.number("Sample steps", min=1, precision=0), "sample_steps").classes("w-full")
         with self.setting("sample_cfg", "Guidance (CFG)", "How strictly previews follow the prompt.", adv=True):
             self.bind(ui.number("Sample CFG", min=0, step=0.5), "sample_cfg").classes("w-full")
-        with self.setting("probe_steps", "Probe steps", "Denoising steps per likeness probe.", adv=True):
+        with self.setting("probe_steps", "Probe steps", "Denoising steps per likeness probe.", adv=True,
+                          when=self.is_character):
             self.bind(ui.number("Probe steps", min=1, precision=0), "probe_steps").classes("w-full")
-        with self.setting("probe_cfg", "Probe guidance (CFG)", "Guidance for the likeness probes.", adv=True):
+        with self.setting("probe_cfg", "Probe guidance (CFG)", "Guidance for the likeness probes.", adv=True,
+                          when=self.is_character):
             self.bind(ui.number("Probe CFG", min=0, step=0.5), "probe_cfg").classes("w-full")
         self.nav()
 
@@ -9884,6 +10087,9 @@ class Wizard:
         """An extra's off value: its own, except where the wizard put the family's (MOSS-Image's reference timesteps)."""
         if self.model_auto_stale():
             return ex["off"]  # a loaded config's own value, not the wizard's
+        if ex["key"] not in self.model_auto_applied and ex["key"] == "timestep_sampling" \
+                and getattr(self, "goal", "") == "style":
+            return "logsnr"  # a style's own sampler (the recommendation) is the wizard's setup, not an extra
         return self.model_auto_applied.get(ex["key"], ex["off"])
 
     def experiment_on(self, ex: dict) -> bool:
@@ -9917,7 +10123,7 @@ class Wizard:
             on = self.experiment_on(ex)
             badge.text = "On" if on else "Off"
             badge.classes(replace="rz-badge" + ("" if on else " muted"))
-        self.race_box.visible = self.racing()
+        self.race_box.visible = self.racing() and self.is_character()
 
     def build_experiments(self):
         self.experiment_badges: list[tuple] = []
@@ -9927,10 +10133,14 @@ class Wizard:
             with ui.row().classes("w-full justify-end"):
                 ui.button("Close", on_click=self.info_dlg.close).props("flat")
         for group in EXPERIMENT_GROUPS:
-            ui.label(group).classes("rz-setting-title pt-2")
+            label = ui.label(group).classes("rz-setting-title pt-2")
+            if group in LIKENESS_GROUPS:  # these read the likeness probes: a style or an object has none
+                self.show_when(label, self.is_character)
             for ex in [e for e in EXPERIMENTS if e["group"] == group]:
                 box = ui.element("div").classes("rz-setting rz-exp")
-                if ex.get("when"):
+                if group in LIKENESS_GROUPS:
+                    self.show_when(box, lambda ex=ex: self.is_character() and (not ex.get("when") or ex["when"](self)))
+                elif ex.get("when"):
                     self.show_when(box, lambda ex=ex: ex["when"](self))
                 with box:
                     with ui.column().classes("gap-1 min-w-0"):
@@ -20894,7 +21104,7 @@ def build_page(local: bool = True):
         """What a reload keeps: the form and the page's own state around it."""
         snapshot = preset_state["snapshot"]
         return {"form": f.snapshot(form_state.get("form")), "advanced": bool(train_adv_switch.value),
-                "wizard_set_up": wizard.set_up, "preset_note": preset_note.text,
+                "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
                 "preset_snapshot": snapshot.to_dict() if snapshot is not None else None}
 
     def restore_page(state: dict) -> None:
@@ -20903,6 +21113,7 @@ def build_page(local: bool = True):
         f.restore(state.get("form") or {})
         train_adv_switch.value = bool(state.get("advanced"))
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
+        wizard.restore_goal(state.get("wizard_goal"))  # the Start page's choice (a state saved before it: character)
         preset_note.text = str(state.get("preset_note") or "")
         try:  # switching the identity preset off still brings back the settings from before it
             snapshot = state.get("preset_snapshot")
@@ -21049,13 +21260,20 @@ when they changed) and restarts its WebUI; it waits while a run is going. **Rebo
 and start its container: the disk is kept, a run going there is killed (the dialog says so first).
 
 ## Wizard
-New to LoRA training? The **Wizard** tab sets up a character / person LoRA in seven short pages: who you are training
-(job name, trigger word, how much of the person counts), the model, your photos, the training, samples and likeness
+New to LoRA training? The **Wizard** tab sets up a character / person LoRA (or a style or an object) in seven short
+pages: what you are training (goal, job name, trigger word, how much of a person counts), the model, your photos, the training, samples and likeness
 checks, then extras and review and start. The basics are filled in for you (the identity recipe with LoRA rank 32,
 adamw8bit at 1e-4, and recommendations from your GPUs and photos). **Advanced** at the top shows every setting on every
 page. The Extras page asks whether you want experimental settings; each one has a *What is this?* button saying what it
 does and what testing found so far. The wizard edits the same settings as the Train tab, so you can switch between the
-two at any time; styles and concepts are set up on the Train tab.
+two at any time.
+
+**Style and object goals** (since 4.19.0): the first page also asks what you are training. *Style* (an art or photo style
+that applies to anything) and *Object* (an animal, product or thing) skip the identity recipe and the likeness probes: no
+face or body references, no probe prompts, and the probe-dependent extras (likeness boosters, the race) are left out.
+Sample pictures are on at every checkpoint instead. There is no automatic likeness score, so you pick the best
+checkpoint by eye: from the samples, on **Test LoRAs**, or with **Blind compare** on **Previous Runs**. Mirrored copies
+start on; turn them off if the object is not symmetric (text, a logo).
 
 ## Quick start
 1. **Datasets**: on the Dataset tab, *Create dataset*, open it and upload images with same-name `.txt` captions (or
