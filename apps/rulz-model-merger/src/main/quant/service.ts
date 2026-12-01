@@ -2070,9 +2070,10 @@ export class QuantService extends EventEmitter {
       }
       let child: ReturnType<WslRunner['spawn']>
       try {
-        // A vast run is detached so quitting the app does not tear down wsl.exe (and mqo) before its SIGINT destroy.
-        const spawnOpts: WslOptions | undefined = a.measure?.vast ? { ...(opts ?? {}), detached: true } : opts
-        child = spawnOpts ? this.d.wsl.spawn(a.s.distro, script, spawnOpts) : this.d.wsl.spawn(a.s.distro, script)
+        // Never detached: a detached wsl.exe delivered no output at all on this PC (2026-12-01 harness), so the app
+        // could neither read RULZ_PID nor cancel. If quitting the app ends wsl.exe, mqo's guard turns SIGHUP into
+        // SystemExit (destroy), and its detached reaper destroys at the deadline.
+        child = opts ? this.d.wsl.spawn(a.s.distro, script, opts) : this.d.wsl.spawn(a.s.distro, script)
       } catch (e) {
         stderr = a.mask((e as Error).message)
         this.addLog(a, stderr)

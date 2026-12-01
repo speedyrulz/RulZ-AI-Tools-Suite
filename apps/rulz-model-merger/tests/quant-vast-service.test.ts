@@ -365,7 +365,8 @@ describe('startMeasure on vast.ai', () => {
     expect(p.script).not.toContain('systemd-run')
     expect(p.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY })
     expect(p.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u'])
-    expect(p.opts?.detached).toBe(true)
+    // Never detached: a detached wsl.exe delivered no output on Windows (2026-12-01 harness).
+    expect(p.opts && 'detached' in p.opts).toBe(false)
     expect(everything(f)).not.toContain(VAST_KEY)
     expect(everything(f)).not.toContain(HF_KEY)
     const started = last(f)

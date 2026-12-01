@@ -22,8 +22,6 @@ export interface WslRunner {
 export interface WslOptions {
   env?: NodeJS.ProcessEnv
   wslenv?: string[]
-  /** Detach wsl.exe so it can outlive this app. stdout and stderr stay piped. Vast runs only. */
-  detached?: boolean
 }
 
 /** C:\a b\c -> /mnt/c/a b/c. A \\wsl.localhost\<distro>\home\x path becomes /home/x. */
@@ -142,14 +140,7 @@ export function createWslRunner(): WslRunner {
     },
     spawn(distro, script, opts) {
       const file = writeScript(script)
-      const child = spawn('wsl.exe', wslArgs(distro, file), {
-        windowsHide: true,
-        env: wslEnv(opts),
-        stdio: ['ignore', 'pipe', 'pipe'],
-        // Detached, the wsl.exe process is not torn down with the app. Pipes stay open while we are still here.
-        ...(opts?.detached ? { detached: true } : {})
-      })
-      if (opts?.detached) child.unref()
+      const child = spawn('wsl.exe', wslArgs(distro, file), { windowsHide: true, env: wslEnv(opts), stdio: ['ignore', 'pipe', 'pipe'] })
       let removed = false
       const cleanup = (): void => {
         if (removed) return
