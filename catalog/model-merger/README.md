@@ -246,6 +246,10 @@ setting up the machine and downloading.
 - **Sources:** the model and the other files the workflow loads come either from this PC (uploaded, billed as
   traffic) or from a **remote source**: `hf:owner/repo/file.safetensors` (optionally `@revision`) or a Civitai
   version. The rented machine downloads remote sources itself.
+- **Custom nodes:** before renting, the app finds which custom node packs the workflow uses in your ComfyUI. Only each
+  pack's own files are sent (its git-tracked files or its registry file list), and any pack with a key, token or
+  password in a config file is refused. The rented machine installs those packs and checks the workflow before
+  downloading the model.
 - **Rental options:** GPU names (RTX 5090 by default), max $ per hour, **Spend cap** (USD, $3 by default), **Time
   cap** (hours), minimum VRAM and RAM, disk, excluded countries.
 - **Check price** asks vast.ai for the cheapest matching offer without renting anything and shows the GPU, its hourly

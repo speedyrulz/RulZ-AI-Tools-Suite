@@ -86,6 +86,8 @@ interface Fake {
   vchk: string
   present: Set<string>
   dryOut: { code: number; stdout: string; stderr: string }
+  nodePacksOut: { code: number; stdout: string; stderr: string }
+  workflowObj: Record<string, unknown>
   rentalOut: string
   openOut: string
   sshOut: string
@@ -114,6 +116,12 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
   f.vchk = 'RULZ_VCHK_SSH=1\nRULZ_VCHK_SCP=1\nRULZ_VCHK_AGENT=1\nRULZ_VCHK_ADD=1\nRULZ_VCHK_KEY=1\nRULZ_VCHK_REQUESTS=2.32.3\nRULZ_VCHK_HUB=1.5.0 1\n'
   f.present = new Set([`${MODELS}/text_encoders/enc.safetensors`, `${MODELS}/vae/sub/vae.safetensors`])
   f.dryOut = { code: 0, stdout: 'Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\n[mqo] /x\n', stderr: '' }
+  f.nodePacksOut = {
+    code: 0,
+    stdout: `RULZ_NODE_PACKS_START\n${JSON.stringify({ schema: 'mqo/1', kind: 'node-packs', packs: [], missing: [], builtin: 13 })}\nRULZ_NODE_PACKS_END\n`,
+    stderr: ''
+  }
+  f.workflowObj = workflow()
   f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, cost: 0.4321 })}\n`
   f.openOut = ''
   f.sshOut = `RULZ_SSH_PUB=${PUB}\nRULZ_SSH_FP=256 SHA256:abc rulz-model-merger (ED25519)\n`
@@ -131,6 +139,8 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
       f.runs.push({ script, opts })
       if (script.includes('RULZ_RUNDIR')) return { code: 0, stdout: `RULZ_RUNDIR=${RUNDIR}\n`, stderr: '' }
       if (script.includes('RULZ_INSTALLED')) return { code: 0, stdout: `RULZ_INSTALL=${INSTALL}\nRULZ_INSTALLED=skip\n`, stderr: '' }
+      if (script.includes('RULZ_COMFYROOT')) return { code: 0, stdout: 'RULZ_COMFYROOT=/home/jeff/ComfyUI\n', stderr: '' }
+      if (script.includes('node-packs')) return f.nodePacksOut
       if (script.includes('RULZ_VCHK_')) return { code: 0, stdout: f.vchk, stderr: '' }
       if (script.includes('RULZ_RENTAL|')) return { code: 0, stdout: f.rentalOut, stderr: '' }
       if (script.includes('RULZ_OPEN|')) {
@@ -217,7 +227,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
     ...(over.openRetryMs !== undefined ? { openRetryMs: over.openRetryMs } : {}),
     reports,
     readFileText: async (p) => {
-      if (p === WF_PATH) return JSON.stringify(workflow())
+      if (p === WF_PATH) return JSON.stringify(f.workflowObj)
       throw new Error('ENOENT')
     },
     readText: async (unc) => {
@@ -329,6 +339,148 @@ describe('checkMeasure on vast.ai', () => {
     expect(msgs).toMatch(/tokens must be sent/)
     f.encryption = false
     expect(codes(await f.svc.checkMeasure(vreq()))).toContain('block:keys-unavailable')
+  })
+
+  it('reports custom node packs info, adds pack bytes to uploadBytes, and writes custom_node_packs to vast job.json (start and dry-run)', async () => {
+    const f = setup()
+    // Add an unused custom node to verify the pruned workflow (without it) is sent to node-packs.
+    f.workflowObj['99'] = { class_type: 'UnusedCustomNode', inputs: {} }
+    f.nodePacksOut = {
+      code: 0,
+      stdout:
+        'RULZ_NODE_PACKS_START\n' +
+        JSON.stringify({
+          schema: 'mqo/1',
+          kind: 'node-packs',
+          packs: [
+            {
+              name: 'ComfyUI-KJNodes',
+              path: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes',
+              method: 'git',
+              files: 42,
+              bytes: 5 * 1024 * 1024,
+              classes: ['ModelPreviewOverrideKJ'],
+              problem: null
+            },
+            {
+              name: 'small-pack',
+              path: '/home/jeff/ComfyUI/custom_nodes/small-pack',
+              method: 'tracking',
+              files: 3,
+              bytes: 4096,
+              classes: ['SmallNode'],
+              problem: null
+            }
+          ],
+          missing: [],
+          builtin: 11
+        }) +
+        '\nRULZ_NODE_PACKS_END\n',
+      stderr: ''
+    }
+    const c = await f.svc.checkMeasure(
+      vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } })
+    )
+    expect(codes(c)).toEqual(['confirm:vast-tokens-sent', 'info:node-packs'])
+    const info = c.issues.find((i) => i.code === 'node-packs')!
+    expect(info.message).toBe('Your node packs go to the rented machine and are installed there: ComfyUI-KJNodes (5.0 MB), small-pack (4.0 KB).')
+    // 1000 (one local extra file) + 5 MiB + 4 KiB
+    expect(c.uploadBytes).toBe(1000 + 5 * 1024 * 1024 + 4096)
+    const npCall = f.runs.find((r) => r.script.includes('node-packs'))!
+    expect(npCall.opts?.timeoutMs).toBe(120000)
+    const writtenWf = JSON.parse(f.written.find((w) => w.path.endsWith('/workflow.json'))!.text)
+    expect(writtenWf).not.toHaveProperty('99')
+
+    // Dry run writes custom_node_packs to job.json.
+    f.written.length = 0
+    await f.svc.vastDryRun(vreq())
+    const dryJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
+    expect(dryJob.custom_node_packs).toEqual([
+      { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
+      { name: 'small-pack', source: '/home/jeff/ComfyUI/custom_nodes/small-pack' }
+    ])
+
+    // Real start writes custom_node_packs to job.json.
+    f.written.length = 0
+    const p = await startRun(f)
+    const startJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
+    expect(startJob.custom_node_packs).toEqual([
+      { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
+      { name: 'small-pack', source: '/home/jeff/ComfyUI/custom_nodes/small-pack' }
+    ])
+    p.close(1)
+    await until(() => last(f).status !== 'running', 'end')
+  })
+
+  it('blocks missing node classes, pack problems, oversized packs, and node-packs command failures (masking keys)', async () => {
+    const f = setup()
+    f.nodePacksOut = {
+      code: 0,
+      stdout: JSON.stringify({ schema: 'mqo/1', kind: 'node-packs', packs: [], missing: ['MysteryNode'], builtin: 10 }),
+      stderr: ''
+    }
+    const miss = await f.svc.checkMeasure(vreq())
+    expect(codes(miss)).toContain('block:node-missing')
+    expect(miss.issues.find((i) => i.code === 'node-missing')!.message).toBe(
+      'The workflow uses MysteryNode, which is not installed in your ComfyUI either, so a rented machine cannot run it.'
+    )
+
+    f.nodePacksOut = {
+      code: 0,
+      stdout: JSON.stringify({
+        schema: 'mqo/1',
+        kind: 'node-packs',
+        packs: [{ name: 'LeakyPack', path: '/c/custom_nodes/LeakyPack', method: 'git', files: 5, bytes: 100, classes: ['X'], problem: 'LeakyPack has an API token in config.json.' }],
+        missing: [],
+        builtin: 10
+      }),
+      stderr: ''
+    }
+    const prob = await f.svc.checkMeasure(vreq())
+    expect(codes(prob)).toContain('block:pack-problem')
+    expect(codes(prob)).not.toContain('info:node-packs')
+    expect(prob.issues.find((i) => i.code === 'pack-problem')!.message).toBe('LeakyPack has an API token in config.json.')
+
+    f.nodePacksOut = {
+      code: 0,
+      stdout: JSON.stringify({
+        schema: 'mqo/1',
+        kind: 'node-packs',
+        packs: [{ name: 'HugePack', path: '/c/custom_nodes/HugePack', method: 'git', files: 10, bytes: 801 * 1024 * 1024, classes: ['Big'], problem: null }],
+        missing: [],
+        builtin: 10
+      }),
+      stderr: ''
+    }
+    const big = await f.svc.checkMeasure(vreq())
+    expect(codes(big)).toContain('block:packs-too-large')
+    expect(codes(big)).not.toContain('info:node-packs')
+
+    f.nodePacksOut = { code: 2, stdout: '', stderr: `mqo: error: bad workflow ${VAST_KEY}\n` }
+    const fail = await f.svc.checkMeasure(vreq())
+    expect(codes(fail)).toContain('block:node-packs-failed')
+    const failMsg = fail.issues.find((i) => i.code === 'node-packs-failed')!.message
+    expect(failMsg).not.toContain(VAST_KEY)
+    // stderr is left out entirely: a custom node's error could hold a key of its own that no masker knows
+    expect(failMsg).not.toContain('bad workflow')
+    expect(failMsg).toContain('exit code 2')
+
+    f.nodePacksOut = { code: 0, stdout: 'garbage output', stderr: '' }
+    const badJson = await f.svc.checkMeasure(vreq())
+    expect(codes(badJson)).toContain('block:node-packs-failed')
+  })
+
+  it('omits custom_node_packs and extra issues when the workflow uses no pack nodes', async () => {
+    const f = setup()
+    const c = await f.svc.checkMeasure(
+      vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } })
+    )
+    expect(codes(c)).toEqual(['confirm:vast-tokens-sent'])
+    const p = await startRun(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors' })
+    const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
+    expect(job).not.toHaveProperty('custom_node_packs')
+    p.close(1)
+    await until(() => last(f).status !== 'running', 'end')
   })
 })
 

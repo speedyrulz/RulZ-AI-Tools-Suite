@@ -178,6 +178,12 @@ function setup(): Fake {
       if (script.includes('RULZ_XFILE')) {
         const out: string[] = []
         script.split('\n').forEach((line) => {
+          // input files: P=<path>; B=<folder>; ... (a present path is inside its folder in these fakes)
+          const input = /^P='([^']*)'; B='[^']*';.*RULZ_XFILE\|(\d+)\|/.exec(line)
+          if (input) {
+            if (f.present.has(input[1])) out.push(`RULZ_XFILE|${input[2]}|${input[1]}`)
+            return
+          }
           const m = /^for P in (.*); do if/.exec(line)
           if (!m) return
           const idx = /RULZ_XFILE\|(\d+)\|/.exec(line)![1]
@@ -325,8 +331,9 @@ describe('checkMeasure', () => {
       { comfyFolder: 'text_encoders', name: 'enc.safetensors', found: true },
       { comfyFolder: 'vae', name: 'sub/vae.safetensors', found: true }
     ])
-    // The check never starts anything.
+    // The check never starts anything and a local measure never runs node-packs.
     expect(f.spawned).toHaveLength(0)
+    expect(f.scripts.some((s) => s.includes('node-packs'))).toBe(false)
   })
 
   it('blocks an invalid request, a missing file, an unreadable workflow and a quantized source', async () => {
@@ -426,6 +433,8 @@ describe('startMeasure', () => {
     expect(wf['4'].inputs.text).toBe('a red fox')
     const jobJson = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/job.json`)!.text)
     expect(jobJson).not.toHaveProperty('input_files')
+    expect(jobJson).not.toHaveProperty('custom_node_packs')
+    expect(f.scripts.some((s) => s.includes('node-packs'))).toBe(false)
     expect(jobJson).toMatchObject({
       schema: 'mqo/1',
       kind: 'job',

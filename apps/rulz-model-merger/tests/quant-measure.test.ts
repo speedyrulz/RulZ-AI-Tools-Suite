@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
-import { DEFAULT_MEASURE, type QuantMeasureRequest } from '@shared/quant'
+import { DEFAULT_MEASURE, DEFAULT_VAST, type QuantMeasureRequest } from '@shared/quant'
 import { buildMeasureWorkflow, inspectTemplate } from '../src/main/grid/template'
 import {
   buildCaptureSizeScript,
@@ -10,9 +10,11 @@ import {
   buildFindInputFilesScript,
   buildJobJson,
   buildMeasureScript,
+  buildNodePacksScript,
   deviceIssues,
   flattenLoaderNames,
   flattenInputNames,
+  formatPackBytes,
   measureRuns,
   measureWarnings,
   nameClashes,
@@ -22,6 +24,7 @@ import {
   parseFoundFiles,
   parseFoundInputFiles,
   parseMeasureLine,
+  parseNodePacks,
   safeModelName,
   validateMeasureRequest,
   workflowFiles,
@@ -113,7 +116,17 @@ describe('workflow files', () => {
     expect(flat['2'].inputs.image).toBe('x.png')
     expect(flat['3'].inputs.image).toBe('2_x.png')
     expect(nodes['3'].inputs.image).toBe('x.png [output]')
-    expect(buildFindInputFilesScript(["/c/input/it's.png"])).toContain("'/c/input/it'\\''s.png'")
+    const find = buildFindInputFilesScript([{ path: "/c/input/it's.png", base: '/c/input' }])
+    expect(find).toContain("'/c/input/it'\\''s.png'")
+    // only a real path inside its own ComfyUI folder counts (a symlink out of ComfyUI/input is not sent)
+    expect(find).toContain('realpath -e -- "$P"')
+    expect(find).toContain('case "$R" in "$RB"/*)')
+    // names clash the way mqo's casefold sees them
+    const fold = workflowInputFiles({
+      '1': { class_type: 'LoadImage', inputs: { image: 'a/Straße.png' } },
+      '2': { class_type: 'LoadImage', inputs: { image: 'b/strasse.png' } }
+    } as never)
+    expect(fold.map((f) => f.name)).toEqual(['Straße.png', '2_strasse.png'])
     expect(parseFoundInputFiles('RULZ_XFILE|0|/c/input/x.png\n').get(0)).toBe('/c/input/x.png')
   })
   it('lists the loaders of the pruned workflow, not the unused LoRA, and flattens folder names', () => {
@@ -194,6 +207,105 @@ describe('job.json', () => {
     })
     const cpu = buildJobJson(req({ device: { kind: 'cpu' } }), { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }, false) as { local: Record<string, unknown> }
     expect(cpu.local).toEqual({ comfy_root: '/c', load_custom_nodes: false })
+  })
+
+  it('adds custom_node_packs only for vast runs when non-empty', () => {
+    const parts = { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }
+    const packs = [{ name: 'ComfyUI-KJNodes', source: '/c/custom_nodes/ComfyUI-KJNodes' }]
+    const vastReq = req({ target: 'vast', vast: { ...DEFAULT_VAST } })
+    expect(buildJobJson(vastReq, parts, false)).not.toHaveProperty('custom_node_packs')
+    expect(buildJobJson(vastReq, { ...parts, customNodePacks: [] }, false)).not.toHaveProperty('custom_node_packs')
+    expect(buildJobJson(vastReq, { ...parts, customNodePacks: packs }, false).custom_node_packs).toEqual(packs)
+    // Local measures never carry custom_node_packs.
+    expect(buildJobJson(req(), { ...parts, customNodePacks: packs }, false)).not.toHaveProperty('custom_node_packs')
+  })
+})
+
+describe('node packs', () => {
+  it('buildNodePacksScript shell-quotes paths and sets CUDA_VISIBLE_DEVICES empty for the command only', () => {
+    const sc = buildNodePacksScript(s, {
+      comfyRoot: "/home/u/it's ComfyUI",
+      workflowPath: "/home/u/.rulz-model-merger/quant/packs-1/it's flow.json",
+      installDir: "/home/u/dir with space/mqo's"
+    })
+    expect(sc).toContain(`RULZ_COMFY='/home/u/it'\\''s ComfyUI'`)
+    expect(sc).toContain(`export PYTHONPATH='/home/u/dir with space/mqo'\\''s'`)
+    expect(sc).not.toContain('export CUDA_VISIBLE_DEVICES')
+    expect(sc).toContain(
+      `CUDA_VISIBLE_DEVICES= "$RULZ_COMFY"/'venv/bin/python' -m mqo node-packs --comfy-root '/home/u/it'\\''s ComfyUI' --workflow '/home/u/.rulz-model-merger/quant/packs-1/it'\\''s flow.json'`
+    )
+    expect(sc).toContain('RULZ_NODE_PACKS_START')
+    expect(sc).toContain('RULZ_NODE_PACKS_END')
+    expect(sc).toContain('exit "$RULZ_RC"')
+    expect(sc).not.toContain('\r')
+  })
+
+  it('parseNodePacks parses good JSON among log noise and rejects bad output', () => {
+    const payload = {
+      schema: 'mqo/1',
+      kind: 'node-packs',
+      packs: [
+        {
+          name: 'ComfyUI-KJNodes',
+          path: '/home/u/ComfyUI/custom_nodes/ComfyUI-KJNodes',
+          method: 'git',
+          files: 123,
+          bytes: 4567,
+          classes: ['ModelPreviewOverrideKJ'],
+          problem: null
+        },
+        {
+          name: 'BadPack',
+          path: '/home/u/ComfyUI/custom_nodes/BadPack',
+          method: null,
+          files: 0,
+          bytes: 0,
+          classes: ['SecretNode'],
+          problem: 'Pack config contains an API key.'
+        }
+      ],
+      missing: ['MissingClass'],
+      builtin: 17
+    }
+    const noisy = [
+      'Importing ComfyUI custom nodes...',
+      'Warning: {unclosed brace in log',
+      '{"noise": true}',
+      'RULZ_NODE_PACKS_START',
+      '[KJNodes] ready {ok}',
+      JSON.stringify(payload, null, 2),
+      'RULZ_NODE_PACKS_END',
+      ''
+    ].join('\n')
+    expect(parseNodePacks(noisy)).toEqual({
+      packs: payload.packs,
+      missing: ['MissingClass'],
+      builtin: 17
+    })
+    // The result must end the output: a print after it, or a cut-off result after an earlier complete object, fails
+    // instead of letting an earlier object stand in for it.
+    expect(() => parseNodePacks(noisy.replace('RULZ_NODE_PACKS_END', 'trailing custom node print\nRULZ_NODE_PACKS_END'))).toThrow(/no valid JSON/i)
+    const empty = JSON.stringify({ schema: 'mqo/1', kind: 'node-packs', packs: [], missing: [], builtin: 1 })
+    const cut = JSON.stringify(payload, null, 2).slice(0, 120)
+    expect(() => parseNodePacks(`RULZ_NODE_PACKS_START\n${empty}\n${cut}\nRULZ_NODE_PACKS_END\n`)).toThrow(/no valid JSON/i)
+    // Also works without wrapper markers.
+    expect(parseNodePacks(`some log line\n${JSON.stringify(payload)}\n`)).toEqual({
+      packs: payload.packs,
+      missing: ['MissingClass'],
+      builtin: 17
+    })
+    expect(formatPackBytes(500)).toBe('500 B')
+    expect(formatPackBytes(4567)).toBe('4.5 KB')
+    expect(formatPackBytes(5 * 1024 * 1024)).toBe('5.0 MB')
+    expect(formatPackBytes(1.5 * 1024 ** 3)).toBe('1.5 GB')
+
+    expect(() => parseNodePacks('')).toThrow(/no valid JSON/i)
+    expect(() => parseNodePacks('not json at all')).toThrow(/no valid JSON/i)
+    expect(() => parseNodePacks('{"schema":"mqo/1","kind":"other"}')).toThrow(/unexpected result/i)
+    expect(() => parseNodePacks('{"schema":"mqo/2","kind":"node-packs","packs":[],"missing":[],"builtin":1}')).toThrow(/unexpected result/i)
+    expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[{"name":"A","path":"","method":"git","files":1,"bytes":1,"classes":[],"problem":null}],"missing":[],"builtin":1}')).toThrow(/empty path/i)
+    expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[{"name":"A","path":"/a","method":"weird","files":1,"bytes":1,"classes":[],"problem":null}],"missing":[],"builtin":1}')).toThrow(/unknown method/i)
+    expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[],"missing":[123],"builtin":1}')).toThrow(/missing node list/i)
   })
 })
 

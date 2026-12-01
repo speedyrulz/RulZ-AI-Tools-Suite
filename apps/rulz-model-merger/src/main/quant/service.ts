@@ -80,23 +80,28 @@ import {
   buildFindInputFilesScript,
   buildJobJson,
   buildMeasureScript,
+  buildNodePacksScript,
   deviceIssues,
   flattenLoaderNames,
   flattenInputNames,
+  formatPackBytes,
   measureJobName,
   measureRuns,
   measureWarnings,
   measureWorkflowProblem,
   nameClashes,
+  NODE_PACKS_MAX_BYTES,
   parseCaptureSize,
   parseCheckEnv,
   parseFoundFiles,
   parseFoundInputFiles,
   parseMeasureLine,
+  parseNodePacks,
   safeModelName,
   validateMeasureRequest,
   workflowFiles,
   workflowInputFiles,
+  type CustomNodePackSpec,
   type WorkflowFile
 } from './measure'
 import {
@@ -298,6 +303,8 @@ interface MeasurePrep {
   workflow: Record<string, unknown>
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
   inputFiles: Array<{ source: string; name: string }>
+  /** target "vast" only: local custom node packs to upload and install on the rental. */
+  customNodePacks?: CustomNodePackSpec[]
   systemdRun: boolean
   /** target "vast": bytes of the local files mqo uploads. */
   uploadBytes?: number | null
@@ -798,7 +805,10 @@ export class QuantService extends EventEmitter {
           else if (inputs.length) {
             const root = parseComfyRoot((await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })).stdout)
             if (!root) throw new Error('The ComfyUI folder was not found in WSL.')
-            const paths = inputs.map((f) => `${root.replace(/\/+$/, '')}/${f.folder}/${f.relativePath.replace(/\\/g, '/')}`)
+            const paths = inputs.map((f) => {
+              const base = `${root.replace(/\/+$/, '')}/${f.folder}`
+              return { base, path: `${base}/${f.relativePath.replace(/\\/g, '/')}` }
+            })
             const locations = parseFoundInputFiles((await this.d.wsl.run(s.distro, buildFindInputFilesScript(paths), { timeoutMs: 30000 })).stdout)
             inputs.forEach((f, i) => {
               const source = locations.get(i)
@@ -906,14 +916,28 @@ export class QuantService extends EventEmitter {
   //          with a remote source are not looked for), keys-unreadable (the key store cannot be read), keys-unavailable
   //          (Windows cannot encrypt), vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (ssh,
   //          scp, ssh-agent or ssh-add missing in WSL), python-requests (requests missing in the ComfyUI venv),
-  //          hf-hub-missing (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it)
+  //          hf-hub-missing (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it),
+  //          node-missing (workflow uses a node not installed locally), pack-problem (a node pack cannot be sent),
+  //          packs-too-large (node packs exceed 800 MB), node-packs-failed (custom node pack check failed)
   //   confirm  vast-tokens-sent (HF_TOKEN / CIVITAI_TOKEN go to the rented machine)
   //   info   upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap), hf-hub-old (no
-  //          bucket support on this PC: mqo skips its bucket check before renting), hf-token-unset, civitai-token-unset
+  //          bucket support on this PC: mqo skips its bucket check before renting), hf-token-unset, civitai-token-unset,
+  //          node-packs (custom node packs that will be uploaded and installed on the rental)
 
   private keysApi(): QuantKeysApi {
     if (!this.d.keys) throw new Error('The key store is not available.')
     return this.d.keys
+  }
+
+  /** Masker for any currently stored cloud keys (used when surfacing WSL output/errors). */
+  private storedKeysMasker(): (text: string) => string {
+    try {
+      const k = this.d.keys
+      if (!k) return (t) => t
+      return makeMasker([k.get('VAST_API_KEY'), k.get('HF_TOKEN'), k.get('CIVITAI_TOKEN')])
+    } catch {
+      return (t) => t
+    }
   }
 
   /** The three keys for a rental (VAST_API_KEY required). Main process only; never stored in a job. */
@@ -1004,9 +1028,6 @@ export class QuantService extends EventEmitter {
         // Sizes are a note only.
       }
     }
-    if (uploadBytes > UPLOAD_WARN_BYTES) {
-      add('info', 'upload-large', `${(uploadBytes / 1024 ** 3).toFixed(1)} GiB of local files are uploaded to the rented machine first. That takes a while and its traffic is billed apart from the spend cap; a remote source (hf:, hf-bucket:, civitai:) is faster.`)
-    }
 
     // tools in WSL
     try {
@@ -1020,11 +1041,74 @@ export class QuantService extends EventEmitter {
       add('block', 'ssh-missing', `WSL could not be checked: ${(e as Error).message}`)
     }
 
+    // custom node packs used by the pruned workflow (only when prep would otherwise be non-null)
+    let customNodePacks: CustomNodePackSpec[] = []
+    const readyForPacks = !invalid && !issues.some((i) => i.level === 'block') && !!workflow && !!modelNode && (remoteModel || !!modelPath)
+    if (readyForPacks) {
+      let scratchDir: string | null = null
+      try {
+        const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
+        const comfyRoot = parseComfyRoot(rc.stdout)
+        if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
+        const { dir: installDir } = await this.ensureInstalled()
+        scratchDir = await this.makeRunDir(s, `packs-${this.newJobId()}`.slice(0, 64))
+        const wfWslPath = `${scratchDir}/workflow.json`
+        await this.writeText(s.distro, wfWslPath, `${JSON.stringify(workflow, null, 2)}\n`)
+        const r = await this.d.wsl.run(s.distro, buildNodePacksScript(s, { comfyRoot, workflowPath: wfWslPath, installDir }), { timeoutMs: 120000 })
+        // Not stderr: a custom node's own error text could hold its own API key, which no masker knows.
+        if (r.code !== 0) throw new Error(`mqo node-packs stopped with exit code ${r.code ?? 'unknown'} while loading your custom nodes in WSL.`)
+        const foundPacks = parseNodePacks(r.stdout)
+        if (foundPacks.missing.length > 0) {
+          const cls = foundPacks.missing.join(', ')
+          const verb = foundPacks.missing.length === 1 ? 'is' : 'are'
+          add('block', 'node-missing', `The workflow uses ${cls}, which ${verb} not installed in your ComfyUI either, so a rented machine cannot run it.`)
+        }
+        const problemPacks = foundPacks.packs.filter((p) => p.problem)
+        if (problemPacks.length > 0) {
+          const mask = this.storedKeysMasker()
+          for (const p of problemPacks) add('block', 'pack-problem', mask(p.problem as string))
+        }
+        const totalPackBytes = foundPacks.packs.reduce((sum, p) => sum + p.bytes, 0)
+        uploadBytes += totalPackBytes
+        if (totalPackBytes > NODE_PACKS_MAX_BYTES) {
+          add('block', 'packs-too-large', `The workflow's node packs add up to ${formatPackBytes(totalPackBytes)}, which is over the 800 MB limit for a rented machine.`)
+        } else if (foundPacks.packs.length > 0 && problemPacks.length === 0) {
+          const list = foundPacks.packs.map((p) => `${p.name} (${formatPackBytes(p.bytes)})`).join(', ')
+          add('info', 'node-packs', `Your node packs go to the rented machine and are installed there: ${list}.`)
+          customNodePacks = foundPacks.packs.map((p) => ({ name: p.name, source: p.path }))
+        }
+      } catch (e) {
+        const mask = this.storedKeysMasker()
+        const reason = mask((e as Error).message || 'WSL did not answer.').replace(/\s+/g, ' ').trim().slice(0, 300)
+        add('block', 'node-packs-failed', `Could not check custom node packs: ${reason}`)
+      } finally {
+        if (scratchDir && isRunDir(scratchDir)) {
+          await this.d.wsl
+            .run(s.distro, `rm -f -- ${shellQuote(`${scratchDir}/workflow.json`)} && rmdir -- ${shellQuote(scratchDir)} 2>/dev/null || true\n`, { timeoutMs: 10000 })
+            .catch(() => undefined)
+        }
+      }
+    }
+
+    if (uploadBytes > UPLOAD_WARN_BYTES) {
+      add('info', 'upload-large', `${(uploadBytes / 1024 ** 3).toFixed(1)} GiB of local files are uploaded to the rented machine first. That takes a while and its traffic is billed apart from the spend cap; a remote source (hf:, hf-bucket:, civitai:) is faster.`)
+    }
+
     const blocked = invalid || issues.some((i) => i.level === 'block')
     const prep: MeasurePrep | null =
       blocked || !workflow || !modelNode || (!remoteModel && !modelPath)
         ? null
-        : { modelsAbs: modelsAbs ?? '', modelPath: modelPath ?? '', modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: false, uploadBytes }
+        : {
+            modelsAbs: modelsAbs ?? '',
+            modelPath: modelPath ?? '',
+            modelNode,
+            workflow,
+            extraFiles: resolved,
+            inputFiles: wf.inputFiles,
+            ...(customNodePacks.length ? { customNodePacks } : {}),
+            systemdRun: false,
+            uploadBytes
+          }
     return { check: { issues, extraFiles: wf.extraFiles, workflowWarnings: wf.workflowWarnings, runs, uploadBytes }, prep }
   }
 
@@ -1051,7 +1135,16 @@ export class QuantService extends EventEmitter {
     const runDir = await this.makeRunDir(s, `dry-${this.newJobId()}`.slice(0, 64))
     const jobJson = buildJobJson(
       req,
-      { name: measureJobName(vastSourceName(req)), modelPath: prep.modelPath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot: '' },
+      {
+        name: measureJobName(vastSourceName(req)),
+        modelPath: prep.modelPath,
+        modelNode: prep.modelNode,
+        extraFiles: prep.extraFiles,
+        inputFiles: prep.inputFiles,
+        customNodePacks: prep.customNodePacks,
+        runDir,
+        comfyRoot: ''
+      },
       s.loadCustomNodes
     )
     await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
@@ -1317,7 +1410,16 @@ export class QuantService extends EventEmitter {
       }
       const jobJson = buildJobJson(
         req,
-        { name: measureJobName(vast ? vastSourceName(req) : req.source), modelPath: prep.modelPath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot },
+        {
+          name: measureJobName(vast ? vastSourceName(req) : req.source),
+          modelPath: prep.modelPath,
+          modelNode: prep.modelNode,
+          extraFiles: prep.extraFiles,
+          inputFiles: prep.inputFiles,
+          customNodePacks: prep.customNodePacks,
+          runDir,
+          comfyRoot
+        },
         s.loadCustomNodes
       )
       await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
