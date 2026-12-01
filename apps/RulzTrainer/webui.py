@@ -8923,7 +8923,10 @@ def _same(current, rec) -> bool:
         except (TypeError, ValueError):
             return False
     if isinstance(rec, str):
-        return (current or "").strip() == rec.strip()
+        if current is None:
+            current = ""
+        # a select can hold a non-text value (compile_model: "auto", True or False)
+        return isinstance(current, str) and current.strip() == rec.strip()
     return current == rec
 
 
