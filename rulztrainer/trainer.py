@@ -650,13 +650,18 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
 
             fb = name in KEEL_FB  # the face-and-body version: the body share and the magnitude vote
             on_a3 = name in KEEL_ON_A3  # Keel on Automagic 3: none of Automagic 4's sensitivity / vote / max-vote settings
+            if cfg.keel_lookahead and cfg.keel_lookahead_lr_to > 0 and cfg.keel_lookahead_lr_to < floor:
+                log.warning("keel_lookahead_lr_to: pull value %g is below the floor (Min lr %g); pulls will land "
+                            "on %g (lower automagic_min_lr to allow a lower value)",
+                            cfg.keel_lookahead_lr_to, floor, floor)
             opt = (Keel3 if on_a3 else Keel)(params, pairs=pairs, gauge=cfg.keel_gauge, gauge_eps=cfg.keel_gauge_eps,
                        cautious=cfg.keel_cautious, bands=cfg.keel_bands,
                        band_weights=keel_band_weights(cfg.keel_band_weights, cfg.keel_bands),
                        consensus=cfg.keel_consensus, consensus_power=cfg.keel_consensus_power,
                        consensus_mode=keel_consensus_mode(cfg.keel_consensus_mode, name),
                        lookahead=cfg.keel_lookahead, lookahead_pullback=cfg.keel_lookahead_pullback,
-                       lookahead_lr=cfg.keel_lookahead_lr, lookahead_grace=cfg.keel_lookahead_grace,
+                       lookahead_lr=cfg.keel_lookahead_lr, lookahead_lr_to=cfg.keel_lookahead_lr_to,
+                       lookahead_lock=cfg.keel_lookahead_lock, lookahead_grace=cfg.keel_lookahead_grace,
                        face_gain=cfg.keel_face_gain, face_gain_max=cfg.keel_face_gain_max,
                        face_gain_beta=cfg.keel_face_gain_beta, body_weight=cfg.keel_body_weight if fb else 0.0,
                        **({} if on_a3 else dict(sensitivity_quantile=cfg.automagic_sensitivity_quantile,
@@ -718,17 +723,23 @@ def reset_lr_at_ceiling(optimizer, reset_lr: float, counter: torch.Tensor | None
         min_lr = float(group.get("min_lr", 0.0))
         by_dev: dict = {}
         rep = None
+        locked = False
         for p in group["params"]:
             st = optimizer.state.get(p)
+            if st is not None and "locked_max_lr" in st:  # Keel's Pull lowers Max lr has taken this group over
+                locked = True
+                break
             if st is not None and "lr" in st:
                 lr_t = st["lr"]
                 if rep is None:
                     rep = lr_t
                 by_dev.setdefault(lr_t.device, []).append(lr_t)
-        if rep is None:
+        if rep is None or locked:
             continue
         raw = float(reset_lr) if reset_lr > 0 else float(group["lr"])
         target = min(max(raw, min_lr), float(max_lr))
+        if target >= float(max_lr) * (1.0 - 1e-4):
+            continue
         hit = rep >= float(max_lr) * (1.0 - 1e-4)
         new = torch.where(hit, rep.new_full((), target), rep)
         for dev, mirrors in by_dev.items():
@@ -3050,10 +3061,11 @@ class Trainer(RaceParallelMixin):
             self._lr_resets_total += delta
             groups = getattr(optimizer, "param_groups", None) or []
             floor = float(groups[0].get("min_lr", 0.0)) if groups else 0.0
+            ceiling = float(groups[0].get("max_lr", cfg.automagic_max_lr)) if groups else float(cfg.automagic_max_lr)
             raw = float(cfg.automagic_lr_reset_to) if cfg.automagic_lr_reset_to > 0 else float(cfg.learning_rate)
-            target = min(max(raw, floor), float(cfg.automagic_max_lr))
+            target = min(max(raw, floor), ceiling)
             log.info("%slr reached Max lr (%.1e): reset to %.1e (%d %s so far)",
-                     who, cfg.automagic_max_lr, target, self._lr_resets_total,
+                     who, ceiling, target, self._lr_resets_total,
                      "reset" if self._lr_resets_total == 1 else "resets")
         return delta
 

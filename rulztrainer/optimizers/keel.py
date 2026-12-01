@@ -99,8 +99,9 @@ ratio is exact; a reduce after gather() carries the ratio forward instead, with 
 recovered as |S| / a (exact unless S cancelled to exactly 0). The face-and-body version's default; plain Keel's is
 the sign vote.
 
-Probe-gated lookahead (keel_lookahead, keel_lookahead_pullback, keel_lookahead_lr, keel_lookahead_grace)
------------------------------------------------------------------------------------------------------
+Probe-gated lookahead (keel_lookahead, keel_lookahead_pullback, keel_lookahead_lr, keel_lookahead_lr_to,
+keel_lookahead_grace)
+--------------------------------------------------------------------------------------------------------
 The likeness probes with the held-out judge are the one signal nothing trains on. Lookahead (Zhang et al. 2019)
 keeps slow weights and pulls the fast weights toward them; here the probe decides. Keel keeps an anchor copy of
 every trained tensor (state["anchor"], fp32, with the anchor's score mirrored per tensor as state["anchor_score"]
@@ -110,10 +111,10 @@ scored (or, for a probe rendered on the probe GPU from an older copy, that copy)
 a score above the anchor's by more than the band accepts (the anchor becomes the weights that scored: the
 average's shadow when lora_ema is on, the raw weights otherwise, the older copy for an async probe); any other
 probe is a miss, and after more than keel_lookahead_grace misses in a row the weights are pulled: raw <- anchor +
-(1 - pullback) (raw - anchor), the shadow the same way, and every lr mirror times keel_lookahead_lr (clamped to
-the rails); the second moments and the sign histories stay. No pull while the score rose since the previous
-probe (a slow climb is never pulled; an oscillating run is damped to its best), and a pull starts the miss count
-over. One fp32 copy of the LoRA; off by default until raced.
+(1 - pullback) (raw - anchor), the shadow the same way, and every lr mirror times keel_lookahead_lr (or set to
+keel_lookahead_lr_to when > 0, clamped to the rails); the second moments and the sign histories stay. No pull while
+the score rose since the previous probe (a slow climb is never pulled; an oscillating run is damped to its best),
+and a pull starts the miss count over. One fp32 copy of the LoRA; off by default until raced.
 
 Face-token gain (keel_face_gain, keel_face_gain_max, keel_face_gain_beta)
 -------------------------------------------------------------------------
@@ -300,7 +301,11 @@ class _KeelMixin:
     lookahead_pullback : float in (0, 1]
         How far a pull moves the weights toward the anchor.
     lookahead_lr : float in (0, 1]
-        The lr multiplier at a pull.
+        The lr multiplier at a pull (used when lookahead_lr_to is 0).
+    lookahead_lr_to : float >= 0
+        An absolute lr for every pull (clamped to [min_lr, max_lr]); 0 = multiply by lookahead_lr.
+    lookahead_lock : bool
+        Lower each group's max_lr to the post-pull lr for the rest of the run (persisted across resume).
     lookahead_grace : int >= 0
         Misses before a pull.
     face_gain : float >= 0
@@ -319,7 +324,8 @@ class _KeelMixin:
                  gauge: bool = True, gauge_eps: float = 0.01, cautious: bool = True, bands: int = 8,
                  band_weights: Optional[Sequence[float]] = None, consensus: float = 0.5,
                  consensus_power: float = 2.0, consensus_mode: str = "sign", lookahead: bool = False,
-                 lookahead_pullback: float = 0.5, lookahead_lr: float = 0.7, lookahead_grace: int = 2,
+                 lookahead_pullback: float = 0.5, lookahead_lr: float = 0.7, lookahead_lr_to: float = 0.0,
+                 lookahead_lock: bool = False, lookahead_grace: int = 2,
                  face_gain: float = 0.0, face_gain_max: float = 2.0, face_gain_beta: float = 0.9,
                  body_weight: float = 0.0, **kwargs):
         if not gauge_eps > 0.0:
@@ -340,6 +346,8 @@ class _KeelMixin:
             raise ValueError(f"lookahead_pullback ({lookahead_pullback}) must be within (0, 1]")
         if not 0.0 < lookahead_lr <= 1.0:
             raise ValueError(f"lookahead_lr ({lookahead_lr}) must be within (0, 1]")
+        if not lookahead_lr_to >= 0.0:
+            raise ValueError(f"lookahead_lr_to ({lookahead_lr_to}) must be 0 or above")
         if int(lookahead_grace) < 0:
             raise ValueError(f"lookahead_grace ({lookahead_grace}) must be 0 or more")
         if not face_gain >= 0.0:
@@ -362,6 +370,8 @@ class _KeelMixin:
         self.lookahead = bool(lookahead)
         self.lookahead_pullback = float(lookahead_pullback)
         self.lookahead_lr = float(lookahead_lr)
+        self.lookahead_lr_to = float(lookahead_lr_to)
+        self.lookahead_lock = bool(lookahead_lock)
         self.lookahead_grace = int(lookahead_grace)
         self._misses = 0  # probes since the last accept or pull that did not beat the anchor
         self._last_score: Optional[float] = None  # the previous probe's score (no pull while it rises)
@@ -414,8 +424,10 @@ class _KeelMixin:
             log.info("Keel: consensus gate %g (power %g, %s vote): floor %g on the elements the step's gradients "
                      "disagree on", self.consensus, self.consensus_power, self.consensus_mode, 1.0 - self.consensus)
         if self.lookahead:
-            log.info("Keel: probe-gated lookahead (pull-back %g, lr x%g at a pull, %d probes of grace)",
-                     self.lookahead_pullback, self.lookahead_lr, self.lookahead_grace)
+            lr_desc = f"lr to {self.lookahead_lr_to:g}" if self.lookahead_lr_to > 0.0 else f"lr x{self.lookahead_lr:g}"
+            lock_desc = ", pull lowers Max lr" if self.lookahead_lock else ""
+            log.info("Keel: probe-gated lookahead (pull-back %g, %s at a pull%s, %d probes of grace)",
+                     self.lookahead_pullback, lr_desc, lock_desc, self.lookahead_grace)
         if self.face_gain > 0.0:
             log.info("Keel: %s (exponent %g, within [%.3g, %g], EMA %g) on %d LoRA pairs",
                      f"face-and-body token gain (body weight {self.body_weight:g})" if self.body_weight > 0.0
@@ -439,6 +451,18 @@ class _KeelMixin:
         if key not in self._noted:
             self._noted.add(key)
             log.info(msg, *args)
+
+    def _init_state(self, p: torch.Tensor, group: dict) -> None:
+        super()._init_state(p, group)
+        for other in group["params"]:
+            if other is p:
+                continue
+            ost = self.state.get(other)
+            if ost:
+                lk = ost.get("locked_max_lr")
+                if isinstance(lk, torch.Tensor):
+                    self.state[p]["locked_max_lr"] = lk.detach().to(p.device, torch.float32, copy=True)
+                break
 
     def _ensure_state(self, gi: int, group: dict, p: torch.Tensor) -> dict:
         """p's state, initialised as the parent's step would (which then finds it ready)."""
@@ -907,10 +931,14 @@ class _KeelMixin:
             return "rising"
         if self._misses <= self.lookahead_grace:
             return "hold"
-        self._pull(ema)
+        locked = self._pull(ema)
+        lr_desc = f"lr to {self.lookahead_lr_to:g}" if self.lookahead_lr_to > 0.0 else f"lr x{self.lookahead_lr:g}"
+        if locked:
+            val_str = f"{locked[0]:g}" if len(set(locked)) == 1 else "/".join(f"{v:g}" for v in locked)
+            lr_desc = f"{lr_desc}, Max lr now {val_str}"
         log.info("Keel lookahead: pull toward the anchor (%.1f%%) after %d probes without a gain (score %.1f%%): "
-                 "weights %.0f%% of the way back, lr x%g (optimizer step %d)", anchored, self._misses, score,
-                 100.0 * self.lookahead_pullback, self.lookahead_lr, self._steps)
+                 "weights %.0f%% of the way back, %s (optimizer step %d)", anchored, self._misses, score,
+                 100.0 * self.lookahead_pullback, lr_desc, self._steps)
         self._misses = 0
         return "pull"
 
@@ -934,11 +962,14 @@ class _KeelMixin:
                 st["anchor_score"] = torch.tensor(score, dtype=torch.float32, device=p.device)
 
     @torch.no_grad()
-    def _pull(self, ema) -> None:
+    def _pull(self, ema) -> List[float]:
         pull = self.lookahead_pullback
         shadow = dict(zip(ema.params, ema.shadow)) if ema is not None else {}
+        locked_vals: List[float] = []
         for group in self.param_groups:
             lo, hi = float(group["min_lr"]), float(group["max_lr"])
+            target = min(max(self.lookahead_lr_to, lo), hi) if self.lookahead_lr_to > 0.0 else 0.0
+            first_lr: Optional[torch.Tensor] = None
             for p in group["params"]:
                 st = self.state.get(p)
                 a = st.get("anchor") if st else None
@@ -950,7 +981,26 @@ class _KeelMixin:
                     s.lerp_(a, pull)
                 lr = st.get("lr")
                 if isinstance(lr, torch.Tensor):
-                    lr.mul_(self.lookahead_lr).clamp_(min=lo, max=hi)
+                    if self.lookahead_lr_to > 0.0:
+                        lr.fill_(target)
+                    else:
+                        lr.mul_(self.lookahead_lr).clamp_(min=lo, max=hi)
+                    if first_lr is None:
+                        first_lr = lr
+            if self.lookahead_lock and first_lr is not None:
+                locked = min(target if self.lookahead_lr_to > 0.0 else float(first_lr), hi)
+                group["max_lr"] = locked
+                locked_vals.append(locked)
+                for p in group["params"]:
+                    st = self.state.get(p)
+                    if not st:
+                        continue
+                    cur_lock = st.get("locked_max_lr")
+                    if isinstance(cur_lock, torch.Tensor) and cur_lock.dim() == 0 and cur_lock.dtype == torch.float32:
+                        cur_lock.fill_(locked)
+                    else:
+                        st["locked_max_lr"] = torch.tensor(locked, dtype=torch.float32, device=p.device)
+        return locked_vals
 
     # ------------------------------------------------------------------ the preconditioner
 
@@ -1050,11 +1100,12 @@ class _KeelMixin:
         return loss
 
     def load_state_dict(self, state_dict):
-        # The parent casts every fp state tensor to the param dtype: the band statistics and the anchor come back
-        # from the saved fp32 values. The band statistics start fresh when their geometry no longer matches
-        # (keel_bands changed on resume); the anchor is dropped when its shape does not match or the lookahead is off.
+        # The parent casts every fp state tensor to the param dtype: the band statistics, the anchor and the locked
+        # max_lr come back from the saved fp32 values. The band statistics start fresh when their geometry no longer
+        # matches (keel_bands changed on resume); the anchor is dropped when its shape does not match or the lookahead
+        # is off.
         exact = {k: self._saved_fp32(state_dict, k)
-                 for k in ("band_ms", "band_n", "anchor", "anchor_score", "face_gain")}
+                 for k in ("band_ms", "band_n", "anchor", "anchor_score", "face_gain", "locked_max_lr")}
         super().load_state_dict(state_dict)
         self._misses = 0
         self._last_score = None
@@ -1085,7 +1136,46 @@ class _KeelMixin:
                         st["face_gain"] = fg
                     else:
                         st.pop("face_gain", None)
+                if "locked_max_lr" in st:
+                    lk = exact["locked_max_lr"].get(p)
+                    if lk is not None and lk.dim() == 0:
+                        st["locked_max_lr"] = lk
+                    else:
+                        st.pop("locked_max_lr", None)
+        self.sync_lock()
         self._refresh_band_gains()
+
+    @torch.no_grad()
+    def sync_lock(self) -> None:
+        """Make each group's max_lr agree with the lock in its state (Pull lowers Max lr): the constructor's ceiling,
+        lowered to the smallest locked_max_lr the group's params carry, with the lr mirrors clamped to it in place.
+        With the lock off a saved lock is dropped (constructor settings win on a resume). Called after a load and
+        after a race relay copied another optimizer's state in."""
+        ceiling = float(self.defaults["max_lr"])
+        for group in self.param_groups:
+            group["max_lr"] = ceiling
+            locks = []
+            for p in group["params"]:
+                st = self.state.get(p)
+                if not st or "locked_max_lr" not in st:
+                    continue
+                if not self.lookahead_lock:
+                    st.pop("locked_max_lr", None)
+                    continue
+                locks.append(float(st["locked_max_lr"]))
+            if not locks:
+                continue
+            lo = float(group["min_lr"])
+            locked = max(min(min(locks), ceiling), lo)
+            group["max_lr"] = locked
+            for p in group["params"]:
+                st = self.state.get(p)
+                if not st:
+                    continue
+                st["locked_max_lr"] = torch.tensor(locked, dtype=torch.float32, device=p.device)
+                lr = st.get("lr")
+                if isinstance(lr, torch.Tensor):
+                    lr.clamp_(min=lo, max=locked)
 
 
 class Keel(_KeelMixin, Automagic4):

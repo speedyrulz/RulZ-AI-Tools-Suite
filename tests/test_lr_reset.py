@@ -265,3 +265,40 @@ def test_config_validation_for_lr_reset():
     TrainConfig(optimizer="adamw8bit", learning_rate=2e-3, automagic_lr_reset_to=-1.0, **base).validate()
     TrainConfig(optimizer="automagic3", isolation=True, dop_weight=1.0,
                 learning_rate=2e-3, automagic_lr_reset_to=5e-3, **base).validate()
+
+
+def test_reset_skips_group_when_max_lr_at_or_below_reset_target():
+    """After a lookahead lock lowers max_lr to <= reset target, reset_lr_at_ceiling skips the group."""
+    model = _tiny_model(7)
+    params = list(model.parameters())
+    cfg = TrainConfig(
+        optimizer="keel",
+        learning_rate=5e-4,
+        automagic_min_lr=1e-5,
+        automagic_max_lr=1e-3,
+        automagic_lr_reset=True,
+        automagic_lr_reset_to=1e-4,
+        keel_gauge=False,
+        keel_consensus=0.0,
+        keel_lookahead=True,
+        keel_lookahead_lr_to=5e-5,
+        keel_lookahead_lock=True,
+        keel_lookahead_grace=0,
+    )
+    opt = build_optimizer(cfg, params)
+    x = torch.ones(2, 8)
+    target = torch.full((2, 8), 100.0)
+    _const_sign_step(model, opt, x, target)
+    assert opt.on_probe(50.0, 1.0) == "anchor"
+    assert opt.on_probe(49.0, 1.0) == "pull"
+    assert opt.param_groups[0]["max_lr"] == pytest.approx(5e-5)
+
+    mirrors_before = _all_mirrors(opt, 0)
+    vals_before = [float(t) for t in mirrors_before]
+    counter = torch.zeros((), dtype=torch.int64)
+    # Reset target 1e-4 > locked max_lr 5e-5, and also == locked max_lr 5e-5: both must skip
+    for reset_to in (1e-4, 5e-5, 0.0):
+        counter = reset_lr_at_ceiling(opt, reset_to, counter)
+        assert int(counter.item()) == 0
+        assert [float(t) for t in _all_mirrors(opt, 0)] == vals_before
+        assert [id(t) for t in _all_mirrors(opt, 0)] == [id(t) for t in mirrors_before]

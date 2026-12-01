@@ -65,7 +65,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "automagic_clip_threshold", "automagic_groups", "automagic_sensitivity_quantile", "automagic_vote",
         "automagic_max_lr_change", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
         "keel_band_weights", "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead",
-        "keel_lookahead_pullback", "keel_lookahead_lr", "keel_lookahead_grace", "keel_face_gain", "keel_face_gain_max",
+        "keel_lookahead_pullback", "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain", "keel_face_gain_max",
         "keel_face_gain_beta", "keel_body_weight", "hull_rho", "hull_betas", "hull_state_dtype", "hull_clip",
         "hull_factor_cap", "hull_safety_cap", "hull_gain_max", "hull_ns_iters", "hull_damping", "hull_regions",
         "hull_gain_body", "hull_gain_background", "hull_ring_cells", "hull_face_safe", "hull_retreat"),
@@ -885,6 +885,8 @@ def follow_leader(win: Variant, v: Variant) -> list[str]:
         else:
             notes.append(f"{v.name}'s optimizer ({type(vo).__name__}) starts over: {win.name} uses "
                          f"{type(wo).__name__ if wo is not None else 'none'}")
+        if hasattr(vo, "sync_lock"):  # Keel's Pull lowers Max lr: the ceiling follows the state now held
+            vo.sync_lock()
     we, ve = win.state.get("ema"), v.state.get("ema")
     if ve is not None:
         if we is not None:
