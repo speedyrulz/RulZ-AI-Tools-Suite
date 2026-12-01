@@ -820,13 +820,13 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
                 return
         if status is not None:
             status.set_state("sampling")
-        t0 = time.monotonic()
+        t0 = time.perf_counter()  # MT: perf_counter, monotonic ticks in ~16 ms on Windows
         if scorer is not None:
             render_probe_set(step)
         else:
             render_sample_set(step)
         if remote is not None and not stop_seen():
-            remote.note_own(kind, time.monotonic() - t0)
+            remote.note_own(kind, time.perf_counter() - t0)
             if not remote.prepared and not remote.off_reason:
                 write_prepare()
         if status is not None:
