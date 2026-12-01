@@ -39,6 +39,111 @@ RACE_RUN_STATUS = {
 }
 
 
+REMOTE_ONLY_NOTE = "Power actions can be set only from a browser on this computer."
+NO_WATCHERS_NOTE = "Not available in this version"
+try:  # MT 0.11: the quiet time watchers.py waits for ("settling"); shown in the card's text
+    from .watchers import SETTLE_SECONDS
+except ImportError:  # pragma: no cover
+    SETTLE_SECONDS = 90
+
+
+def _watchers():
+    """MT 0.11: the watchers module (waiting, settling, countdown, blockers), or None when it cannot be imported."""
+    try:
+        from . import watchers
+    except Exception:  # noqa: BLE001
+        return None
+    return watchers
+
+
+def request_is_local() -> bool:
+    """MT 0.11: whether the browser that sent this page's request is on this computer (checked again by every handler)."""
+    try:
+        req = ui.context.client.request
+    except (AttributeError, RuntimeError):
+        return False
+    if req is None:
+        return False
+    if getattr(getattr(req, "client", None), "host", "") == "testclient":  # same rule as app.build_kit (test pages)
+        return True
+    return bool(vastui.is_local_viewer(req))
+
+
+def after_queue_lines(view: dict | None) -> list[str]:
+    """MT 0.11: the lines of the "When all work is done" card's live part, from watchers.after_queue_view()."""
+    from ..power import VERBS
+
+    view = view or {}
+    lines: list[str] = []
+    state_name = str(view.get("state") or "idle")
+    blockers = [str(b) for b in (view.get("blockers") or []) if str(b).strip()]
+    if not view.get("armed") or state_name == "idle":
+        lines.append("Not armed.")
+    elif state_name == "waiting":
+        if blockers:
+            lines.append("Waiting for: " + "; ".join(blockers))
+        else:
+            lines.append("Nothing is running; the action waits for the next work to finish.")
+    elif state_name == "settling":
+        lines.append(f"All work looks done. Checking it stays done for {SETTLE_SECONDS} seconds.")
+    elif state_name == "counting":
+        verb = VERBS.get(str(view.get("action") or ""), "start")
+        left = view.get("seconds_left")
+        lines.append(f"{verb[:1].upper()}{verb[1:]} in {int(left) if left is not None else 0} s")
+    rented = view.get("rented") or (0, 0.0)
+    try:
+        count, per_hour = int(rented[0]), float(rented[1])
+    except (TypeError, ValueError, IndexError):
+        count, per_hour = 0, 0.0
+    if count > 0:
+        lines.append(f"{count} of this app's vast.ai instances are still rented (${per_hour:.2f}/h). "
+                     "They are not stopped by this.")
+    return lines
+
+
+def _power_call(name: str, *args, local: bool | None = None) -> tuple[bool, str]:
+    """MT 0.11: one call into watchers, after the server-side local-viewer check. Returns (ok, message)."""
+    if not (request_is_local() if local is None else local):
+        return False, REMOTE_ONLY_NOTE
+    watchers = _watchers()
+    fn = getattr(watchers, name, None) if watchers is not None else None
+    if not callable(fn):
+        return False, NO_WATCHERS_NOTE
+    try:
+        fn(*args)
+    except Exception as e:  # noqa: BLE001
+        return False, vastui.sentence(e)
+    return True, ""
+
+
+def power_arm(action: str, command: str = "", local: bool | None = None) -> tuple[bool, str]:
+    from ..power import ACTIONS
+
+    if action not in ACTIONS or action == "nothing":
+        return False, "Choose what the PC should do first."
+    if action == "command" and not str(command or "").strip():
+        return False, "Type the command to run first."
+    ok, msg = _power_call("after_queue_arm", action, str(command or "").strip() if action == "command" else "",
+                          local=local)
+    return ok, (f"Armed: {_label(action)}." if ok else msg)
+
+
+def power_disarm(local: bool | None = None) -> tuple[bool, str]:
+    ok, msg = _power_call("after_queue_disarm", local=local)
+    return ok, ("Disarmed." if ok else msg)
+
+
+def power_cancel(local: bool | None = None) -> tuple[bool, str]:
+    ok, msg = _power_call("after_queue_cancel", local=local)
+    return ok, ("Cancelled." if ok else msg)
+
+
+def _label(action: str) -> str:
+    from ..power import LABELS
+
+    return LABELS.get(action, action)
+
+
 def _load_race():
     import importlib
 
@@ -416,6 +521,81 @@ async def sync_samples(job_dir: Path, status: dict, view: dict | None = None, sa
     return accepted
 
 
+def build_power_card() -> None:
+    """MT 0.11: the "When all work is done" card. Only a viewer on this computer gets the controls; the handlers check
+    again. The live part reads watchers.after_queue_view() about every 2 seconds and updates its elements in place."""
+    from ..power import ACTIONS, LABELS
+
+    with card("When all work is done", "power_settings_new",
+              "What this PC does once every run, send and download is over."):
+        if not request_is_local():
+            ui.label(REMOTE_ONLY_NOTE).classes("rz-hint").mark("power-remote-note")
+            return
+        watchers = _watchers()
+        if watchers is None or not callable(getattr(watchers, "after_queue_view", None)):
+            ui.label(NO_WATCHERS_NOTE).classes("rz-hint").mark("power-unavailable")
+            return
+        options = {a: LABELS[a] for a in ACTIONS}
+        with ui.row().classes("w-full items-center gap-3"):
+            choice = ui.select(options, value="nothing", label="Action").classes("w-56").mark("power-action")
+            command = ui.input("Command to run", placeholder="For example: C:\\tools\\backup.bat").classes("flex-1") \
+                .mark("power-command")
+            command.set_visibility(False)
+            choice.on_value_change(lambda e: command.set_visibility(e.value == "command"))
+
+            def arm() -> None:
+                ok, msg = power_arm(str(choice.value), str(command.value or ""))
+                (notify_ok if ok else notify_error)(msg)
+                refresh()
+
+            def disarm() -> None:
+                ok, msg = power_disarm()
+                (notify_ok if ok else notify_error)(msg)
+                refresh()
+
+            button("Arm", icon="bolt", on_click=arm, kind="primary").mark("power-arm")
+            button("Disarm", icon="block", on_click=disarm).mark("power-disarm")
+        lines_box = ui.column().classes("w-full gap-1").mark("power-lines")
+        cancel_box = ui.row().classes("w-full items-center")  # the Cancel button exists only while counting
+        seen: dict = {"key": None, "synced": False, "counting": False}
+
+        def cancel() -> None:
+            ok, msg = power_cancel()
+            (notify_ok if ok else notify_error)(msg)
+            refresh()
+
+        def refresh() -> None:
+            try:
+                view = watchers.after_queue_view()
+            except Exception as e:  # noqa: BLE001 - shown as a line; the next refresh tries again
+                view = None
+                lines = [vastui.sentence(e)]
+            else:
+                lines = after_queue_lines(view)
+            if view and view.get("armed") and not seen["synced"]:  # show what is already armed, once
+                seen["synced"] = True
+                if view.get("action") in ACTIONS:
+                    choice.set_value(view["action"])
+                if view.get("action") == "command":
+                    command.set_value(str(view.get("command") or ""))
+            counting = bool(view and view.get("armed") and view.get("state") == "counting")
+            if counting != seen["counting"]:
+                seen["counting"] = counting
+                cancel_box.clear()
+                if counting:
+                    with cancel_box:
+                        button("Cancel", icon="close", on_click=cancel).mark("power-cancel")
+            if lines != seen["key"]:
+                seen["key"] = lines
+                lines_box.clear()
+                with lines_box:
+                    for line in lines:
+                        ui.label(line).classes("text-sm")
+
+        refresh()
+        ui.timer(2.0, refresh)
+
+
 def build() -> None:
     st = state.get()
     view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
@@ -454,6 +634,8 @@ def build() -> None:
 
         if vast_ui is not None:
             vast_ui.build_sends_card()
+
+        build_power_card()  # MT 0.11: "When all work is done"
 
         remote_race_card = ui.column().classes("w-full").mark("remote-race-card")  # MT 0.9.0: a race on vast.ai
         with remote_race_card:

@@ -17,6 +17,10 @@
 #                      (apps/rulz-music-trainer): the branch is then cloned into ${WORKSPACE}/RulzMusicTrainer.src and
 #                      ${WORKSPACE}/RulzMusicTrainer is a link to the folder in it. The caller must not create
 #                      ${WORKSPACE}/RulzMusicTrainer itself: with a sub-folder it has to be that link.
+#   RULZMUSIC_MODEL_BUCKET   optional Hugging Face Storage Bucket (namespace/name): its files are synced into
+#                      ${WORKSPACE}/RulzMusicTrainer/models/bucket in the background (log: models/bucket_download.log,
+#                      marker models/bucket/.download_complete), see download_models_music.sh. Also RULZMUSIC_MODEL_DIR
+#                      and RULZMUSIC_MODEL_INCLUDE; HF_TOKEN (private bucket) comes from the account environment.
 # The log is ${WORKSPACE}/RulzMusicTrainer/provision.log once that exists (what came before is copied in).
 set -eo pipefail
 
@@ -115,6 +119,13 @@ if [ -d /opt/supervisor-scripts ] && [ -d /etc/supervisor/conf.d ]; then
     fi
 else
     echo "[WARN] this image has no supervisor: the WebUI is not registered as a service"
+fi
+
+if [ -n "${RULZMUSIC_MODEL_BUCKET:-}" ]; then
+    # the models come in the background: nothing here waits for them (a run can use them once .download_complete is there)
+    BUCKET_LOG="${DIR}/models/bucket_download.log"
+    echo "== Downloading models from bucket ${RULZMUSIC_MODEL_BUCKET} in the background (log: ${BUCKET_LOG})"
+    nohup bash scripts/vast/download_models_music.sh > "${BUCKET_LOG}" 2>&1 &
 fi
 
 touch "${DIR}/.provisioned"
