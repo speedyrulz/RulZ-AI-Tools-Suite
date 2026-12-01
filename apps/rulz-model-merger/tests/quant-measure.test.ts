@@ -14,6 +14,7 @@ import {
   deviceIssues,
   flattenLoaderNames,
   flattenInputNames,
+  formatNodePacksConfirm,
   formatPackBytes,
   measureRuns,
   measureWarnings,
@@ -28,7 +29,9 @@ import {
   safeModelName,
   validateMeasureRequest,
   workflowFiles,
-  workflowInputFiles
+  workflowInputFiles,
+  nodePacksConfirmCode,
+  type NodePackInfo
 } from '../src/main/quant/measure'
 import { buildVerifyJobJson } from '../src/main/quant/verify'
 
@@ -240,7 +243,7 @@ describe('node packs', () => {
     expect(sc).not.toContain('\r')
   })
 
-  it('parseNodePacks parses good JSON among log noise and rejects bad output', () => {
+  it('parseNodePacks parses good JSON among log noise, handles modified, and rejects bad output', () => {
     const payload = {
       schema: 'mqo/1',
       kind: 'node-packs',
@@ -252,6 +255,7 @@ describe('node packs', () => {
           files: 123,
           bytes: 4567,
           classes: ['ModelPreviewOverrideKJ'],
+          modified: ['nodes/a.py', 'web/b.js'],
           problem: null
         },
         {
@@ -261,12 +265,17 @@ describe('node packs', () => {
           files: 0,
           bytes: 0,
           classes: ['SecretNode'],
+          // Missing "modified" (older engine) defaults to [].
           problem: 'Pack config contains an API key.'
         }
       ],
       missing: ['MissingClass'],
       builtin: 17
     }
+    const expectedPacks = [
+      payload.packs[0],
+      { ...payload.packs[1], modified: [] }
+    ]
     const noisy = [
       'Importing ComfyUI custom nodes...',
       'Warning: {unclosed brace in log',
@@ -278,7 +287,7 @@ describe('node packs', () => {
       ''
     ].join('\n')
     expect(parseNodePacks(noisy)).toEqual({
-      packs: payload.packs,
+      packs: expectedPacks,
       missing: ['MissingClass'],
       builtin: 17
     })
@@ -290,7 +299,7 @@ describe('node packs', () => {
     expect(() => parseNodePacks(`RULZ_NODE_PACKS_START\n${empty}\n${cut}\nRULZ_NODE_PACKS_END\n`)).toThrow(/no valid JSON/i)
     // Also works without wrapper markers.
     expect(parseNodePacks(`some log line\n${JSON.stringify(payload)}\n`)).toEqual({
-      packs: payload.packs,
+      packs: expectedPacks,
       missing: ['MissingClass'],
       builtin: 17
     })
@@ -306,6 +315,52 @@ describe('node packs', () => {
     expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[{"name":"A","path":"","method":"git","files":1,"bytes":1,"classes":[],"problem":null}],"missing":[],"builtin":1}')).toThrow(/empty path/i)
     expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[{"name":"A","path":"/a","method":"weird","files":1,"bytes":1,"classes":[],"problem":null}],"missing":[],"builtin":1}')).toThrow(/unknown method/i)
     expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[],"missing":[123],"builtin":1}')).toThrow(/missing node list/i)
+    expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[{"name":"A","path":"/a","method":"git","files":1,"bytes":1,"classes":[],"modified":null,"problem":null}],"missing":[],"builtin":1}')).toThrow(/modified/i)
+    expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[{"name":"A","path":"/a","method":"git","files":1,"bytes":1,"classes":[],"modified":"a.py","problem":null}],"missing":[],"builtin":1}')).toThrow(/modified/i)
+    expect(() => parseNodePacks('{"schema":"mqo/1","kind":"node-packs","packs":[{"name":"A","path":"/a","method":"git","files":1,"bytes":1,"classes":[],"modified":["a.py",1],"problem":null}],"missing":[],"builtin":1}')).toThrow(/modified/i)
+  })
+
+  it('formatNodePacksConfirm lists counts, sizes, modified paths and caps modified at 5', () => {
+    const suffix = "Only each pack's own files are sent (git-tracked files or the pack's registry file list); files that look like keys or passwords are refused."
+    expect(
+      formatNodePacksConfirm([
+        { name: 'ComfyUI-KJNodes', path: '/p/kj', method: 'git', files: 77, bytes: Math.round(3.1 * 1024 * 1024), classes: ['A'], modified: [], problem: null },
+        { name: 'ComfyUI-RulZnodes', path: '/p/rz', method: 'git', files: 74, bytes: Math.round(1.9 * 1024 * 1024), classes: ['B'], modified: ['nodes/a.py', 'web/b.js'], problem: null }
+      ])
+    ).toBe(
+      `Send these node packs to the rented machine and install them there: ComfyUI-KJNodes (77 files, 3.1 MB), ComfyUI-RulZnodes (74 files, 1.9 MB, 2 files changed since the last commit: "nodes/a.py", "web/b.js"). ${suffix}`
+    )
+    expect(
+      formatNodePacksConfirm([
+        { name: 'Solo', path: '/p/s', method: 'git', files: 1, bytes: 512, classes: ['S'], modified: ['only.py'], problem: null }
+      ])
+    ).toBe(
+      `Send this node pack to the rented machine and install it there: Solo (1 file, 512 B, 1 file changed since the last commit: "only.py"). ${suffix}`
+    )
+    const many = formatNodePacksConfirm([
+      {
+        name: 'Many',
+        path: '/p/m',
+        method: 'git',
+        files: 12,
+        bytes: 2048,
+        classes: ['M'],
+        modified: ['a.py', 'b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'],
+        problem: null
+      }
+    ])
+    expect(many).toContain('Many (12 files, 2.0 KB, 7 files changed since the last commit: "a.py", "b.py", "c.py", "d.py", "e.py", and 2 more)')
+    // a path holding ", " stays one quoted path
+    const comma: NodePackInfo = { name: 'C', path: '/c', method: 'git', files: 1, bytes: 1, classes: [], problem: null, modified: ['nodes/a.py, web/b.js'] }
+    expect(formatNodePacksConfirm([comma])).toContain('1 file changed since the last commit: "nodes/a.py, web/b.js")')
+    // the confirm code changes with what the user saw (names, counts, sizes, changed files)
+    const code = nodePacksConfirmCode([comma])
+    expect(code).toMatch(/^node-packs-[0-9a-f]{12}$/)
+    expect(nodePacksConfirmCode([comma])).toBe(code)
+    expect(nodePacksConfirmCode([{ ...comma, bytes: 2 }])).not.toBe(code)
+    expect(nodePacksConfirmCode([{ ...comma, modified: [] }])).not.toBe(code)
+    expect(nodePacksConfirmCode([comma, { ...comma, name: 'D', path: '/d' }])).not.toBe(code)
+    expect(many).not.toContain('f.py')
   })
 })
 

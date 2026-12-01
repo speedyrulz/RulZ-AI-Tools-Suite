@@ -13,6 +13,7 @@ import {
   MEASURE_TOKENS_MIN,
   confirmCodes,
   measureFraction,
+  measureInputsReason,
   measureJobIsActive,
   measureRequestSummary,
   measureStageText,
@@ -310,7 +311,7 @@ export function CheckIssues({ issues, confirmed, setConfirmed }: { issues: Quant
         .map((i, n) => (
           <div key={`${n}-${i.code}`} className="rounded-lg border border-border bg-panel-2 px-3 py-2">
             <Checkbox checked={confirmed.includes(i.code)} onChange={(on) => setConfirmed(i.code, on)}>
-              <span className="break-words">{i.message}</span>
+              <span className="min-w-0 break-words">{i.message}</span>
             </Checkbox>
           </div>
         ))}
@@ -359,7 +360,9 @@ export function MeasureCheckCard() {
   const setConfirmed = useMeasure((s) => s.setConfirmed)
   const runCheck = useMeasure((s) => s.runCheck)
   const source = useQuant((s) => s.source)
-  const inputsReason = useMeasure((s) => (source ? s.inputsReason() : 'Pick a source file.'))
+  const workflow = useMeasure((s) => s.workflow)
+  const form = useMeasure((s) => s.form)
+  const inputsReason = measureInputsReason({ source, workflow, form }, { sources: false })
   return (
     <Card
       title="Check"

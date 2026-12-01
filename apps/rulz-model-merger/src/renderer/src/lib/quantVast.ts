@@ -158,8 +158,9 @@ export function tokenNeeds(form: Pick<VastFormFields, 'sourceMode' | 'remoteSour
   return { hf, civitai }
 }
 
-/** The first thing wrong with the rental form, or null when a vast request can be built. */
-export function vastInputsReason(form: VastFormFields): string | null {
+/** The first thing wrong with the rental form, or null when a vast request can be built. Pass `{ sources: false }` for
+ *  the check so it can list the workflow's extra files before the user enters remote sources. */
+export function vastInputsReason(form: VastFormFields, opts?: { sources?: boolean }): string | null {
   const v = form.vast
   if (v.gpuNames.length < 1 || v.gpuNames.length > 20 || v.gpuNames.some((n) => !/^[A-Za-z0-9 _.-]{1,40}$/.test(n.trim()))) return 'Name 1 to 20 valid GPU models.'
   if (!(Number.isFinite(v.maxDph) && v.maxDph > 0 && v.maxDph <= 100)) return 'The highest price per hour must be above 0 and at most 100.'
@@ -169,16 +170,18 @@ export function vastInputsReason(form: VastFormFields): string | null {
   if (!(Number.isFinite(v.minRamGb) && v.minRamGb > 0 && v.minRamGb <= 4096)) return 'The minimum RAM must be above 0 and at most 4096 GB.'
   if (!(Number.isFinite(v.diskGb) && v.diskGb >= 10 && v.diskGb <= 4096)) return 'The disk size must be from 10 to 4096 GB.'
   if (!parseCountries(form.countriesText)) return 'Excluded countries are two-letter codes, for example CN.'
-  if (form.sourceMode === 'remote') {
-    const err = remoteSourceError(form.remoteSource)
-    if (err) return err
-  }
-  for (const [key, mode] of Object.entries(form.extraMode)) {
-    if (mode !== 'remote' || !form.extraFiles.includes(key)) continue
-    const text = (form.extraRemote[key] ?? '').trim()
-    if (!text) return `Give a remote source for ${key}, or upload your copy.`
-    const err = remoteSourceError(text)
-    if (err) return `${key}: ${err}`
+  if (opts?.sources !== false) {
+    if (form.sourceMode === 'remote') {
+      const err = remoteSourceError(form.remoteSource)
+      if (err) return err
+    }
+    for (const [key, mode] of Object.entries(form.extraMode)) {
+      if (mode !== 'remote' || !form.extraFiles.includes(key)) continue
+      const text = (form.extraRemote[key] ?? '').trim()
+      if (!text) return `Give a remote source for ${key}, or upload your copy.`
+      const err = remoteSourceError(text)
+      if (err) return `${key}: ${err}`
+    }
   }
   if (form.buildOn) {
     if (!form.vast.sendTokens) return 'Sending tokens stays on while a build is set, because the upload needs the Hugging Face token on the rented machine.'
@@ -226,13 +229,16 @@ export function remoteBuildFromForm(form: VastFormFields): QuantRemoteBuild | nu
   return { targets: normalizeBuildTargets(form.buildTargets), upload: form.buildUpload.trim() }
 }
 
-/** Remote extras the request should carry. An upload ("local") is left out: missing means upload. */
-export function extraSourcesFromForm(form: VastFormFields): Record<string, string> {
+/** Remote extras the request should carry. An upload ("local") is left out: missing means upload. With `validOnly`,
+ *  empty or invalid remote texts are left out too so a relaxed check request passes main-process validation. */
+export function extraSourcesFromForm(form: VastFormFields, opts?: { validOnly?: boolean }): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [key, mode] of Object.entries(form.extraMode)) {
     if (mode !== 'remote' || !form.extraFiles.includes(key)) continue
     const text = (form.extraRemote[key] ?? '').trim()
-    if (text) out[key] = text
+    if (!text) continue
+    if (opts?.validOnly && remoteSourceError(text)) continue
+    out[key] = text
   }
   return out
 }

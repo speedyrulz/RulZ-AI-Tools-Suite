@@ -325,6 +325,27 @@ describe('checkMeasure on vast.ai', () => {
     expect(f.runs.some((r) => r.script.includes('inspect'))).toBe(false)
   })
 
+  it('with no remote source and no local source, returns extraFiles from the workflow and blocks with model-source-missing', async () => {
+    const f = setup()
+    const c = await f.svc.checkMeasure(vreq({ source: '', remoteSource: undefined }))
+    expect(c.extraFiles).toEqual([
+      { comfyFolder: 'text_encoders', name: 'enc.safetensors', found: true },
+      { comfyFolder: 'vae', name: 'sub/vae.safetensors', found: true }
+    ])
+    const missing = c.issues.find((i) => i.level === 'block' && i.code === 'model-source-missing')
+    expect(missing?.message).toBe("Give the model's remote source, or pick This file.")
+    expect(c.issues.filter((i) => i.code === 'invalid-request')).toEqual([])
+    expect(f.runs.some((r) => r.script.includes('inspect'))).toBe(false)
+    expect(f.runs.some((r) => r.script.includes('node-packs'))).toBe(false)
+
+    const cNull = await f.svc.checkMeasure(vreq({ source: '', remoteSource: null }))
+    expect(cNull.issues.some((i) => i.level === 'block' && i.code === 'model-source-missing')).toBe(true)
+    expect(cNull.extraFiles).toEqual(c.extraFiles)
+
+    await expect(f.svc.vastDryRun(vreq({ source: '', remoteSource: undefined }))).rejects.toThrow(/Give the model's remote source/)
+    await expect(f.svc.startMeasure(vreq({ source: '', remoteSource: undefined }))).rejects.toThrow(/Give the model's remote source/)
+  })
+
   it('blocks a missing key, SSH key, tools, requests, and builds without HF_TOKEN or bucket', async () => {
     const f = setup()
     f.keys = {}
@@ -341,7 +362,7 @@ describe('checkMeasure on vast.ai', () => {
     expect(codes(await f.svc.checkMeasure(vreq()))).toContain('block:keys-unavailable')
   })
 
-  it('reports custom node packs info, adds pack bytes to uploadBytes, and writes custom_node_packs to vast job.json (start and dry-run)', async () => {
+  it('requires confirmation for custom node packs with counts, sizes and modified files; dry run works without ticks, start requires confirmation', async () => {
     const f = setup()
     // Add an unused custom node to verify the pruned workflow (without it) is sent to node-packs.
     f.workflowObj['99'] = { class_type: 'UnusedCustomNode', inputs: {} }
@@ -357,18 +378,20 @@ describe('checkMeasure on vast.ai', () => {
               name: 'ComfyUI-KJNodes',
               path: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes',
               method: 'git',
-              files: 42,
+              files: 77,
               bytes: 5 * 1024 * 1024,
               classes: ['ModelPreviewOverrideKJ'],
+              modified: [],
               problem: null
             },
             {
-              name: 'small-pack',
-              path: '/home/jeff/ComfyUI/custom_nodes/small-pack',
-              method: 'tracking',
-              files: 3,
+              name: 'ComfyUI-RulZnodes',
+              path: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-RulZnodes',
+              method: 'git',
+              files: 74,
               bytes: 4096,
-              classes: ['SmallNode'],
+              classes: ['RulZNode'],
+              modified: ['nodes/a.py', 'web/b.js'],
               problem: null
             }
           ],
@@ -381,9 +404,12 @@ describe('checkMeasure on vast.ai', () => {
     const c = await f.svc.checkMeasure(
       vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } })
     )
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent', 'info:node-packs'])
-    const info = c.issues.find((i) => i.code === 'node-packs')!
-    expect(info.message).toBe('Your node packs go to the rented machine and are installed there: ComfyUI-KJNodes (5.0 MB), small-pack (4.0 KB).')
+    const confirm = c.issues.find((i) => i.code.startsWith('node-packs-'))!
+    expect(confirm.code).toMatch(/^node-packs-[0-9a-f]{12}$/)
+    expect(codes(c)).toEqual(['confirm:vast-tokens-sent', `confirm:${confirm.code}`])
+    expect(confirm.message).toBe(
+      `Send these node packs to the rented machine and install them there: ComfyUI-KJNodes (77 files, 5.0 MB), ComfyUI-RulZnodes (74 files, 4.0 KB, 2 files changed since the last commit: "nodes/a.py", "web/b.js"). Only each pack's own files are sent (git-tracked files or the pack's registry file list); files that look like keys or passwords are refused.`
+    )
     // 1000 (one local extra file) + 5 MiB + 4 KiB
     expect(c.uploadBytes).toBe(1000 + 5 * 1024 * 1024 + 4096)
     const npCall = f.runs.find((r) => r.script.includes('node-packs'))!
@@ -391,36 +417,84 @@ describe('checkMeasure on vast.ai', () => {
     const writtenWf = JSON.parse(f.written.find((w) => w.path.endsWith('/workflow.json'))!.text)
     expect(writtenWf).not.toHaveProperty('99')
 
-    // Dry run writes custom_node_packs to job.json.
+    // Dry run works before the user ticks confirm boxes (finds an offer only) and writes custom_node_packs to job.json.
     f.written.length = 0
-    await f.svc.vastDryRun(vreq())
+    const offer = await f.svc.vastDryRun(vreq({ confirmed: [] }))
+    expect(offer.offerId).toBe('77')
     const dryJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
     expect(dryJob.custom_node_packs).toEqual([
       { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
-      { name: 'small-pack', source: '/home/jeff/ComfyUI/custom_nodes/small-pack' }
+      { name: 'ComfyUI-RulZnodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-RulZnodes' }
     ])
 
-    // Real start writes custom_node_packs to job.json.
+    // Real start refuses without the pack list's code in confirmed.
+    await expect(f.svc.startMeasure(vreq({ confirmed: ['vast-tokens-sent'] }))).rejects.toThrow(/Confirm first/)
+    expect(f.spawned).toHaveLength(0)
+
+    // A tick for an older list does not cover a changed one: the code differs.
+    await expect(f.svc.startMeasure(vreq({ confirmed: ['vast-tokens-sent', 'node-packs-000000000000'] }))).rejects.toThrow(/Confirm first/)
+    expect(f.spawned).toHaveLength(0)
+
+    // Real start succeeds with the list's code in confirmed and writes custom_node_packs to job.json.
     f.written.length = 0
-    const p = await startRun(f)
+    const p = await startRun(f, { confirmed: ['vast-tokens-sent', confirm.code] })
     const startJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
     expect(startJob.custom_node_packs).toEqual([
       { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
-      { name: 'small-pack', source: '/home/jeff/ComfyUI/custom_nodes/small-pack' }
+      { name: 'ComfyUI-RulZnodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-RulZnodes' }
     ])
     p.close(1)
     await until(() => last(f).status !== 'running', 'end')
+  })
+
+  it('caps listed modified files at 5 with "and N more" in the node-packs confirm message', async () => {
+    const f = setup()
+    f.nodePacksOut = {
+      code: 0,
+      stdout: JSON.stringify({
+        schema: 'mqo/1',
+        kind: 'node-packs',
+        packs: [
+          {
+            name: 'DirtyPack',
+            path: '/home/jeff/ComfyUI/custom_nodes/DirtyPack',
+            method: 'git',
+            files: 20,
+            bytes: 10 * 1024,
+            classes: ['DirtyNode'],
+            modified: ['a.py', 'b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'],
+            problem: null
+          }
+        ],
+        missing: [],
+        builtin: 10
+      }),
+      stderr: ''
+    }
+    const c = await f.svc.checkMeasure(vreq())
+    const confirm = c.issues.find((i) => i.level === 'confirm' && i.code.startsWith('node-packs-'))!
+    expect(confirm.message).toContain(
+      'DirtyPack (20 files, 10.0 KB, 7 files changed since the last commit: "a.py", "b.py", "c.py", "d.py", "e.py", and 2 more)'
+    )
+    expect(confirm.message).not.toContain('f.py')
   })
 
   it('blocks missing node classes, pack problems, oversized packs, and node-packs command failures (masking keys)', async () => {
     const f = setup()
     f.nodePacksOut = {
       code: 0,
-      stdout: JSON.stringify({ schema: 'mqo/1', kind: 'node-packs', packs: [], missing: ['MysteryNode'], builtin: 10 }),
+      stdout: JSON.stringify({
+        schema: 'mqo/1',
+        kind: 'node-packs',
+        packs: [{ name: 'OkPack', path: '/c/custom_nodes/OkPack', method: 'git', files: 5, bytes: 100, classes: ['Ok'], modified: [], problem: null }],
+        missing: ['MysteryNode'],
+        builtin: 10
+      }),
       stderr: ''
     }
     const miss = await f.svc.checkMeasure(vreq())
     expect(codes(miss)).toContain('block:node-missing')
+    expect(codes(miss)).not.toContain('confirm:node-packs')
     expect(miss.issues.find((i) => i.code === 'node-missing')!.message).toBe(
       'The workflow uses MysteryNode, which is not installed in your ComfyUI either, so a rented machine cannot run it.'
     )
@@ -430,7 +504,7 @@ describe('checkMeasure on vast.ai', () => {
       stdout: JSON.stringify({
         schema: 'mqo/1',
         kind: 'node-packs',
-        packs: [{ name: 'LeakyPack', path: '/c/custom_nodes/LeakyPack', method: 'git', files: 5, bytes: 100, classes: ['X'], problem: 'LeakyPack has an API token in config.json.' }],
+        packs: [{ name: 'LeakyPack', path: '/c/custom_nodes/LeakyPack', method: 'git', files: 5, bytes: 100, classes: ['X'], modified: [], problem: 'LeakyPack has an API token in config.json.' }],
         missing: [],
         builtin: 10
       }),
@@ -438,7 +512,7 @@ describe('checkMeasure on vast.ai', () => {
     }
     const prob = await f.svc.checkMeasure(vreq())
     expect(codes(prob)).toContain('block:pack-problem')
-    expect(codes(prob)).not.toContain('info:node-packs')
+    expect(codes(prob)).not.toContain('confirm:node-packs')
     expect(prob.issues.find((i) => i.code === 'pack-problem')!.message).toBe('LeakyPack has an API token in config.json.')
 
     f.nodePacksOut = {
@@ -446,7 +520,7 @@ describe('checkMeasure on vast.ai', () => {
       stdout: JSON.stringify({
         schema: 'mqo/1',
         kind: 'node-packs',
-        packs: [{ name: 'HugePack', path: '/c/custom_nodes/HugePack', method: 'git', files: 10, bytes: 801 * 1024 * 1024, classes: ['Big'], problem: null }],
+        packs: [{ name: 'HugePack', path: '/c/custom_nodes/HugePack', method: 'git', files: 10, bytes: 801 * 1024 * 1024, classes: ['Big'], modified: [], problem: null }],
         missing: [],
         builtin: 10
       }),
@@ -454,7 +528,7 @@ describe('checkMeasure on vast.ai', () => {
     }
     const big = await f.svc.checkMeasure(vreq())
     expect(codes(big)).toContain('block:packs-too-large')
-    expect(codes(big)).not.toContain('info:node-packs')
+    expect(codes(big)).not.toContain('confirm:node-packs')
 
     f.nodePacksOut = { code: 2, stdout: '', stderr: `mqo: error: bad workflow ${VAST_KEY}\n` }
     const fail = await f.svc.checkMeasure(vreq())

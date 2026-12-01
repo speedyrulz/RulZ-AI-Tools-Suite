@@ -672,6 +672,75 @@ describe('measure store', () => {
     expect(useMeasure.getState().jobs[0].rental?.destroyed).toBe(true)
     expect(useMeasure.getState().checkingRental).toEqual([])
   })
+
+  it('runs the check with an empty remote source on vast.ai, lists extra files, keeps start and price strict, and re-checks on valid source', async () => {
+    const { useMeasure, useQuant, useKeys } = await freshStore()
+    const extras = [
+      { comfyFolder: 'text_encoders', name: 'enc.safetensors', found: true },
+      { comfyFolder: 'vae', name: 'v.safetensors', found: false }
+    ]
+    const checkWithMissing: QuantMeasureCheck = {
+      issues: [{ level: 'block', code: 'model-source-missing', message: "Give the model's remote source, or pick This file." }],
+      extraFiles: extras,
+      workflowWarnings: [],
+      runs: 1
+    }
+    invoke.mockImplementation(async (ch: string, req?: { remoteSource?: string }) => {
+      if (ch === 'quant:loadWorkflow') return workflow()
+      if (ch === 'quant:checkMeasure') return req?.remoteSource ? { ...clean, extraFiles: extras } : checkWithMissing
+      if (ch === 'quant:vastDryRun') return offer()
+      return undefined
+    })
+    useQuant.setState({ probe: probe(), source: null, info: null })
+    useKeys.setState({ status: keysReady(), error: null })
+    useMeasure.getState().patchForm({ target: 'vast', sourceMode: 'remote', remoteSource: '' })
+    await useMeasure.getState().chooseWorkflow()
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+
+    const checkCalls = () => invoke.mock.calls.filter((c) => c[0] === 'quant:checkMeasure')
+    expect(checkCalls()).toHaveLength(1)
+    expect(checkCalls()[0][1]).toMatchObject({ target: 'vast', source: '', extraSources: {} })
+    expect(checkCalls()[0][1].remoteSource).toBeUndefined()
+    expect(useMeasure.getState().extraFiles).toEqual(extras)
+    expect(useMeasure.getState().form.extraFiles).toEqual(['text_encoders/enc.safetensors', 'vae/v.safetensors'])
+
+    // Start and price check stay strict while remoteSource is empty.
+    expect(useMeasure.getState().inputsReason()).toBe('Give a remote source.')
+    expect(useMeasure.getState().startReason()).toBe('Give a remote source.')
+    expect(useMeasure.getState().request()).toBeNull()
+    await useMeasure.getState().checkPrice()
+    expect(invoke).not.toHaveBeenCalledWith('quant:vastDryRun', expect.anything())
+
+    // Typing an invalid remote source keeps the existing check result and does not re-run.
+    useMeasure.getState().patchForm({ remoteSource: 'hf:bad' })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(checkCalls()).toHaveLength(1)
+    expect(useMeasure.getState().check).toEqual(checkWithMissing)
+
+    // Typing a valid remote source changes the relaxed check key and runs the check again.
+    useMeasure.getState().patchForm({ remoteSource: 'hf:owner/repo/model.safetensors' })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(checkCalls()).toHaveLength(2)
+    expect(checkCalls()[1][1].remoteSource).toBe('hf:owner/repo/model.safetensors')
+    expect(useMeasure.getState().inputsReason()).toBeNull()
+
+    // Switching an extra file to remote with empty text keeps the check intact, blocks strict start/price, then re-checks once valid.
+    useMeasure.getState().patchForm({ extraMode: { 'vae/v.safetensors': 'remote' } })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(checkCalls()).toHaveLength(2)
+    expect(useMeasure.getState().inputsReason()).toContain('vae/v.safetensors')
+    expect(useMeasure.getState().startReason()).toContain('vae/v.safetensors')
+    useMeasure.getState().patchForm({ extraRemote: { 'vae/v.safetensors': 'hf:owner/repo/v.safetensors' } })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(checkCalls()).toHaveLength(3)
+    expect(checkCalls()[2][1].extraSources).toEqual({ 'vae/v.safetensors': 'hf:owner/repo/v.safetensors' })
+    expect(useMeasure.getState().inputsReason()).toBeNull()
+  })
 })
 
 describe('keys store', () => {

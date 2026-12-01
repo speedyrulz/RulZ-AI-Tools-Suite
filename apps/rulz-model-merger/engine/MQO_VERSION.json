@@ -1,6 +1,6 @@
 {
   "source": "Model Quantization Optimizer",
-  "commit": "3d155eec0d2e89fb5a74e1584266892299ee1b41",
+  "commit": "80364d31ecfbb57faf0f26748286be34b0895958",
   "version": "0.1.0",
   "files": {
     "mqo/__init__.py": "2ae3005a230c23c141f42a5cf6a7835d9a41c293cf6570ded098f589278e790b",
@@ -15,7 +15,7 @@
     "mqo/inspect_model.py": "61e00f32d80202dee895bd1ecd7f07f59b66187122f47bc7c05b1edee27bb1d1",
     "mqo/measure.py": "585b1c249b1ad4f55c42c6f8971dad19099c868b3ba239add990e10fd2b37f46",
     "mqo/optimize.py": "5f7c98043f18dd437e06afc415eec98fb8bba9cf4f96539744a075e3edb1f761",
-    "mqo/packs.py": "e26b04b37d6876ad53afb2922366b10b1e2de9be370bf04b83a683da7309e52f",
+    "mqo/packs.py": "4d34a0abb6cf5795cbcc5f7846898326386ecc8b6f9aa143b1d762b84acae0e1",
     "mqo/pipeline.py": "b44022c7da6c3656b0362afd6ef1574c09d89d91ef45abbe27241b30f4192a64",
     "mqo/ramguard.py": "465230b023768442fcae7d4ea647e4c1f8f7d6d7fb000f3e83daa6294cbe1d02",
     "mqo/remote/__init__.py": "2ee932ba1cf3b9bbd909b2aa74741c15f946dd5ac4659baacff7a7b555d78da1",

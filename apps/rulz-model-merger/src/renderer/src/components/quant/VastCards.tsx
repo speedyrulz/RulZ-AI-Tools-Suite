@@ -106,7 +106,16 @@ function ExtraFilesChoice() {
   const form = useMeasure((s) => s.form)
   const patchForm = useMeasure((s) => s.patchForm)
   const files = useMeasure((s) => s.extraFiles)
-  if (files.length === 0) return <p className="text-[13px] text-muted">No other model files to upload. The check lists them when the workflow loads any.</p>
+  const checking = useMeasure((s) => s.checking)
+  if (files.length === 0) {
+    return (
+      <p className="text-[13px] text-muted">
+        {checking
+          ? 'Looking for the files the workflow loads...'
+          : 'No other model files to upload. The check lists them when the workflow loads any.'}
+      </p>
+    )
+  }
   return (
     <div className="space-y-3">
       <div className="text-[13px] font-medium">Other files</div>
