@@ -230,7 +230,10 @@ def test_continue_local_upload_and_conflict(tmp_path, monkeypatch):
         fleet.continue_run(key, 2, folder)
     machine.answer = lambda args, config: (0, [], b"") if args[0] == "jobs" else answer(args, config)
     calls = []
-    monkeypatch.setattr(rulz_files, "upload_file", lambda target, path, dest: calls.append(dest))
+    def upload(target, path, dest):
+        assert (folder.parent / f".{folder.name}.lock").exists()
+        calls.append(dest)
+    monkeypatch.setattr(rulz_files, "upload_file", upload)
     entry = fleet.continue_run(key, 2, folder)[0]
     assert len(calls) == 3 and all(__import__("re").fullmatch(
         r"models/sent/[0-9a-f]{12}/state_000004/(pulled.json|lora.safetensors|train_state.pt)", p) for p in calls)
@@ -361,7 +364,7 @@ def test_state_pruning_skips_upload_lock(tmp_path):
     inst = fleet.read()["instances"]["1"]
     state_listing(world, 4)
     old = Path(fleet.pull_states(inst, key)["folder"])
-    (old / ".upload.lock").touch()
+    (old.parent / f".{old.name}.lock").touch()
     state_listing(world, 5)
     fleet.pull_states(inst, key)
     assert old.exists()
@@ -408,7 +411,7 @@ def test_send_waits_for_state_pull_and_queued_pull(tmp_path):
     ({}, True),
     ({"download": {"states": "off"}}, False),
     ({"states_final": True}, False),
-    ({"state_pull_unsupported": True}, False),
+    ({"state_pull_unsupported": True}, True),
     ({"imported": True}, False),
 ])
 def test_send_only_counts_relevant_exhausted_state_pulls_as_failed(tmp_path, changes, failed):
@@ -433,5 +436,83 @@ def test_imported_states_are_skipped_and_returned_lost_run_is_pulled(tmp_path):
     fleet.schedule(fleet.read(), {"1": snap})
     assert ("pull_states", key) not in calls
     fleet.update_run(key, lambda r: r.update(imported=False))
+    world.clock.t += 15
     fleet.schedule(fleet.read(), {"1": snap})
     assert ("pull_states", key) in calls
+
+
+def test_final_state_pull_waits_for_local_end_observation(tmp_path):
+    world, key = state_world(tmp_path)
+    fleet, machine = world.fleet, world.machines["1"]
+    machine.running = None
+    fleet.update_run(key, lambda r: r.update(state="ended", ended=1, download={"states": "end"}))
+    state_listing(world)
+    calls = []
+    fleet.submit = lambda iid, lane, mark, func: calls.append((mark, func)) or True
+    snap = dict(machine.snapshot(), ok=True)
+    fleet.schedule(fleet.read(), {"1": snap})
+    world.clock.t += 14
+    fleet.schedule(fleet.read(), {"1": snap})
+    assert not any(mark == ("pull_states", key) for mark, _ in calls)
+    world.clock.t += 1
+    fleet.schedule(fleet.read(), {"1": snap})
+    next(func for mark, func in calls if mark == ("pull_states", key))()
+    assert fleet.load_run(key)["states_final"]
+
+
+def test_final_pull_rejects_state_older_than_previously_pulled(tmp_path):
+    world, key = state_world(tmp_path)
+    fleet = world.fleet
+    inst = fleet.read()["instances"]["1"]
+    state_listing(world, 5)
+    fleet.pull_states(inst, key)
+    state_listing(world, 4)
+    assert "older" in fleet.pull_states(inst, key, final=True)["error"]
+    assert not fleet.load_run(key).get("states_final")
+
+
+def test_second_state_pull_refuses_while_first_download_is_active(tmp_path):
+    world, key = state_world(tmp_path)
+    fleet = world.fleet
+    entry = {"run": key, "state": "going", "updated": world.clock.t, "pid": os.getpid()}
+    assert fleet._download_begin(entry, exclusive_run=True)
+    assert "already downloading" in fleet.pull_states(fleet.read()["instances"]["1"], key)["error"]
+
+
+def test_auto_continue_retries_transient_failure_at_most_three_times(tmp_path, monkeypatch):
+    world, key = state_world(tmp_path)
+    fleet, machine = world.fleet, world.machines["1"]
+    fleet.update_run(key, lambda r: r.update(state="lost", lost_at=world.clock.t, lost_intended="running", auto_continue=True))
+    machine.running = None
+    answer = machine.answer
+    machine.answer = lambda args, config: (0, {"done": False, "step": 4, "total": 100}, b"") if args[0] == "job" else answer(args, config)
+    calls = []
+    def fail(*args):
+        calls.append(1)
+        raise OSError("temporary failure")
+    monkeypatch.setattr(fleet, "continue_run", fail)
+    for _ in range(4):
+        fleet.auto_continue({"1": dict(machine.snapshot(), ok=True)})
+    rec = fleet.load_run(key)
+    assert len(calls) == 3 and rec["auto_continue_tries"] == 3
+    assert "temporary failure" in rec["auto_continue_note"] and "auto_continued_at" not in rec
+
+
+def test_auto_continue_refused_continue_is_not_retried(tmp_path, monkeypatch):
+    from rulz_fleet import Refused
+    world, key = state_world(tmp_path)
+    fleet, machine = world.fleet, world.machines["1"]
+    fleet.update_run(key, lambda r: r.update(state="lost", lost_at=world.clock.t, lost_intended="running", auto_continue=True))
+    machine.running = None
+    answer = machine.answer
+    machine.answer = lambda args, config: (0, {"done": False, "step": 4, "total": 100}, b"") if args[0] == "job" else answer(args, config)
+    calls = []
+    def refuse(*args):
+        calls.append(1)
+        raise Refused("not continuable")
+    monkeypatch.setattr(fleet, "continue_run", refuse)
+    for _ in range(2):
+        fleet.auto_continue({"1": dict(machine.snapshot(), ok=True)})
+    rec = fleet.load_run(key)
+    assert len(calls) == 1 and rec.get("auto_continued_at") is not None
+    assert rec["auto_continue_note"] == "not continuable"

@@ -789,6 +789,8 @@ class Fleet:
         for rec in self.runs(instance=iid, state="running"):
             rec.pop("auto_continued_at", None)
             rec.pop("auto_continue_note", None)
+            rec.pop("auto_continue_tries", None)
+            rec.pop("seen_ended_at", None)
             rec.update(state="lost", ended=self.now(), lost_at=self.now(), lost_intended=intended, final_pull=False,
                        error=rec.get("error") or f"the instance is {status}")
             self.save_run(rec)
@@ -937,6 +939,7 @@ class Fleet:
 
     def _close(self, st: dict, rec: dict, state: str, line: dict) -> None:
         """A run that was running and is not any more."""
+        rec.pop("seen_ended_at", None)
         rec.update(ended=self.now(), final_pull=True, fill=True, pull_fails=0, state_pull_fails=0)
         kind = {"done": "run_done", "error": "run_failed"}.get(state, "run_ended")
         self.event(st, kind, instance=rec["instance"], job=rec["job"], run=rec["key"], group=rec.get("group"),
@@ -1045,35 +1048,33 @@ class Fleet:
                 state = str(listing["base"]).rstrip("/") + "/" + "/".join(paths[0][:2])
             else:
                 folder = Path(local_state).resolve()
-                marker = self._read_json(folder / "pulled.json", {}) or {}
-                listed = any(Path(x.get("path", "")).resolve() == folder for x in rec.get("states_pulled") or [])
-                if marker.get("run") != key and not listed:
-                    raise Refused("The local state does not belong to this run.")
-                if not re.fullmatch(r"state_\d+", folder.name) or any(
-                        not (folder / n).is_file() for n in ("train_state.pt", "lora.safetensors")):
-                    raise Refused("The local folder is not a complete training state.")
-                jobs = target.agent_json("jobs", "--all")
-                if any(j.get("job", "").casefold() == rec["job"].casefold() for j in jobs):
-                    raise Refused("The target already has a job folder with that name.")
-                import rulz_files
-                state = f"models/sent/{uuid.uuid4().hex[:12]}/{folder.name}"
-                lock = folder / ".upload.lock"
+                lock = folder.parent / f".{folder.name}.lock"
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
                 try:
-                    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                    os.close(fd)
+                    marker = self._read_json(folder / "pulled.json", {}) or {}
+                    listed = any(Path(x.get("path", "")).resolve() == folder for x in rec.get("states_pulled") or [])
+                    if marker.get("run") != key and not listed:
+                        raise Refused("The local state does not belong to this run.")
+                    if not re.fullmatch(r"state_\d+", folder.name) or any(
+                            not (folder / n).is_file() for n in ("train_state.pt", "lora.safetensors")):
+                        raise Refused("The local folder is not a complete training state.")
+                    jobs = target.agent_json("jobs", "--all")
+                    if any(j.get("job", "").casefold() == rec["job"].casefold() for j in jobs):
+                        raise Refused("The target already has a job folder with that name.")
+                    import rulz_files
+                    state = f"models/sent/{uuid.uuid4().hex[:12]}/{folder.name}"
                     try:
-                        if any(not (folder / name).is_file() for name in ("lora.safetensors", "train_state.pt")):
-                            raise Refused("The local folder is not a complete training state.")
                         with tempfile.TemporaryDirectory(prefix=".rulz-marker-", dir=folder) as tmp:
                             marker_file = Path(tmp) / "pulled.json"
                             marker_file.write_text(json.dumps(marker or {"v": 1, "run": key}), encoding="utf-8")
                             rulz_files.upload_file(target, marker_file, f"{state}/pulled.json")
                             for name in ("lora.safetensors", "train_state.pt"):
                                 rulz_files.upload_file(target, folder / name, f"{state}/{name}")
-                    finally:
-                        lock.unlink(missing_ok=True)
-                except rulz_files.FilesError as e:
-                    raise Refused(str(e)) from e
+                    except rulz_files.FilesError as e:
+                        raise Refused(str(e)) from e
+                finally:
+                    lock.unlink(missing_ok=True)
         except (SystemExit, remote.Unreachable, OSError, ValueError) as e:
             raise Refused(str(e) or "The instance could not be reached.") from e
         entries = self.plan(rec["job"], config, sets=[f"resume_state={state}"], instance=iid,
@@ -1256,7 +1257,11 @@ class Fleet:
                     self.submit(iid, "io", ("fill", key), lambda inst=dict(inst), key=key: self.fill(inst, key))
                 modes = {**settings["download"], **(rec.get("download") or {})}
                 mode = self.states_mode(rec, settings)
-                state_final = rec.get("state") != "running" and rec.get("ended") and not snap.get("job_running")
+                ended = rec.get("state") != "running" and rec.get("ended") and not snap.get("job_running")
+                if ended and rec.get("seen_ended_at") is None:
+                    self.update_run(key, lambda r: r.setdefault("seen_ended_at", self.now()))
+                    rec["seen_ended_at"] = now
+                state_final = ended and now - rec["seen_ended_at"] >= 15
                 if not moving and not rec.get("imported") and mode != "off" and not rec.get("state_pull_unsupported"):
                     if state_final and not rec.get("states_final") and rec.get("state_pull_fails", 0) < PULL_RETRIES:
                         self.submit(iid, "io", ("pull_states", key),
@@ -1545,11 +1550,14 @@ class Fleet:
         with self.downloads_lock:
             self._download_store(entry)
 
-    def _download_begin(self, entry: dict) -> bool:
+    def _download_begin(self, entry: dict, *, exclusive_run: bool = False) -> bool:
         """Publish a download's first "going" entry unless a live process is moving the downloads folder; the check
         and the write are one step under the downloads lock."""
         with self.downloads_lock:
             if self._moving(fresh=True):
+                return False
+            if exclusive_run and any(e.get("run") == entry["run"] and e.get("state") == "going"
+                                     for e in self._downloads(15.0, raw=True)):
                 return False
             self._download_store(entry)
         return True
@@ -1579,8 +1587,8 @@ class Fleet:
         entry = {"run": key, "job": str(rec["job"]), "instance": int(rec["instance"]), "kinds": ["states"],
                  "state": "going", "started": self.now(), "updated": self.now(), "pid": os.getpid(),
                  "files_done": 0, "files_total": 0, "bytes_done": 0, "bytes_total": 0, "speed": 0.0}
-        if not self._download_begin(entry):
-            return {"error": "The downloads folder is being moved."}
+        if not self._download_begin(entry, exclusive_run=True):
+            return {"error": "The downloads folder is being moved or this run is already downloading."}
         failure, unsupported, soft = None, False, False
         result = {}
         try:
@@ -1599,6 +1607,8 @@ class Fleet:
                 raise ValueError(problem)
             if not files:
                 if final:
+                    if rec.get("states_pulled"):
+                        raise ValueError("the instance did not list a previously saved training state")
                     self.update_run(key, lambda r: r.update(states_final=True, state_pull_fails=0,
                                                              states_pulled_at=self.now(),
                                                              state_pull_note="the run saved no training state"))
@@ -1614,6 +1624,9 @@ class Fleet:
                     any(not isinstance(f.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) for f in files)):
                 raise ValueError("invalid training state listing")
             step = int(parts[0][1][6:])
+            known_steps = [s.get("step") for s in rec.get("states_pulled") or [] if isinstance(s.get("step"), int)]
+            if final and known_steps and step < max(known_steps):
+                raise ValueError("the instance listed an older training state")
             entry.update(files_total=len(files), bytes_total=sum(f["size"] for f in files))
             self._download_write(entry)
             folder.parent.mkdir(parents=True, exist_ok=True)
@@ -1667,7 +1680,7 @@ class Fleet:
                         continue
                     marker = json.loads((path / "pulled.json").read_text(encoding="utf-8"))
                     if marker.get("run") == key and int(old.get("step", -1)) < step:
-                        lock = path / ".upload.lock"
+                        lock = path.parent / f".{path.name}.lock"
                         try:
                             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                         except FileExistsError:
@@ -1676,9 +1689,8 @@ class Fleet:
                         os.close(fd)
                         try:
                             shutil.rmtree(path)
-                        except OSError:
+                        finally:
                             lock.unlink(missing_ok=True)
-                            raise
                     else:
                         kept.append(old)
                 except (OSError, ValueError, TypeError, KeyError):
@@ -2263,7 +2275,7 @@ class Fleet:
             inst, snap = st["instances"].get(iid) or {}, snaps.get(iid) or {}
             if (not rec.get("lost_at") or rec.get("lost_intended") != "running" or
                     not rec.get("auto_continue", self.interruptible(rec)) or rec.get("auto_continued_at") is not None or
-                    rec.get("stopped_by_user") or rec.get("continues", 0) >= 3 or inst.get("gone") or
+                    rec.get("stopped_by_user") or rec.get("continues", 0) >= 3 or rec.get("auto_continue_tries", 0) >= 3 or inst.get("gone") or
                     inst.get("status") != "running" or not snap.get("ok") or snap.get("job_running") or
                     inst.get("dispatching") or inst.get("pending")):
                 continue
@@ -2285,6 +2297,7 @@ class Fleet:
                 status = self.remote_for(inst).agent_json("job", rec["job"])
             except (SystemExit, remote.Unreachable, OSError, ValueError):
                 continue
+            transient = False
             if (status.get("done") or status.get("error") or
                     not isinstance(status.get("step"), (int, float)) or
                     not isinstance(status.get("total"), (int, float)) or status["step"] >= status["total"]):
@@ -2295,8 +2308,13 @@ class Fleet:
                     note = None
                 except (Refused, SystemExit, remote.Unreachable, OSError, ValueError) as e:
                     note = str(e) or type(e).__name__
+                    transient = isinstance(e, (SystemExit, remote.Unreachable, OSError)) or (
+                        isinstance(e, Refused) and isinstance(e.__cause__, (SystemExit, remote.Unreachable, OSError)))
             def mark(r):
-                r["auto_continued_at"] = self.now()
+                if transient:
+                    r["auto_continue_tries"] = r.get("auto_continue_tries", 0) + 1
+                else:
+                    r["auto_continued_at"] = self.now()
                 if note:
                     r["auto_continue_note"] = note
             self.update_run(rec["key"], mark)

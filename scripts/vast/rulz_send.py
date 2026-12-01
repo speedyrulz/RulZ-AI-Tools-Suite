@@ -1647,8 +1647,8 @@ class SendManager:
 
     def _states_failed(self, rec: dict, settings: dict) -> bool:
         return (not rec.get("imported") and self.fleet.states_mode(rec, settings) != "off" and
-                not rec.get("states_final") and not rec.get("state_pull_unsupported") and
-                rec.get("state_pull_fails", 0) >= rulz_fleet.PULL_RETRIES)
+                not rec.get("states_final") and (rec.get("state_pull_unsupported") or
+                rec.get("state_pull_fails", 0) >= rulz_fleet.PULL_RETRIES))
 
     def _ensure_downloads(self, rec: dict) -> None:
         """Destroy is chosen: every kind of file is downloaded at least at the end (once; a download that was off
