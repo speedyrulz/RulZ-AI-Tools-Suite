@@ -824,6 +824,12 @@ def step_line(step: dict) -> str:
 # ---------------------------------------------------------------- the account, watched in the background
 
 
+def notify_ledger_event(event: dict) -> None:  # MT: the ledger's budget / credit_low alerts go out as notifications
+    from . import watchers
+
+    watchers.post(event)
+
+
 class AccountWatch:
     """The account's credit and instances, read once a minute in a background thread and shared by every page (a page
     only reads `snapshot()`; it never waits on vast.ai). Runs only when an API key is there. `alerts` are the loud
@@ -838,6 +844,7 @@ class AccountWatch:
         self.data: dict = {"account": None, "error": "", "at": 0.0, "key": None}
         self.alerts: list[dict] = []
         self.stopping: dict[int, float] = {}
+        self.ledger = None  # MT: a rulzmusic.ledger.Ledger (start() makes one): every good account read is recorded
         self._force = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -855,6 +862,11 @@ class AccountWatch:
         with self._lock:
             old = self.data.get("account")
             self.data = {"account": acct or old, "error": error, "at": self.now(), "key": True}
+        if acct and self.ledger is not None:  # MT: record() also checks the alerts (once a day / once per low spell)
+            try:
+                self.ledger.record(acct)  # no new call to vast.ai; record() never raises
+            except Exception:  # noqa: BLE001
+                pass
         return self.snapshot()
 
     def snapshot(self) -> dict:
@@ -868,6 +880,13 @@ class AccountWatch:
     def start(self, enabled: bool = True) -> None:
         if not enabled or (self._thread is not None and self._thread.is_alive()):
             return
+        if self.ledger is None:  # MT: the ledger lives in the state home; made here so an import writes nothing
+            try:
+                from .. import ledger as spend_ledger
+
+                self.ledger = spend_ledger.Ledger(notify=notify_ledger_event, now=self.now)
+            except Exception as e:  # noqa: BLE001  (no ledger: the Spend panel stays hidden)
+                print(f"[ledger] {type(e).__name__}", flush=True)
         self._thread = threading.Thread(target=self._loop, name="rulz-vast-account", daemon=True)
         self._thread.start()
 
@@ -1730,11 +1749,145 @@ class VastUI:
                 ui.label("Your instances").classes("text-base font-medium")
                 self.inst_note = self.kit.hint("")
                 self.inst_box = ui.column().classes("w-full gap-0")
+            self.spend_card = self.kit.card()  # MT: the ledger's Spend panel
+            with self.spend_card:
+                self.build_spend()
             self.market_holder = ui.column().classes("w-full gap-3")
             self.market_view = MarketView(self)
             self.market_view.build(self.market_holder)
         background_tasks.create(self.paint_tab(self.watch.snapshot()), name="vast tab")
         self.watch.request()
+
+    # -- spend (the ledger: docs and wiki, "Spend")  # MT: ported from the source app's Spend panel
+
+    def spend_data(self, force: bool = False) -> dict | None:
+        """The panel's numbers (blocking: the ledger file, the Fleet's run records and, at most every 15 minutes,
+        one read-only call for vast.ai's billed charges). None when there is no ledger."""
+        from .. import ledger as spend_ledger
+
+        ledger = self.watch.ledger
+        if ledger is None:
+            return None
+        now = time.time()
+        rows = ledger.rows(spend_ledger.day_start(now, 31))
+        runs: list = []
+        members: dict = {}
+        getter = self.services.fleet_getter
+        if getter is not None:
+            try:
+                fleet = getter()
+                runs = fleet.runs()  # MT: this app's Fleet records only
+                members = dict(fleet.read().get("instances") or {})
+            except Exception:  # noqa: BLE001  (no run records: the per-run list is empty)
+                runs, members = [], {}
+        charges = None
+        market = self.services.get_market()
+        api = getattr(market, "api", None)
+        if api is not None and self.services.has_key():
+            charges = spend_ledger.charges_cached(api, spend_ledger.day_start(now, 29), now,
+                                                  ledger.home, now, force)
+        acct = self.watch.snapshot().get("account") or {}
+        return {"data": spend_ledger.panel_data(rows, runs, charges, now, acct.get("instances"), members),
+                "settings": ledger.settings()}
+
+    def build_spend(self) -> None:
+        def cols(*spec):
+            return [{"name": n, "label": label, "field": n, "align": a} for n, label, a in spec]
+
+        with ui.row().classes("w-full items-center gap-2"):
+            ui.label("Spend").classes("text-base font-medium")
+            ui.space()
+            ui.button("Refresh", icon="refresh", on_click=lambda: self.refresh_spend(True), color=None) \
+                .props("flat dense no-caps")
+        self.spend_lines = ui.column().classes("w-full gap-0")
+        ui.label("Whole vast.ai account").classes("rz-subhead")
+        self.spend_periods = ui.table(columns=cols(("period", "Period", "left"), ("billed", "Billed", "right"),
+                                                   ("estimated", "Estimated", "right")),
+                                      rows=[], row_key="period").props("dense flat square hide-pagination") \
+            .classes("rz-vast-table w-full")
+        ui.label(f"Each {APP} instance, last 7 days").classes("rz-subhead")
+        self.spend_instances = ui.table(columns=cols(("instance", "Instance", "left"), ("gpu", "GPU", "left"),
+                                                     ("estimated", "Estimated", "right"),
+                                                     ("billed", "Billed", "right"), ("idle", "Idle", "right"),
+                                                     ("stopped", "Stopped", "right")),
+                                        rows=[], row_key="instance").props("dense flat square hide-pagination") \
+            .classes("rz-vast-table w-full")
+        ui.label(f"Each {APP} run, last 30 days").classes("rz-subhead")
+        self.spend_runs = ui.table(columns=cols(("job", "Run", "left"), ("instance", "Instance", "left"),
+                                                ("cost", "Cost", "right")),
+                                   rows=[], row_key="key").props("dense flat square hide-pagination") \
+            .classes("rz-vast-table w-full")
+        self.kit.hint("A run's cost is what its instance billed while the run was on it. Two runs at once share it. "
+                      "The two instance and run tables list only instances this app rented or has in its Fleet.")
+        self.spend_settings = ui.row().classes("w-full items-end gap-3")
+        with self.spend_settings:
+            self.budget_input = ui.number("Daily budget for the whole account ($, 0 = none)", value=0, min=0,
+                                          step=1, format="%.2f").classes("w-80")
+            self.low_input = ui.number("Warn when the account's credit lasts under (hours, 0 = none)", value=0,
+                                       min=0, step=1).classes("w-96")
+            ui.button("Save", icon="save", on_click=lambda: self.save_spend_settings(), color=None) \
+                .props("outline dense no-caps")
+        self.spend_settings.visible = self.local  # MT: only a viewer on this PC changes the settings
+        self.spend_hint = self.kit.hint(
+            "When today's spend on the whole vast.ai account passes the budget, or the account's credit would last "
+            "less than the hours you set, a notification goes out once (choose where in Notifications)."
+            if self.local else "The budget and the credit alert can only be changed on the PC this app runs on.")
+
+    async def refresh_spend(self, force: bool = False) -> None:
+        await self.paint_spend(force)
+
+    async def paint_spend(self, force: bool = False) -> None:
+        from .. import ledger as spend_ledger
+
+        if not hasattr(self, "spend_periods") or not alive(self.spend_card):
+            return
+        try:
+            got = await run.io_bound(self.spend_data, force)
+        except Exception as e:  # noqa: BLE001
+            got = None
+            print(f"[ledger] {type(e).__name__}", flush=True)
+        if got is None or not alive(self.spend_card):
+            return
+        data, settings = got["data"], got["settings"]
+        money = spend_ledger.money
+        self.spend_lines.clear()
+        with self.spend_lines:
+            for line in spend_ledger.sentences(data):
+                ui.label(line).classes("rz-hint")
+        self.spend_periods.rows = [{"period": p["name"], "billed": money(p["billed"]) if p["billed"] is not None else "-",
+                                    "estimated": money(p["estimated"])} for p in data["periods"]]
+        self.spend_periods.update()
+        self.spend_instances.rows = [{"instance": spend_ledger.instance_name(r), "gpu": r["gpu"] or "-",
+                                      "estimated": money(r["estimated"]),
+                                      "billed": money(r["billed"]) if r["billed"] is not None else "-",
+                                      "idle": money(r["idle"]), "stopped": money(r["stopped"])}
+                                     for r in data["instances"]]
+        self.spend_instances.update()
+        self.spend_runs.rows = [{"key": r["key"], "job": r["job"] or r["key"], "instance": f"#{r['instance']}",
+                                 "cost": money(r["cost"])} for r in data["runs"]]
+        self.spend_runs.update()
+        if not self.tab.get("spend_inputs"):  # the boxes show the saved numbers once, then the viewer's own typing
+            self.tab["spend_inputs"] = True
+            self.budget_input.value = settings["daily_budget"]
+            self.low_input.value = settings["low_hours"]
+
+    async def save_spend_settings(self) -> None:
+        from .. import ledger as spend_ledger
+
+        if not self.local:  # MT: a remote viewer sees the numbers, never changes the settings
+            notify_page(LOCAL_ONLY, type="warning")
+            return
+        ledger = self.watch.ledger
+        if ledger is None or not ledger.settings_file:
+            notify_page("The settings file is not available.", type="warning")
+            return
+        values = {"daily_budget": self.budget_input.value, "low_hours": self.low_input.value}
+        try:
+            await run.io_bound(spend_ledger.save_settings, ledger.settings_file, values)
+        except OSError:
+            notify_page("The settings could not be saved.", type="warning")
+            return
+        notify_page("Saved.", type="positive")
 
     def build_nokey(self) -> None:
         ui.label("Connect your vast.ai account").classes("text-base font-medium")
@@ -1783,6 +1936,10 @@ class VastUI:
         self.nokey.visible = key is False
         self.credit_card.visible = key is not False
         self.inst_card.visible = key is not False
+        self.spend_card.visible = key is not False and self.watch.ledger is not None  # MT
+        if key is not False and self.watch.ledger is not None and time.time() - self.tab.get("spend_at", 0.0) >= 60.0:
+            self.tab["spend_at"] = time.time()
+            background_tasks.create(self.paint_spend(), name="vast spend")
         self.market_holder.visible = key is not False  # offers need the key too
         if key is False:
             self.alert_box.clear()
