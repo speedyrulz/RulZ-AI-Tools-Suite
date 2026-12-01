@@ -25,7 +25,7 @@ def fibo_sigmas(steps: int, image_seq_len: int) -> torch.Tensor:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=30, cfg=5.0, shift=None,
-           seed=0, skip_layer=-1, device="cuda", progress=None) -> torch.Tensor:
+           seed=0, skip_layer=-1, device="cuda", progress=None, context_latents=None) -> torch.Tensor:
     """Returns normalized, patchified latents [1, 128, H/16, W/16] (fp32), the trainer's layout. `shift` and
     `skip_layer` are accepted for the shared sampler signature and ignored (FIBO's shift comes from the image size)."""
     gen = torch.Generator("cpu").manual_seed(seed)
@@ -35,14 +35,15 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)
+    context = {"context_latents": [context_latents.to(device, torch.bfloat16)]} if context_latents is not None else {}
     n = len(sigmas) - 1
     for i in range(n):
         sigma, sigma_next = sigmas[i], sigmas[i + 1]
         t = sigma * 1000.0
         x = latents.to(torch.bfloat16)
-        pred = model(x, t, pos_embeds, pos_mask).float()
+        pred = model(x, t, pos_embeds, pos_mask, **context).float()
         if cfg != 1.0 and neg_embeds is not None:
-            uncond = model(x, t, neg_embeds, neg_mask).float()
+            uncond = model(x, t, neg_embeds, neg_mask, **context).float()
             pred = uncond + cfg * (pred - uncond)
         latents = latents + (sigma_next - sigma) * pred
         if progress:

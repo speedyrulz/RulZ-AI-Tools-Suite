@@ -743,7 +743,7 @@ def side_to_mp(side: int) -> float:
     return round(side * side / (1024 * 1024), 2)
 
 
-DATASET_KEYS = ("path", "resolutions", "repeats", "trigger", "class", "kind", "weight", "samples")
+DATASET_KEYS = ("path", "resolutions", "repeats", "trigger", "class", "kind", "weight", "samples", "control_dir")
 # the values the trainer acts on (trainer.build_scheduler, sample_sigmas, loss_weight): anything else is refused at
 # start, not taken as constant / failing at step 1 after the caching
 LR_SCHEDULERS = ("constant", "cosine", "linear", "rex", "cosine_restarts")
@@ -768,6 +768,7 @@ class DatasetSpec:
     subject_kind: str = "auto"  # LoRA Isolation: auto | person | thing | style
     weight: float = 1.0  # loss weight of every picture of this dataset (above 0; 1 = as is)
     samples: int = 0  # 0 = every image x repeats per epoch; N = at most N items of this dataset per epoch (a fresh draw)
+    control_dir: str = ""
 
 
 def soup_strength_list(text: str) -> list[float]:
@@ -1384,8 +1385,12 @@ class TrainConfig:
                                    1 if reps is None else int(reps), str(d.get("trigger") or "").strip(),
                                    str(d.get("class") or "").strip(), str(d.get("kind") or "auto").strip() or "auto",
                                    1.0 if d.get("weight") is None else float(d.get("weight")),
-                                   0 if d.get("samples") is None else int(d.get("samples"))))
+                                   0 if d.get("samples") is None else int(d.get("samples")),
+                                   str(d.get("control_dir") or "").strip()))
         return out
+
+    def has_edit_data(self) -> bool:
+        return any(spec.control_dir for spec in self.dataset_specs())
 
     def run_sides(self) -> list[int]:
         """The run's own training resolutions as square-equivalent side lengths (area = side^2), ascending, unique."""
@@ -2055,6 +2060,17 @@ class TrainConfig:
         for spec in self.dataset_specs():
             if not spec.path:
                 raise ValueError("No dataset: pick at least one (datasets), or set dataset_dir")
+            if spec.control_dir:
+                root = Path(spec.path).resolve()
+                control = (root / spec.control_dir).resolve()
+                if control == root or not control.is_relative_to(root):
+                    raise ValueError(f"The control folder must be a subfolder of the dataset folder {root}: "
+                                     f"{spec.control_dir!r} is not")
+                if self.model_arch and self.model_arch != "auto":
+                    from .archs import arch_by_name
+
+                    if not getattr(arch_by_name(self.model_arch), "supports_edit", False):
+                        raise ValueError("edit training is only supported for FIBO 2.0")
             if spec.repeats < 1:
                 raise ValueError(f"Dataset {spec.path}: repeats must be at least 1, got {spec.repeats}")
             if not spec.weight > 0:

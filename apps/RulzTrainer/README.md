@@ -11,8 +11,8 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 
 - **MOSS-Image** (5B single-stream DiT by OpenMOSS), both the **Base** and **SFT** checkpoints. Output LoRAs load
   directly in ComfyUI with the standard *Load LoRA* node.
-- **Bria FIBO 2.0** (8B): train on dev, use on Edit Turbo; the LoRAs load in diffusers, not ComfyUI
-  ([details](#fibo-20-bria-training-on-dev-using-the-lora-on-edit-turbo)).
+- **Bria FIBO 2.0** (8B): train on dev, use on Edit Turbo; edit training since 4.22.0 is not yet tested on the real model; the LoRAs load in diffusers, not
+  ComfyUI ([details](#fibo-20-bria-training-on-dev-using-the-lora-on-edit-turbo)).
 - **Krea 2** (12B): train on Raw, use on Turbo ([details](#krea-2-training-on-raw-using-the-lora-on-turbo)).
 - **Qwen-Image 2.1** (7B): text-to-image LoRAs on one 16 GB card, with Fizgig's training adapter
   ([details](#qwen-image-21)).
@@ -3753,7 +3753,7 @@ detected from the model; `model_arch: auto`). The repo is gated: accept its term
   edited = pipe(prompt=vgl(scene), image=source, num_inference_steps=4, guidance_scale=1.0).images[0]
   ```
 
-- **Not yet:** edit-pair training (source + target + instruction) and the `text_render` text images. Single files
+- **Not yet:** the `text_render` text images. Single files
   and the turbo LoRA for previews come from Comfy-Org (see [Model sources](#model-sources-and-quantization) and
   [Turbo LoRA for samples](#turbo-lora-for-samples)).
 
@@ -3774,8 +3774,39 @@ above. On a 16 GB card the bf16 transformer needs offloading (`pipe.enable_seque
 The LoRA file loads into diffusers' transformer without warnings, and with the same LoRA the diffusers model and
 RulZ AI Trainer's produce bit-identical outputs. Note what an edit does, though: Edit Turbo conditions on the source
 image, so a text-to-image LoRA shifts an edit toward the trained identity only partly; it does not replace the face
-in a photo of someone else. Replacing identities in edits needs edit-pair training (not supported yet). Generation
+in a photo of someone else. Replacing identities in edits needs edit-pair training (see
+[Edit training (since 4.22.0)](#edit-training-since-4220) below). Generation
 with the LoRA (dev, or Turbo given no source image) carries the full identity.
+
+### Edit training (since 4.22.0)
+
+FIBO 2.0 can train edit LoRAs from before / after picture pairs:
+
+- **Folder layout.** Put each target picture (the result after the edit) in the dataset folder (`dataset/photo.png`),
+  its matching control picture (the picture before the edit) in a control subfolder with the same relative path and file
+  stem (`dataset/control/photo.png`, any supported image extension), and the edit instruction in `dataset/photo.txt` (a
+  `.json` caption with `edit_instruction` also works).
+- **Enabling it.** On the Train tab, set **Control folder (edit pairs)** on the dataset row (usually `control`, or another
+  relative subfolder; config key `control_dir` in the dataset entry). Absolute paths and paths outside the dataset are
+  refused. Leave it empty for normal text-to-image training, where pictures in `control/` also train as ordinary pictures.
+- **Pairing and aspect ratio.** Each training picture pairs with exactly one control picture by relative path and file
+  stem; missing or duplicate matches stop the run before training starts. The control picture is center-cropped to the
+  training picture's bucket size, so pairs should share the same aspect ratio.
+- **Conditioning.** The edit instruction is encoded together with the control picture, as ComfyUI's **TextEncodeFibo2**
+  does with one image. A plain `.txt` instruction gets the trigger word in front, as any caption does. A `.json`
+  caption's `edit_instruction` is kept as written, with the trigger word before the instruction.
+- **Samples and probes.** Likeness probes are off during edit training. Sample previews also render the first 3 edit
+  pairs using their control pictures and instructions, named `edit_<stem>_step<step>_<n>.png`; the Monitor shows them
+  as numbered prompts.
+- **Refused in this version.** Edit runs refuse races, full fine-tune, identity loss, region-weighted loss, region sweeps
+  and held-out images, training maps, LoRA Isolation, video, trigger-word attention localizing (`attn_localize`), reward
+  steps, self-training, resolution step-up, and sample or probe rendering on a second GPU (`sample_async` / `probe_async`).
+  Remote render and parallel jobs on data-parallel runs are switched off with a log line.
+- **Status and check run.** Not yet tested on the real model. Queue the `fibo2_edit` case with
+  `python -m rulztrainer.checkrun queue --config base.yaml --only fibo2_edit --tag <tag>`. After it trains, run
+  `python -m rulztrainer.checkrun edit-check <tag>` on the machine holding the job to compare right and shuffled controls.
+- **Using the LoRA.** Load it in diffusers' `BriaFibo2Pipeline` on `Fibo-2.0-dev` or `Fibo-2.0-edit-turbo`, and pass
+  the control picture as the image to edit (`image=source`), as in the example above. FIBO LoRAs do not load in ComfyUI.
 
 ## Krea 2: training on Raw, using the LoRA on Turbo
 

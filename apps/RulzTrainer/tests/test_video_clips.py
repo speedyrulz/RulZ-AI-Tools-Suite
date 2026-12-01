@@ -344,7 +344,7 @@ def test_dataset_clip_items_latents_and_batches(tmp_path, monkeypatch):
 
     # batches: clips with clips, latents [B, C, T, h, w] and no region maps
     batcher = D.BucketBatcher(items, 1, 0)
-    assert (clip.width, clip.height, 9) in batcher.buckets
+    assert (clip.width, clip.height, 9, False) in batcher.buckets  # the last: has a reference picture (4.22.0)
     for it in items:
         save_file({"embeds": torch.zeros(3, 8)}, str(it.text_path))
     save_file({"embeds": torch.zeros(1, 8)}, str(D.dropout_text_path(cfg)))

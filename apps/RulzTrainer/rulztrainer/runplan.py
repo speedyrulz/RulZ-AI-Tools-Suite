@@ -32,6 +32,63 @@ import os
 import re
 from pathlib import Path
 
+
+# what an edit run (a dataset with control_dir) sets for itself before it is checked: the likeness probes and
+# everything that reads them are off (nothing scores how well an edit was learnt: the edit samples are judged by eye),
+# as the wizard's style and object goals do (webui.NO_LIKENESS_OFF)
+EDIT_PROBES_OFF = {"probe_every": 0, "probe_checks": [], "face_refs": [], "body_refs": [], "probe_face_prompt": "",
+                   "probe_body_prompt": "", "likeness_best_min_kept": 0.0, "block_audit_every": 0,
+                   "likeness_lr_control": False, "likeness_curriculum": False, "likeness_patience": 0,
+                   "reward_probe_every": 0, "crop_augment": "none"}
+EDIT_PROBES_NOTE = "Edit training: likeness probes are off; judge the samples"
+
+
+def edit_run_settings(cfg) -> list[str]:
+    """An edit run's own settings, set on cfg in place before check_edit_settings and validate; returns the log lines
+    saying what was changed (nothing for a run without control_dir). Probes off (EDIT_PROBES_OFF); remote_render auto
+    and parallel_jobs (both on by default) off, because the helper and the side GPUs render without the control
+    pictures."""
+    if not cfg.has_edit_data():
+        return []
+    for key, value in EDIT_PROBES_OFF.items():
+        setattr(cfg, key, list(value) if isinstance(value, list) else value)
+    notes = [EDIT_PROBES_NOTE]
+    if cfg.remote_render != "off":
+        cfg.remote_render = "off"
+        notes.append("Edit training: remote_render is off (the render helper has no control pictures); samples "
+                     "render here")
+    if cfg.multi_gpu == "data_parallel" and cfg.parallel_jobs:
+        cfg.parallel_jobs = False
+        notes.append("Edit training: parallel_jobs is off (samples and caching on the first GPU only); the training "
+                     "steps still use every GPU")
+    return notes
+
+
+def check_edit_settings(cfg) -> None:
+    """Refuse auxiliary paths that do not carry edit references (after edit_run_settings)."""
+    if not cfg.has_edit_data():
+        return
+    checks = (
+        (cfg.race or cfg.race_follow or bool(cfg.race_configs), "race / relay / race_configs"),
+        (cfg.finetune, "finetune"),
+        (cfg.id_loss_weight > 0, "id_loss_weight"),
+        (cfg.region_weights or bool(cfg.region_class_weights) or cfg.region_steer, "region-weighted loss"),
+        (cfg.wants_region_sweep(), "region_sweep_every / holdout_images"),
+        (cfg.training_maps, "training_maps"),
+        (cfg.isolation, "isolation (LoRA Isolation / DOP)"),
+        (cfg.train_frames > 1, "train_frames"),
+        (cfg.sample_async, "sample_async"),
+        (cfg.attn_localize, "attn_localize"),
+        (cfg.probe_async, "probe_async"),
+        (cfg.remote_render != "off", "remote_render"),
+        (cfg.reward_steps > 0, "reward_steps"),
+        (cfg.selftrain, "selftrain"),
+        (cfg.resolution_step_up, "resolution_step_up (requires likeness probes)"),
+    )
+    for enabled, setting in checks:
+        if enabled:
+            raise ValueError(f"Edit training does not support {setting}")
+
 # Klein 4B is the 9B's class at its own size (3072 wide, 24 heads, 5 double + 20 single blocks, 7680 text features)
 KLEIN_4B_CONFIG = dict(context_in_dim=7680, hidden_size=3072, num_heads=24, depth=5, depth_single_blocks=20)
 # The transformer class of each family: (module under rulztrainer, class[, constructor arguments]). The H3 image variants train the same

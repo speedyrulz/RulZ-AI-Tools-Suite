@@ -69,6 +69,8 @@ class Item:
     # of all of them is picked at random
     alt_captions: list = field(default_factory=list)
     alt_text_paths: list = field(default_factory=list)
+    ref: Path | None = None
+    ref_latent_path: Path | None = None
 
     def all_text_paths(self) -> set[str]:
         """Every cached text this picture can train on (caption dropout's aside)."""
@@ -78,6 +80,10 @@ class Item:
     def tokens(self) -> int:
         """Latent cells of the item (16 px each, every latent frame): what its memory and time grow with."""
         return (self.width // 16) * (self.height // 16) * max(1, self.latent_frames)
+
+    @property
+    def model_tokens(self) -> int:
+        return self.tokens * (2 if self.ref is not None else 1)
 
     @property
     def key(self) -> str:
@@ -217,23 +223,33 @@ def load_image_fit(path: Path, w: int, h: int, src_box=None) -> Image.Image:
     return ImageOps.fit(img, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
 
 
-def read_caption(image: Path, cfg: TrainConfig, trigger: str | None = None) -> str:
+def read_caption(image: Path, cfg: TrainConfig, trigger: str | None = None, edit: bool = False) -> str:
     """The image's caption: the architecture picks the file (FIBO 2.0 prefers a structured <name>.json caption), cleans
     a JSON caption the way the model was trained, and puts the trigger word (its dataset's, else the run's) where it
-    belongs."""
+    belongs. edit (a picture of an edit dataset): a JSON caption with a text edit_instruction is kept as written (the
+    edit encoder parses it as ComfyUI does) and the trigger word goes before the instruction."""
     arch = get_arch(cfg)
     cap = arch.caption_file(image, cfg)
     text = read_caption_text(cap).strip() if cap.is_file() else ""
     if cap.suffix.lower() == ".json" and text:
+        try:
+            obj = json.loads(text) if edit else None
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and isinstance(obj.get("edit_instruction"), str):
+            trig = cfg.trigger_word if trigger is None else trigger
+            if trig:
+                obj["edit_instruction"] = f"{trig}, {obj['edit_instruction']}"
+            return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
         text = arch.clean_prompt(text)
     return arch.add_trigger(text, cfg.trigger_word if trigger is None else trigger)
 
 
-def read_captions(image: Path, cfg: TrainConfig, trigger: str | None = None) -> list[str]:
+def read_captions(image: Path, cfg: TrainConfig, trigger: str | None = None, edit: bool = False) -> list[str]:
     """The picture's captions, each with the trigger word: one (read_caption) unless caption_lines is on and the
     caption is a plain-text file, then one per non-empty line (the same line twice counts once). A file with no
     line in it is the one empty caption, as without the setting."""
-    first = read_caption(image, cfg, trigger)
+    first = read_caption(image, cfg, trigger, edit=edit)
     if not cfg.caption_lines:
         return [first]
     arch = get_arch(cfg)
@@ -282,6 +298,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             raise FileNotFoundError(f"Dataset dir not found: {spec.path}")
     (cfg.resolved_cache_dir() / "text").mkdir(parents=True, exist_ok=True)
     arch = get_arch(cfg)
+    if any(s.control_dir for s in specs) and not arch.supports_edit:
+        raise ValueError("edit training is only supported for FIBO 2.0")
     tag = arch.latent_tag  # latents of another VAE get their own files
     clip_frames = arch.snap_frames(cfg.train_frames) if cfg.train_frames > 1 and arch.supports_video else 1
     if clip_frames > 1:
@@ -293,8 +311,13 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
     summary = []
     for spec in specs:
         root = Path(spec.path)
+        control = (root / spec.control_dir).resolve() if spec.control_dir else None
         if not root.is_dir():
             raise FileNotFoundError(f"Dataset dir not found: {root}")
+        if control is not None and (control == root.resolve() or not control.is_relative_to(root.resolve())):
+            # inside the dataset, so copying the dataset and sending it to vast.ai carry the control pictures along
+            raise ValueError(f"The control folder must be a subfolder of the dataset folder {root}: "
+                             f"{spec.control_dir!r} is not")
         cache = cfg.dataset_cache_dir(root)
         (cache / "latents").mkdir(parents=True, exist_ok=True)
         sides = cfg.dataset_sides(spec)
@@ -302,9 +325,22 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         n_skipped_videos = 0
         folders: dict[str, list[int]] = {}  # folder_repeats: folder -> [its N, pictures]
         first_item = len(items)
+        controls = {}
+        if control and control.is_dir():
+            for ref in sorted(control.rglob("*")):
+                if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not skipped(ref, control):
+                    rel = ref.relative_to(control)
+                    controls.setdefault((rel.parent, rel.stem), []).append(ref)
+        used = set()
+        missing = []
+        aspect_mismatch = 0
         for p in sorted(root.rglob("*")):
+            if control and p.resolve().is_relative_to(control):
+                continue
             mult, folder = folder_repeat_of(p, root) if cfg.folder_repeats else (1, "")
             if p.suffix.lower() in VIDEO_EXTS and not skipped(p, root):
+                if control:
+                    raise ValueError("edit datasets are pictures only")
                 if clip_frames > 1:
                     clip = _clip_item(p, cfg, spec, root, cache, tag, clip_frames, arch)
                     if clip is not None:
@@ -317,16 +353,30 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 else:
                     n_skipped_videos += 1
                 continue
-            if p.suffix.lower() not in IMAGE_EXTS or skipped(p, root):
+            if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS or skipped(p, root):
                 continue
+            ref = None
+            if control:
+                rel = p.relative_to(root)
+                matches = controls.get((rel.parent, rel.stem), [])
+                if len(matches) > 1:
+                    raise ValueError(f"Multiple control pictures for {p}: " + ", ".join(map(str, matches)))
+                if not matches:
+                    missing.append(p)
+                    continue
+                ref = matches[0]
+                used.add(ref)
             try:
                 w, h, transparent = upright_header(p)
             except Exception as e:  # noqa: BLE001
                 log.warning("Skipping unreadable image %s: %s", p, e)
                 continue
             n_images += 1
+            if ref:
+                rw, rh = upright_size(ref)
+                aspect_mismatch += abs((rw / rh) / (w / h) - 1) > 0.02
             colour = file_colour_tag(p)
-            captions = read_captions(p, cfg, spec.trigger or cfg.trigger_word)
+            captions = read_captions(p, cfg, spec.trigger or cfg.trigger_word, edit=ref is not None)
             caption, alts = captions[0], captions[1:]
             if folder:
                 folders.setdefault(folder, [mult, 0])[1] += 1
@@ -340,14 +390,23 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 items.append(Item(
                     image=p, caption=caption, width=bw, height=bh,
                     latent_path=cache / "latents" / f"{stem}{tag}.safetensors",
-                    latent_flip_path=((cache / "latents" / f"{stem}_flip{tag}.safetensors") if cfg.flip_augment
+                    latent_flip_path=((cache / "latents" / f"{stem}_flip{tag}.safetensors") if cfg.flip_augment and not ref
                                       else None),
-                    text_path=text_cache_path(cfg, caption),
+                    text_path=edit_text_cache_path(cfg, caption, ref, bw, bh) if ref else text_cache_path(cfg, caption),
                     region_path=cache / "regions" / f"{stem}_regions.safetensors",
                     side=side, repeats=spec.repeats * mult, dataset=str(root), repeat_mult=mult,
-                    alt_captions=alts, alt_text_paths=[text_cache_path(cfg, c) for c in alts],
+                    alt_captions=alts, alt_text_paths=[edit_text_cache_path(cfg, c, ref, bw, bh) if ref else text_cache_path(cfg, c) for c in alts],
+                    ref=ref, ref_latent_path=(cache / "latents" / f"{_hash(latent_key(ref))}_{bw}x{bh}{tag}.safetensors") if ref else None,
                     loss_scale=float(spec.weight),
                 ))
+        if missing:
+            raise ValueError(f"{len(missing)} target picture(s) missing control pictures (a control picture has the "
+                             "same subfolder and file name as its picture, letter case included, any image type): "
+                             + ", ".join(map(str, missing[:10])))
+        if control:
+            log.info("Dataset %s: %d orphan control picture(s) ignored", root, sum(len(v) for v in controls.values()) - len(used))
+            if aspect_mismatch:
+                log.warning("Dataset %s: %d control picture(s) differ in aspect ratio by more than 2%%", root, aspect_mismatch)
         for folder, (n, count) in sorted(folders.items()):
             log.info("Dataset %s: folder %s: %d picture%s, %d repeat%s per epoch (from its name%s)", root, folder,
                      count, "" if count == 1 else "s", n * spec.repeats, "" if n * spec.repeats == 1 else "s",
@@ -459,8 +518,12 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     uncaptioned: list[Path] = []
     triggered: list[Path] = []
     n_images = n_videos = 0
+    control_dirs = [(root / s.control_dir).resolve() for s in cfg.dataset_specs()
+                    if s.control_dir and Path(s.path).resolve() == root.resolve()
+                    and (root / s.control_dir).resolve() != root.resolve()
+                    and (root / s.control_dir).resolve().is_relative_to(root.resolve())]
     for p in sorted(root.rglob("*")):
-        if skipped(p, root):
+        if skipped(p, root) or any(p.resolve().is_relative_to(d) for d in control_dirs):
             continue
         if p.suffix.lower() in VIDEO_EXTS:
             n_videos += 1
@@ -617,7 +680,7 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
     out = list(items)
     added = {"face_crop": 0, "bust_crop": 0}
     for it in items:
-        if it.category != "image":
+        if it.category != "image" or it.ref is not None:
             continue
         rec = analysis.get(str(it.image.resolve()))
         if not rec or not rec.get("bbox") or rec.get("det", 0.0) < 0.5:
@@ -694,7 +757,8 @@ def dropout_text_path(cfg: TrainConfig) -> Path:
 
 def latents_todo(items: list[Item], cfg: TrainConfig) -> list[Item]:
     return [it for it in items if cfg.recache or not it.latent_path.exists()
-            or (it.latent_flip_path and not it.latent_flip_path.exists())]
+            or (it.latent_flip_path and not it.latent_flip_path.exists())
+            or (it.ref_latent_path and not it.ref_latent_path.exists())]
 
 
 def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes: list | None = None) -> None:
@@ -735,6 +799,10 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         if it.latent_flip_path:
             lat_f = enc(v, t.flip(-1))
             save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
+        if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
+            img = load_image_fit(it.ref, it.width, it.height)
+            ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
+            save_safetensors({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path)
 
     count = [0]
 
@@ -787,16 +855,17 @@ class LatentPrefetch:
 
 def text_jobs(items: list[Item], cfg: TrainConfig, extra_prompts: list[str] | None = None) -> tuple[dict, int]:
     """(cache path -> text for every prompt still missing, total prompt count)."""
-    jobs: dict[Path, str] = {}
+    jobs: dict[Path, tuple] = {}
     for it in items:
-        jobs.setdefault(it.text_path, it.caption)
+        ref_job = (it.ref, it.width, it.height) if it.ref else None
+        jobs.setdefault(it.text_path, (it.caption, ref_job))
         for c, tp in zip(it.alt_captions, it.alt_text_paths):  # caption_lines: its other lines
-            jobs.setdefault(tp, c)
+            jobs.setdefault(tp, (c, ref_job))
         if it.dop_text_path is not None and it.dop_caption is not None:  # LoRA Isolation's trigger-free captions
-            jobs.setdefault(it.dop_text_path, it.dop_caption)
-    jobs.setdefault(dropout_text_path(cfg), dropout_prompt(cfg))
+            jobs.setdefault(it.dop_text_path, (it.dop_caption, None))
+    jobs.setdefault(dropout_text_path(cfg), (dropout_prompt(cfg), None))
     for p in extra_prompts or []:
-        jobs.setdefault(text_cache_path(cfg, p), p)
+        jobs.setdefault(text_cache_path(cfg, p), (p, None))
     return {k: v for k, v in jobs.items() if cfg.recache or not k.exists()}, len(jobs)
 
 
@@ -834,7 +903,10 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
 
     if encode_batch_fn is None:
         if encode_fn is not None:
-            encode_batch_fn = lambda te, tok, texts, n: [encode_fn(te, tok, t, n) for t in texts]  # noqa: E731
+            def encode_batch_fn(te, tok, texts, n, images=None):
+                if images is None:
+                    return [encode_fn(te, tok, t, n) for t in texts]
+                return [encode_fn(te, tok, t, n, image=image) for t, image in zip(texts, images)]
         else:
             encode_batch_fn = get_arch(cfg).encode_prompts
 
@@ -851,7 +923,13 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
     @torch.no_grad()
     def encode(worker, batch):
         try:
-            embs = encode_batch_fn(worker[0], worker[1], [text for _, text in batch], cfg.max_token_length)
+            texts = [job[0] for _, job in batch]
+            refs = [job[1] for _, job in batch]
+            if refs[0] is not None:
+                images = [load_image_fit(*ref) for ref in refs]
+                embs = encode_batch_fn(worker[0], worker[1], texts, cfg.max_token_length, images=images)
+            else:
+                embs = encode_batch_fn(worker[0], worker[1], texts, cfg.max_token_length)
         except torch.OutOfMemoryError:
             if len(batch) == 1:
                 raise
@@ -861,7 +939,7 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
             encode(worker, batch[:half])
             encode(worker, batch[half:])
             return
-        for (path, text), emb in zip(batch, embs):
+        for (path, (text, _)), emb in zip(batch, embs):
             save_safetensors({"embeds": emb.contiguous()}, path, metadata={"prompt": text[:2000]})
 
     count = [0]
@@ -871,7 +949,12 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
         if progress:
             progress(count[0], len(todo))
 
-    batches = text_batches(list(todo.items()), size=max(1, int(batch_size)))
+    batches = []
+    for has_ref in (False, True):
+        group = [(p, job) for p, job in todo.items() if (job[1] is not None) == has_ref]
+        by_path = dict(group)
+        batches.extend([[(p, by_path[p]) for p, _ in batch] for batch in
+                        text_batches([(p, job[0]) for p, job in group], size=max(1, int(batch_size)))])
     run_queue([(w, w[2]) for w in workers], batches, lambda w, batch: encode(w[0], batch), on_done=done)
 
 
@@ -893,6 +976,11 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
     if arch == "sdxl":
         tag += _sdxl_text_tag(cfg)
     return cfg.resolved_cache_dir() / "text" / f"{_hash(prompt)}_{length}{tag}.safetensors"
+
+
+def edit_text_cache_path(cfg: TrainConfig, prompt: str, ref: Path, w: int, h: int) -> Path:
+    plain = text_cache_path(cfg, prompt)
+    return plain.with_name(f"{_hash('edit|' + prompt + '|' + latent_key(ref) + f'|{w}x{h}')}_{plain.name.split('_', 1)[1]}")
 
 
 def _sdxl_text_tag(cfg: TrainConfig) -> str:
@@ -942,9 +1030,9 @@ class BucketBatcher:
         self.reg_buckets: dict[tuple[int, int], list[Item]] = {}
         for it in items:
             if getattr(it, "reg", False):
-                self.reg_buckets.setdefault((it.width, it.height, it.frames), []).append(it)
+                self.reg_buckets.setdefault((it.width, it.height, it.frames, False), []).append(it)
                 continue
-            self.buckets.setdefault((it.width, it.height, it.frames), []).extend([it] * max(1, int(it.repeats or 1)))
+            self.buckets.setdefault((it.width, it.height, it.frames, it.ref is not None), []).extend([it] * max(1, int(it.repeats or 1)))
         # dataset_samples: per dataset and size bucket, how many of its entries an epoch keeps
         self.cap_quota: dict[tuple, int] = {}
         self._cap_parts: dict[str, tuple[dict, dict, int]] = {}
@@ -1092,12 +1180,21 @@ class BucketBatcher:
                 yield b
 
 
+class LoadedBatch(tuple):
+    def __new__(cls, values, ref_latents=None):
+        result = super().__new__(cls, values)
+        result.ref_latents = ref_latents
+        return result
+
+
 def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     """Returns latents [B,128,h,w], embeds [B,S,4096], mask [B,S], regions (RegionBatch | None). A batch of video clips
     gives latents [B, C, T, h, w] and no regions (the face and region features read pictures).
 
     Only this function knows whether the flipped latent was picked, so it flips the region map (and mirrors
     its landmarks) to match."""
+    if batch and any(it.ref is not None for it in batch) and not all(it.ref is not None for it in batch):
+        raise ValueError("A batch cannot mix items with and without reference images")
     from .regions import flip_region_map, load_region_map, uniform_region_map
 
     pad_embeds = get_arch(cfg).pad_embeds
@@ -1132,4 +1229,5 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     if want_regions:
         regions = RegionBatch(torch.stack([m.weight for m in maps]), torch.stack([m.prior for m in maps]), maps,
                               [str(p) for p in paths])
-    return torch.stack(latents), embeds, mask, regions
+    refs = torch.stack([load_file(str(it.ref_latent_path))["latent"] for it in batch]) if batch[0].ref else None
+    return LoadedBatch((torch.stack(latents), embeds, mask, regions), refs)

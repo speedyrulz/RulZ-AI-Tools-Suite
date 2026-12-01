@@ -2000,10 +2000,24 @@ class DatasetPicker:
         self.on_change = on_change
         self.listeners: list = []  # called when rows are added or removed (the wizard's dataset choices)
         self.tick_listeners: list = []  # called when a row is ticked or unticked or its settings change
+        self._show_edit: bool = False
         self.box = ui.column().classes("w-full gap-1")
         with self.box:
             self.empty = ui.label("No datasets yet: create one on the Dataset tab, or add a folder you already have.") \
                 .classes("rz-hint")
+
+    def set_edit_visible(self, visible: bool) -> None:
+        self._show_edit = bool(visible)
+        for r in self.rows.values():
+            r["ctrl"].visible = self._show_edit
+
+    def control_dir_for(self, path: str) -> str:
+        r = self.rows.get(self.key(path))
+        return str(r["ctrl"].value or "").strip() if r else ""
+
+    def control_dirs(self) -> dict[str, str]:
+        return {r["path"]: str(r["ctrl"].value or "").strip()
+                for r in self.rows.values() if str(r["ctrl"].value or "").strip()}
 
     @staticmethod
     def key(path) -> str:
@@ -2020,7 +2034,7 @@ class DatasetPicker:
                 continue
             d = {"path": r["path"], "resolutions": sorted(float(x) for x in (r["res"].value or [])),
                  "repeats": max(1, int(r["rep"].value or 1))}
-            for key, el in (("trigger", r["trig"]), ("class", r["cls"])):
+            for key, el in (("trigger", r["trig"]), ("class", r["cls"]), ("control_dir", r["ctrl"])):
                 if str(el.value or "").strip():
                     d[key] = str(el.value).strip()
             if r["kind"].value and r["kind"].value != "auto":
@@ -2050,6 +2064,7 @@ class DatasetPicker:
             r["kind"].value = str(d.get("kind") or "auto")
             r["wt"].value = 1.0 if d.get("weight") is None else float(d.get("weight"))
             r["smp"].value = int(d.get("samples") or 0)
+            r["ctrl"].value = str(d.get("control_dir") or "")
             r["use"].value = True
         self.changed()
 
@@ -2098,12 +2113,16 @@ class DatasetPicker:
                     .tooltip("LoRA Isolation: a person gets the fused trigger and the side-by-side pairs with "
                              "strangers, an animal or thing the fused trigger only, a style keeps its trigger as "
                              "written. auto: a person when the class is one.")
-        for el in (res, rep, wt, smp, trig, cls, kind):
+                ctrl = ui.input("Control folder (edit pairs)", placeholder="control").props("dense").classes("w-44") \
+                    .tooltip("For FIBO 2.0 edit training: a folder (usually `control`) holding the picture before "
+                             "the edit, with the same name as each training picture. Empty for normal training.")
+                ctrl.visible = self._show_edit
+        for el in (res, rep, wt, smp, trig, cls, kind, ctrl):
             el.bind_enabled_from(use, "value")
-        for el in (use, res, rep, wt, smp, trig, cls, kind):
+        for el in (use, res, rep, wt, smp, trig, cls, kind, ctrl):
             el.on_value_change(lambda _: self.changed())
         self.rows[key] = {"path": path, "row": row, "use": use, "info": info, "res": res, "rep": rep, "trig": trig,
-                          "cls": cls, "kind": kind, "wt": wt, "smp": smp}
+                          "cls": cls, "kind": kind, "wt": wt, "smp": smp, "ctrl": ctrl}
         self.empty.visible = False
         for fn in self.listeners:
             fn()
@@ -2193,6 +2212,7 @@ class Form:
         self.family_mirrors: dict[str, list] = {}  # form key -> the wizard's own controls for the setting
         self.family_options: dict[int, tuple] = {}  # control id -> (control, its full options), kept while filtered
         self.family_limited: set[str] = set()  # the form keys the picked model restricts right now
+        self.family_callbacks: list = []  # called with (family,) when apply_family_support updates the model
         self.preset_sync = False  # True while from_config moves the preset switch (its on_change must not re-apply)
         self.loading = False  # True while from_config fills the widgets
         self.target_family = TrainConfig().arch_name()  # the family whose default LoRA targets the boxes started from
@@ -2444,6 +2464,12 @@ class Form:
                 lbl.visible = bool(text) and (getattr(widget, "visible", True) if getattr(lbl, "rz_train_note", False) else True)
         self.family_limited = set(limited)
         self.family_released = release  # values are being loaded: the optimizer's change must not filter yet
+        ds_picker = self.w.get("datasets")
+        if isinstance(ds_picker, DatasetPicker):
+            ds_picker.set_edit_visible(capabilities.edit_training(family))
+        if not release:
+            for fn in self.family_callbacks:
+                fn(family)
         if reset and notify:
             ui.notify(f"{', '.join(dict.fromkeys(reset))} reset: not available for {capabilities.display_name(family)}",
                       type="info")
@@ -2720,7 +2746,8 @@ class Form:
         values["datasets"] = [{"path": sp.path, "resolutions": list(sp.resolutions), "repeats": sp.repeats,
                                "trigger": sp.trigger, "class": sp.subject_class, "kind": sp.subject_kind,
                                **({"weight": sp.weight} if sp.weight != 1.0 else {}),
-                               **({"samples": sp.samples} if sp.samples else {})}
+                               **({"samples": sp.samples} if sp.samples else {}),
+                               **({"control_dir": sp.control_dir} if sp.control_dir else {})}
                               for sp in cfg.dataset_specs() if sp.path]  # a single-folder config: that folder
         values["sample_aspect"], values["sample_mp"] = size_aspect(cfg.sample_width, cfg.sample_height)
         values["turbo_mode"] = ("auto" if cfg.turbo_lora == "auto" else "file" if cfg.turbo_lora else "none")
@@ -5371,20 +5398,144 @@ def image_url(path) -> str:
     return f"/rz-image?path={quote(str(p))}&v={version}"
 
 
-def list_dataset_images(folder: str) -> list[Path]:
+def resolve_control_dir(folder, control_dir: str = "") -> tuple[Path | None, str]:
+    """The explicitly configured control folder (resolved Path, display name), if valid and present."""
+    root = Path(folder)
+    name = str(control_dir or "").strip()
+    if name:
+        p = (root / name).resolve()
+        inside = p != root.resolve() and p.is_relative_to(root.resolve())  # the trainer refuses one outside
+        return (p if not Path(name).is_absolute() and inside and p.is_dir() else None), name
+    return None, ""
+
+
+def unset_control_count(folder) -> int:
+    """Pictures in the conventional control folder that an unconfigured dataset will train on."""
+    root = Path(folder)
+    control = root / "control"
+    if not control.is_dir():
+        return 0
+    return sum(1 for p in list_dataset_images(str(root)) if p.is_relative_to(control))
+
+
+def unset_control_hint(folder) -> str:
+    n = unset_control_count(folder)
+    if not (Path(folder) / "control").is_dir():
+        return ""
+    return ("This dataset has a `control` folder. It is only used for FIBO 2.0 edit training when Control folder "
+            f"is set to `control` on its row on the Train tab; until then its {n} pictures train as ordinary pictures.")
+
+
+def dataset_exclude_dirs(folder, control_dir: str = "") -> list[Path]:
+    """Folders inside `folder` that datacheck must skip (currently its control folder, when it has one)."""
+    c, _ = resolve_control_dir(folder, control_dir)
+    return [c] if c is not None else []
+
+
+def load_dataset_check(folder, control_dir: str = "") -> dict | None:
+    """Saved Check dataset report, with `stale` recomputed excluding the dataset's control folder."""
+    rep = datacheck.load_report(folder)
+    if rep is not None:
+        ex = dataset_exclude_dirs(folder, control_dir)
+        if ex:
+            rep["stale"] = datacheck.is_stale(rep, folder, exclude_dirs=ex)
+    return rep
+
+
+def run_dataset_check(folder, control_dir: str = "", **kw) -> dict:
+    """Run datacheck.run_check excluding the dataset's control folder."""
+    ex = dataset_exclude_dirs(folder, control_dir)
+    return datacheck.run_check(folder, exclude_dirs=ex or None, **kw)
+
+
+def dataset_check_is_stale(report: dict, folder, control_dir: str = "") -> bool:
+    """datacheck.is_stale excluding the dataset's control folder."""
+    ex = dataset_exclude_dirs(folder, control_dir)
+    return datacheck.is_stale(report, folder, exclude_dirs=ex or None)
+
+
+def edit_training_note(datasets: list[dict], family: str) -> tuple[str, bool]:
+    """(note text, is_warning) for the Train tab when any ticked dataset has a control folder. ("", False) otherwise."""
+    if not any(str((d or {}).get("control_dir") or "").strip() for d in (datasets or [])):
+        return "", False
+    if not capabilities.edit_training(family):
+        return "Edit training is only supported for FIBO 2.0.", True
+    return ("Edit training: each picture trains with its control picture; the caption is the edit instruction. "
+            "Likeness probes are off; samples also render the first 3 pairs.", False)
+
+
+def list_dataset_images(folder: str, control_dir: str = "") -> list[Path]:
     root = Path(folder)
     if not root.is_dir():
         return []
-    return sorted(p for p in root.rglob("*") if p.suffix.lower() in IMAGE_EXTS and not dataset_skipped(p, root))
+    control, _ = resolve_control_dir(root, control_dir)
+    out = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS or dataset_skipped(p, root):
+            continue
+        if control is not None and p.resolve().is_relative_to(control):
+            continue
+        out.append(p)
+    return out
 
 
-def dataset_summary(folder: str) -> dict | None:
+def dataset_edit_pairs(folder, control_dir: str = "") -> dict | None:
+    """Pair training pictures in `folder` with their control pictures using scan_dataset's rule (same relative path
+    and file stem, any image extension). Returns None when the dataset has no control folder."""
+    root = Path(folder)
+    if not root.is_dir():
+        return None
+    control, label = resolve_control_dir(root, control_dir)
+    if control is None and not label:
+        return None
+    controls: dict[tuple[Path, str], list[Path]] = {}
+    if control is not None and control.is_dir():
+        for ref in sorted(control.rglob("*")):
+            if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not dataset_skipped(ref, control):
+                rel = ref.relative_to(control)
+                controls.setdefault((rel.parent, rel.stem), []).append(ref)
+    images = list_dataset_images(str(root), label)
+    paired = 0
+    missing: list[str] = []
+    duplicates: list[str] = []
+    for p in images:
+        rel = p.relative_to(root)
+        matches = controls.get((rel.parent, rel.stem), [])
+        if len(matches) == 1:
+            paired += 1
+        elif len(matches) > 1:
+            duplicates.append(rel.as_posix())
+        else:
+            missing.append(rel.as_posix())
+    return {"control_dir": label, "pairs": paired, "missing": missing, "duplicates": duplicates, "total": len(images)}
+
+
+def edit_pairs_text(info: dict | None) -> tuple[str, str]:
+    """(summary line, tooltip listing up to 5 missing pictures) for the Dataset tab, or ("", "") when not an edit set."""
+    if not info:
+        return "", ""
+    line = f"Edit pairs: {info['pairs']} (control folder `{info['control_dir']}`)"
+    missing = info.get("missing") or []
+    tip = ""
+    if missing:
+        n = len(missing)
+        line += f"; {n} {'picture has' if n == 1 else 'pictures have'} no control picture"
+        shown = ", ".join(missing[:5])
+        tip = f"Missing control picture: {shown}" + (f" and {n - 5} more" if n > 5 else "")
+    dups = info.get("duplicates") or []
+    if dups:
+        n = len(dups)
+        line += f"; {n} {'picture has' if n == 1 else 'pictures have'} multiple control pictures"
+    return line, tip
+
+
+def dataset_summary(folder: str, control_dir: str = "") -> dict | None:
     """Image count, captions and typical image size of a dataset folder, for the wizard. None if it does not exist."""
     from PIL import Image
 
     if not folder or not Path(folder).is_dir():
         return None
-    images = list_dataset_images(folder)
+    images = list_dataset_images(folder, control_dir)
     captioned = sum(1 for p in images if p.with_suffix(".txt").is_file() or p.with_suffix(".json").is_file())
     sizes = []
     for p in images[:300]:  # the header is enough for the size
@@ -5727,28 +5878,39 @@ async def _upload_piece(token: str, request: Request, name: str = "", offset: in
     return {"done": done, "have": int(offset) + len(data)}
 
 
-def copy_into_dataset(src, dest) -> dict:
+def copy_into_dataset(src, dest, control_dir: str = "") -> dict:
     """Copy the images, video clips and captions (.txt, .json) of a folder on this machine into a dataset, sub-folders included
-    and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts."""
+    and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts (files inside
+    the control folder are copied along without being counted as images)."""
     src, dest = Path(src), Path(dest)
     if not src.is_dir():
         raise ValueError(f"Folder not found: {src}")
     if _same_path(src, dest) or _inside(dest, src) or _inside(src, dest):
         raise ValueError("Pick a folder that is not the dataset itself, nor inside it or around it.")
+    control, _ = resolve_control_dir(src, control_dir)
     out = {"copied": 0, "kept": 0, "ignored": 0}
+    control_copied = 0
     for p in sorted(src.rglob("*")):
         if not p.is_file() or ".rulz_cache" in p.parts:
             continue
+        in_control = control is not None and p.resolve().is_relative_to(control)
         if p.suffix.lower() not in DATASET_FILE_EXTS:
-            out["ignored"] += 1
+            if not in_control:
+                out["ignored"] += 1
             continue
         target = dest / p.relative_to(src)
         if target.exists():
-            out["kept"] += 1
+            if not in_control:
+                out["kept"] += 1
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, target)
-        out["copied"] += 1
+        if in_control:
+            control_copied += 1
+        else:
+            out["copied"] += 1
+    if control_copied:
+        out["control_copied"] = control_copied
     return out
 
 
@@ -5761,21 +5923,23 @@ def _captioned(img: Path) -> bool:
     return img.with_suffix(".txt").is_file() or img.with_suffix(".json").is_file()
 
 
-def dataset_counts(paths) -> dict[str, tuple[int, int]]:
+def dataset_counts(paths, control_dirs: dict[str, str] | None = None) -> dict[str, tuple[int, int]]:
     """{path: (images, captioned)} for dataset folders that exist."""
+    cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
     out = {}
     for p in paths:
         if Path(p).is_dir():
-            imgs = list_dataset_images(p)
+            imgs = list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""))
             out[p] = (len(imgs), sum(1 for i in imgs if _captioned(i)))
     return out
 
 
-def dataset_cards(paths, n_thumbs: int = 4) -> list[dict]:
+def dataset_cards(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None) -> list[dict]:
     """The Dataset tab's cards: name, path, image and caption counts and a few thumbnails spread over the dataset."""
+    cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
     out = []
     for p in paths:
-        imgs = list_dataset_images(p)
+        imgs = list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""))
         pick = imgs[::max(1, len(imgs) // n_thumbs)][:n_thumbs]
         out.append({"path": p, "name": Path(p).name or p, "images": len(imgs),
                     "captioned": sum(1 for i in imgs if _captioned(i)),
@@ -5783,13 +5947,14 @@ def dataset_cards(paths, n_thumbs: int = 4) -> list[dict]:
     return out
 
 
-def datasets_summary(paths) -> dict | None:
+def datasets_summary(paths, control_dirs: dict[str, str] | None = None) -> dict | None:
     """dataset_summary over several dataset folders: images and captions added up, the median image size over all,
     a sample of (dataset, image) from each; "missing" lists folders that do not exist. None without any folder."""
     paths = [str(p) for p in paths or [] if str(p).strip()]
     if not paths:
         return None
-    parts = [(p, dataset_summary(p)) for p in paths]
+    cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
+    parts = [(p, dataset_summary(p, cdirs.get(DatasetPicker.key(p), ""))) for p in paths]
     found = [(p, x) for p, x in parts if x is not None]
     meds = sorted(x["median_mp"] for _, x in found if x["median_mp"])
     share = max(1, 8 // max(1, len(found)))
@@ -6117,6 +6282,11 @@ def build_dataset_tab(f: Form):
                 spinner = ui.spinner(size="sm")
                 spinner.visible = False
                 info = ui.label("").classes("text-sm")
+            edit_pairs_label = ui.label("").classes("rz-hint")
+            with edit_pairs_label:
+                edit_pairs_tip = ui.tooltip("")
+                edit_pairs_tip.visible = False
+            edit_pairs_label.visible = False
             hint("Upload sends images, video clips and their .txt or .json captions from the computer or phone this "
                  "browser runs on to the machine running RulZ AI Trainer; on the same machine that is a plain copy. Files "
                  "go one at a time in 8 MB pieces: when the connection drops, the piece is sent again after a pause "
@@ -6501,7 +6671,7 @@ def build_dataset_tab(f: Form):
 
     # ---------------------------------------------------------------- check dataset
     def chk_load(path: str):
-        chk["report"] = datacheck.load_report(path)
+        chk["report"] = load_dataset_check(path)
         chk["keep"] = {}
 
     def chk_status():
@@ -6531,9 +6701,11 @@ def build_dataset_tab(f: Form):
         def progress(frac, text):
             chk["progress"] = (frac, text)
 
+        cdir = ""
+
         def work():
-            return datacheck.run_check(folder, resolutions=resolutions, progress=progress, device="cpu",
-                                       models_dir="models", cancel=lambda: chk["cancel"])
+            return run_dataset_check(folder, cdir, resolutions=resolutions, progress=progress, device="cpu",
+                                     models_dir="models", cancel=lambda: chk["cancel"])
 
         timer = ui.timer(0.5, chk_status)
         try:
@@ -6703,14 +6875,26 @@ def build_dataset_tab(f: Form):
             return
         state["busy"] = True
         try:
-            state["images"] = await run.io_bound(list_dataset_images, state["open"])
+            cdir = ""
+            state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
             missing = sum(1 for p in state["images"] if not _captioned(p))
             info.text = (f"{images_text(len(state['images']))}, {missing} without caption" if state["images"]
                          else "No images yet: upload some, or copy a folder.")
+            pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
+            pline, ptip = edit_pairs_text(pairs)
+            pline = pline or unset_control_hint(state["open"])
+            edit_pairs_label.text = pline
+            edit_pairs_label.visible = bool(pline)
+            edit_pairs_tip.text = ptip
+            edit_pairs_tip.visible = bool(ptip)
+            if pairs and (pairs["missing"] or pairs["duplicates"]):
+                edit_pairs_label.classes(add="rz-warn")
+            else:
+                edit_pairs_label.classes(remove="rz-warn")
             await render()
             await look_render()
             if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
-                chk["report"]["stale"] = await run.io_bound(datacheck.is_stale, chk["report"], state["open"])
+                chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
             await chk_render()
         finally:
             state["busy"] = False
@@ -6723,7 +6907,8 @@ def build_dataset_tab(f: Form):
         paths = await run.io_bound(known_datasets, picker.selected)
         picker.refresh(paths)
         data = await run.io_bound(dataset_cards, paths)
-        picker.set_counts({d["path"]: (d["images"], d["captioned"]) for d in data})
+        counts = await run.io_bound(dataset_counts, paths, picker.control_dirs())
+        picker.set_counts(counts)
         chosen = {DatasetPicker.key(p) for p in picker.selected}
         cards.clear()
         with cards:
@@ -6818,13 +7003,15 @@ def build_dataset_tab(f: Form):
             return
         spinner.visible = True
         try:
-            res = await run.io_bound(copy_into_dataset, picked, state["open"])
+            cdir = ""
+            res = await run.io_bound(copy_into_dataset, picked, state["open"], cdir)
         except (OSError, ValueError) as e:
             ui.notify(f"Could not copy: {e}", type="negative")
             return
         finally:
             spinner.visible = False
         ui.notify(f"Copied {res['copied']} files"
+                  + (f" and {res['control_copied']} control files" if res.get("control_copied") else "")
                   + (f"; {res['kept']} the dataset already had were left alone" if res["kept"] else "")
                   + (f"; {res['ignored']} other files skipped" if res["ignored"] else ""), type="positive")
         await refresh()
@@ -8476,9 +8663,13 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     for sp in cfg.dataset_specs():
         if not sp.path or not Path(sp.path).is_dir():
             continue
+        if not sp.control_dir:
+            n = unset_control_count(sp.path)
+            if n:
+                out.append(f"{Path(sp.path).name}: its control folder is not set, so its {n} pictures train as ordinary pictures")
         trigger = (sp.trigger or cfg.trigger_word or "").strip()
         pattern = re.compile(rf"(?<!\w){re.escape(trigger)}(?!\w)", re.IGNORECASE) if trigger else None
-        for img in list_dataset_images(sp.path):
+        for img in list_dataset_images(sp.path, sp.control_dir):
             images += 1
             cap = arch.caption_file(img, cfg) if arch is not None else img.with_suffix(cfg.caption_ext)
             if not cap.is_file():
@@ -8504,7 +8695,7 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         if not sp.path or not Path(sp.path).is_dir():
             continue
         try:
-            checked = datacheck.load_report(sp.path)
+            checked = load_dataset_check(sp.path, sp.control_dir)
         except Exception:  # noqa: BLE001  (a report that cannot be read is no reason to refuse a run)
             checked = None
         if checked and not checked.get("stale") and checked.get("warnings"):
@@ -17581,8 +17772,25 @@ def build_page(local: bool = True):
                              "resolutions below) and come up several times per epoch (Repeats), to weight a small or "
                              "important dataset up. Create datasets and add images on the Dataset tab.")
                         w["datasets"] = DatasetPicker()
+                        w["datasets"].set_edit_visible(capabilities.edit_training(f.current_family()))
                         w["datasets"].refresh(known_datasets())
-                        w["datasets"].value = [{"path": sp.path} for sp in d.dataset_specs() if Path(sp.path).is_dir()]
+                        w["datasets"].value = [{"path": sp.path, **({"control_dir": sp.control_dir} if sp.control_dir else {})}
+                                               for sp in d.dataset_specs() if Path(sp.path).is_dir()]
+                        edit_note = ui.label("").classes("rz-hint")
+                        edit_note.visible = False
+
+                        def update_edit_note(family: str | None = None):
+                            text, warn = edit_training_note(w["datasets"].value, family or f.current_family())
+                            edit_note.text = text
+                            edit_note.visible = bool(text)
+                            if warn:
+                                edit_note.classes(add="rz-warn")
+                            else:
+                                edit_note.classes(remove="rz-warn")
+
+                        w["datasets"].tick_listeners.append(update_edit_note)
+                        f.family_callbacks.append(update_edit_note)
+                        update_edit_note()
                         ds_native = _native_dialogs
 
                         ds_counts: dict = {}  # path -> (images, captioned), for the Steps readout
@@ -17590,7 +17798,7 @@ def build_page(local: bool = True):
                         async def refresh_datasets():
                             picker = w["datasets"]
                             picker.refresh(await run.io_bound(known_datasets, picker.selected))
-                            counts = await run.io_bound(dataset_counts, picker.paths())
+                            counts = await run.io_bound(dataset_counts, picker.paths(), picker.control_dirs())
                             picker.set_counts(counts)
                             ds_counts.update(counts)
                             show_steps_note()
@@ -22103,6 +22311,26 @@ pipe = BriaFibo2Pipeline.from_pretrained("briaai/Fibo-2.0-edit-turbo", dtype=tor
 pipe.transformer.load_lora_adapter("output/<job>", weight_name="<job>.safetensors")
 edited = pipe(prompt=vgl(scene), image=source, num_inference_steps=4, guidance_scale=1.0).images[0]
 ```
+
+### Edit training (since 4.22.0)
+
+To train an edit LoRA, put each target picture in the dataset folder (`dataset/photo.png`), its before picture in a
+control folder with the same relative path and file stem (`dataset/control/photo.png`, any image extension), and the
+edit instruction in `photo.txt` (a `.json` caption with `edit_instruction` also works). A plain `.txt` gets the trigger
+word in front; a JSON `edit_instruction` is kept as written, with the trigger before it. Set **Control folder** on the
+dataset row (usually `control`): it must be a subfolder of the dataset; absolute paths and paths outside it are refused.
+Without it, pictures in `control/` train as ordinary pictures. Each training picture needs one control picture; the control picture is cropped to the
+training picture's size, so pairs should share aspect ratio. The instruction is encoded together with the control
+picture, as ComfyUI's **TextEncodeFibo2** does with one image. Likeness probes are off and samples also render the first
+3 pairs as `edit_<stem>_step<step>_<n>.png`, shown as numbered prompts in the Monitor. Edit runs refuse races, full
+fine-tune, identity loss, region-weighted loss, region sweeps and held-out images, training maps, LoRA Isolation, video,
+trigger-word attention localizing (`attn_localize`), reward steps, self-training, resolution step-up, and sample or
+probe rendering on a second GPU (`sample_async` / `probe_async`). Remote render and parallel jobs on data-parallel runs
+are switched off with a log line. Not yet tested on the real model. Queue the check with
+`python -m rulztrainer.checkrun queue --config base.yaml --only fibo2_edit --tag <tag>`; after training, run
+`python -m rulztrainer.checkrun edit-check <tag>` on the machine holding the job to compare right and shuffled controls.
+Load the LoRA in diffusers' `BriaFibo2Pipeline` on Fibo-2.0-dev or Edit Turbo, passing the control picture as the image
+to edit. FIBO LoRAs do not load in ComfyUI.
 
 ## Krea 2
 

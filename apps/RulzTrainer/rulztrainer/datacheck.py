@@ -72,14 +72,16 @@ class CheckCancelled(Exception):
 # ---------------------------------------------------------------- files and caches
 
 
-def list_images(folder) -> list[Path]:
+def list_images(folder, exclude_dirs: list[Path] | None = None) -> list[Path]:
     """The dataset's training images (the same ones the trainer reads: no .rulz_cache, excluded_by_look or hidden)."""
     from .dataset import skipped
 
     root = Path(folder)
     if not root.is_dir():
         return []
-    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not skipped(p, root))
+    excluded = [Path(d).resolve() for d in (exclude_dirs or [])]
+    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not skipped(p, root)
+                  and not any(p.resolve().is_relative_to(d) for d in excluded))
 
 
 def rel_of(folder, p) -> str:
@@ -373,7 +375,8 @@ def _frame_of_item(item: dict, faces_known: bool) -> str:
 # ---------------------------------------------------------------- the check
 
 
-def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", models_dir=None, cancel=None) -> dict:
+def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", models_dir=None, cancel=None,
+              exclude_dirs: list[Path] | None = None) -> dict:
     """Run every check on the dataset folder, save the report (and the caches) in <folder>/.rulz_cache/ and return it.
 
     progress(fraction, text) is called as it goes; cancel() answering True stops it between files with CheckCancelled
@@ -390,7 +393,7 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
         if cancel and cancel():
             raise CheckCancelled()
 
-    files = list_images(folder)
+    files = list_images(folder, exclude_dirs)
     names = [rel_of(folder, p) for p in files]
     stamps = {n: stamp_of(p) for n, p in zip(names, files)}
     n = len(files)
@@ -567,16 +570,16 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
 # ---------------------------------------------------------------- the saved report
 
 
-def is_stale(report: dict, folder) -> bool:
+def is_stale(report: dict, folder, exclude_dirs: list[Path] | None = None) -> bool:
     """True when the dataset's images are not the ones the report was made from: one added, removed or changed."""
     saved = report.get("stamps") or {}
-    files = list_images(folder)
+    files = list_images(folder, exclude_dirs)
     if len(files) != len(saved):
         return True
     return any(saved.get(rel_of(folder, p)) != stamp_of(p) for p in files)
 
 
-def load_report(folder) -> dict | None:
+def load_report(folder, exclude_dirs=None) -> dict | None:
     """<folder>/.rulz_cache/check.json with "stale" set (files changed since it was made), or None."""
     path = Path(folder) / CACHE_DIR / REPORT_FILE
     try:
@@ -587,7 +590,7 @@ def load_report(folder) -> dict | None:
         return None
     if not _names_inside(data, folder):  # a report naming files outside this dataset (a copied or crafted folder)
         return None
-    data["stale"] = is_stale(data, folder)
+    data["stale"] = is_stale(data, folder, exclude_dirs=exclude_dirs)
     return data
 
 

@@ -60,6 +60,7 @@ class Arch:
     target_groups: dict[str, str] = {}  # lora_targets name -> description (for the UI)
     default_targets: tuple[str, ...] = ()
     supports_single_files = False
+    supports_edit = False
     supports_video = False  # trains on video clips (train_frames) and renders clips (sample_frames / probe_frames)
     video_fps = 24
     empty_prompt = ""  # what caption dropout trains on
@@ -78,9 +79,16 @@ class Arch:
     def load_any_transformer(self, path: str, device, quant: str = "auto", models_dir: str = "models"): ...
     def encode_prompt(self, text_encoder, tokenizer, prompt: str, max_length: int) -> torch.Tensor: ...
 
-    def encode_prompts(self, text_encoder, tokenizer, prompts: list[str], max_length: int) -> list[torch.Tensor]:
+    def model_kwargs(self, ref_latents):
+        if ref_latents is not None:
+            raise ValueError("reference latents are only supported for FIBO 2.0")
+        return {}
+
+    def encode_prompts(self, text_encoder, tokenizer, prompts: list[str], max_length: int, images=None) -> list[torch.Tensor]:
         """encode_prompt for several prompts in one text-encoder forward (right-padded; each row cut back to its own
         length), when the family's loading module has a batched encoder; one prompt at a time otherwise."""
+        if images is not None and any(image is not None for image in images):
+            raise ValueError("edit training is only supported for FIBO 2.0")
         batched = getattr(getattr(self, "_loading", None), "encode_prompts", None)
         if batched is None:
             return [self.encode_prompt(text_encoder, tokenizer, p, max_length) for p in prompts]
@@ -341,7 +349,16 @@ class MossArch(Arch):
 
 
 class FiboArch(Arch):
+    def model_kwargs(self, ref_latents):
+        return {"context_latents": [ref_latents]} if ref_latents is not None else {}
+
+    supports_edit = True
     name = "fibo2"
+
+    def encode_prompts(self, text_encoder, tokenizer, prompts, max_length, images=None):
+        if images is None:
+            return self._loading.encode_prompts(text_encoder, tokenizer, prompts, max_length)
+        return self._loading.encode_prompts(text_encoder, tokenizer, prompts, max_length, images=images)
     label = "FIBO 2.0 (Bria)"
     modelspec = "bria-fibo2"
     lora_format = "peft"
@@ -381,13 +398,15 @@ class FiboArch(Arch):
         return self._loading.get_vae(cfg, model_dir)
 
     def get_text_encoder(self, cfg, model_dir):
-        return self._loading.get_text_encoder(cfg, model_dir)
+        return self._loading.get_text_encoder(cfg, model_dir, vision=True) if cfg.has_edit_data() else self._loading.get_text_encoder(cfg, model_dir)
 
     def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
         return self._loading.load_any_transformer(path, device, quant, models_dir)
 
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
+    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length, image=None):
+        if image is None:
+            return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
+        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length, image=image)
 
     def pad_embeds(self, rows):
         return self._loading.pad_embeds(rows)
@@ -395,6 +414,11 @@ class FiboArch(Arch):
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .fibo.sampler import sample
 
+        refs = kw.get("context_latents")
+        if isinstance(refs, (list, tuple)):  # the model's own form ([ref]); the sampler takes the one tensor
+            if len(refs) != 1:
+                raise ValueError("FIBO edit sampling takes exactly one control picture")
+            kw["context_latents"] = refs[0]
         return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
 
     def sample_sigmas(self, model, steps, height, width, shift):

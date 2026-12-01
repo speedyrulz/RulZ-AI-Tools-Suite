@@ -181,8 +181,10 @@ def test_an_epoch_takes_its_share_and_the_folder_is_walked_through():
     subject = [_item(f"s{i}", repeats=2) for i in range(3)]  # 6 subject pictures an epoch
     reg = [_item(f"r{i}", reg=True) for i in range(10)] + [_item(f"wide{i}", (96, 64), reg=True) for i in range(5)]
     b = D.BucketBatcher(subject + reg, 4, 0)  # -1: as many as the subject's
-    assert b.reg_quota == {(64, 64, 1): 4, (96, 64, 1): 2} and b.reg_images() == 6 and b.epoch_images() == 12
-    assert set(b.buckets) == {(64, 64, 1)} and sum(len(v) for v in b.buckets.values()) == 6  # the subject's only
+    # bucket keys end with "has a reference picture" (4.22.0 edit pairs never share a batch with plain pictures)
+    assert b.reg_quota == {(64, 64, 1, False): 4, (96, 64, 1, False): 2} and b.reg_images() == 6 \
+        and b.epoch_images() == 12
+    assert set(b.buckets) == {(64, 64, 1, False)} and sum(len(v) for v in b.buckets.values()) == 6  # the subject's
     seen: list[str] = []
     for n in range(1, 11):
         batches = b.epoch()
