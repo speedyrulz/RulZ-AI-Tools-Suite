@@ -159,6 +159,17 @@ describe('workflow files', () => {
     }
     const found = workflowFiles(nodes, '1')
     expect(found.unknown).toEqual(['MysteryLoader'])
+    // any node naming a model file counts, not only "...Loader" classes; prompts with line breaks do not
+    const more = workflowFiles(
+      {
+        ...nodes,
+        '6': { class_type: 'SomePatchKJ', inputs: { tiny_vae: 'taeh3.safetensors' } },
+        '7': { class_type: 'CLIPTextEncode', inputs: { text: 'a cat\nsaved as cat.safetensors' } },
+        '8': { class_type: 'LoadImage', inputs: { image: 'ref.png' } }
+      },
+      '1'
+    )
+    expect(more.unknown).toEqual(['MysteryLoader', 'SomePatchKJ'])
     expect(nameClashes(found.files)).toEqual(['l.safetensors'])
     for (const n of ['../a.safetensors', '/abs/a.safetensors', 'C:\\a.safetensors', 'a/../b', '', 'a//b']) expect(safeModelName(n), n).toBe(false)
     expect(safeModelName('sub\\dir/a.safetensors')).toBe(true)
