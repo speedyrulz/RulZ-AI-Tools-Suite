@@ -340,3 +340,25 @@ def test_resolve_for_config_and_local_tokenizer(tmp_path):
     tok_dir.mkdir(parents=True)
     (tok_dir / "tokenizer_config.json").write_text("{}", encoding="utf-8")
     assert W.resolve_tokenizer("", str(tmp_path)) == tok_dir
+
+
+def test_a_missing_tokenizer_is_downloaded_once_into_models_dir(tmp_path, monkeypatch):
+    """Single-file mode with no tokenizer anywhere: Wan-AI's tokenizer/ folder alone is fetched into models_dir."""
+    import huggingface_hub
+
+    calls = []
+
+    def fake_snapshot(repo_id, local_dir=None, allow_patterns=None, local_files_only=False, **kw):
+        if local_files_only:
+            raise FileNotFoundError("not cached")
+        calls.append((repo_id, allow_patterns))
+        tok = Path(local_dir) / "tokenizer"
+        tok.mkdir(parents=True)
+        (tok / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+        return local_dir
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    got = W.resolve_tokenizer("", str(tmp_path))
+    assert got == tmp_path / "tokenizer__Wan2.2-TI2V-5B" / "tokenizer"
+    assert calls == [(W.REPO, ["tokenizer/*"])]
+    assert W.resolve_tokenizer("", str(tmp_path)) == got and len(calls) == 1  # found locally the second time

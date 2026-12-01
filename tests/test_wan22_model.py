@@ -57,12 +57,16 @@ def test_conversion(models):
 
 def test_variants():
     def state(channels, n, image=False):
-        result = {'patch_embedding.weight': (32, channels, 1, 2, 2)}
-        result.update({f'blocks.{i}.modulation': (1, 6, 32) for i in range(n)})
+        result = {'patch_embedding.weight': (3072, channels, 1, 2, 2)}  # TI2V-5B is 3072 wide
+        result.update({f'blocks.{i}.modulation': (1, 6, 3072) for i in range(n)})
         if image:
-            result['img_emb.proj.0.weight'] = (32,)
+            result['img_emb.proj.0.weight'] = (3072,)
         return result
     assert is_wan22_5b(state(48, 30))
+    # Wan 2.1 1.3B (Fun) also has 48-channel files with 30 blocks, but 1536 wide; VACE adds vace_* keys
+    narrow = {k: (1536,) + v[1:] for k, v in state(48, 30).items()}
+    assert not is_wan22_5b(narrow) and "unsupported" in wan_family_problem(narrow)
+    assert not is_wan22_5b({**state(48, 30), 'vace_blocks.0.after_proj.weight': (3072, 3072)})
     for item, name in [(state(16, 30), '2.1'), (state(48, 40), 'A14B'), (state(48, 30, True), 'image')]:
         assert not is_wan22_5b(item)
         assert name in wan_family_problem(item)

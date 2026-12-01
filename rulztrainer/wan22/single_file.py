@@ -61,7 +61,13 @@ def _facts(state):
     channels = _shape(patch)[1] if patch is not None else None
     blocks = {int(m.group(1)) for k in keys if (m := re.search(r'(?:^|\.)blocks\.(\d+)\.', k))}
     image = any('img_emb' in k or 'image_embedder' in k or 'k_img' in k or 'add_k_proj' in k for k in keys)
-    return channels, blocks, image
+    # VACE / Fun control add their own blocks and patch embedding (vace_blocks.N., vace_patch_embedding)
+    image = image or any('vace_' in k for k in keys)
+    width = _shape(patch)[0] if patch is not None else None
+    ffn = next((state[k] for k in keys if re.search(r'(?:^|\.)blocks\.0\.(?:ffn\.0|ffn\.net\.0\.proj)\.weight$', k)),
+               None)
+    ffn_width = _shape(ffn)[0] if ffn is not None else None
+    return channels, blocks, image, width, ffn_width
 
 
 def looks_like_wan(names):
@@ -73,12 +79,15 @@ def looks_like_wan(names):
 
 
 def is_wan22_5b(sd_or_keys_and_shapes):
-    channels, blocks, image = _facts(sd_or_keys_and_shapes)
-    return channels == 48 and blocks == set(range(30)) and not image
+    channels, blocks, image, width, ffn_width = _facts(sd_or_keys_and_shapes)
+    # TI2V-5B: 48 latent channels, 30 blocks 3072 wide with a 14336 feed-forward, no image or control branch (Wan 2.1's
+    # 1.3B Fun models also read 48 channels with 30 blocks, but 1536 wide)
+    return (channels == 48 and blocks == set(range(30)) and not image and width in (3072, None)
+            and ffn_width in (14336, None))
 
 
 def wan_family_problem(state):
-    channels, blocks, image = _facts(state)
+    channels, blocks, image, width, ffn_width = _facts(state)
     if is_wan22_5b(state):
         return None
     # (Wan 2.2 A14B text-to-video reads Wan 2.1's 16-channel latents with 40 blocks, as Wan 2.1 14B does: the shapes
