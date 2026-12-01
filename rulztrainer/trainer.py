@@ -13,6 +13,7 @@ import random
 import re
 import sys
 import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -635,7 +636,13 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                 params = [p for g in params for p in g["params"]]
             else:  # automagic_groups: by_type, each layer type adapts its own lr from the shared start
                 params = [{"params": g["params"]} for g in params]
-        kw = dict(lr=cfg.learning_rate, min_lr=automagic_floor(cfg), max_lr=cfg.automagic_max_lr,
+        floor = automagic_floor(cfg)
+        if cfg.automagic_lr_reset:
+            reset_target = float(cfg.automagic_lr_reset_to) if cfg.automagic_lr_reset_to > 0 else float(cfg.learning_rate)
+            if reset_target < floor:
+                log.warning("automagic_lr_reset: reset value %g is below the floor (Min lr %g); the reset will land "
+                            "on %g (lower automagic_min_lr to allow a lower reset)", reset_target, floor, floor)
+        kw = dict(lr=cfg.learning_rate, min_lr=floor, max_lr=cfg.automagic_max_lr,
                   weight_decay=cfg.weight_decay, polarity_history=cfg.automagic_polarity_history,
                   clip_threshold=cfg.automagic_clip_threshold, fused=False)
         if name in KEEL:
@@ -697,6 +704,40 @@ def lr_at_floor(optimizer, lr_now: float) -> bool:
     groups = getattr(optimizer, "param_groups", None) or []
     floor = groups[0].get("min_lr") if groups else None
     return floor is not None and lr_now <= float(floor) * 1.05
+
+
+@torch.no_grad()
+def reset_lr_at_ceiling(optimizer, reset_lr: float, counter: torch.Tensor | None = None) -> torch.Tensor | None:
+    """Automagic 3/4 and Keel: when a param group's adapted lr has reached its ceiling (max_lr), write `reset_lr`
+    (0 = the group's start lr; clamped to [min_lr, max_lr]) in place into every mirror tensor of that group and add
+    the hit to the on-device integer `counter`. No host sync; each group resets on its own."""
+    for group in optimizer.param_groups:
+        max_lr = group.get("max_lr")
+        if max_lr is None:
+            continue
+        min_lr = float(group.get("min_lr", 0.0))
+        by_dev: dict = {}
+        rep = None
+        for p in group["params"]:
+            st = optimizer.state.get(p)
+            if st is not None and "lr" in st:
+                lr_t = st["lr"]
+                if rep is None:
+                    rep = lr_t
+                by_dev.setdefault(lr_t.device, []).append(lr_t)
+        if rep is None:
+            continue
+        raw = float(reset_lr) if reset_lr > 0 else float(group["lr"])
+        target = min(max(raw, min_lr), float(max_lr))
+        hit = rep >= float(max_lr) * (1.0 - 1e-4)
+        new = torch.where(hit, rep.new_full((), target), rep)
+        for dev, mirrors in by_dev.items():
+            src = new if new.device == dev else new.to(dev)
+            torch._foreach_copy_(mirrors, [src] * len(mirrors))
+        if counter is None:
+            counter = torch.zeros((), dtype=torch.int64, device=rep.device)
+        counter.add_(hit.to(device=counter.device, dtype=counter.dtype))
+    return counter
 
 
 def current_lr(optimizer, scheduler) -> float:
@@ -1042,6 +1083,8 @@ class Trainer(RaceParallelMixin):
         self.race_base = None  # the run's own config when racing (the configurations change parts of it)
         self.race_rows = None  # [(name, config, overrides)] of the race
         self._lr_floor_steps, self._lr_floor_warned = 0, False  # steps a self-tuning lr has sat on its floor
+        self._lr_reset_state: dict[int, list] = {}  # id(optimizer) -> [weakref, on-device counter, last_read]
+        self._lr_resets_total: int = 0  # running total of ceiling resets across the run (races / fine-tune windows)
         self.race_layouts = None  # [(blocks, LoRA module names)] per configuration
         self.race_union_names = None  # the LoRA wrappers: every configuration's modules together
         self.race_region_dirs: dict[str, Path | None] = {}  # configuration -> its own region-map folder
@@ -2333,6 +2376,8 @@ class Trainer(RaceParallelMixin):
                     for g, lr0 in zip(optimizer.param_groups, saved_lrs):
                         g["lr"] = lr0
                     saved_lrs = None
+                if effective_optimizer(cfg)[0] in AUTOMAGIC and cfg.automagic_lr_reset:
+                    self._maybe_reset_lr(cfg, optimizer)
                 if self.ema is not None:
                     self.ema.update(step_images)
                 if cfg.weight_noise > 0:  # after the average, on the primary LoRA; sync_weights below copies it on
@@ -2373,8 +2418,15 @@ class Trainer(RaceParallelMixin):
             total_steps = self.race.estimate["total"] if self.race is not None else cfg.steps - start_step
             eta = elapsed / done_steps * max(0, total_steps - compute_done)
             lr_now = lr_reader.read(optimizer, scheduler, compute_done)  # (Automagic: a real read every 20 steps)
+            reset_delta = 0
+            if lr_reader.last_read == compute_done and effective_optimizer(cfg)[0] in AUTOMAGIC and cfg.automagic_lr_reset:
+                reset_delta = self._poll_lr_resets(cfg, optimizer,
+                                                   who=f"[{self.race.active.name}] " if self._race_running() else "")
             if effective_optimizer(cfg)[0] in AUTOMAGIC and not self._lr_floor_warned:
-                self._lr_floor_steps = self._lr_floor_steps + 1 if lr_at_floor(optimizer, lr_now) else 0
+                if reset_delta > 0:  # a ceiling reset drops lr (possibly onto the floor): not a stall
+                    self._lr_floor_steps = 0
+                else:
+                    self._lr_floor_steps = self._lr_floor_steps + 1 if lr_at_floor(optimizer, lr_now) else 0
                 if self._lr_floor_steps >= LR_FLOOR_WARN_STEPS:
                     self._lr_floor_warned = True
                     log.warning("%s's adapted lr has sat on its floor (%.3g) for %d steps: learning may have "
@@ -2425,6 +2477,8 @@ class Trainer(RaceParallelMixin):
                     lr_s = f"{lr_now:.2e}"
                 if wn_stats is not None:
                     id_s += (f" | weight norm {wn_stats['weight_norm']:.4g}, noise norm {wn_stats['noise_norm']:.3g}")
+                if self._lr_resets_total > 0:
+                    id_s += f" | lr resets {self._lr_resets_total}"
                 log.info("%sstep %d/%d loss %.4f avg %.4f lr %s grad %s %.1fs/it (last %d steps %.2fs each)%s", who,
                          step, cfg.steps, accum_loss, avg, lr_s, format_grad_norm(grad_norm, cfg.clip_norm),
                          elapsed / done_steps, len(last), sum(last) / len(last), id_s)
@@ -2434,6 +2488,8 @@ class Trainer(RaceParallelMixin):
                 id_extra = {**id_extra, "race": self._race_status(), "race_step": step}
             if wn_stats is not None:  # (the last logged step's, kept on the status until the next one)
                 id_extra = {**id_extra, **wn_stats}
+            if self._lr_resets_total > 0:
+                id_extra = {**id_extra, "lr_resets": self._lr_resets_total}
             if brake is not None:  # Automagic 4 / Keel: lr is the raw group rate, these are what the weights moved by
                 id_extra = {**id_extra, "lr_working": brake["lr_working"], "braked_share": brake["braked_share"],
                             "mean_brake": brake["mean_balance"], "brake_reference": brake["reference"]}
@@ -2560,6 +2616,10 @@ class Trainer(RaceParallelMixin):
         self.crash_save = None
         if self.skipped_steps:
             log.warning("%d step(s) of this run were left out for non-finite gradients", self.skipped_steps)
+        self._flush_lr_resets()
+        if self._lr_resets_total > 0:
+            log.info("LR resets at Max lr: %d", self._lr_resets_total)
+            self.status.update(lr_resets=self._lr_resets_total)
         if cfg.save_state and self.race is None and self.ft is None:
             self.save_state(step, injected, optimizer, scheduler, gen, rng)
         if self._samples_on():
@@ -2964,6 +3024,48 @@ class Trainer(RaceParallelMixin):
         return weightnoise.apply_weight_noise(
             weightnoise.adapter_tensors(injected), cfg.weight_noise, cfg.weight_noise_mode,
             cfg.weight_noise_bound_norm, cfg.seed, step, stats=want_stats)
+
+    def _maybe_reset_lr(self, cfg: TrainConfig, optimizer) -> None:
+        """Reset any AUTOMAGIC param group that reached max_lr, tracking counts per optimizer object (never inside
+        optimizer.state, which relays copy). No host sync."""
+        reset_lr = float(cfg.automagic_lr_reset_to) if cfg.automagic_lr_reset_to > 0 else float(cfg.learning_rate)
+        key = id(optimizer)
+        entry = self._lr_reset_state.get(key)
+        if entry is None or entry[0]() is not optimizer:
+            if entry is not None and entry[1] is not None:  # a freed optimizer's id reused: keep its unread count
+                self._lr_resets_total += max(0, int(entry[1].item()) - entry[2])
+            entry = [weakref.ref(optimizer), None, 0]
+            self._lr_reset_state[key] = entry
+        entry[1] = reset_lr_at_ceiling(optimizer, reset_lr, entry[1])
+
+    def _poll_lr_resets(self, cfg: TrainConfig, optimizer, who: str = "") -> int:
+        """Read the on-device ceiling-reset counter for `optimizer` (one sync), log if it grew, return the delta."""
+        entry = self._lr_reset_state.get(id(optimizer))
+        if entry is None or entry[0]() is not optimizer or entry[1] is None:
+            return 0
+        cur = int(entry[1].item())
+        delta = cur - entry[2]
+        if delta > 0:
+            entry[2] = cur
+            self._lr_resets_total += delta
+            groups = getattr(optimizer, "param_groups", None) or []
+            floor = float(groups[0].get("min_lr", 0.0)) if groups else 0.0
+            raw = float(cfg.automagic_lr_reset_to) if cfg.automagic_lr_reset_to > 0 else float(cfg.learning_rate)
+            target = min(max(raw, floor), float(cfg.automagic_max_lr))
+            log.info("%slr reached Max lr (%.1e): reset to %.1e (%d %s so far)",
+                     who, cfg.automagic_max_lr, target, self._lr_resets_total,
+                     "reset" if self._lr_resets_total == 1 else "resets")
+        return delta
+
+    def _flush_lr_resets(self) -> None:
+        """Fold any unread on-device reset counts into the run total before the end summary."""
+        for entry in self._lr_reset_state.values():
+            if entry[1] is None:
+                continue
+            cur = int(entry[1].item())
+            if cur > entry[2]:
+                self._lr_resets_total += cur - entry[2]
+                entry[2] = cur
 
     def _skip_bad_step(self, step: int, streak: int) -> None:
         """A step with non-finite gradients is left out (streak: how many in a row, this one included). Many in a row

@@ -2556,6 +2556,8 @@ class Form:
             max_grad_norm=float(v("max_grad_norm")), timestep_sampling=v("timestep_sampling"),
             weight_decay=num("weight_decay", float), sample_skip_layer=num("sample_skip_layer", int),
             automagic_min_lr=float(v("automagic_min_lr")), automagic_max_lr=float(v("automagic_max_lr")),
+            automagic_lr_reset=bool(v("automagic_lr_reset")),
+            automagic_lr_reset_to=num("automagic_lr_reset_to", float),
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
             automagic_sensitivity_quantile=float(v("automagic_sensitivity_quantile")), automagic_vote=v("automagic_vote"),
@@ -7358,6 +7360,7 @@ RACE_LABELS = {
     "warmup_fraction": "Warm-up share", "lr_min_factor": "Final lr share", "lr_cycles": "Restart cycles",
     "adam_beta1": "Adam beta 1", "adam_beta2": "Adam beta 2", "adam_eps": "Adam epsilon",
     "automagic_min_lr": "Automagic min lr", "automagic_max_lr": "Automagic max lr",
+    "automagic_lr_reset": "Automagic reset lr at max", "automagic_lr_reset_to": "Automagic reset to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
     "automagic_groups": "Automagic lr groups", "automagic_sensitivity_quantile": "Automagic sensitivity quantile",
     "automagic_vote": "Automagic vote", "automagic_max_lr_change": "Automagic max lr change",
@@ -18419,12 +18422,40 @@ def build_page(local: bool = True):
                                     .classes("w-32") \
                                     .tooltip("The floor of the self-tuned rate. When it is not below the learning "
                                              "rate, a fifth of the learning rate is the floor.")
+                                automagic_start_lr = ui.number("Start lr", value=d.learning_rate, format="%.2e",
+                                                               step=1e-5).classes("w-32") \
+                                    .tooltip("Step 1 starts here; same value as Learning rate above.")
+                                _syncing_start_lr = False
+
+                                def _sync_start_lr(dst, e):
+                                    nonlocal _syncing_start_lr
+                                    if _syncing_start_lr:
+                                        return
+                                    _syncing_start_lr = True
+                                    try:
+                                        if dst.value != e.value:
+                                            dst.value = e.value
+                                    finally:
+                                        _syncing_start_lr = False
+
+                                w["learning_rate"].on_value_change(lambda e: _sync_start_lr(automagic_start_lr, e))
+                                automagic_start_lr.on_value_change(lambda e: _sync_start_lr(w["learning_rate"], e))
                                 w["automagic_max_lr"] = ui.number("Max lr", value=d.automagic_max_lr, format="%.1e") \
                                     .classes("w-32") \
                                     .tooltip("The ceiling of the self-tuned rate. Keel climbs to the default 1e-3 by "
                                              "about step 200. In a race over 8 seeds, 1e-3, 5e-4 and 3e-4 tied at 1000 "
                                              "steps on one body-only set, so keep the default or use 3e-4 for the "
                                              "gentlest setting at the same score.")
+                                w["automagic_lr_reset_to"] = ui.number("Reset to", value=d.automagic_lr_reset_to,
+                                                                       format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("The rate it drops back to each time it reaches Max lr; 0 = the start "
+                                             "lr; below Min lr lands on Min lr; must be below Max lr.")
+                                w["automagic_lr_reset"] = ui.switch("Reset lr at Max lr",
+                                                                    value=d.automagic_lr_reset) \
+                                    .tooltip("Each time the self-tuned rate reaches Max lr it drops back to Reset to "
+                                             "(or the start lr) and the run goes on; not measured yet.")
+                                w["automagic_lr_reset_to"].bind_visibility_from(w["automagic_lr_reset"], "value")
+                            with fields():
                                 w["automagic_polarity_history"] = ui.number("Polarity history",
                                                                             value=d.automagic_polarity_history,
                                                                             min=2, max=64, precision=0).classes("w-36")

@@ -282,3 +282,17 @@ def test_weight_noise_goes_to_the_page_and_back():
     assert (out.weight_noise, out.weight_noise_mode, out.weight_noise_bound_norm) == (0.0125, "absolute", True)
     f.w["weight_noise"].value = None  # an emptied box is the default (off), not 0.0125
     assert f.to_config().weight_noise == 0.0
+
+
+def test_automagic_lr_reset_goes_to_the_page_and_back():
+    loaded = TrainConfig(optimizer="keel", automagic_lr_reset=True, automagic_lr_reset_to=5e-5,
+                         datasets=[{"path": "a"}])
+    f = _filled_form(loaded)
+    assert (f.w["automagic_lr_reset"].value, f.w["automagic_lr_reset_to"].value) == (True, 5e-5)
+    assert "automagic_start_lr" not in f.w and "start_lr" not in f.w
+    assert "automagic_start_lr" not in f.snapshot() and "start_lr" not in f.snapshot()
+    f.w["datasets"].value = loaded.datasets
+    out = f.to_config()
+    assert (out.automagic_lr_reset, out.automagic_lr_reset_to) == (True, 5e-5)
+    f.w["automagic_lr_reset_to"].value = None  # an emptied box is the default (0 = start lr)
+    assert f.to_config().automagic_lr_reset_to == 0.0
