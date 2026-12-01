@@ -104,10 +104,12 @@ python webui.py --port 7870
 
 Open http://127.0.0.1:7870.
 
-New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA in seven short pages:
+New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA (or, since 4.19.0, a style or an
+object) in seven short pages:
 
-1. **Start:** the job name, the trigger word, and what the likeness should cover (face focus, the recommended one;
-   face and body; face only; *Advanced* adds body focus and body only).
+1. **Start:** what you are training (character / person, style or object), the job name, the trigger word, and for a
+   character what the likeness should cover (face focus, the recommended one; face and body; face only; *Advanced*
+   adds body focus and body only).
 2. **Model:** the base model (the ones meant for training; *Advanced* adds the rest, a custom model and the model
    files).
 3. **Photos:** the datasets, a check of your photos and their captions. The photos also become the likeness
@@ -124,6 +126,19 @@ New to LoRA training? Start on the **Wizard** tab. It sets up a character / pers
 The basics are filled in for you: the identity recipe (see [Identity training](#identity-training-what-each-step-teaches-character-loras))
 with LoRA rank 32 / alpha 32, adamw8bit at 1e-4, and recommendations worked out from your GPUs (memory) and your
 photos (count and size) for the hardware, resolution, steps and samples. *Reset* puts that setup back.
+
+**Style and object goals (since 4.19.0).** *Style* is for an art or photo style that applies to anything, *Object* for an
+animal, product or thing. Neither uses the identity recipe or likeness probes: the wizard leaves the face and body
+references and probe prompts empty, sets `probe_every` 0 and keeps the probe-dependent options off (probe checks, best
+checkpoint thresholds, the race, block audit, resolution step-up), and marks each picked dataset's Kind as `style` or
+`thing`. It still turns on sample pictures at every checkpoint, so you have something to judge by. A style starts at
+rank 32 with the style-friendly `logsnr` timestep sampler and mirrored copies on; an object starts from the generic
+concept values (rank 16, 1e-4) with mirrored copies on, which you should turn off if the object is not symmetric (text,
+a logo). The object values are starting values, not measured; the Qwen-Image 2.1 and Klein recipes are the models' own.
+**There is no automatic likeness score** (a planned automatic look score did not pass its measurement), so you pick the
+best checkpoint by eye: from the samples, on the **Test LoRAs** tab, or with **Blind compare** on **Previous Runs**.
+The Samples page then has no likeness-check controls, and the Extras page leaves out the likeness boosters and the
+configuration race.
 
 **MOSS-Image defaults (since 3.54.0, from MOSS users' posts in the community Discord logs; not compared against the
 old values in RulZ AI Trainer).** For a character on MOSS-Image the wizard also sets: `timestep_sampling: reference`
