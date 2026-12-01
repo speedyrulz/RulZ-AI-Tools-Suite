@@ -271,7 +271,13 @@ def cells_to_tokens(m: torch.Tensor | None, grid, how: str) -> torch.Tensor | No
     gains). Unchanged without a grid; None when the map is not that grid's cells."""
     if m is None or grid is None:
         return m
-    hp, wp, ph, pw = grid
+    hp, wp, ph, pw = grid[:4]
+    if len(grid) > 4 and m.numel() == grid[4] * grid[5] and m.numel() != hp * ph * wp * pw:
+        # an odd latent grid the model padded to whole tokens (circularly, wrapping its first rows and columns): the
+        # map is padded the same way, so each token pools the cells the model put in it
+        oh, ow = grid[4], grid[5]
+        m = nn.functional.pad(m.reshape(1, 1, oh, ow).to(torch.float32), (0, wp * pw - ow, 0, hp * ph - oh),
+                              mode="circular").flatten()
     if m.numel() != hp * ph * wp * pw:
         return None
     g = m.reshape(hp, ph, wp, pw).to(torch.float32)
@@ -313,7 +319,7 @@ class HullArm:
 
     def _lay(self, x: torch.Tensor, first: int, i0: int, n_img: int, grid=None):
         count, n_tok = x.shape[:2]
-        extra, face = None, None
+        extra, face, any_face = None, None, False
         for j in range(count):
             e = self.extra[first + j] if first + j < len(self.extra) else None
             e = cells_to_tokens(e, grid, "mean")  # a token's gain: its cells' mean
@@ -324,10 +330,13 @@ class HullArm:
             extra[j, i0:i0 + n_img] = e.to(x.device, x.dtype)
             f = cells_to_tokens(self.face[first + j], grid, "any")
             if f is not None:
+                # asked of the map where it lives (the regions are built on the CPU), not of the GPU copy: no wait for
+                # the device when a new layout is cached
+                any_face = any_face or bool(f.any())
                 face[j, i0:i0 + n_img] = f.to(x.device, x.dtype)
         if extra is None:
             return None
-        return extra, face if bool(face.any()) else None
+        return extra, face if any_face else None
 
 
 def arm_hull(injected: dict, arm: HullArm | None) -> None:

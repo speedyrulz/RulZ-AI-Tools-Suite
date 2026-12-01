@@ -175,7 +175,7 @@ class Wan22Transformer(nn.Module):
                 taps.set_layout(0, (0, height * width), (0, context.shape[1]), None)
                 # the LoRA layers' token taps (Keel's face gain, Hull's region gains) see a token per 2 x 2 cells,
                 # and the text alone in cross-attention k / v and the text embedding (lora.image_span)
-                taps.layout["tokens"] = (sizes[1], sizes[2], ph, pw)
+                taps.layout["tokens"] = (sizes[1], sizes[2], ph, pw, out_h, out_w)  # + the cells before any padding
                 mark_text_inputs([m for block in self.blocks for m in (block.cross_attn.k, block.cross_attn.v)]
                                  + [self.text_embedding[0], self.text_embedding[2]])
         for i, block in enumerate(self.blocks):
