@@ -12,6 +12,7 @@ import webui  # noqa: E402
 from rulztrainer import capabilities as caps, datacheck  # noqa: E402
 from rulztrainer.archs import _ARCHS  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
+from rulztrainer.dataset import scan_dataset  # noqa: E402
 
 
 class _Box:
@@ -99,7 +100,8 @@ def test_edit_pair_counting_and_missing_list(tmp_path):
     for i in range(6):
         _img(ds / f"m{i}.png", "edit")
 
-    info = webui.dataset_edit_pairs(ds)
+    assert webui.dataset_edit_pairs(ds) is None
+    info = webui.dataset_edit_pairs(ds, "control")
     assert info is not None
     assert info["control_dir"] == "control"
     assert info["pairs"] == 2
@@ -122,10 +124,19 @@ def test_counts_cards_and_warnings_exclude_control_folder(tmp_path):
     _img(ds / "control" / "a.png")  # no caption, inside control/
     _img(ds / "control" / "b.png")
 
-    assert len(webui.list_dataset_images(str(ds))) == 2
-    assert webui.dataset_counts([str(ds)]) == {str(ds): (2, 2)}
+    assert len(webui.list_dataset_images(str(ds))) == 4
+    assert webui.dataset_counts([str(ds)]) == {str(ds): (4, 2)}
     cards = webui.dataset_cards([str(ds)])
-    assert cards[0]["images"] == 2 and cards[0]["captioned"] == 2
+    assert cards[0]["images"] == 4 and cards[0]["captioned"] == 2
+    assert "its 2 pictures train as ordinary pictures" in webui.unset_control_hint(ds)
+    for cdir, expected in [("", 4), ("control", 2)]:
+        cfg = TrainConfig(model_arch="fibo2", datasets=[{"path": str(ds), "control_dir": cdir}],
+                          cache_dir=str(tmp_path / "cache"))
+        assert len(scan_dataset(cfg)) == expected
+        assert len(webui.list_dataset_images(str(ds), cdir)) == expected
+        warnings = webui.start_warnings(cfg)
+        assert any("its 2 pictures train as ordinary pictures" in w for w in warnings) == (not cdir)
+        assert any(f"2 of {expected} images have no caption" in w for w in warnings) == (not cdir)
 
     # Custom control folder name passed via control_dirs / DatasetSpec.control_dir
     custom = tmp_path / "custom"
@@ -144,7 +155,7 @@ def test_copy_into_dataset_carries_control_folder_without_counting_it(tmp_path):
     _img(src / "control" / "sub" / "b.jpg")
     dest.mkdir()
 
-    res = webui.copy_into_dataset(src, dest)
+    res = webui.copy_into_dataset(src, dest, "control")
     assert res["copied"] == 2  # a.png + a.txt only
     assert res["control_copied"] == 2
     assert res["kept"] == 0 and res["ignored"] == 0
@@ -174,12 +185,14 @@ def test_datacheck_wrappers_pass_exclude_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(datacheck, "load_report", lambda folder: {"version": datacheck.VERSION, "stale": True})
 
     webui.run_dataset_check(ds, resolutions=[1.0])
+    assert seen["run_check"] is None
+    webui.run_dataset_check(ds, "control", resolutions=[1.0])
     assert seen["run_check"] == expected
 
-    assert webui.dataset_check_is_stale({}, ds) is False
+    assert webui.dataset_check_is_stale({}, ds, "control") is False
     assert seen["is_stale"] == expected
 
     seen.clear()
-    rep = webui.load_dataset_check(ds)
+    rep = webui.load_dataset_check(ds, "control")
     assert rep is not None and rep["stale"] is False
     assert seen["is_stale"] == expected

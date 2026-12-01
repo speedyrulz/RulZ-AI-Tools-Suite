@@ -115,6 +115,24 @@ def test_forward_with_context_latents_keeps_the_shape_and_reads_the_context():
     assert not torch.equal(with_a, with_b) and not torch.equal(with_a, plain)
 
 
+def test_edit_forward_gradient_checkpointing():
+    torch.manual_seed(1)
+    model = FiboTransformer(**TINY).train()
+    x = torch.randn(1, 128, 4, 4)
+    enc = torch.randn(1, 3, 9, 48)
+    t = torch.tensor([500.0])
+    context = [torch.randn_like(x)]
+    plain = model(x, t, enc, None, context_latents=context).detach()
+    model.gradient_checkpointing = True
+    actual = model(x, t, enc, None, context_latents=context)
+    torch.testing.assert_close(actual, plain, rtol=1e-5, atol=1e-6)
+    loss = actual.square().mean()
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() and p.grad.abs().sum() > 0
+               for p in model.parameters() if p.requires_grad)
+
+
 def test_a_default_fibo_edit_run_passes_preflight(tmp_path):
     cfg = edit_cfg(tmp_path)
     assert cfg.remote_render == "auto" and cfg.parallel_jobs  # defaults the run turns off rather than refuses
