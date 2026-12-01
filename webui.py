@@ -5399,18 +5399,31 @@ def image_url(path) -> str:
 
 
 def resolve_control_dir(folder, control_dir: str = "") -> tuple[Path | None, str]:
-    """The dataset's control folder (resolved Path, display name): explicit `control_dir` when given, else a
-    `control/` subfolder inside the dataset when it exists. (None, "") when there is none."""
+    """The explicitly configured control folder (resolved Path, display name), if valid and present."""
     root = Path(folder)
     name = str(control_dir or "").strip()
     if name:
         p = (root / name).resolve()
         inside = p != root.resolve() and p.is_relative_to(root.resolve())  # the trainer refuses one outside
-        return (p if inside and p.is_dir() else None), name
-    default = root / "control"
-    if default.is_dir():
-        return default.resolve(), "control"
+        return (p if not Path(name).is_absolute() and inside and p.is_dir() else None), name
     return None, ""
+
+
+def unset_control_count(folder) -> int:
+    """Pictures in the conventional control folder that an unconfigured dataset will train on."""
+    root = Path(folder)
+    control = root / "control"
+    if not control.is_dir():
+        return 0
+    return sum(1 for p in list_dataset_images(str(root)) if p.is_relative_to(control))
+
+
+def unset_control_hint(folder) -> str:
+    n = unset_control_count(folder)
+    if not (Path(folder) / "control").is_dir():
+        return ""
+    return ("This dataset has a `control` folder. It is only used for FIBO 2.0 edit training when Control folder "
+            f"is set to `control` on its row on the Train tab; until then its {n} pictures train as ordinary pictures.")
 
 
 def dataset_exclude_dirs(folder, control_dir: str = "") -> list[Path]:
@@ -6658,7 +6671,7 @@ def build_dataset_tab(f: Form):
 
     # ---------------------------------------------------------------- check dataset
     def chk_load(path: str):
-        chk["report"] = load_dataset_check(path, picker.control_dir_for(path))
+        chk["report"] = load_dataset_check(path)
         chk["keep"] = {}
 
     def chk_status():
@@ -6688,7 +6701,7 @@ def build_dataset_tab(f: Form):
         def progress(frac, text):
             chk["progress"] = (frac, text)
 
-        cdir = picker.control_dir_for(folder)
+        cdir = ""
 
         def work():
             return run_dataset_check(folder, cdir, resolutions=resolutions, progress=progress, device="cpu",
@@ -6862,13 +6875,14 @@ def build_dataset_tab(f: Form):
             return
         state["busy"] = True
         try:
-            cdir = picker.control_dir_for(state["open"])
+            cdir = ""
             state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
             missing = sum(1 for p in state["images"] if not _captioned(p))
             info.text = (f"{images_text(len(state['images']))}, {missing} without caption" if state["images"]
                          else "No images yet: upload some, or copy a folder.")
             pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
             pline, ptip = edit_pairs_text(pairs)
+            pline = pline or unset_control_hint(state["open"])
             edit_pairs_label.text = pline
             edit_pairs_label.visible = bool(pline)
             edit_pairs_tip.text = ptip
@@ -6892,8 +6906,9 @@ def build_dataset_tab(f: Form):
     async def refresh_cards():
         paths = await run.io_bound(known_datasets, picker.selected)
         picker.refresh(paths)
-        data = await run.io_bound(dataset_cards, paths, 4, picker.control_dirs())
-        picker.set_counts({d["path"]: (d["images"], d["captioned"]) for d in data})
+        data = await run.io_bound(dataset_cards, paths)
+        counts = await run.io_bound(dataset_counts, paths, picker.control_dirs())
+        picker.set_counts(counts)
         chosen = {DatasetPicker.key(p) for p in picker.selected}
         cards.clear()
         with cards:
@@ -6988,7 +7003,7 @@ def build_dataset_tab(f: Form):
             return
         spinner.visible = True
         try:
-            cdir = picker.control_dir_for(state["open"])
+            cdir = ""
             res = await run.io_bound(copy_into_dataset, picked, state["open"], cdir)
         except (OSError, ValueError) as e:
             ui.notify(f"Could not copy: {e}", type="negative")
@@ -8648,6 +8663,10 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     for sp in cfg.dataset_specs():
         if not sp.path or not Path(sp.path).is_dir():
             continue
+        if not sp.control_dir:
+            n = unset_control_count(sp.path)
+            if n:
+                out.append(f"{Path(sp.path).name}: its control folder is not set, so its {n} pictures train as ordinary pictures")
         trigger = (sp.trigger or cfg.trigger_word or "").strip()
         pattern = re.compile(rf"(?<!\w){re.escape(trigger)}(?!\w)", re.IGNORECASE) if trigger else None
         for img in list_dataset_images(sp.path, sp.control_dir):
@@ -22297,14 +22316,21 @@ edited = pipe(prompt=vgl(scene), image=source, num_inference_steps=4, guidance_s
 
 To train an edit LoRA, put each target picture in the dataset folder (`dataset/photo.png`), its before picture in a
 control folder with the same relative path and file stem (`dataset/control/photo.png`, any image extension), and the
-edit instruction in `photo.txt` (a `.json` caption with `edit_instruction` also works). Set **Control folder** on the
-dataset row (usually `control`). Each training picture needs one control picture; the control picture is cropped to the
+edit instruction in `photo.txt` (a `.json` caption with `edit_instruction` also works). A plain `.txt` gets the trigger
+word in front; a JSON `edit_instruction` is kept as written, with the trigger before it. Set **Control folder** on the
+dataset row (usually `control`): it must be a subfolder of the dataset; absolute paths and paths outside it are refused.
+Without it, pictures in `control/` train as ordinary pictures. Each training picture needs one control picture; the control picture is cropped to the
 training picture's size, so pairs should share aspect ratio. The instruction is encoded together with the control
 picture, as ComfyUI's **TextEncodeFibo2** does with one image. Likeness probes are off and samples also render the first
-3 pairs. Edit runs refuse races, full fine-tune, identity loss, region-weighted loss and sweeps, training maps, LoRA
-Isolation, video, and rendering samples on a second GPU or another PC. Not yet tested on the real model; a check run
-exists: `python -m rulztrainer.checkrun`. Use the LoRA on Fibo-2.0-dev or Edit Turbo with the control picture as the
-edit image.
+3 pairs as `edit_<stem>_step<step>_<n>.png`, shown as numbered prompts in the Monitor. Edit runs refuse races, full
+fine-tune, identity loss, region-weighted loss, region sweeps and held-out images, training maps, LoRA Isolation, video,
+trigger-word attention localizing (`attn_localize`), reward steps, self-training, resolution step-up, and sample or
+probe rendering on a second GPU (`sample_async` / `probe_async`). Remote render and parallel jobs on data-parallel runs
+are switched off with a log line. Not yet tested on the real model. Queue the check with
+`python -m rulztrainer.checkrun queue --config base.yaml --only fibo2_edit --tag <tag>`; after training, run
+`python -m rulztrainer.checkrun edit-check <tag>` on the machine holding the job to compare right and shuffled controls.
+Load the LoRA in diffusers' `BriaFibo2Pipeline` on Fibo-2.0-dev or Edit Turbo, passing the control picture as the image
+to edit. FIBO LoRAs do not load in ComfyUI.
 
 ## Krea 2
 

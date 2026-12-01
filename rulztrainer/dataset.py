@@ -223,19 +223,20 @@ def load_image_fit(path: Path, w: int, h: int, src_box=None) -> Image.Image:
     return ImageOps.fit(img, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
 
 
-def read_caption(image: Path, cfg: TrainConfig, trigger: str | None = None) -> str:
+def read_caption(image: Path, cfg: TrainConfig, trigger: str | None = None, edit: bool = False) -> str:
     """The image's caption: the architecture picks the file (FIBO 2.0 prefers a structured <name>.json caption), cleans
     a JSON caption the way the model was trained, and puts the trigger word (its dataset's, else the run's) where it
-    belongs."""
+    belongs. edit (a picture of an edit dataset): a JSON caption with a text edit_instruction is kept as written (the
+    edit encoder parses it as ComfyUI does) and the trigger word goes before the instruction."""
     arch = get_arch(cfg)
     cap = arch.caption_file(image, cfg)
     text = read_caption_text(cap).strip() if cap.is_file() else ""
     if cap.suffix.lower() == ".json" and text:
         try:
-            obj = json.loads(text)
+            obj = json.loads(text) if edit else None
         except ValueError:
             obj = None
-        if isinstance(obj, dict) and "edit_instruction" in obj:
+        if isinstance(obj, dict) and isinstance(obj.get("edit_instruction"), str):
             trig = cfg.trigger_word if trigger is None else trigger
             if trig:
                 obj["edit_instruction"] = f"{trig}, {obj['edit_instruction']}"
@@ -244,11 +245,11 @@ def read_caption(image: Path, cfg: TrainConfig, trigger: str | None = None) -> s
     return arch.add_trigger(text, cfg.trigger_word if trigger is None else trigger)
 
 
-def read_captions(image: Path, cfg: TrainConfig, trigger: str | None = None) -> list[str]:
+def read_captions(image: Path, cfg: TrainConfig, trigger: str | None = None, edit: bool = False) -> list[str]:
     """The picture's captions, each with the trigger word: one (read_caption) unless caption_lines is on and the
     caption is a plain-text file, then one per non-empty line (the same line twice counts once). A file with no
     line in it is the one empty caption, as without the setting."""
-    first = read_caption(image, cfg, trigger)
+    first = read_caption(image, cfg, trigger, edit=edit)
     if not cfg.caption_lines:
         return [first]
     arch = get_arch(cfg)
@@ -375,7 +376,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 rw, rh = upright_size(ref)
                 aspect_mismatch += abs((rw / rh) / (w / h) - 1) > 0.02
             colour = file_colour_tag(p)
-            captions = read_captions(p, cfg, spec.trigger or cfg.trigger_word)
+            captions = read_captions(p, cfg, spec.trigger or cfg.trigger_word, edit=ref is not None)
             caption, alts = captions[0], captions[1:]
             if folder:
                 folders.setdefault(folder, [mult, 0])[1] += 1
@@ -399,7 +400,9 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                     loss_scale=float(spec.weight),
                 ))
         if missing:
-            raise ValueError(f"{len(missing)} target picture(s) missing control pictures: " + ", ".join(map(str, missing[:10])))
+            raise ValueError(f"{len(missing)} target picture(s) missing control pictures (a control picture has the "
+                             "same subfolder and file name as its picture, letter case included, any image type): "
+                             + ", ".join(map(str, missing[:10])))
         if control:
             log.info("Dataset %s: %d orphan control picture(s) ignored", root, sum(len(v) for v in controls.values()) - len(used))
             if aspect_mismatch:

@@ -141,8 +141,14 @@ def test_edit_json_preserves_structure_and_adds_trigger(tmp_path):
     original = {"structured_caption": {"short_description": "a cat", "text_render": []},
                 "edit_instruction": "recolor"}
     image.with_suffix(".json").write_text(json.dumps(original), encoding="utf-8")
-    result = json.loads(D.read_caption(image, config(tmp_path), "sks"))
+    result = json.loads(D.read_caption(image, config(tmp_path), "sks", edit=True))
     assert result == {**original, "edit_instruction": "sks, recolor"}
+    # a picture of a plain (non-edit) dataset: the JSON caption is cleaned as before, whatever keys it has
+    assert D.read_caption(image, config(tmp_path), "sks") != D.read_caption(image, config(tmp_path), "sks", edit=True)
+    # an edit_instruction that is not text is not treated as an instruction
+    image.with_suffix(".json").write_text(json.dumps({"edit_instruction": None, "short_description": "x"}),
+                                          encoding="utf-8")
+    assert "None" not in D.read_caption(image, config(tmp_path), "sks", edit=True)
 
 
 def test_mixed_reference_batch_is_refused(tmp_path):
