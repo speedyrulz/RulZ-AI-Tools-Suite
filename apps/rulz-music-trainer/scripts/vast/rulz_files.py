@@ -61,6 +61,7 @@ class FilesError(Exception):
     def __init__(self, message: str, kind: str = "error"):
         super().__init__(message)
         self.kind = kind
+        self.message = message  # what vastui.sentence() shows
 
 
 class Cancelled(FilesError):

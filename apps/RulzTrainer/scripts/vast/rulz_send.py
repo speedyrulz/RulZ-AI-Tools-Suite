@@ -83,6 +83,10 @@ def job_name_problem(job) -> str:
 class SendError(Exception):
     """A request that can't be carried out; its message is the answer."""
 
+    @property
+    def message(self) -> str:  # what vastui.sentence() shows
+        return str(self)
+
 
 class _Wait(Exception):
     """A worker step that has to wait for something (the instance to be idle): tick() starts it again."""
