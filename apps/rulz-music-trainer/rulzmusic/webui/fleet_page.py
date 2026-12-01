@@ -131,6 +131,110 @@ def prefill_add(config: dict | None = None, job: str = "", race: dict | None = N
 # Formatting and helpers
 # ----------------------------------------------------------------------------------------------------------------
 
+# MT 0.11: Fleet watches. Plain labels for the numbers a watch can be set on, grouped as rulz_fleet.METRICS is.
+WATCH_GROUPS: dict[str, dict[str, str]] = {
+    "Run": {
+        "loss": "Loss",
+        "avg_loss": "Average loss",
+        "step": "Step",
+        "steps": "Total steps",
+        "eta_seconds": "Time left (seconds)",
+        "peak_vram_gb": "Peak GPU memory (GB)",
+    },
+    "Last probe": {
+        "drift": "Style drift",
+        "held_out": "Held-out similarity",
+        "wer_change": "Lyric WER change",
+        "pq": "Audio quality (PQ)",
+        "flagged": "Memorization flags",
+    },
+    "Machine": {
+        "disk_free_gb": "Free disk (GB)",
+        "gpu_temp": "GPU temperature",
+        "gpu_util": "GPU use (%)",
+        "gpu_mem_mb": "GPU memory used (MB)",
+    },
+}
+WATCH_LABELS: dict[str, str] = {k: v for group in WATCH_GROUPS.values() for k, v in group.items()}
+WATCH_EVENT_KINDS_BAD = ("watch", "run_failed", "run_lost", "dispatch_failed", "instance_down", "instance_gone",
+                         "download_failed")
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def watch_metric_label(metric: Any) -> str:
+    return WATCH_LABELS.get(str(metric), str(metric))
+
+
+def watch_metric_options(metrics: Any = None) -> dict[str, str]:
+    """The Number select's options (metric -> "Group: label"), in group order. A metric the fleet module knows and
+    this page has no words for is listed under its own name; one the page has words for but the module lacks is left
+    out."""
+    known = list(metrics) if metrics else [k for g in WATCH_GROUPS.values() for k in g]
+    out: dict[str, str] = {}
+    for group, items in WATCH_GROUPS.items():
+        for key, label in items.items():
+            if key in known:
+                out[key] = f"{group}: {label}"
+    for key in known:
+        out.setdefault(key, f"Other: {key}")
+    return out
+
+
+def watch_row(watch: dict, instances: dict[Any, str] | None = None) -> dict[str, str]:
+    """One watch as the list shows it (plain text per column)."""
+    inst = watch.get("instance")
+    names = instances or {}
+    fired = int(watch.get("fired") or 0)
+    return {
+        "number": watch_metric_label(watch.get("metric")),
+        "direction": "goes above" if watch.get("op") == "above" else "goes below",
+        "value": f"{float(watch.get('value') or 0):g}",
+        "job": str(watch.get("job") or "any job"),
+        "instance": str(names.get(inst) or f"instance {inst}") if inst else "any instance",
+        "note": str(watch.get("note") or ""),
+        "repeat": "fires every time" if watch.get("repeat") else "fires once per run",
+        "fired": f"fired {fired}x" if fired else "has not fired",
+    }
+
+
+def watch_event_row(event: dict, instances: dict[Any, str] | None = None) -> dict[str, Any]:
+    """One Fleet event as the list shows it: time, kind, run, instance, text."""
+    kind = str(event.get("kind") or "")
+    inst = event.get("instance")
+    names = instances or {}
+    if kind == "watch":
+        actual = event.get("actual")
+        went = "went above" if event.get("op") == "above" else "went below"
+        text = f"{watch_metric_label(event.get('metric'))} {went} {float(event.get('value') or 0):g}"
+        if _is_number(actual):
+            text += f" (now {float(actual):g})"
+        if event.get("step") is not None:
+            text += f" at step {event['step']}"
+        if event.get("note"):
+            text += f". {event['note']}"
+    else:
+        text = str(event.get("text") or event.get("error") or event.get("reason") or event.get("note") or "")
+    return {
+        "time": time.strftime("%b %d %H:%M:%S", time.localtime(event.get("time") or 0)),
+        "kind": kind.replace("_", " "),
+        "run": str(event.get("job") or event.get("run") or ""),
+        "instance": str(names.get(inst) or inst) if inst else "",
+        "text": text,
+        "bad": kind in WATCH_EVENT_KINDS_BAD,
+    }
+
+
+def watches_looking_note(view: dict) -> str:
+    """The sentence under the Watches heading: empty while something looks at the fleet."""
+    if view.get("looking"):
+        return ""
+    return ("Nothing is looking at the fleet right now (no WebUI loop, daemon or wait): watches only fire while "
+            "something looks at the fleet.")
+
+
 def fleet_num(value: Any, digits: int = 1) -> str:
     return f"{value:,.{digits}f}" if isinstance(value, (int, float)) and not isinstance(value, bool) else "-"
 
@@ -2189,6 +2293,105 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             "Exported LoRA is the final adapter files."
         ).classes("rz-hint")
 
+    # ----------------------------------------------------------------------------------------------------
+    # 5. Watches and events (MT 0.11)
+    # ----------------------------------------------------------------------------------------------------
+    watch_metrics = watch_metric_options(getattr(rf_mod, "METRICS", None))
+    with card(
+        "Watches and events",
+        "notifications_active",
+        "Get told when a number goes above or below a value.",
+    ) as watch_card:
+        watch_card.mark("fleet-watches-card")
+        ui.label(
+            "A watch raises an event the moment a number is on the wrong side of a value: once per run, or with "
+            "Repeat every time it comes back there. The numbers are the run's (while it trains), the last probe "
+            "set's and the machine's."
+        ).classes("rz-hint")
+        watch_note = ui.label("").classes("rz-banner warning w-full").mark("fleet-watches-looking")
+        with ui.row().classes("w-full items-center gap-3 flex-wrap"):
+            w_metric = ui.select(
+                watch_metrics, value="drift" if "drift" in watch_metrics else next(iter(watch_metrics), None),
+                label="Number", with_input=True,
+            ).props("outlined dense").classes("w-64").mark("fleet-watch-metric")
+            w_op = ui.select(
+                {"above": "goes above", "below": "goes below"}, value="above", label="When it",
+            ).props("outlined dense").classes("w-40").mark("fleet-watch-op")
+            w_value = ui.number("Value", value=None, format="%g").props("outlined dense").classes("w-32") \
+                .mark("fleet-watch-value")
+            w_job = ui.input("Only jobs named (optional, * allowed)").props("outlined dense").classes("w-64") \
+                .mark("fleet-watch-job")
+            w_instance = ui.select({0: "Any"}, value=0, label="Instance").props("outlined dense").classes("w-52") \
+                .mark("fleet-watch-instance")
+            w_note = ui.input("Note (optional)").props("outlined dense").classes("w-64").mark("fleet-watch-note")
+            w_repeat = ui.checkbox("Repeat").mark("fleet-watch-repeat")
+
+        async def watch_add() -> None:
+            if w_value.value is None:
+                ui.notify("Give the value.", type="warning")
+                return
+            await act(
+                fl.add_watch, w_metric.value, w_op.value, float(w_value.value), job=w_job.value or "",
+                instance=int(w_instance.value) if w_instance.value else None,
+                repeat=bool(w_repeat.value), note=w_note.value or "", by="webui", ok="Watch added",
+            )
+
+        async def watch_remove(watch: dict) -> None:
+            row = watch_row(watch)
+            if not await _confirm(
+                kit, f"Remove the watch on {row['number']}?",
+                f"{row['number']} {row['direction']} {row['value']} ({row['job']}, {row['instance']}). "
+                "It will not fire again.",
+                ok_label="Remove", primary=False,
+            ):
+                return
+            await act(fl.remove_watch, watch["id"], ok="Watch removed")
+
+        watch_add = in_host(watch_add)  # the cards are redrawn while a run trains (see in_host)
+        watch_remove = in_host(watch_remove)
+        button("Add watch", icon="add_alert", on_click=watch_add).props("dense").mark("fleet-watch-add")
+        watch_list = ui.column().classes("w-full gap-1").mark("fleet-watch-list")
+        ui.label("The last 20 events").classes("text-sm font-medium")
+        event_list = ui.column().classes("w-full gap-0").mark("fleet-event-list")
+
+    def draw_watches(view: dict) -> None:
+        note = watches_looking_note(view)
+        watch_note.set_text(note)
+        watch_note.set_visibility(bool(note))
+        names = {i["id"]: i.get("label") or f"Instance {i['id']}" for i in view.get("instances") or []}
+        options = {0: "Any", **{iid: (f"{name} ({iid})" if name != f"Instance {iid}" else name)
+                                for iid, name in names.items()}}
+        if changed("watch_instances", sorted(options.items())):
+            w_instance.set_options(options, value=w_instance.value if w_instance.value in options else 0)
+        watches = list(view.get("watches") or [])
+        events = fl.events(last=20) if callable(getattr(fl, "events", None)) else []
+        if changed("watch_list", [watches, sorted(names.items())]):
+            watch_list.clear()
+            with watch_list:
+                if not watches:
+                    ui.label("No watches set.").classes("rz-hint")
+                for watch in watches:
+                    row = watch_row(watch, names)
+                    with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                        ui.label(f"{row['number']} {row['direction']} {row['value']}").classes("text-sm font-medium")
+                        ui.label(" \u00b7 ".join(x for x in (row["job"], row["instance"], row["repeat"], row["note"])
+                                                 if x)).classes("rz-hint")
+                        ui.space()
+                        ui.label(row["fired"]).classes("rz-hint")
+                        button("Remove", icon="close", kind="ghost",
+                               on_click=lambda _, wt=watch: watch_remove(wt)).props("dense") \
+                            .mark(f"fleet-watch-remove-{watch.get('id')}")
+        if changed("watch_events", [events, sorted(names.items())]):
+            event_list.clear()
+            with event_list:
+                if not events:
+                    ui.label("Nothing yet.").classes("rz-hint")
+                for event in reversed(events):
+                    row = watch_event_row(event, names)
+                    ui.label(" \u00b7 ".join(x for x in (row["time"], row["kind"], row["run"], row["instance"],
+                                                         row["text"]) if x)).classes(
+                        "rz-hint rz-warn" if row["bad"] else "rz-hint")
+
     def draw_downloads(view: dict) -> None:
         st_settings = (view.get("settings") or {})
         dl_map = st_settings.get("download") or {}
@@ -2257,6 +2460,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             draw_queue(view)
         if changed("settings", view.get("settings") or {}):
             draw_downloads(view)
+        draw_watches(view)  # MT 0.11 (it redraws only what changed)
         if changed("pulls", pull_entries()):
             draw_pulls()
         draw_runs()
@@ -2279,6 +2483,8 @@ __all__ = [
     "build",
     "build_fleet_page",
     "build_race_spec",
+    "WATCH_GROUPS",
+    "WATCH_LABELS",
     "eta_text",
     "fleet_card_run",
     "fleet_download_defaults",
@@ -2302,6 +2508,11 @@ __all__ = [
     "prefill_add",
     "render_helpers",
     "stop_render_helpers",
+    "watch_event_row",
+    "watch_metric_label",
+    "watch_metric_options",
+    "watch_row",
+    "watches_looking_note",
     "queue_entry_description",
     "register_routes",
     "run_report_generate",

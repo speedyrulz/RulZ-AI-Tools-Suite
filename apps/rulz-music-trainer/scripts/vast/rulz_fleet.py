@@ -97,7 +97,7 @@ DEFAULT_SETTINGS = {"poll_every": 20, "download_every": 300, "discover_every": 1
                                  "checkpoints": "off"}}  # MT: MT's defaults
 # what a watch can be set on: a run's numbers (while it runs) and the machine  # MT: no likeness probes
 RUN_METRICS = ("loss", "avg_loss", "step", "steps", "eta_seconds", "peak_vram_gb")  # MT: MT's status_brief
-PROBE_METRICS = ()  # MT: removed RT's likeness metrics
+PROBE_METRICS = ("drift", "held_out", "wer_change", "pq", "flagged")  # MT: the last probe set's summary (probes.summarize)
 MACHINE_METRICS = ("disk_free_gb", "gpu_temp", "gpu_util", "gpu_mem_mb")
 METRICS = RUN_METRICS + PROBE_METRICS + MACHINE_METRICS
 # the events a wait ends on unless told otherwise: the ones somebody has to look at
@@ -294,7 +294,15 @@ def metrics_of(snap: dict, dollars_per_hour=None) -> dict:
             out[key] = number(job.get(key))
         if out.get("steps") is None:
             out["steps"] = number(job.get("total"))
-        # MT: removed the likeness probes, progress and cost metrics
+        # MT: the last probe set's numbers (job["last_probe"], from probes.summarize); a number the run has not
+        # produced stays out, never 0, and "flagged" (a list of memorization hits) is its count
+        probe = job.get("last_probe")
+        if isinstance(probe, dict):
+            for key in PROBE_METRICS:
+                value = probe.get(key)
+                if isinstance(value, (list, tuple)):
+                    value = len(value)
+                out[key] = number(value)
     return {k: v for k, v in out.items() if v is not None}
 
 

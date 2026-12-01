@@ -1,15 +1,179 @@
 """Settings: look, default folders, Hugging Face cache, host and port (read-only), the model licence line."""
 from __future__ import annotations
 
-from nicegui import ui
+from nicegui import run, ui
 
+from .. import notify
 from . import settings as settings_mod
-from . import state
-from .frame import frame, notify_error, notify_ok
+from . import state, vastui
+from .frame import confirm, frame, notify_error, notify_ok
 from .theme import button
 from .widgets import card, folder_input, page_title
 
 LICENCE_LINE = "ACE-Step 1.5: model weights MIT; model code Apache-2.0."
+
+# MT 0.11: the Notifications card
+NOTIFY_FILE = ".webui_notify.json"  # its own file, never .webui_settings.json
+REMOTE_NOTE = "Notifications can be changed only from a browser on this computer."
+ELLIPSIS = chr(0x2026)
+NOTIFY_HELP = ("ntfy is a free push-notification service (ntfy.sh). Install its app, choose a topic name nobody would "
+               "guess, and paste the topic URL here. Keep that URL private: anyone who knows it can read your messages.")
+NOTIFY_PRIVACY = "Messages hold run names, steps and instance numbers, never folder paths or pictures."
+
+
+def notify_path():
+    return settings_mod.app_dir() / NOTIFY_FILE
+
+
+def request_is_local() -> bool:
+    """Whether the browser that sent this page's request is on this computer (every handler checks again). Same rule
+    as the Monitor's: a test client counts as local."""
+    try:
+        req = ui.context.client.request
+    except (AttributeError, RuntimeError):
+        return False
+    if req is None:
+        return False
+    if getattr(getattr(req, "client", None), "host", "") == "testclient":
+        return True
+    return bool(vastui.is_local_viewer(req))
+
+
+def mask_url(url) -> str:
+    """What the URL field shows for a saved URL: an ellipsis and its last 4 characters (nothing else of the secret)."""
+    url = str(url or "").strip()
+    if not url:
+        return ""
+    return ELLIPSIS + url[-4:] if len(url) > 8 else ELLIPSIS
+
+
+def resolve_url(typed, saved) -> str:
+    """The URL a field means: the saved one when the field still shows its mask, else what was typed (empty clears)."""
+    typed, saved = str(typed or "").strip(), str(saved or "").strip()
+    if saved and typed == mask_url(saved):
+        return saved
+    return typed
+
+
+def build_settings(rows) -> tuple[dict | None, list[str]]:
+    """The settings dict to save from the form's rows ({id, kind, url (as shown), saved_url, enabled, events}), and
+    the problems that stop it (then the dict is None)."""
+    channels, problems = [], []
+    for i, row in enumerate(rows, 1):
+        kind = row.get("kind") if row.get("kind") in notify.CHANNEL_KINDS else "ntfy"
+        url = resolve_url(row.get("url"), row.get("saved_url"))
+        label = f"Channel {i} ({notify.CHANNEL_KINDS[kind]})"
+        problem = notify.url_problem(url)
+        if problem:
+            problems.append(f"{label}: {problem}")
+        elif row.get("enabled") and not url:
+            problems.append(f"{label}: enter its URL, or turn it off.")
+        events = [k for k in notify.EVENT_LABELS if k in (row.get("events") or ())]
+        channels.append({"id": str(row.get("id") or ""), "kind": kind, "url": url, "enabled": bool(row.get("enabled")),
+                         "events": events})
+    return (None if problems else {"channels": channels}), problems
+
+
+def save_notifications(rows, local: bool, path=None) -> tuple[bool, str]:
+    """The Save button: (ok, one sentence). A remote viewer changes nothing."""
+    if not local:
+        return False, REMOTE_NOTE
+    data, problems = build_settings(rows)
+    if data is None:
+        return False, " ".join(problems)
+    try:
+        notify.save(path or notify_path(), data)
+    except ValueError as e:
+        return False, str(e)
+    except OSError as e:
+        return False, f"Could not save the notification settings: {e.strerror or type(e).__name__}."
+    return True, "Notification settings saved."
+
+
+def send_channel_test(row, local: bool, notifier=None) -> tuple[bool, str]:
+    """The Send a test button for one row (as the form shows it, saved or not): (ok, one sentence). Blocks."""
+    if not local:
+        return False, REMOTE_NOTE
+    if not resolve_url(row.get("url"), row.get("saved_url")):
+        return False, "Enter the channel's URL first."
+    data, problems = build_settings([{**row, "enabled": True}])
+    if data is None:
+        return False, " ".join(problems)
+    channel = data["channels"][0]
+    ok, err = (notifier or notify.Notifier(notify_path(), threaded=False)).send_test(channel)
+    return (True, "Test message sent.") if ok else (False, f"The test message was not sent. {err}")
+
+
+def _notifications_card() -> None:
+    if not request_is_local():
+        with card("Notifications", "notifications"):
+            ui.label(REMOTE_NOTE).classes("text-sm")
+        return
+    rows: list[dict] = []
+    with card("Notifications", "notifications"):
+        ui.label(NOTIFY_HELP).classes("rz-hint")
+        ui.label(NOTIFY_PRIVACY).classes("rz-hint")
+        box = ui.column().classes("w-full gap-3")
+
+        def form_values(row: dict) -> dict:
+            return {"id": row["id"], "kind": row["kind"].value, "url": row["url"].value, "saved_url": row["saved_url"],
+                    "enabled": bool(row["enabled"].value),
+                    "events": [k for k, cb in row["events"].items() if cb.value]}
+
+        async def on_test(row: dict) -> None:
+            local = request_is_local()
+            ok, msg = await run.io_bound(send_channel_test, form_values(row), local)
+            (notify_ok if ok else notify_error)(msg)
+
+        async def on_remove(row: dict) -> None:
+            if not request_is_local():
+                notify_error(REMOTE_NOTE)
+                return
+            if await confirm("Remove this channel?", "It is removed from this list now and is gone from the saved "
+                             "settings after you press Save.", ok_label="Remove", primary=False):
+                rows.remove(row)
+                row["holder"].delete()
+
+        def on_save() -> None:
+            ok, msg = save_notifications([form_values(r) for r in rows], request_is_local())
+            if not ok:
+                notify_error(msg)
+                return
+            saved = {c["id"]: c["url"] for c in notify.load(notify_path())["channels"]}
+            for r in rows:  # show the masks again
+                r["saved_url"] = saved.get(r["id"], "")
+                r["url"].value = mask_url(r["saved_url"])
+            notify_ok(msg)
+
+        def add(channel: dict) -> None:
+            row: dict = {"id": channel["id"], "saved_url": channel["url"], "events": {}}
+            with box:
+                with card(classes="gap-2") as holder:
+                    row["holder"] = holder
+                    with ui.row().classes("w-full items-center gap-3"):
+                        row["kind"] = ui.select(notify.CHANNEL_KINDS, value=channel["kind"], label="Type") \
+                            .props("outlined dense").classes("w-56")
+                        row["url"] = ui.input("URL", value=mask_url(channel["url"]), password=True,
+                                              password_toggle_button=False, placeholder="https://...") \
+                            .props("outlined dense stack-label autocomplete=off").classes("w-96 max-w-full")
+                        row["enabled"] = ui.switch("Enabled", value=channel["enabled"])
+                    for group, kinds in notify.GROUPS.items():
+                        ui.label(group).classes("text-sm font-semibold")
+                        with ui.row().classes("w-full gap-x-4 gap-y-0"):
+                            for key in kinds:
+                                row["events"][key] = ui.checkbox(notify.EVENT_LABELS[key],
+                                                                 value=key in channel["events"])
+                    with ui.row().classes("w-full gap-2"):
+                        button("Send a test", icon="send", on_click=lambda r=row: on_test(r))
+                        button("Remove", icon="delete", kind="ghost", on_click=lambda r=row: on_remove(r))
+            rows.append(row)
+
+        for channel in notify.load(notify_path())["channels"]:
+            add(channel)
+        with ui.row().classes("w-full gap-2"):
+            button("Add channel", icon="add", on_click=lambda: add(notify.new_channel())
+                   if request_is_local() else notify_error(REMOTE_NOTE))
+            button("Update channels", icon="save", kind="primary", on_click=on_save)
 
 
 def readme_path():
@@ -39,6 +203,8 @@ def build() -> None:
             ui.input("Host", value=st.host).props("outlined dense readonly").classes("w-64")
             ui.input("Port", value=str(st.port)).props("outlined dense readonly").classes("w-64")
             ui.label("Set with --host and --port when starting the WebUI.").classes("rz-hint")
+
+        _notifications_card()
 
         with card("Model licence", "gavel"):
             ui.label(LICENCE_LINE).classes("text-sm")

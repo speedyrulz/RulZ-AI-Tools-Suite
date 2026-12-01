@@ -3,13 +3,15 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.10 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
+Version 0.11 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
 music, Small sound effects and Medium; Stability AI Community License) with LoRA or DoRA: you give it a folder of
 songs, it writes the lyrics, captions, BPM and key that are missing, splits songs into vocal and instrumental stems,
 finds near-duplicate songs, renders and scores probe songs while it trains, lets you compare checkpoints by ear (blind
 if you like) and race settings against each other, and exports a LoRA that loads in ComfyUI. It trains on this PC's
 GPU or on GPUs rented from vast.ai, and a Fleet tab queues runs and races over several of them.
-A run on vast.ai can render its sample and probe songs on this PC's GPUs while the rented GPU keeps training. More models
+A run on vast.ai can render its sample and probe songs on this PC's GPUs while the rented GPU keeps training. It can
+send you a text message when work ends, watch numbers on rented GPUs, keep track of what vast.ai costs, and put this PC
+to sleep or shut it down once all work is done. More models
 (MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
@@ -278,7 +280,21 @@ that account (the app offers to add this PC's key). Set
   button (the current run saves and exports first; the rest is cancelled); the Compare page groups a race's runs. A
   race counts as finished only when every one of its runs is downloaded, so an after-run stop or destroy never comes
   between runs.
-- One send runs per instance at a time. Rendering samples on this PC while the instance trains comes in 0.10.
+- One send runs per instance at a time.
+- **Spend** (Rent GPUs page) keeps a record of what vast.ai costs, from the account reads the page already makes once a
+  minute (plus vast.ai's own billed charges, read at most every 15 minutes; Refresh at most once a minute). It shows
+  today, 7 and 30 days for the whole account, and tables per instance (7 days) and per run (30 days) for this app's
+  own rentals only; an instance shared with RulZ AI Trainer is listed once and marked. A **daily budget** and a
+  **credit alert** (the credit would last fewer than N hours) send a notification; both are about the whole vast.ai
+  account. The record is kept in `~/.rulz_music_vast/ledger.jsonl`; while the WebUI is closed nothing is recorded, and
+  the panel says how many hours it did not see.
+- **Models from a Hugging Face bucket:** a template made with `MODEL_BUCKET=<namespace/name>
+  scripts/vast/create_template_music.sh` gives its instances `RULZMUSIC_MODEL_BUCKET`; on first boot they sync that
+  bucket into `/workspace/RulzMusicTrainer/models/bucket` in the background (log `models/bucket_download.log`, done
+  when `models/bucket/.download_complete` exists). A private bucket needs `HF_TOKEN` in your vast.ai account's
+  environment variables (never in the template). A run uses those files only when its model folders point there
+  (`dit_dir`, `vae_dir`, `text_encoder_dir` for ACE-Step, `model_dir` for Stable Audio 3); such a run keeps its sample
+  and probe sets on the instance (Render on this PC needs the same model from Hugging Face on both sides).
 
 ### The Fleet tab
 
@@ -300,6 +316,12 @@ across them:
   and nothing on the instance is touched).
 - **Automatic downloads:** logs and samples while a run trains, the exported LoRA when it ends, checkpoints never, by
   default; each kind can be changed, also per run.
+- **Watches and events:** a watch raises an event when a number crosses a value: a run's loss, step or peak VRAM, the
+  last probe set's style drift, held-out similarity, lyric WER change, audio quality (PQ) or memorization flags, or
+  the machine's free disk, GPU temperature, use or memory. Optionally only for jobs matching a name pattern or one
+  instance, once per run or every time (Repeat). A score the run has not produced yet never fires. The section lists
+  the watches with how often they fired, and the last 20 Fleet events. Watches only fire while something looks at the
+  fleet (this WebUI, or `scripts/vast/rulz_fleet.py daemon`); the section says so when nothing does.
 
 The tab never rents, starts, stops or destroys an instance; that is the Rent GPUs page and a send's after-run step.
 
@@ -346,6 +368,32 @@ instances; it then always leaves that instance running after the run, never rela
 RulZ AI Trainer is training there. An unlabelled instance that belongs to neither app gets a `rulz-music-...` label
 after the install.
 
+## Notifications and the end of the work
+
+**Notifications** (Settings page, only from a browser on this computer) sends short text messages to
+[ntfy](https://ntfy.sh) (a free push service with a phone app), a Discord webhook or any JSON webhook. Each channel
+picks its events: a run on this PC finished, failed or stopped (a race sends one message with every run's result),
+everything finished, a power countdown started; on vast.ai a run done, failed or lost, an instance down, a watch that
+fired, a send that needs you; the daily budget and the credit alert. A channel URL is private (anyone who knows an ntfy
+topic can read it): the page shows only its last 4 characters and it never appears in a log. Messages carry run names,
+steps and instance numbers, never folder paths; a JSON webhook gets the title, the text and a few plain fields.
+**Send a test** sends one message.
+
+**When all work is done** (Monitor page, only from a browser on this computer) puts this PC to sleep, hibernates it,
+shuts it down or runs a command of yours once nothing is left to do: no run, race, encode or preparation on this PC, no
+vast.ai run training or starting, no run waiting in the Fleet queue, no send or instance stop or destroy in progress,
+no download running or still due, and Render on this PC not rendering. Anything it cannot read counts as not done.
+
+- **Arm** it while work runs. Armed with nothing running, it waits for the next work to finish; it never acts on a
+  state it found at start-up.
+- When everything is done it checks that it **stays** done for 90 seconds (a race between two runs, a queue handing
+  out the next run), then counts down 60 seconds on the card with **Cancel**. Work that starts again pauses it; it
+  stays armed and starts over once all is done again. A countdown also starts over after the PC was asleep.
+- It acts **once** and then goes back to Do nothing (saved before it acts, so a restart cannot repeat it).
+- Rented vast.ai instances do not hold it back and are not stopped by it: the card and the messages say how many of
+  this app's instances are still rented and what they cost per hour. Use a send's after-run stop or destroy for those.
+- Set `RULZMUSIC_POWER_DRY_RUN=1` to try it: it then only logs what it would do.
+
 ## Rights
 
 Train only on music you have the rights to use: your own work, music licensed to you for this, or public-domain
@@ -363,7 +411,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 `configs/acestep15-example.yaml` lists the settings; `configs/stableaudio3-example.yaml` does the same for Stable
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences).
 
-## Status of version 0.10
+## Status of version 0.11
 
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its
@@ -403,6 +451,11 @@ Audio 3 (it downloads nothing until you set `license_accepted: true` after accep
   was handed over: real rounds rendered on a Windows PC are **not yet checked**, nor are several GPUs at once. Songs
   rendered on the PC score slightly differently from the instance's own (style similarity up to 0.0075 apart in the
   self-check), which can show in the style drift of the sets rendered there.
+- 0.11 (notifications, watches, spend, the end-of-work action, models from a bucket) was checked with tests and in a
+  browser on a test copy of the WebUI: the Notifications card, arming and disarming on the Monitor (in dry-run mode),
+  adding and removing a watch, and the Spend panel reading a real vast.ai account. **Not yet checked:** a message
+  sent to a real ntfy topic or webhook, a watch firing on a real run, the sleep or shutdown actually happening, a real
+  sleep and wake during a countdown, and a bucket synced on a real instance.
 
 ## Run the tests
 

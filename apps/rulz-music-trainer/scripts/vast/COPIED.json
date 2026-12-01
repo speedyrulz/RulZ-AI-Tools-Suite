@@ -96,5 +96,33 @@
     "source_version": "4.18.0",
     "status": "adapted",
     "source_sha256": "d641157717f48bdf2a16ccfa544c9c81882f6df115ea7b4c0790efa0e3c17930"
+  },
+  {
+    "file": "scripts/vast/download_models_music.sh",
+    "source": "apps/RulzTrainer/scripts/vast/download_models.sh",
+    "source_version": "4.22.0",
+    "status": "adapted",
+    "source_sha256": "3a049d2190aba845ae9e2e2b8017ea00aeec4e1c6435c57e790e32b211b3592b"
+  },
+  {
+    "file": "rulzmusic/notify.py",
+    "source": "apps/RulzTrainer/rulztrainer/notify.py",
+    "source_version": "4.22.0",
+    "status": "adapted",
+    "source_sha256": "dcc6fddb88d6d99c1670366ca358309850e57d6f4a4b2068990f103d897290cd"
+  },
+  {
+    "file": "rulzmusic/power.py",
+    "source": "apps/RulzTrainer/rulztrainer/power.py",
+    "source_version": "4.22.0",
+    "status": "adapted",
+    "source_sha256": "e4fb7e6f4f0d47eb1698e58508aecef6fbcb32394a8e11911b4fd7c17cf1f019"
+  },
+  {
+    "file": "rulzmusic/ledger.py",
+    "source": "apps/RulzTrainer/rulztrainer/ledger.py",
+    "source_version": "4.22.0",
+    "status": "adapted",
+    "source_sha256": "c29b27e99ac22b9bcec40bf146840b4d6d8a4d859d74c18865dec22453da44cc"
   }
 ]

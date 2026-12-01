@@ -188,6 +188,10 @@ def main(argv: list[str] | None = None) -> None:
     register_pages()
     if not vastui.on_vast_instance():
         app.on_startup(lambda: vastui.start_loops(not vastui.on_vast_instance()))
+        # MT 0.11: notifications and the "when all work is done" action, on this PC only (never on an instance)
+        from . import watchers
+        app.on_startup(lambda: watchers.start(app))
+        app.on_shutdown(watchers.stop)
     # A server that listens on this computer only answers only this computer's own names (DNS rebinding).
     if is_loopback_bind(args.host) and (extra := extra_hosts_from_env()) is not None:
         app.add_middleware(LocalHostOnly, extra=extra)
