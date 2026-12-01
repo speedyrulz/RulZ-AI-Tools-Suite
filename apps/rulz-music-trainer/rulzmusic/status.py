@@ -57,6 +57,18 @@ def rel_path(job_dir: str | Path, path: str | Path) -> str:
     return p.as_posix()
 
 
+def by_step(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` (samples, score rows or probe summaries) in step order; rows of one step keep their order. Score rows
+    carry `rendered_on` ("instance", or "<host> <gpu>" of the PC that rendered them, 0.10.0) as they are."""
+    def key(r: dict[str, Any]) -> int:
+        try:
+            return int(r.get("step") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    return sorted(rows, key=key)
+
+
 def _run_id(path: Path) -> str:
     """The run's id: a uuid4 hex made when the run starts and kept when the same folder is started again (a resume), so
     a fleet that watches an instance can tell this run from another that used the same job name."""
@@ -177,6 +189,12 @@ class StatusWriter:
 
     def add_sample(self, sample: dict[str, Any]) -> None:
         self.data["samples"].append(sample)
+        self.write(force=True)
+
+    def add_samples(self, samples: list[dict[str, Any]]) -> None:
+        """Add songs that may belong to an earlier step (a set rendered on another machine arrives late): the list
+        stays in step order, songs of one step in the order they came."""
+        self.data["samples"] = by_step([*self.data["samples"], *samples])
         self.write(force=True)
 
     def add_checkpoint(self, path: str | Path) -> None:

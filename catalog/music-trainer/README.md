@@ -3,12 +3,13 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.9 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
+Version 0.10 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
 music, Small sound effects and Medium; Stability AI Community License) with LoRA or DoRA: you give it a folder of
 songs, it writes the lyrics, captions, BPM and key that are missing, splits songs into vocal and instrumental stems,
 finds near-duplicate songs, renders and scores probe songs while it trains, lets you compare checkpoints by ear (blind
 if you like) and race settings against each other, and exports a LoRA that loads in ComfyUI. It trains on this PC's
-GPU or on GPUs rented from vast.ai, and a Fleet tab queues runs and races over several of them. More models
+GPU or on GPUs rented from vast.ai, and a Fleet tab queues runs and races over several of them.
+A run on vast.ai can render its sample and probe songs on this PC's GPUs while the rented GPU keeps training. More models
 (MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
@@ -310,6 +311,29 @@ scores as a table, spectrograms of the first and last scored step, the exports a
 setting, every score per probe and seed, the dataset with its captions (a run trained on this PC), the held-out songs
 and the log's warnings. A race folder gives its runs side by side, without picking a winner.
 
+### Render on this PC
+
+A run's sample songs and likeness probes take the rented GPU away from training while they render. **Render on this
+PC** (on each instance's card on the Fleet tab) hands those sets to this PC's GPUs instead, so the instance keeps
+training:
+
+- Pick one or several of this PC's GPUs (the list comes from `nvidia-smi`; GPUs are remembered by their UUID), then
+  turn the switch on. Turning it on is what lets the helper use those GPUs, until you turn it off or close the WebUI.
+  With several GPUs the songs of each set are split between them, and a GPU that fails is left out while the others go
+  on.
+- The helper downloads the same model (family and variant) into this PC's Hugging Face cache the first time, then
+  checks itself: it renders the step-0 probes with the untrained LoRA and compares them with the instance's own
+  step-0 scores. Only when they agree does the instance start sending sets. The same code version must run on both
+  sides: update the instance (Fleet tab) after updating this app.
+- The instance always renders the first set (step 0) and the last one itself. If the helper is late, stops sending
+  its heartbeat or returns something wrong, the instance takes the set back and renders it from the same weights;
+  after two such misses it renders every set itself for the rest of the run. Nothing the helper does can stop or slow
+  down training.
+- A run that uses its own model files (`dit_dir`, `vae_dir`, `text_encoder_dir` or `model_dir` set) keeps every set on
+  the instance, because this PC would load a different model. `remote_render: off` in the settings does the same for
+  any run.
+- Score rows say where each song was rendered (`rendered_on`).
+
 **RulZ AI Trainer on the same account.** The two apps keep their state apart (`~/.rulz_music_vast` and RulZ AI
 Trainer's `~/.rulz_vast`) and never take each other's instances: this app's rentals are labelled `rulz-music-...`,
 and RulZ AI Trainer 4.12.2 and newer skip them. The Music Trainer can install beside RulZ AI Trainer on one of its
@@ -334,7 +358,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 `configs/acestep15-example.yaml` lists the settings; `configs/stableaudio3-example.yaml` does the same for Stable
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences).
 
-## Status of version 0.9
+## Status of version 0.10
 
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its
@@ -362,6 +386,13 @@ Audio 3 (it downloads nothing until you set `license_accepted: true` after accep
   run's files fetched), the downloads, a run report, and Remove and delete files into the Recycle Bin. Not checked:
   renting from the app, labelling an instance of neither app, the after-run stop or destroy, the safety stop on the
   instance, Update and Reboot from the Fleet tab.
+- Render on this PC was checked on a rented RTX 5090 with the helper running on the instance's own GPU (the real
+  helper, bridge and trainer code; only its connection was local instead of over ssh): it loaded ACE-Step and the
+  four scorers, its self-check matched the instance's step-0 scores, and the probe sets of steps 150, 300 and 450
+  went to it and came back rendered and scored (about 44 s each) while training went on; steps 0 and 600 rendered on
+  the instance. From this PC, the bridge read a live run over ssh and the hashes of both sides matched. Not checked:
+  the helper on this PC's own GPUs (Windows, a different card, the 0.02 self-check tolerance across cards), several
+  GPUs at once, and the Fleet tab's switch with a real helper.
 
 ## Run the tests
 
