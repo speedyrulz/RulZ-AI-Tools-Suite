@@ -1022,6 +1022,8 @@ class TrainConfig:
     #                               without a gain the weights are pulled back toward it (needs likeness probes)
     keel_lookahead_pullback: float = 0.5  # keel: how far a pull moves the weights toward the anchor (1 = all the way)
     keel_lookahead_lr: float = 0.7  # keel: the learning-rate multiplier at each pull (within the Automagic rails)
+    keel_lookahead_lr_to: float = 0.0  # keel: an absolute lr for every pull, 0 = multiply by keel_lookahead_lr
+    keel_lookahead_lock: bool = False  # keel: after a pull, lower each group's max_lr to the pulled lr for the rest of the run
     keel_lookahead_grace: int = 2  # keel: probes without a gain before a pull (the count starts over after one)
     keel_face_gain: float = 0.0  # keel: face-token gain: a LoRA pair's step is scaled by (the share of its gradient
     #                              from the face's tokens / the median pair's share) ** this; needs region maps with
@@ -1937,6 +1939,11 @@ class TrainConfig:
             raise ValueError("keel_lookahead_pullback must be above 0 and at most 1")
         if not 0 < self.keel_lookahead_lr <= 1:
             raise ValueError("keel_lookahead_lr must be above 0 and at most 1")
+        if self.keel_lookahead_lr_to < 0:
+            raise ValueError("keel_lookahead_lr_to must be 0 or above")
+        if (effective_optimizer(self)[0] in KEEL and self.keel_lookahead_lr_to > 0
+                and self.keel_lookahead_lr_to >= self.automagic_max_lr):
+            raise ValueError("keel_lookahead_lr_to must be below automagic_max_lr")
         if self.keel_lookahead_grace < 0:
             raise ValueError("keel_lookahead_grace must be 0 or more")
         if self.keel_face_gain < 0:

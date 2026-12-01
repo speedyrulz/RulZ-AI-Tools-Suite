@@ -2569,7 +2569,8 @@ class Form:
             keel_consensus=float(v("keel_consensus")), keel_consensus_power=float(v("keel_consensus_power")),
             keel_consensus_mode=str(v("keel_consensus_mode") or "auto"),
             keel_lookahead=bool(v("keel_lookahead")), keel_lookahead_pullback=float(v("keel_lookahead_pullback")),
-            keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
+            keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_lr_to=num("keel_lookahead_lr_to", float),
+            keel_lookahead_lock=bool(v("keel_lookahead_lock")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
             keel_face_gain=float(v("keel_face_gain")), keel_face_gain_max=float(v("keel_face_gain_max")),
             keel_face_gain_beta=float(v("keel_face_gain_beta")), keel_body_weight=float(v("keel_body_weight")),
             timestep_shift=float(v("timestep_shift")), resolution_shift=bool(v("resolution_shift")),
@@ -7376,7 +7377,8 @@ RACE_LABELS = {
     "keel_consensus": "Keel consensus gate", "keel_consensus_power": "Keel consensus power",
     "keel_consensus_mode": "Keel consensus vote",
     "keel_lookahead": "Keel lookahead", "keel_lookahead_pullback": "Keel pull-back",
-    "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_grace": "Keel grace probes",
+    "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_lr_to": "Keel pull to lr",
+    "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
     "lora_ema": "Weight average", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
@@ -18561,7 +18563,17 @@ def build_page(local: bool = True):
                                 w["keel_lookahead_lr"] = ui.number("Pull lr factor", value=d.keel_lookahead_lr,
                                                                    min=0.1, max=1, step=0.05, format="%.2f") \
                                     .classes("w-32") \
-                                    .tooltip("The learning-rate multiplier at each pull (within the Automagic rails).")
+                                    .tooltip("The learning-rate multiplier at each pull when Pull to lr is 0 "
+                                             "(within the Automagic rails).")
+                                w["keel_lookahead_lr_to"] = ui.number("Pull to lr", value=d.keel_lookahead_lr_to,
+                                                                      format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("At each pull, set the learning rate to this value instead of "
+                                             "multiplying it (0 = use Pull lr factor). Can be below the start lr; "
+                                             "below Min lr lands on Min lr; must be below Max lr.")
+                                w["keel_lookahead_lock"] = ui.switch("Pull lowers Max lr", value=d.keel_lookahead_lock) \
+                                    .tooltip("After a pull, Max lr becomes the pulled rate for the rest of the run, "
+                                             "so the rate can only drop or hold: start high, then finish low once "
+                                             "likeness stops improving. Kept across a resume.")
                                 w["keel_lookahead_grace"] = ui.number("Grace probes", value=d.keel_lookahead_grace,
                                                                       min=0, max=20, precision=0).classes("w-32") \
                                     .tooltip("Probes without a gain before a pull; the count starts over after a "
