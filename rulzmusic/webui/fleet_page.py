@@ -1301,10 +1301,16 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         if iid in page_state["render_wait"]:
             return
         page_state["render_wait"].add(iid)  # refresh must not flip the switch back while this works
+        switch = (page_state["cards"].get(iid) or {}).get("render")
+        if switch is not None:  # review fix: no second click while this one works (it would be lost)
+            switch.disable()
         try:
             await switch_render(iid, on)
         finally:
             page_state["render_wait"].discard(iid)
+            switch = (page_state["cards"].get(iid) or {}).get("render")  # (the card may have been redrawn)
+            if switch is not None:
+                switch.enable()
 
     async def switch_render(iid: int, on: bool) -> None:
         helpers = render_helpers()

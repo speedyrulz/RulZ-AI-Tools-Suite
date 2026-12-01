@@ -898,3 +898,40 @@ def test_refs_npz_must_be_stored_and_honest(tmp_path):
         zf.writestr("a.npy", blob)
     with pytest.raises(ValueError, match="claims more"):
         probes._check_npz(lying)
+
+
+def test_a_failed_restore_ends_the_run_instead_of_training_on(monkeypatch):
+    # review fix: half-restored live weights must never train on; no `except Exception` may swallow it
+    net = torch.nn.Linear(2, 2)
+    nets = {"net": net}
+    saved = rr.adapter_state(nets)
+    real_copy = torch.Tensor.copy_
+    calls = []
+
+    def flaky_copy(self, src, *a, **kw):
+        calls.append(1)
+        if len(calls) > len(saved):  # the swap-in works, the restore fails
+            raise RuntimeError("CUDA error: an illegal memory access")
+        return real_copy(self, src, *a, **kw)
+
+    monkeypatch.setattr(torch.Tensor, "copy_", flaky_copy)
+    with pytest.raises(rr.AdapterRestoreError):
+        try:
+            with rr.swapped_adapter(nets, saved):
+                pass
+        except Exception:  # what remote render's guard does
+            pytest.fail("the restore failure was an ordinary Exception")
+    assert not issubclass(rr.AdapterRestoreError, Exception)
+
+
+def test_a_stop_inside_the_remote_part_is_not_swallowed(songs, fake_models, helper, monkeypatch, caplog):
+    # review fix: the guard re-raises a STOP; the run's own handler ends it as stopped, training does not go on
+    def stop(self, *a, **kw):
+        raise cli.StopRequested("stopped while handing a set over")
+
+    monkeypatch.setattr(rr.RemoteRenderer, "submit", stop)
+    stage = WavStage()
+    with caplog.at_level(logging.INFO, logger="rulzmusic"):
+        _, job, status = _probe_run(songs, stage, steps=6)
+    assert status["state"] == "stopped" and steps_rendered(stage) == [0]
+    assert "failed; every set renders here" not in caplog.text

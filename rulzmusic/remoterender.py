@@ -68,6 +68,11 @@ class RemoteRenderError(RuntimeError):
     """A finished round could not be taken (a missing, unsafe or wrong file, or a bad score row)."""
 
 
+class AdapterRestoreError(BaseException):
+    """MT (review fix): the live adapter could not be put back after a fallback render. A BaseException on purpose:
+    no `except Exception` (remote render's own guard included) may swallow it; the run must end."""
+
+
 def supported_host() -> bool:
     """The instance side runs on the Linux instance only: a run on the user's own Windows PC has no helper to find."""
     return sys.platform != "win32"
@@ -193,9 +198,13 @@ def swapped_adapter(nets: dict, state: dict):
         load_adapter_state(nets, state)
         yield
     finally:
-        with torch.no_grad():
-            for k, p in params.items():
-                p.copy_(live[k])
+        try:
+            with torch.no_grad():
+                for k, p in params.items():
+                    p.copy_(live[k])
+        except Exception as e:  # MT (review fix): half-restored weights must never train on
+            raise AdapterRestoreError(f"the live adapter weights could not be restored after a fallback render: {e}") \
+                from e
 
 
 def state_to_bytes(state: dict) -> bytes:
