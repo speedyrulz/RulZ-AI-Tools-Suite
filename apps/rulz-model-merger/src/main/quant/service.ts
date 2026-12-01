@@ -5,8 +5,8 @@
 // It never talks to a ComfyUI server.
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { readFile, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import type { GridTemplateInfo } from '@shared/grid'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
 import type {
@@ -14,6 +14,11 @@ import type {
   QuantInspect,
   QuantJob,
   QuantLogEvent,
+  QuantLpipsStatus,
+  QuantVerifyCheck,
+  QuantVerifyJob,
+  QuantVerifyRequest,
+  QuantVerifyResult,
   QuantMeasureCheck,
   QuantMeasureIssue,
   QuantMeasureJob,
@@ -57,6 +62,31 @@ import {
   workflowFiles,
   type WorkflowFile
 } from './measure'
+import {
+  buildDeleteVerifyFilesScript,
+  buildLinkScript,
+  buildListSidecarsScript,
+  buildLpipsInstallScript,
+  buildRefSizeScript,
+  buildUpToDateScript,
+  buildVerifyCleanupScript,
+  buildVerifyJobJson,
+  mapVerifyJson,
+  parseRefSize,
+  parseSidecar,
+  parseSidecarList,
+  parseUpToDate,
+  parseVerifyLine,
+  MISMATCH_MESSAGE,
+  referenceFileName,
+  REBUILT_MESSAGE,
+  resultImages,
+  safeLinkName,
+  validateVerifyRequest,
+  verifyImages,
+  verifyJobName,
+  type SidecarFacts
+} from './verify'
 import {
   analyzeSource,
   buildMqoRecipe,
@@ -132,6 +162,12 @@ export interface QuantServiceDeps {
   writeLocal?: (path: string, text: string) => Promise<void>
   /** Reads a WSL file as text (the finished report). Default: through the UNC path, then `cat` in WSL. */
   readText?: (uncPath: string) => Promise<string>
+  /** Windows folder of the stored verifications (<userData>/quant/verify); calls that need it fail when it is missing. */
+  verifyDir?: string
+  /** Reads a WSL file as bytes (a verification's images), through the UNC path by default. */
+  readBinary?: (uncPath: string) => Promise<Buffer>
+  /** Milliseconds before the lpips install is stopped. Default 15 minutes. */
+  lpipsTimeoutMs?: number
 }
 
 /** What the service needs from src/main/quant/reports.ts. */
@@ -154,7 +190,12 @@ const WORKFLOW_MAX_BYTES = 5 * 1024 * 1024
 const REPORT_MAX_BYTES = 64 * 1024 * 1024
 const ENV_CACHE_MS = 60000
 
-type AnyJob = QuantJob | QuantMeasureJob
+type AnyJob = QuantJob | QuantMeasureJob | QuantVerifyJob
+
+const ID_RULE = /^[A-Za-z0-9-]{1,64}$/
+const SIDECAR_MAX_BYTES = 16 * 1024 * 1024
+const LPIPS_INSTALL_MS = 15 * 60 * 1000
+const LPIPS_JOB_ID = 'lpips-install'
 
 interface Proc {
   pid: number | null
@@ -173,6 +214,21 @@ interface MeasurePrep {
   systemdRun: boolean
 }
 
+/** What a verification needs after its start checks. */
+interface VerifyPrep {
+  modelsAbs: string
+  /** Absolute path of the quantized file. */
+  targetPath: string
+  /** Absolute path of the original. */
+  sourcePath: string
+  facts: SidecarFacts
+  modelNode: string
+  workflow: Record<string, unknown>
+  extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
+  systemdRun: boolean
+  lpips: boolean
+}
+
 interface Active {
   job: AnyJob
   s: OwnServerSettings
@@ -184,6 +240,8 @@ interface Active {
   mixPlan: { recipe: Record<string, unknown>; modelSha256: string } | null
   /** A measurement: the settings of its script. */
   measure: { req: QuantMeasureRequest; systemdRun: boolean; installDir: string } | null
+  /** A verification: its request, the sidecar facts and the settings of its script. */
+  verify: { req: QuantVerifyRequest; prep: VerifyPrep; installDir: string; images: number } | null
   proc: Proc | null
   cancelled: boolean
   /** Set once the move into the models folder has begun (a cancel then no longer applies). */
@@ -213,6 +271,14 @@ export class QuantService extends EventEmitter {
     super()
   }
 
+  private installingLpips = false
+
+  private busyText(): string {
+    return this.installingLpips
+      ? 'lpips is being installed. Wait for it to finish.'
+      : 'A quantize, measuring or verifying run is already going. Wait for it or cancel it first.'
+  }
+
   private now(): number {
     return (this.d.now ?? Date.now)()
   }
@@ -228,7 +294,7 @@ export class QuantService extends EventEmitter {
 
   jobs(): QuantJob[] {
     return this.jobs_
-      .filter((j): j is QuantJob => j.kind !== 'measure')
+      .filter((j): j is QuantJob => j.kind === 'quick' || j.kind === 'mix')
       .map((j) => ({ ...j }))
       .sort((a, b) => b.createdAt - a.createdAt)
   }
@@ -377,6 +443,7 @@ export class QuantService extends EventEmitter {
       insp,
       mixPlan: null,
       measure: null,
+      verify: null,
       proc: null,
       cancelled: false,
       moving: false,
@@ -400,7 +467,7 @@ export class QuantService extends EventEmitter {
   }
 
   async start(recipe: QuickQuantRecipe): Promise<QuantJob> {
-    if (this.busy) throw new Error('A quantize or measuring run is already going. Wait for it or cancel it first.')
+    if (this.busy) throw new Error(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -438,7 +505,7 @@ export class QuantService extends EventEmitter {
 
   /** Builds a saved mix of a report into a model file. The recipe is made here from the saved mix, never taken from the page. */
   async buildMix(req: QuantMixBuildRequest): Promise<QuantJob> {
-    if (this.busy) throw new Error('A quantize or measuring run is already going. Wait for it or cancel it first.')
+    if (this.busy) throw new Error(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -555,6 +622,86 @@ export class QuantService extends EventEmitter {
     return value
   }
 
+  /** The workflow of a measurement or verification: read, pruned, and the model files it loads looked up in the models folder. */
+  private async checkWorkflow(
+    s: OwnServerSettings,
+    workflowPath: unknown,
+    prompts: unknown,
+    modelsAbs: string | null,
+    add: (level: QuantMeasureIssue['level'], code: string, message: string) => void
+  ): Promise<{
+    workflow: Record<string, unknown> | null
+    modelNode: string | null
+    resolved: Array<{ comfy_folder: string; name: string; source: string }>
+    extraFiles: QuantMeasureCheck['extraFiles']
+    workflowWarnings: string[]
+  }> {
+    let workflow: Record<string, unknown> | null = null
+    let modelNode: string | null = null
+    let workflowWarnings: string[] = []
+    const extraFiles: QuantMeasureCheck['extraFiles'] = []
+    const resolved: Array<{ comfy_folder: string; name: string; source: string }> = []
+    if (typeof workflowPath === 'string' && workflowPath.trim() !== '') {
+      try {
+        const text = await this.readLocal(workflowPath, WORKFLOW_MAX_BYTES)
+        let json: unknown
+        try {
+          json = JSON.parse(text)
+        } catch {
+          throw new Error('The workflow file is not valid JSON.')
+        }
+        const info = inspectTemplate(json, workflowPath)
+        const problem = measureWorkflowProblem(info)
+        if (problem) throw new Error(problem)
+        workflowWarnings = measureWarnings(info.warnings)
+        const loaderId = (info.modelLoader as { id: string }).id
+        const firstPrompt = Array.isArray(prompts) && typeof prompts[0] === 'string' && prompts[0].trim() ? prompts[0].trim() : info.defaultPrompt || 'a photo'
+        const pruned = buildMeasureWorkflow(json as Record<string, unknown>, info, firstPrompt)
+        const found = workflowFiles(pruned as never, loaderId)
+        for (const name of found.unknown) {
+          add('info', 'unknown-loader', `The workflow uses ${name}, which this app does not know. The model files it loads are not checked or copied.`)
+        }
+        const badName = found.files.find((f) => !safeModelName(f.name))
+        const clashes = nameClashes(found.files)
+        if (badName) add('block', 'file-name', `The workflow names a model file ("${badName.name}") that is not inside the models folder.`)
+        else if (clashes.length) add('block', 'name-clash', `The workflow loads two different files named ${clashes.join(', ')}. Give them different names.`)
+        else {
+          const locations = found.files.length && modelsAbs ? parseFoundFiles((await this.d.wsl.run(s.distro, buildFindFilesScript(modelsAbs, found.files.map((f) => f.candidates)), { timeoutMs: 30000 })).stdout) : new Map<number, string>()
+          found.files.forEach((f: WorkflowFile, i) => {
+            const at = locations.get(i)
+            extraFiles.push({ comfyFolder: f.comfyFolder, name: f.name, found: !!at })
+            if (at) resolved.push({ comfy_folder: f.comfyFolder, name: baseName(f.name), source: at })
+            else add('block', 'file-missing', `The workflow loads ${f.name} (${f.comfyFolder}), which was not found in the models folder.`)
+          })
+          workflow = flattenLoaderNames(pruned, found.files)
+          modelNode = loaderId
+        }
+      } catch (e) {
+        add('block', 'workflow', (e as Error).message)
+      }
+    }
+    return { workflow, modelNode, resolved, extraFiles, workflowWarnings }
+  }
+
+  /** The NVIDIA cards and their compute capabilities when a GPU is chosen. */
+  private async deviceFacts(device: { kind?: string } | null | undefined): Promise<{ gpus: GpuInfo[]; caps: Record<number, number> }> {
+    let gpus: GpuInfo[] = []
+    let caps: Record<number, number> = {}
+    if (device?.kind === 'gpu') {
+      try {
+        gpus = await (this.d.listGpus ?? (async () => []))()
+      } catch {
+        gpus = []
+      }
+      try {
+        caps = (await this.d.computeCaps?.()) ?? {}
+      } catch {
+        caps = {}
+      }
+    }
+    return { gpus, caps }
+  }
+
   /** The checks of quant:checkMeasure; `prep` is set when nothing blocks. */
   private async checkInternal(req: QuantMeasureRequest, ignoreBusy: boolean): Promise<{ check: QuantMeasureCheck; prep: MeasurePrep | null }> {
     const issues: QuantMeasureIssue[] = []
@@ -567,7 +714,7 @@ export class QuantService extends EventEmitter {
     const runs = valid && Array.isArray(req.prompts) && Array.isArray(req.seeds) ? measureRuns(req) : 0
     const extraFiles: QuantMeasureCheck['extraFiles'] = []
     let workflowWarnings: string[] = []
-    if (!ignoreBusy && this.busy) add('block', 'busy', 'A quantize or measuring run is already going. Wait for it or cancel it first.')
+    if (!ignoreBusy && this.busy) add('block', 'busy', this.busyText())
     if (!valid) return { check: { issues, extraFiles, workflowWarnings, runs }, prep: null }
 
     const s = structuredClone(this.d.settings())
@@ -594,64 +741,13 @@ export class QuantService extends EventEmitter {
     }
 
     // workflow and the files it loads
-    let workflow: Record<string, unknown> | null = null
-    let modelNode: string | null = null
-    const resolved: Array<{ comfy_folder: string; name: string; source: string }> = []
-    if (typeof req.workflowPath === 'string' && req.workflowPath.trim() !== '') {
-      try {
-        const text = await this.readLocal(req.workflowPath, WORKFLOW_MAX_BYTES)
-        let json: unknown
-        try {
-          json = JSON.parse(text)
-        } catch {
-          throw new Error('The workflow file is not valid JSON.')
-        }
-        const info = inspectTemplate(json, req.workflowPath)
-        const problem = measureWorkflowProblem(info)
-        if (problem) throw new Error(problem)
-        workflowWarnings = measureWarnings(info.warnings)
-        const loaderId = (info.modelLoader as { id: string }).id
-        const firstPrompt = Array.isArray(req.prompts) && typeof req.prompts[0] === 'string' && req.prompts[0].trim() ? req.prompts[0].trim() : info.defaultPrompt || 'a photo'
-        const pruned = buildMeasureWorkflow(json as Record<string, unknown>, info, firstPrompt)
-        const found = workflowFiles(pruned as never, loaderId)
-        for (const name of found.unknown) {
-          add('info', 'unknown-loader', `The workflow uses ${name}, which this app does not know. The model files it loads are not checked or copied.`)
-        }
-        const badName = found.files.find((f) => !safeModelName(f.name))
-        const clashes = nameClashes(found.files)
-        if (badName) add('block', 'file-name', `The workflow names a model file ("${badName.name}") that is not inside the models folder.`)
-        else if (clashes.length) add('block', 'name-clash', `The workflow loads two different files named ${clashes.join(', ')}. Give them different names.`)
-        else {
-          const locations = found.files.length && modelsAbs ? parseFoundFiles((await this.d.wsl.run(s.distro, buildFindFilesScript(modelsAbs, found.files.map((f) => f.candidates)), { timeoutMs: 30000 })).stdout) : new Map<number, string>()
-          found.files.forEach((f: WorkflowFile, i) => {
-            const at = locations.get(i)
-            extraFiles.push({ comfyFolder: f.comfyFolder, name: f.name, found: !!at })
-            if (at) resolved.push({ comfy_folder: f.comfyFolder, name: baseName(f.name), source: at })
-            else add('block', 'file-missing', `The workflow loads ${f.name} (${f.comfyFolder}), which was not found in the models folder.`)
-          })
-          workflow = flattenLoaderNames(pruned, found.files)
-          modelNode = loaderId
-        }
-      } catch (e) {
-        add('block', 'workflow', (e as Error).message)
-      }
-    }
+    const wf = await this.checkWorkflow(s, req.workflowPath, req.prompts, modelsAbs, add)
+    workflowWarnings = wf.workflowWarnings
+    extraFiles.push(...wf.extraFiles)
+    const { workflow, modelNode, resolved } = wf
 
     // device, memory, tools
-    let gpus: GpuInfo[] = []
-    let caps: Record<number, number> = {}
-    if (req.device?.kind === 'gpu') {
-      try {
-        gpus = await (this.d.listGpus ?? (async () => []))()
-      } catch {
-        gpus = []
-      }
-      try {
-        caps = (await this.d.computeCaps?.()) ?? {}
-      } catch {
-        caps = {}
-      }
-    }
+    const { gpus, caps } = await this.deviceFacts(req.device)
     const env = await this.envFacts(s)
     for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, systemdRun: env.systemdRun, lpips: env.lpips })) {
       issues.push(i)
@@ -670,7 +766,7 @@ export class QuantService extends EventEmitter {
   }
 
   async startMeasure(req: QuantMeasureRequest): Promise<QuantMeasureJob> {
-    if (this.busy) throw new Error('A quantize or measuring run is already going. Wait for it or cancel it first.')
+    if (this.busy) throw new Error(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -740,6 +836,403 @@ export class QuantService extends EventEmitter {
     job.captureBytes = 0
     this.emit('measureJob', { ...job })
     return { ...job }
+  }
+
+  // ---- verifying ----
+
+  /** A WSL file as text: through the UNC path, else `cat` in WSL. */
+  private async readWslText(s: OwnServerSettings, path: string): Promise<string> {
+    const unc = this.unc(s.distro, path)
+    try {
+      const text = this.d.readText ? await this.d.readText(unc) : await readFile(unc, 'utf8')
+      return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+    } catch {
+      const r = await this.d.wsl.run(s.distro, `cat -- ${shellQuote(path)}\n`, { timeoutMs: 60000 })
+      if (r.code !== 0) throw new Error(`${path} could not be read: ${r.stderr.trim() || `exit code ${r.code}`}`)
+      if (r.stdout.length > SIDECAR_MAX_BYTES) throw new Error(`${path} is too large.`)
+      return r.stdout
+    }
+  }
+
+  /** Quantized files this app built (a valid sidecar next to them), relative to diffusion_models, sorted. */
+  async verifiableFiles(): Promise<string[]> {
+    const s = this.d.settings()
+    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+    const r = await this.d.wsl.run(s.distro, buildListSidecarsScript(modelsAbs), { timeoutMs: 30000 })
+    if (r.code !== 0) throw new Error(`Could not list the diffusion models folder: ${r.stderr.trim() || 'WSL did not answer'}`)
+    const out: string[] = []
+    for (const name of parseSidecarList(r.stdout)) {
+      try {
+        const text = await this.readWslText(s, `${modelsAbs.replace(/\/+$/, '')}/diffusion_models/${name}.recipe.json`)
+        if (!('error' in parseSidecar(text))) out.push(name)
+      } catch {
+        // No readable sidecar: not verifiable.
+      }
+    }
+    return out
+  }
+
+  /** The checks of quant:checkVerify; `prep` is set when nothing blocks. */
+  private async checkVerifyInternal(req: QuantVerifyRequest, ignoreBusy: boolean): Promise<{ check: QuantVerifyCheck; prep: VerifyPrep | null }> {
+    const issues: QuantMeasureIssue[] = []
+    const add = (level: QuantMeasureIssue['level'], code: string, message: string): void => {
+      issues.push({ level, code, message })
+    }
+    const valid = !!req && typeof req === 'object'
+    for (const m of validateVerifyRequest(req)) add('block', 'invalid-request', m)
+    const images = valid && Array.isArray(req.seeds) ? verifyImages(req) : 0
+    const extraFiles: QuantVerifyCheck['extraFiles'] = []
+    let workflowWarnings: string[] = []
+    let source: string | null = null
+    let targetLabel: string | null = null
+    const done = (prep: VerifyPrep | null): { check: QuantVerifyCheck; prep: VerifyPrep | null } => ({
+      check: { issues, source, targetLabel, extraFiles, workflowWarnings, images },
+      prep
+    })
+    if (!ignoreBusy && this.busy) add('block', 'busy', this.busyText())
+    if (!valid) return done(null)
+
+    const s = structuredClone(this.d.settings())
+    let modelsAbs: string | null = null
+    try {
+      modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+    } catch (e) {
+      add('block', 'models-folder', (e as Error).message)
+    }
+
+    // the quantized file and its sidecar
+    let facts: SidecarFacts | null = null
+    let targetPath: string | null = null
+    let sourceAbs: string | null = null
+    if (modelsAbs && typeof req.target === 'string' && /\.safetensors$/i.test(req.target.trim())) {
+      try {
+        const tp = sourcePath(modelsAbs, 'diffusion', req.target)
+        const st = parseStat((await this.d.wsl.run(s.distro, buildStatScript(tp, modelsAbs), { timeoutMs: 20000 })).stdout)
+        if (st.sizeBytes === null) add('block', 'target-missing', 'The quantized file was not found in the diffusion models folder.')
+        else {
+          targetPath = tp
+          const name = baseName(req.target)
+          let text: string | null = null
+          try {
+            text = await this.readWslText(s, `${tp}.recipe.json`)
+          } catch {
+            text = null
+          }
+          if (text === null) add('block', 'no-recipe', `Only files this app built can be verified: ${name} has no recipe file.`)
+          else {
+            const p = parseSidecar(text)
+            if ('error' in p) add('block', 'bad-recipe', `${name} cannot be verified because ${p.error}`)
+            else facts = p
+          }
+        }
+      } catch (e) {
+        add('block', 'target', (e as Error).message)
+      }
+    }
+    if (facts) {
+      source = facts.source
+      targetLabel = facts.label
+      if (modelsAbs) {
+        try {
+          sourceAbs = sourcePath(modelsAbs, 'diffusion', facts.source)
+          const st = parseStat((await this.d.wsl.run(s.distro, buildStatScript(sourceAbs, modelsAbs), { timeoutMs: 20000 })).stdout)
+          if (st.sizeBytes === null) {
+            add('block', 'source-missing', `The original model (${facts.source}) was not found in the diffusion models folder. It is needed to compare against.`)
+            sourceAbs = null
+          }
+        } catch (e) {
+          add('block', 'source', (e as Error).message)
+          sourceAbs = null
+        }
+      }
+    }
+
+    // workflow and the files it loads
+    const wf = await this.checkWorkflow(s, req.workflowPath, req.prompts, modelsAbs, add)
+    workflowWarnings = wf.workflowWarnings
+    extraFiles.push(...wf.extraFiles)
+
+    // device, memory, tools
+    const { gpus, caps } = await this.deviceFacts(req.device)
+    const env = await this.envFacts(s)
+    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, systemdRun: env.systemdRun, lpips: env.lpips }
+    for (const i of deviceIssues({ device: req.device, memCapGb: req.memCapGb, benchmark: false } as never, facts_)) {
+      if (i.code === 'lpips-missing') continue
+      issues.push({ ...i, message: i.message.replace('Measuring on the CPU takes hours and gives no speed numbers.', 'Verifying on the CPU takes hours and gives no speed numbers.').replace('the measurement may run out of memory', 'the verification may run out of memory').replace('The measurement may run out of memory.', 'The verification may run out of memory.') })
+    }
+    if (!env.lpips) add('info', 'lpips-missing', 'LPIPS will be empty: install lpips on the Engine card.')
+
+    const blocked = issues.some((i) => i.level === 'block')
+    const prep: VerifyPrep | null =
+      blocked || !modelsAbs || !targetPath || !sourceAbs || !facts || !wf.workflow || !wf.modelNode
+        ? null
+        : { modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, systemdRun: env.systemdRun, lpips: !!env.lpips }
+    return done(prep)
+  }
+
+  async checkVerify(req: QuantVerifyRequest): Promise<QuantVerifyCheck> {
+    return (await this.checkVerifyInternal(req, false)).check
+  }
+
+  async startVerify(req: QuantVerifyRequest): Promise<QuantVerifyJob> {
+    if (this.busy) throw new Error(this.busyText())
+    this.busy = true
+    let a: Active
+    try {
+      const { check, prep } = await this.checkVerifyInternal(req, true)
+      const blocks = check.issues.filter((i) => i.level === 'block')
+      if (blocks.length) throw new Error(blocks.map((i) => i.message).join(' '))
+      const confirmed = Array.isArray(req.confirmed) ? req.confirmed : []
+      const unconfirmed = check.issues.filter((i) => i.level === 'confirm' && !confirmed.includes(i.code))
+      if (unconfirmed.length) throw new Error(`Confirm first: ${unconfirmed.map((i) => i.message).join(' ')}`)
+      if (!prep) throw new Error('The verification cannot start.')
+      const s = structuredClone(this.d.settings())
+      const id = this.newJobId()
+      const runDir = await this.makeRunDir(s, id)
+      const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
+      const comfyRoot = parseComfyRoot(rc.stdout)
+      if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
+      const jobJson = buildVerifyJobJson(
+        req,
+        { name: verifyJobName(req.target), modelPath: prep.sourcePath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, runDir, comfyRoot, lpips: prep.lpips },
+        s.loadCustomNodes
+      )
+      await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
+      await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
+      // The sidecar's mqo recipe as it is: its canonical hash (mqo's recipe_sha256) is what the target's header holds.
+      await this.writeText(s.distro, `${runDir}/recipe.json`, `${JSON.stringify(prep.facts.record.mqoRecipe, null, 2)}\n`)
+      const ln = await this.d.wsl.run(s.distro, buildLinkScript(runDir, prep.facts.outputName, prep.targetPath), { timeoutMs: 20000 })
+      const lnErr = /RULZ_ERR=([^\r\n]*)/.exec(ln.stdout)
+      if (lnErr) throw new Error(lnErr[1])
+      if (ln.code !== 0 || !/RULZ_LINKED=1/.test(ln.stdout)) throw new Error(`The quantized file could not be linked into the run folder: ${ln.stderr.trim() || 'WSL did not answer'}`)
+      const job: QuantVerifyJob = {
+        id,
+        kind: 'verify',
+        request: structuredClone(req),
+        source: prep.facts.source,
+        targetLabel: prep.facts.label,
+        status: 'running',
+        stage: 'install',
+        createdAt: this.now(),
+        finishedAt: null,
+        progress: null,
+        error: null,
+        runDir,
+        referenceBytes: null,
+        result: null
+      }
+      a = this.newActive(job, s, prep.modelsAbs, '', null)
+      a.verify = { req: job.request, prep, installDir: '', images: check.images }
+      if (this.disposed) throw new Error('The app is closing.')
+    } catch (e) {
+      this.busy = false
+      throw e
+    }
+    this.launch(a, (x) => this.executeVerify(x))
+    return { ...(a.job as QuantVerifyJob) }
+  }
+
+  // ---- verifying: stored results ----
+
+  private verifyRoot(): string {
+    if (!this.d.verifyDir) throw new Error('The verification store is not available.')
+    return this.d.verifyDir
+  }
+
+  /** The folder of one stored verification; the id must be a plain id and the folder directly inside the store. */
+  private verifyFolder(id: string): string {
+    if (typeof id !== 'string' || !ID_RULE.test(id)) throw new Error('That verification is not known.')
+    const root = resolve(this.verifyRoot())
+    const dir = resolve(join(root, id))
+    if (dirname(dir) !== root) throw new Error('That verification is not known.')
+    return dir
+  }
+
+  private async writeJsonAtomic(path: string, data: unknown): Promise<void> {
+    const tmp = `${path}.${process.pid}.tmp`
+    try {
+      await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+      await rename(tmp, path)
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => undefined)
+      throw e
+    }
+  }
+
+  private static storedJob(raw: unknown, id: string): QuantVerifyJob | null {
+    const j = raw as Partial<QuantVerifyJob> | null
+    if (!j || typeof j !== 'object' || j.kind !== 'verify' || j.id !== id) return null
+    if (typeof j.createdAt !== 'number' || !Number.isFinite(j.createdAt)) return null
+    if (!j.request || typeof j.request !== 'object') return null
+    if (j.status !== 'done' && j.status !== 'error' && j.status !== 'cancelled') return null
+    const r = j.result as { samples?: unknown; original?: unknown; target?: unknown } | null
+    if (r !== null && (typeof r !== 'object' || !Array.isArray(r.samples) || !r.original || !r.target)) return null
+    return j as QuantVerifyJob
+  }
+
+  private async readStored(id: string): Promise<QuantVerifyJob | null> {
+    try {
+      const text = await readFile(join(this.verifyFolder(id), 'job.json'), 'utf8')
+      return QuantService.storedJob(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text), id)
+    } catch {
+      return null
+    }
+  }
+
+  private async findVerifyJob(id: string): Promise<QuantVerifyJob | null> {
+    const live = this.jobs_.find((j): j is QuantVerifyJob => j.kind === 'verify' && j.id === id)
+    if (live) return live
+    return this.readStored(id)
+  }
+
+  /** Verifications of this session and the stored ones (broken ones are skipped, never deleted), newest first. */
+  async verifications(): Promise<QuantVerifyJob[]> {
+    const byId = new Map<string, QuantVerifyJob>()
+    if (this.d.verifyDir) {
+      let names: string[] = []
+      try {
+        names = (await readdir(this.d.verifyDir, { withFileTypes: true })).filter((e) => e.isDirectory() && ID_RULE.test(e.name)).map((e) => e.name)
+      } catch {
+        names = []
+      }
+      for (const n of names) {
+        const j = await this.readStored(n)
+        if (j) byId.set(n, j)
+      }
+    }
+    for (const j of this.jobs_) if (j.kind === 'verify') byId.set(j.id, { ...j })
+    return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /** One stored image as a data: URL. The name must be one the verification's samples name. */
+  async verifyImage(jobId: string, file: string): Promise<string> {
+    const dir = this.verifyFolder(jobId)
+    if (typeof file !== 'string' || !/^[A-Za-z0-9._-]{1,120}\.png$/.test(file) || file.startsWith('.')) throw new Error('That is not a verification image name.')
+    const job = await this.findVerifyJob(jobId)
+    if (!job?.result) throw new Error('That verification has no images.')
+    const names = new Set(resultImages(job.result))
+    if (!names.has(file)) throw new Error('That image is not part of this verification.')
+    const bytes = await readFile(join(dir, file))
+    return `data:image/png;base64,${bytes.toString('base64')}`
+  }
+
+  /** Removes a stored verification (its folder in the app's data). The quantized file and the run folder stay. */
+  async deleteVerification(jobId: string): Promise<void> {
+    const dir = this.verifyFolder(jobId)
+    const live = this.jobs_.findIndex((j) => j.kind === 'verify' && j.id === jobId)
+    if (live >= 0 && this.jobs_[live].status === 'running') throw new Error('The verification is still running.')
+    await rm(dir, { recursive: true, force: true })
+    if (live >= 0) {
+      this.jobs_.splice(live, 1)
+      this.logs.delete(jobId)
+    }
+  }
+
+  /**
+   * Deletes the all-int8 reference file a verification left in its run folder, and the link to the quantized file
+   * (the link only). The results stay.
+   */
+  async deleteVerifyFiles(jobId: string): Promise<QuantVerifyJob> {
+    if (typeof jobId !== 'string' || !ID_RULE.test(jobId)) throw new Error('That verification is not known.')
+    const job = await this.findVerifyJob(jobId)
+    if (!job) throw new Error('That verification is not known.')
+    if (job.status === 'running') throw new Error('The verification is still running.')
+    if (!job.runDir || !isRunDir(job.runDir)) throw new Error('This verification has no run folder of this app.')
+    if (!job.source) throw new Error('This verification does not say which model it was made from.')
+    const s = this.d.settings()
+    let linkName: string | null = null
+    try {
+      const rec = JSON.parse(await this.readWslText(s, `${job.runDir}/recipe.json`)) as { output_name?: unknown }
+      if (safeLinkName(rec.output_name)) linkName = rec.output_name
+    } catch {
+      linkName = null
+    }
+    const r = await this.d.wsl.run(s.distro, buildDeleteVerifyFilesScript(job.runDir, referenceFileName(job.source), linkName), { timeoutMs: 300000 })
+    const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
+    if (err) throw new Error(err[1])
+    if (r.code !== 0 || !/RULZ_DELETED=1/.test(r.stdout)) throw new Error(`The files were not deleted: ${r.stderr.trim() || 'WSL did not answer'}`)
+    job.referenceBytes = null
+    // Keep the stored copy in step (only when the verification is stored: a run that did not finish has no folder).
+    if (this.d.verifyDir) {
+      try {
+        const dir = this.verifyFolder(jobId)
+        if ((await stat(dir)).isDirectory()) await this.writeJsonAtomic(join(dir, 'job.json'), job)
+      } catch {
+        // The files are gone; the stored number is only informational.
+      }
+    }
+    // A verification of this session is announced (it also updates its history entry); a stored one is only returned.
+    if (this.jobs_.some((j) => j.kind === 'verify' && j.id === jobId)) this.emit('verifyJob', { ...job })
+    return { ...job }
+  }
+
+  // ---- lpips ----
+
+  async lpipsStatus(): Promise<QuantLpipsStatus> {
+    const env = await this.envFacts(structuredClone(this.d.settings()))
+    return { installed: !!env.lpips, version: env.lpips }
+  }
+
+  /**
+   * Runs `<python> -m pip install lpips` in the ComfyUI folder, only on this explicit call and never while a quantize
+   * run goes. Streams pip's lines to the log of 'lpips-install'. Resolves with the new status; rejects with pip's last
+   * lines on failure. Installs nothing else.
+   */
+  async installLpips(): Promise<QuantLpipsStatus> {
+    if (this.busy) throw new Error(this.busyText())
+    if (this.disposed) throw new Error('The app is closing.')
+    this.busy = true
+    this.installingLpips = true
+    const s = structuredClone(this.d.settings())
+    const dummy: QuantJob = {
+      id: LPIPS_JOB_ID,
+      kind: 'quick',
+      recipe: { source: '', format: 'int8_convrot', outputName: '' },
+      status: 'running',
+      stage: 'install',
+      createdAt: this.now(),
+      finishedAt: null,
+      progress: null,
+      error: null,
+      output: null,
+      runDir: null
+    }
+    const a = this.newActive(dummy, s, '', '', null)
+    this.logs.set(LPIPS_JOB_ID, a.logLines)
+    while (this.logs.size > LOGS_KEPT) {
+      const oldest = this.logs.keys().next().value
+      if (oldest === undefined || oldest === LPIPS_JOB_ID) break
+      this.logs.delete(oldest)
+    }
+    this.active = a
+    let release: () => void = () => undefined
+    a.finished = new Promise<void>((r) => {
+      release = r
+    })
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      a.cancelled = true
+      void this.terminate(a)
+    }, this.d.lpipsTimeoutMs ?? LPIPS_INSTALL_MS)
+    try {
+      const r = await this.runTracked(a, buildLpipsInstallScript(s), () => undefined)
+      const tail = (): string => a.logLines.slice(-20).join('\n')
+      if (timedOut) throw new Error('pip did not finish within 15 minutes and was stopped.')
+      if (a.cancelled) throw new Error('The install was stopped.')
+      if (r.code !== 0) throw new Error(`pip could not install lpips (exit code ${r.code ?? 'none'}).${tail() ? `\n${tail()}` : ''}`)
+      this.envCache = null
+      const env = await this.envFacts(s)
+      if (!env.lpips) throw new Error(`pip finished but lpips still cannot be found in the ComfyUI Python.${tail() ? `\n${tail()}` : ''}`)
+      return { installed: true, version: env.lpips }
+    } finally {
+      clearTimeout(timer)
+      this.flushLog(a)
+      this.active = null
+      this.busy = false
+      this.installingLpips = false
+      release()
+    }
   }
 
   // ---- reports and mixes ----
@@ -850,7 +1343,14 @@ export class QuantService extends EventEmitter {
   cancel(jobId: string): QuantJob {
     const known = this.jobs_.find((j) => j.id === jobId)
     if (known && known.kind === 'measure') throw new Error('That run is a measurement; cancel it with cancelMeasure.')
+    if (known && known.kind === 'verify') throw new Error('That run is a verification; cancel it with cancelVerify.')
     return this.cancelJob(jobId) as QuantJob
+  }
+
+  cancelVerify(jobId: string): QuantVerifyJob {
+    const known = this.jobs_.find((j) => j.id === jobId)
+    if (known && known.kind !== 'verify') throw new Error('That run is not a verification.')
+    return this.cancelJob(jobId) as QuantVerifyJob
   }
 
   cancelMeasure(jobId: string): QuantMeasureJob {
@@ -891,7 +1391,7 @@ export class QuantService extends EventEmitter {
 
   private emitJob(a: Active): void {
     const copy = { ...a.job, progress: a.job.progress ? { ...a.job.progress } : null }
-    this.emit(a.job.kind === 'measure' ? 'measureJob' : 'job', copy)
+    this.emit(a.job.kind === 'measure' ? 'measureJob' : a.job.kind === 'verify' ? 'verifyJob' : 'job', copy)
   }
 
   private setStage(a: Active, stage: string): void {
@@ -1192,6 +1692,172 @@ export class QuantService extends EventEmitter {
     } catch {
       job.captureBytes = null
     }
+    this.flushLog(a)
+    try {
+      await this.writeText(s.distro, `${runDir}/run.log`, `${a.logLines.join('\n')}\n`)
+    } catch {
+      // The log file is a convenience.
+    }
+    this.emitJob(a)
+  }
+
+  /** Bytes of the all-int8 reference file in the run folder; null when none is there or WSL did not answer. */
+  private async referenceBytes(s: OwnServerSettings, runDir: string, refName: string): Promise<number | null> {
+    try {
+      const r = await this.d.wsl.run(s.distro, buildRefSizeScript(runDir, refName), { timeoutMs: 30000 })
+      const n = parseRefSize(r.stdout)
+      return n && n > 0 ? n : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Copies the images a result names into <verifyDir>/<id>/ and writes the final job.json last (atomically). */
+  private async storeVerification(s: OwnServerSettings, final: QuantVerifyJob): Promise<void> {
+    const dir = this.verifyFolder(final.id)
+    const result = final.result as NonNullable<QuantVerifyJob['result']>
+    await mkdir(dir, { recursive: true })
+    try {
+      for (const name of resultImages(result)) {
+        const unc = this.unc(s.distro, `${final.runDir}/verify/${name}`)
+        const bytes = await (this.d.readBinary ?? ((p) => readFile(p)))(unc)
+        await writeFile(join(dir, name), bytes)
+      }
+      await this.writeJsonAtomic(join(dir, 'job.json'), final)
+    } catch (e) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      throw e
+    }
+  }
+
+  private async executeVerify(a: Active): Promise<void> {
+    const job = a.job as QuantVerifyJob
+    const v = a.verify as NonNullable<Active['verify']>
+    const { s } = a
+    const runDir = job.runDir as string
+    const { facts } = v.prep
+    const refName = referenceFileName(facts.source)
+    const ensureNotCancelled = (): void => {
+      if (a.cancelled) throw new Cancelled()
+    }
+    let rebuilt = false
+    let refChecked = false
+    try {
+      const { dir: installDir } = await this.ensureInstalled()
+      v.installDir = installDir
+      ensureNotCancelled()
+
+      this.setStage(a, 'prepare')
+      // The original must be the file the target was made from (the sidecar holds its checksum).
+      const h = await this.runTracked(a, buildHashScript(v.prep.sourcePath), () => undefined)
+      ensureNotCancelled()
+      const sha = parseHash(h.stdout)
+      if (h.code !== 0 || !sha) throw new Error(`The original model could not be read for its checksum: ${h.stderr.trim() || `exit code ${h.code}`}`)
+      if (sha.toLowerCase() !== facts.sourceSha256) {
+        throw new Error(`The original model (${facts.source}) is not the file this one was made from: its checksum differs from the one in the recipe file.`)
+      }
+      // mqo's own check, so a target that does not match its recipe is found before anything is built.
+      let upToDate: boolean | null = null
+      try {
+        const u = await this.d.wsl.run(s.distro, buildUpToDateScript(s, { runDir, installDir, linkName: facts.outputName, modelSha: sha.toLowerCase() }), { timeoutMs: 180000 })
+        upToDate = parseUpToDate(u.stdout)
+      } catch {
+        upToDate = null
+      }
+      ensureNotCancelled()
+      if (upToDate === false) throw new Error(MISMATCH_MESSAGE)
+      // Fail closed: without a clear "up to date" mqo could start building the target again (minutes, GBs), so a check
+      // that could not answer stops here too.
+      if (upToDate !== true) {
+        throw new Error('The engine could not confirm that the file matches its recipe, so nothing was rendered. Try again; if it repeats, check the engine on the Engine card.')
+      }
+
+      let rendered = 0
+      const script = buildMeasureScript(s, {
+        cwd: runDir,
+        installDir,
+        device: v.req.device,
+        memCapGb: v.req.memCapGb,
+        systemdRun: v.prep.systemdRun,
+        args: ['verify', 'job.json', '--recipe', 'recipe.json']
+      })
+      const r = await this.runTracked(a, script, (line) => {
+        const p = parseVerifyLine(line)
+        if (!p) return
+        if (p.stage === 'reference') {
+          if (job.stage !== 'reference') {
+            job.progress = null
+            this.setStage(a, 'reference')
+          }
+          this.onProgress(a, p.done, p.total)
+        } else if (p.stage === 'render') {
+          rendered++
+          if (job.stage !== 'render') {
+            job.progress = { done: 0, total: v.images }
+            this.setStage(a, 'render')
+          }
+          // A line means that image has just begun, so the ones before it are done.
+          this.onProgress(a, Math.min(Math.max(0, rendered - 1), v.images), v.images)
+        } else if (p.path === `${runDir}/${facts.outputName}` || p.path.endsWith(`/${facts.outputName}`)) {
+          // mqo wrote the target itself: it did not count the linked file as built from this recipe. It writes a
+          // temp file and replaces the link, never the file behind it, but the run is not a verification of that file.
+          rebuilt = true
+          a.cancelled = true
+          void this.terminate(a)
+        }
+      })
+      job.referenceBytes = await this.referenceBytes(s, runDir, refName)
+      refChecked = true
+      if (rebuilt) throw new Error(REBUILT_MESSAGE)
+      ensureNotCancelled()
+      if (r.code !== 0) throw new Error(exitMessage(r.code, `${r.stderr}${r.stdout}`))
+
+      // The engine is done: from here the run only stores its result, so a cancel no longer applies (as for a move).
+      a.moving = true
+      this.setStage(a, 'score')
+      job.progress = { done: v.images, total: v.images }
+      this.emitJob(a)
+      let text: string
+      try {
+        text = await this.readWslText(s, `${runDir}/verify.json`)
+      } catch (e) {
+        throw new Error(`The verification finished but verify.json could not be read: ${(e as Error).message}`)
+      }
+      let result: QuantVerifyResult
+      try {
+        result = mapVerifyJson(text, { original: 'Original', target: job.targetLabel || baseName(v.req.target) })
+      } catch (e) {
+        throw new Error(`The verification finished but ${(e as Error).message} It is in ${runDir}/verify.json.`)
+      }
+      job.finishedAt = this.now()
+      try {
+        await this.storeVerification(s, { ...job, status: 'done', progress: null, error: null, result })
+      } catch (e) {
+        throw new Error(`The verification finished but its results could not be stored: ${(e as Error).message} They are in ${runDir}/verify.json.`)
+      }
+      job.result = result
+      job.status = 'done'
+    } catch (e) {
+      if (e instanceof Cancelled) {
+        job.status = 'cancelled'
+        job.error = null
+      } else {
+        job.status = 'error'
+        job.error = (e as Error).message
+      }
+    }
+    if (!refChecked) job.referenceBytes = await this.referenceBytes(s, runDir, refName)
+    // Cleanup: only mqo's unfinished `.partial` files in this run's folder (a finished reference file stays for re-use).
+    if (job.status !== 'done') {
+      try {
+        const r = await this.d.wsl.run(s.distro, buildVerifyCleanupScript(runDir, [facts.outputName, refName]), { timeoutMs: 60000 })
+        if (r.code !== 0) this.addLog(a, `Could not remove the partial files: ${r.stderr.trim() || `exit code ${r.code}`}`)
+      } catch (e) {
+        this.addLog(a, `Could not remove the partial files: ${(e as Error).message}`)
+      }
+    }
+    if (job.finishedAt === null) job.finishedAt = this.now()
+    job.progress = job.status === 'done' ? null : job.progress
     this.flushLog(a)
     try {
       await this.writeText(s.distro, `${runDir}/run.log`, `${a.logLines.join('\n')}\n`)

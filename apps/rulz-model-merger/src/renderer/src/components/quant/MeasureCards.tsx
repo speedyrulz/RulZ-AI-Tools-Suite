@@ -1,7 +1,8 @@
 import { AlertTriangle, CheckCircle2, FileJson, Info, Loader2, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { MEASURE_MAX_PROMPTS } from '@shared/quant'
-import type { ServerDevice } from '@shared/types'
+import type { GridTemplateInfo } from '@shared/grid'
+import { MEASURE_MAX_PROMPTS, type QuantDevice, type QuantMeasureIssue } from '@shared/quant'
+import type { GpuInfo, ServerDevice } from '@shared/types'
 import { cn } from '../../lib/format'
 import { formatElapsed } from '../../lib/merge'
 import { formatBytes } from '../../lib/quant'
@@ -27,7 +28,7 @@ import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, NumberInp
 import { DevicePicker } from '../server/DevicePicker'
 import { QuantLog, useNow } from './RunCard'
 
-const PROMPT_AREA =
+export const PROMPT_AREA =
   'min-h-16 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none'
 
 /** The calibration workflow: picked from a file like the Sweep page's, with what was found in it. */
@@ -36,11 +37,33 @@ export function WorkflowCard() {
   const loading = useMeasure((s) => s.loadingWorkflow)
   const choose = useMeasure((s) => s.chooseWorkflow)
   return (
+    <WorkflowCardView
+      workflow={workflow}
+      loading={loading}
+      choose={() => void choose()}
+      description="Your own ComfyUI workflow is run with the prompts below to record what goes into each layer. The source model replaces its model loader."
+    />
+  )
+}
+
+/** The workflow card of a section: the picked workflow and what was found in it (shared by Measure and Verify). */
+export function WorkflowCardView({
+  workflow,
+  loading,
+  choose,
+  description
+}: {
+  workflow: GridTemplateInfo | null
+  loading: boolean
+  choose: () => void
+  description: string
+}) {
+  return (
     <Card
       title="Workflow"
-      description="Your own ComfyUI workflow is run with the prompts below to record what goes into each layer. The source model replaces its model loader."
+      description={description}
       actions={
-        <Button size="sm" disabled={loading} onClick={() => void choose()}>
+        <Button size="sm" disabled={loading} onClick={choose}>
           {loading ? <Loader2 size={14} className="animate-spin" /> : <FileJson size={14} />}
           Choose workflow
         </Button>
@@ -83,7 +106,7 @@ export function WorkflowCard() {
 }
 
 /** A number box that may be empty (null = the default). */
-function OptionalNumber({ label, value, onCommit }: { label: string; value: number | null; onCommit: (v: number | null) => void }) {
+export function OptionalNumber({ label, value, onCommit }: { label: string; value: number | null; onCommit: (v: number | null) => void }) {
   return (
     <DebouncedInput
       aria-label={label}
@@ -148,13 +171,14 @@ export function CalibrationCard() {
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Field label="Steps" hint={`Sampler steps per run, 1 to ${MEASURE_STEPS_MAX}.`}>
-            <NumberInput value={form.steps} min={1} max={MEASURE_STEPS_MAX} step={1} onCommit={(v) => patchForm({ steps: Math.round(v) })} />
+            <NumberInput ariaLabel="Steps" value={form.steps} min={1} max={MEASURE_STEPS_MAX} step={1} onCommit={(v) => patchForm({ steps: Math.round(v) })} />
           </Field>
           <Field label="Timestep samples" hint="Denoise steps whose inputs are recorded, up to the steps.">
-            <NumberInput value={form.timestepSamples} min={1} max={Math.max(1, form.steps)} step={1} onCommit={(v) => patchForm({ timestepSamples: Math.round(v) })} />
+            <NumberInput ariaLabel="Timestep samples" value={form.timestepSamples} min={1} max={Math.max(1, form.steps)} step={1} onCommit={(v) => patchForm({ timestepSamples: Math.round(v) })} />
           </Field>
           <Field label="Tokens per layer" hint={`Rows kept per layer and run, ${MEASURE_TOKENS_MIN} to ${MEASURE_TOKENS_MAX}.`}>
             <NumberInput
+              ariaLabel="Tokens per layer"
               value={form.maxTokensPerLayer}
               min={MEASURE_TOKENS_MIN}
               max={MEASURE_TOKENS_MAX}
@@ -187,15 +211,51 @@ export function DeviceCard() {
   const error = useMeasure((s) => s.gpusError)
   const patchForm = useMeasure((s) => s.patchForm)
   const loadGpus = useMeasure((s) => s.loadGpus)
+  return (
+    <DeviceCardView
+      form={form}
+      gpus={gpus}
+      loading={loading}
+      error={error}
+      patchForm={patchForm}
+      loadGpus={() => void loadGpus()}
+      description="Where calibration and measuring run. A GPU is much faster and is the only way to get speed numbers."
+      pickHint="Pick a device. Nothing uses a GPU until you press Measure."
+    />
+  )
+}
+
+type DeviceFormPart = { device: QuantDevice | null; maxRamGb: number | null; minFreeRamGb: number | null; memCapGb: number | null }
+
+/** Device and memory fields of a section (shared by Measure and Verify). */
+export function DeviceCardView({
+  form,
+  gpus,
+  loading,
+  error,
+  patchForm,
+  loadGpus,
+  description,
+  pickHint
+}: {
+  form: DeviceFormPart
+  gpus: GpuInfo[]
+  loading: boolean
+  error: string | null
+  patchForm: (patch: Partial<DeviceFormPart>) => void
+  loadGpus: () => void
+  description: string
+  pickHint: string
+}) {
   const systemd = useQuant((s) => s.probe?.systemdRun ?? null)
   // No card is marked until the user clicks one (index -1 matches nothing).
   const picked: ServerDevice = form.device ? (form.device.kind === 'cpu' ? { kind: 'cpu' } : { kind: 'gpu', index: form.device.index, name: '' }) : { kind: 'gpu', index: -1, name: '' }
   return (
     <Card
       title="Device and memory"
-      description="Where calibration and measuring run. A GPU is much faster and is the only way to get speed numbers."
+      description={description}
       actions={
-        <Button size="sm" disabled={loading} onClick={() => void loadGpus()}>
+        <Button size="sm" disabled={loading} onClick={loadGpus}>
           <RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />
           Refresh
         </Button>
@@ -210,7 +270,7 @@ export function DeviceCard() {
             onChange={(d) => patchForm({ device: d.kind === 'cpu' ? { kind: 'cpu' } : { kind: 'gpu', index: d.index } })}
           />
           {error && <p className="text-[13px] break-words text-danger-text">{error}</p>}
-          {!form.device && <p className="text-xs text-faint">Pick a device. Nothing uses a GPU until you press Measure.</p>}
+          {!form.device && <p className="text-xs text-faint">{pickHint}</p>}
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Field label="Max RAM used (GB)" hint="Optional. The engine stops loading when it would pass this.">
@@ -228,6 +288,63 @@ export function DeviceCard() {
         </div>
       </div>
     </Card>
+  )
+}
+
+/** Blocks, confirm boxes and notes of a check (shared by Measure and Verify). */
+export function CheckIssues({ issues, confirmed, setConfirmed }: { issues: QuantMeasureIssue[]; confirmed: string[]; setConfirmed: (code: string, on: boolean) => void }) {
+  return (
+    <>
+      {issues
+        .filter((i) => i.level === 'block')
+        .map((i, n) => (
+          <p key={`${n}-${i.code}`} className="flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] break-words text-danger-text">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            {i.message}
+          </p>
+        ))}
+      {issues
+        .filter((i) => i.level === 'confirm')
+        .map((i, n) => (
+          <div key={`${n}-${i.code}`} className="rounded-lg border border-border bg-panel-2 px-3 py-2">
+            <Checkbox checked={confirmed.includes(i.code)} onChange={(on) => setConfirmed(i.code, on)}>
+              <span className="break-words">{i.message}</span>
+            </Checkbox>
+          </div>
+        ))}
+      {issues
+        .filter((i) => i.level === 'info')
+        .map((i, n) => (
+          <p key={`${n}-${i.code}`} className="flex items-start gap-1.5 text-[13px] break-words text-muted">
+            <Info size={14} className="mt-0.5 shrink-0" />
+            {i.message}
+          </p>
+        ))}
+    </>
+  )
+}
+
+/** The other model files a workflow loads, found or missing (shared by Measure and Verify). */
+export function ExtraFiles({ files }: { files: Array<{ comfyFolder: string; name: string; found: boolean }> }) {
+  return (
+    <>
+      {files.length > 0 && (
+        <div>
+          <div className="mb-1 text-xs text-faint">Other model files the workflow loads</div>
+          <ul className="space-y-1">
+            {files.map((f) => (
+              <li key={`${f.comfyFolder}/${f.name}`} className="flex items-start gap-2 text-xs">
+                {f.found ? <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-ok" /> : <X size={14} className="mt-0.5 shrink-0 text-danger-text" />}
+                <span className="min-w-0 break-all">
+                  <span className="text-faint">{f.comfyFolder}/</span>
+                  {f.name} <span className={f.found ? 'text-ok' : 'text-danger-text'}>{f.found ? 'found' : 'missing'}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -264,53 +381,14 @@ export function MeasureCheckCard() {
         {check && !checking && (
           <>
             <p className="text-xs text-faint tabular-nums">{runsText(check.runs)}</p>
-            {check.issues
-              .filter((i) => i.level === 'block')
-              .map((i, n) => (
-                <p key={`${n}-${i.code}`} className="flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] break-words text-danger-text">
-                  <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                  {i.message}
-                </p>
-              ))}
-            {check.issues
-              .filter((i) => i.level === 'confirm')
-              .map((i, n) => (
-                <div key={`${n}-${i.code}`} className="rounded-lg border border-border bg-panel-2 px-3 py-2">
-                  <Checkbox checked={confirmed.includes(i.code)} onChange={(on) => setConfirmed(i.code, on)}>
-                    <span className="break-words">{i.message}</span>
-                  </Checkbox>
-                </div>
-              ))}
-            {check.issues
-              .filter((i) => i.level === 'info')
-              .map((i, n) => (
-                <p key={`${n}-${i.code}`} className="flex items-start gap-1.5 text-[13px] break-words text-muted">
-                  <Info size={14} className="mt-0.5 shrink-0" />
-                  {i.message}
-                </p>
-              ))}
+            <CheckIssues issues={check.issues} confirmed={confirmed} setConfirmed={setConfirmed} />
             {check.workflowWarnings.map((w, i) => (
               <p key={i} className="flex items-start gap-1.5 text-[13px] break-words text-warn-text">
                 <AlertTriangle size={14} className="mt-0.5 shrink-0" />
                 {w}
               </p>
             ))}
-            {check.extraFiles.length > 0 && (
-              <div>
-                <div className="mb-1 text-xs text-faint">Other model files the workflow loads</div>
-                <ul className="space-y-1">
-                  {check.extraFiles.map((f) => (
-                    <li key={`${f.comfyFolder}/${f.name}`} className="flex items-start gap-2 text-xs">
-                      {f.found ? <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-ok" /> : <X size={14} className="mt-0.5 shrink-0 text-danger-text" />}
-                      <span className="min-w-0 break-all">
-                        <span className="text-faint">{f.comfyFolder}/</span>
-                        {f.name} <span className={f.found ? 'text-ok' : 'text-danger-text'}>{f.found ? 'found' : 'missing'}</span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            <ExtraFiles files={check.extraFiles} />
             {confirmCodes(check).length === 0 && check.issues.every((i) => i.level === 'info') && !checking && (
               <p className="inline-flex items-center gap-1.5 text-[13px] text-ok">
                 <CheckCircle2 size={14} />

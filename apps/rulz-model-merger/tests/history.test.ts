@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HISTORY_MAX_ENTRIES, type HistoryFile } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import { DEFAULT_RECIPE, type MergeJob } from '@shared/merge'
+import { DEFAULT_VERIFY, type QuantVerifyJob } from '@shared/quant'
 import { HistoryStore, type StoredEntry } from '../src/main/history/store'
 
 let dir: string
@@ -274,6 +275,48 @@ describe('history store', () => {
     delete (bad.job as unknown as { request?: unknown }).request
     expect(await s.record(bad)).toBe(false)
     await s.remove('quantMeasure', 'm1')
+    expect(await store().list()).toEqual([])
+  })
+
+  it('records a verification by its request, keeps its result, clears progress and removes it by kind', async () => {
+    const verify = (id: string, status: QuantVerifyJob['status'] = 'done'): StoredEntry => ({
+      kind: 'quantVerify',
+      job: {
+        id,
+        kind: 'verify',
+        request: { ...DEFAULT_VERIFY, target: 'quantized/x.safetensors', workflowPath: 'C:\\w.json', prompts: ['a'], device: { kind: 'cpu' } },
+        source: 'x.safetensors',
+        targetLabel: 'int8_convrot',
+        status,
+        stage: 'render',
+        createdAt: 9,
+        finishedAt: 10,
+        progress: { done: 1, total: 6 },
+        error: null,
+        runDir: '/home/x/.rulz-model-merger/quant/' + id,
+        referenceBytes: 123,
+        result: null
+      }
+    })
+    const s = store()
+    expect(await s.record(verify('v1', 'running'))).toBe(false)
+    expect(await s.record(verify('v1'))).toBe(true)
+    const list = await store().list()
+    expect(list.map((e) => `${e.kind}:${e.job.id}`)).toEqual(['quantVerify:v1'])
+    expect(list[0].job.progress).toBeNull()
+    expect(((await readFileJson()).entries[0].job as QuantVerifyJob).referenceBytes).toBe(123)
+    // a later update (reference deleted) replaces the entry
+    const later = verify('v1')
+    ;(later.job as QuantVerifyJob).referenceBytes = null
+    expect(await s.record(later)).toBe(true)
+    expect(await s.record(later)).toBe(false)
+    // an entry without a request is dropped
+    const bad = verify('v2')
+    delete (bad.job as unknown as { request?: unknown }).request
+    expect(await s.record(bad)).toBe(false)
+    await s.remove('merge', 'v1')
+    expect(await store().list()).toHaveLength(1)
+    await s.remove('quantVerify', 'v1')
     expect(await store().list()).toEqual([])
   })
 })

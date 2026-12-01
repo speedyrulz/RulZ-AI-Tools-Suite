@@ -1013,3 +1013,91 @@ describe('favourites', () => {
     expect(rec.job.cells.every((c) => c.status === 'done')).toBe(true)
   })
 })
+
+describe('model file sweeps', () => {
+  const mf = (models: string[], over: Partial<GridRequest> = {}): GridRequest =>
+    req({ axis: { kind: 'modelFile', loraIndex: null, values: models.map((_, i) => i), models }, ...over })
+  const files = ['m.safetensors', 'quantized/m_int8.safetensors', 'quantized/m_mix.safetensors']
+  const mfPrompt = vi.fn((_t: unknown, _i: unknown, model: string, _prompt: string, _seed: number) => ({
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: model } },
+    '9': { class_type: 'PreviewImage', inputs: {} }
+  }))
+  const withMf = (extra: Partial<ConstructorParameters<typeof GridService>[0]> = {}): GridService =>
+    service({
+      template: {
+        inspectTemplate: (_json, path) => info(path),
+        checkTemplateForRecipe: () => 'merge check must not run',
+        buildGridPrompt: () => {
+          throw new Error('merge prompt must not run')
+        },
+        buildModelFilePrompt: mfPrompt as never,
+        checkTemplateForModelFile: () => tplCheck
+      },
+      listModelFiles: async () => files,
+      ...extra
+    })
+
+  beforeEach(() => mfPrompt.mockClear())
+
+  it('validates the files', async () => {
+    const svc = withMf()
+    await expect(svc.start(mf(['a.safetensors']))).rejects.toThrow(/2 to 8/)
+    await expect(svc.start(mf(['a.safetensors', 'a.safetensors']))).rejects.toThrow(/different/)
+    await expect(svc.start(mf(['a.safetensors', '../b.safetensors']))).rejects.toThrow(/not a file name/)
+    await expect(svc.start(mf(['a.safetensors', '/abs/b.safetensors']))).rejects.toThrow(/not a file name/)
+    await expect(svc.start(mf(['a.safetensors', 'b.ckpt']))).rejects.toThrow(/not a .safetensors/)
+    await expect(svc.start(mf(Array.from({ length: 9 }, (_, i) => `f${i}.safetensors`)))).rejects.toThrow(/2 to 8/)
+    const bad = mf(files)
+    bad.axis.values = [0, 2, 1]
+    await expect(svc.start(bad)).rejects.toThrow(/column numbers/)
+  })
+
+  it('refuses a checkpoint template and checks the files exist on the own server', async () => {
+    tplCheck = 'The template loads a checkpoint.'
+    await expect(withMf().start(mf(files))).rejects.toThrow(/checkpoint/)
+    tplCheck = null
+    await expect(withMf().start(mf(['m.safetensors', 'gone.safetensors']))).rejects.toThrow(/Not found in the diffusion_models folder: gone.safetensors/)
+  })
+
+  it('checks another server against the UNETLoader list of object_info, or skips when it has none', async () => {
+    fake.conn = { ...fake.conn, own: false, sharedQueueAccepted: true }
+    fake.client.objectInfo = async () => ({ UNETLoader: { input: { required: { unet_name: [['m.safetensors', 'quantized\\m_int8.safetensors']] } } } })
+    await expect(withMf().start(mf(['m.safetensors', 'quantized/m_mix.safetensors']))).rejects.toThrow(/Not found in the server.*m_mix/)
+    const svc = withMf()
+    const job = await svc.start(mf(['m.safetensors', 'quantized/m_int8.safetensors']))
+    await waitDone(svc, job.id)
+    fake.client.objectInfo = async () => ({})
+    const svc2 = withMf()
+    const job2 = await svc2.start(mf(['x.safetensors', 'y.safetensors']))
+    await waitDone(svc2, job2.id)
+  })
+
+  it('ignores the recipe and runs one file per column, column by column', async () => {
+    validate.mockImplementation(() => ['recipe problem'])
+    const svc = withMf()
+    const job = await svc.start(mf(['m.safetensors', 'quantized\\m_int8.safetensors'], { recipe: { ...recipe, a: '', b: '' } }))
+    expect(job.request.axis.models).toEqual(['m.safetensors', 'quantized/m_int8.safetensors'])
+    const done = await waitDone(svc, job.id)
+    expect(done.status).toBe('done')
+    expect(mfPrompt.mock.calls.map((c) => [c[2], c[3], c[4]])).toEqual([
+      ['m.safetensors', 'one', 5],
+      ['m.safetensors', 'two', 5],
+      ['quantized/m_int8.safetensors', 'one', 5],
+      ['quantized/m_int8.safetensors', 'two', 5]
+    ])
+    expect(fake.client.queued.map((q) => (q.prompt['1'] as { inputs: { unet_name: string } }).inputs.unet_name)).toEqual([
+      'm.safetensors',
+      'm.safetensors',
+      'quantized/m_int8.safetensors',
+      'quantized/m_int8.safetensors'
+    ])
+    const rec = JSON.parse(await readFile(join(gridsDir, job.id, 'grid.json'), 'utf8')) as GridRecord
+    expect(rec.job.request.axis.models).toHaveLength(2)
+    expect((await svc.list()).find((j) => j.id === job.id)?.request.axis.kind).toBe('modelFile')
+  })
+
+  it('lists the model files through the dependency', async () => {
+    expect(await withMf().listModelFiles()).toEqual(files)
+    await expect(service().listModelFiles()).rejects.toThrow(/not available/)
+  })
+})

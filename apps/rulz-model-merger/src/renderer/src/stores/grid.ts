@@ -1,10 +1,11 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { GridJob, GridRequest, GridRowKind, GridTemplateInfo } from '@shared/grid'
-import { GRID_MAX_PROMPTS } from '@shared/grid'
+import { GRID_MAX_PROMPTS, GRID_MAX_VALUES } from '@shared/grid'
 import { call, errText, invoke } from '../lib/api'
 import {
   AXIS_DEFAULT,
+  addModel,
   addSeed,
   buildGridRequest,
   clampSteps,
@@ -14,6 +15,8 @@ import {
   generateValues,
   imageKey,
   mergeGridList,
+  modelFileValues,
+  moveModel,
   parseValues,
   pruneImages,
   randomSeed,
@@ -21,6 +24,7 @@ import {
   recalledTemplatePath,
   rememberTemplatePath,
   removeGrid,
+  removeModel,
   removeSeed,
   resolveAxisOption,
   setSeedAt,
@@ -32,8 +36,14 @@ import { useMerge } from './merge'
 interface GridStore {
   template: GridTemplateInfo | null
   loadingTemplate: boolean
-  /** 'ratio', 'multiplier' or 'lora:<i>'; resolved against the recipe when used. */
+  /** 'ratio', 'multiplier', 'lora:<i>' or 'modelFile'; resolved against the recipe when used. */
   axisKey: string
+  /** Model file sweeps: the chosen files (relative to diffusion_models), one per column. */
+  models: string[]
+  /** Files the picker offers (read from disk), null before the first read. */
+  availableModels: string[] | null
+  loadingModels: boolean
+  modelsLoadError: string | null
   from: number
   to: number
   steps: number
@@ -55,6 +65,14 @@ interface GridStore {
   /** Sets the range and refills the value list from it. */
   setRange: (patch: Partial<{ from: number; to: number; steps: number }>) => void
   setValuesText: (text: string) => void
+  /** Chooses the files of a Model file sweep (at most GRID_MAX_VALUES, no duplicates) and switches the setting to
+   *  "Model file". */
+  setModelFiles: (names: string[]) => void
+  addModelFile: (name: string) => void
+  removeModelFile: (i: number) => void
+  moveModelFile: (i: number, dir: -1 | 1) => void
+  /** Reads the diffusion-model files from disk for the picker. */
+  loadAvailableModels: () => Promise<void>
   setPrompt: (i: number, text: string) => void
   addPrompt: () => void
   removePrompt: (i: number) => void
@@ -115,6 +133,10 @@ export const useGrid = create<GridStore>((set, get) => ({
   template: null,
   loadingTemplate: false,
   axisKey: 'ratio',
+  models: [],
+  availableModels: null,
+  loadingModels: false,
+  modelsLoadError: null,
   from: AXIS_DEFAULT.ratio.from,
   to: AXIS_DEFAULT.ratio.to,
   steps: 5,
@@ -164,6 +186,10 @@ export const useGrid = create<GridStore>((set, get) => ({
     if (!opt) return
     const d = AXIS_DEFAULT[opt.axis.kind]
     const steps = get().steps
+    if (opt.axis.kind === 'modelFile') {
+      set({ axisKey: opt.key, valuesText: formatValues(modelFileValues(get().models)) })
+      return
+    }
     set({ axisKey: opt.key, from: d.from, to: d.to, valuesText: formatValues(generateValues(d.from, d.to, steps)) })
   },
 
@@ -177,6 +203,27 @@ export const useGrid = create<GridStore>((set, get) => ({
   setValuesText: (valuesText) => {
     const { values, error } = parseValues(valuesText)
     set({ valuesText, ...(error === null && values.length >= 2 ? { steps: clampSteps(values.length) } : {}) })
+  },
+
+  setModelFiles: (names) => {
+    const models: string[] = []
+    for (const n of names) if (typeof n === 'string' && n && !models.includes(n) && models.length < GRID_MAX_VALUES) models.push(n)
+    set({ axisKey: 'modelFile', models, valuesText: formatValues(modelFileValues(models)), ...(models.length >= 2 ? { steps: clampSteps(models.length) } : {}) })
+  },
+  addModelFile: (name) => get().setModelFiles(addModel(get().models, name)),
+  removeModelFile: (i) => get().setModelFiles(removeModel(get().models, i)),
+  moveModelFile: (i, dir) => get().setModelFiles(moveModel(get().models, i, dir)),
+  loadAvailableModels: async () => {
+    if (get().loadingModels) return
+    set({ loadingModels: true, modelsLoadError: null })
+    try {
+      const list = await invoke('grid:listModelFiles')
+      set({ availableModels: list })
+    } catch (e) {
+      set({ modelsLoadError: errText(e) })
+    } finally {
+      set({ loadingModels: false })
+    }
   },
 
   setPrompt: (i, text) => set({ prompts: get().prompts.map((p, j) => (j === i ? text : p)) }),
@@ -205,9 +252,13 @@ export const useGrid = create<GridStore>((set, get) => ({
     const f = formFromRequest(req)
     // As "Use this value" does: the recipe goes to the Merge page, which keeps its own output name.
     const current = useMerge.getState().recipe
-    if (mergePageWillChange(current, req.recipe)) toast.info("The Merge page now holds this grid's merge.")
-    useMerge.getState().replaceRecipe({ ...req.recipe, outputName: current.outputName })
+    // A Model file sweep has no merge of its own: the Merge page is left alone.
+    if (req.axis.kind !== 'modelFile') {
+      if (mergePageWillChange(current, req.recipe)) toast.info("The Merge page now holds this grid's merge.")
+      useMerge.getState().replaceRecipe({ ...req.recipe, outputName: current.outputName })
+    }
     set({
+      ...(f.models ? { models: f.models } : {}),
       axisKey: f.axisKey,
       from: f.from,
       to: f.to,
@@ -297,6 +348,7 @@ export const useGrid = create<GridStore>((set, get) => ({
       recipe,
       axis: opt,
       valuesText: s.valuesText,
+      models: s.models,
       rowKind: s.rowKind,
       prompts: s.prompts,
       seeds: s.seeds,

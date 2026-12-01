@@ -14,6 +14,7 @@ export function SweepPage() {
   const template = useGrid((s) => s.template)
   const axisKey = useGrid((s) => s.axisKey)
   const valuesText = useGrid((s) => s.valuesText)
+  const models = useGrid((s) => s.models)
   const rowKind = useGrid((s) => s.rowKind)
   const prompts = useGrid((s) => s.prompts)
   const seed = useGrid((s) => s.seed)
@@ -35,6 +36,7 @@ export function SweepPage() {
     recipe,
     axis: resolveAxisOption(recipe, axisKey),
     valuesText,
+    models,
     rowKind,
     prompts,
     seed,
@@ -53,7 +55,7 @@ export function SweepPage() {
     <div className="space-y-6">
       <PageTitle title="Sweep">
         Renders the merge from the Merge page at several values of one setting, for up to four prompts or four seeds, so you can compare them side by
-        side. Nothing is saved as a model. Finished sweeps open in Results and are listed in History.
+        side, or renders one workflow with several model files (a model and its quantized copies). Nothing is saved as a model. Finished sweeps open in Results and are listed in History.
       </PageTitle>
       <TemplateCard />
       <MergeCard />

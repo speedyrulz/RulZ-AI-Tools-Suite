@@ -1,4 +1,4 @@
-import { Ruler, Shrink } from 'lucide-react'
+import { Ruler, Shrink, ShieldCheck } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { EngineCard } from '../components/quant/EngineCard'
@@ -7,23 +7,28 @@ import { EstimateCard, Heatmap, LayersTable, MixesCard, OptimizerCard, ReportCar
 import { QuickCard } from '../components/quant/QuickCard'
 import { RunCard } from '../components/quant/RunCard'
 import { SourceCard } from '../components/quant/SourceCard'
+import { VerifyCheckCard, VerifyDeviceCard, VerifyRunCard, VerifySettingsCard, VerifyTargetCard, VerifyWorkflowCard, useVerifySection } from '../components/quant/VerifyCards'
 import { Button, PageTitle, Segmented, Tooltip } from '../components/ui'
 import { quantBlockReason } from '../lib/quant'
 import { measureJobIsActive } from '../lib/quantMeasure'
+import { verifyJobIsActive } from '../lib/quantVerify'
 import { blockState, useQuant, type QuantSection } from '../stores/quant'
 import { useMeasure } from '../stores/quantMeasure'
 import { useMix } from '../stores/quantMix'
+import { useVerify } from '../stores/quantVerify'
 
 const SECTIONS: Array<{ value: QuantSection; label: string }> = [
   { value: 'quick', label: 'Quick' },
   { value: 'measure', label: 'Measure' },
-  { value: 'mixes', label: 'Mixes' }
+  { value: 'mixes', label: 'Mixes' },
+  { value: 'verify', label: 'Verify' }
 ]
 
 const INTRO: Record<QuantSection, string> = {
   quick: 'Makes a smaller copy of a diffusion model that ComfyUI loads as it is. Runs in WSL on the CPU; ComfyUI does not need to be running. Your original is never changed.',
   measure: 'Runs your own workflow to see how much each layer suffers in each format, and how fast it runs. The result is a report you can build mixes from.',
-  mixes: 'Chooses a format for every layer from a report, to reach a size or an error you pick, and builds the mix into a model file. Your original is never changed.'
+  mixes: 'Chooses a format for every layer from a report, to reach a size or an error you pick, and builds the mix into a model file. Your original is never changed.',
+  verify: 'Renders a quantized file and its original with your workflow, then scores every image against the original to show what the quantization cost. Your files are never changed.'
 }
 
 /** A primary button with its reason beside it while it is off. */
@@ -47,8 +52,10 @@ function Action({ reason, children }: { reason: string | null; children: ReactNo
 function QuickSection() {
   const state = useQuant(useShallow(blockState))
   const measureBusy = useMeasure((s) => s.jobs.some((j) => measureJobIsActive(j.status)))
+  const verifyBusy = useVerify((s) => s.jobs.some((j) => verifyJobIsActive(j.status)))
   const start = useQuant((s) => s.start)
-  const reason = quantBlockReason({ ...state, measureBusy })
+  const lpipsBusy = useQuant((s) => s.lpipsInstalling)
+  const reason = quantBlockReason({ ...state, measureBusy, verifyBusy, lpipsBusy })
   return (
     <>
       <EngineCard />
@@ -102,6 +109,45 @@ function MeasureSection() {
   )
 }
 
+function VerifySection() {
+  useVerifySection()
+  // Worked out again whenever any of its inputs change.
+  const q = useQuant(useShallow((s) => ({ probe: s.probe, probing: s.probing, probeError: s.probeError, jobs: s.jobs })))
+  void q
+  void useMeasure((s) => s.jobs)
+  const reason = useVerify((s) => {
+    void s.loadingWorkflow
+    void s.target
+    void s.form
+    void s.workflow
+    void s.check
+    void s.checking
+    void s.checkError
+    void s.confirmed
+    void s.jobs
+    void s.starting
+    return s.startReason()
+  })
+  const start = useVerify((s) => s.start)
+  return (
+    <>
+      <EngineCard compact />
+      <VerifyTargetCard />
+      <VerifyWorkflowCard />
+      <VerifySettingsCard />
+      <VerifyDeviceCard />
+      <VerifyCheckCard />
+      <Action reason={reason}>
+        <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
+          <ShieldCheck size={18} />
+          Verify
+        </Button>
+      </Action>
+      <VerifyRunCard />
+    </>
+  )
+}
+
 function MixesSection() {
   const reportId = useMix((s) => s.reportId)
   const loaded = useMix((s) => s.report !== null)
@@ -145,7 +191,7 @@ export function QuantizePage() {
     <div className="space-y-6">
       <PageTitle title="Quantize">{INTRO[section]}</PageTitle>
       <Segmented label="Section" value={section} options={SECTIONS} onChange={setSection} />
-      {section === 'quick' ? <QuickSection /> : section === 'measure' ? <MeasureSection /> : <MixesSection />}
+      {section === 'quick' ? <QuickSection /> : section === 'measure' ? <MeasureSection /> : section === 'verify' ? <VerifySection /> : <MixesSection />}
     </div>
   )
 }

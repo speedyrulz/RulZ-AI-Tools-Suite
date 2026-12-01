@@ -19,6 +19,8 @@ import {
 } from '../lib/quantMeasure'
 import { useApp } from './app'
 import { useQuant } from './quant'
+import { useVerify } from './quantVerify'
+import { verifyJobIsActive } from '../lib/quantVerify'
 
 export const CHECK_DELAY_MS = 400
 
@@ -160,13 +162,14 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
 
   inputsReason: () => measureInputsReason({ source: useQuant.getState().source, workflow: get().workflow, form: get().form }),
 
-  startReason: () => {
+  startReason: (): string | null => {
     const q = useQuant.getState()
     const m = get()
+    if (q.lpipsInstalling) return 'lpips is being installed.'
     return measureStartReason({
       inputs: sourceBlockReason(q) ?? (m.loadingWorkflow ? 'The workflow is loading.' : m.inputsReason()),
       engine: engineBlockReason(q),
-      busy: q.jobs.some((j) => quantJobIsActive(j.status)) || m.jobs.some((j) => measureJobIsActive(j.status)),
+      busy: q.jobs.some((j) => quantJobIsActive(j.status)) || m.jobs.some((j) => measureJobIsActive(j.status)) || useVerify.getState().jobs.some((j) => verifyJobIsActive(j.status)),
       starting: m.starting,
       checking: m.checking,
       checkError: m.checkError,
@@ -181,14 +184,14 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     if (!req || get().inputsReason()) {
       checkSeq++
       checkedKey = ''
-      set({ check: null, checking: false, checkError: null })
+      set({ check: null, checking: false, checkError: null, confirmed: [] })
       return
     }
     const key = checkKey(req)
     if (key === checkedKey && get().check) return
     // The old result no longer describes these inputs: the button waits for the new one.
     checkSeq++
-    set({ check: key === checkedKey ? get().check : null, checking: true, checkError: null })
+    set({ check: key === checkedKey ? get().check : null, checking: true, checkError: null, confirmed: key === checkedKey ? get().confirmed : [] })
     if (delay <= 0) void get().runCheck()
     else checkTimer = window.setTimeout(() => void get().runCheck(), delay)
   },
@@ -203,7 +206,7 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     }
     const seq = ++checkSeq
     const key = checkKey(req)
-    set({ checking: true, checkError: null })
+    set({ checking: true, checkError: null, confirmed: key === checkedKey ? get().confirmed : [] })
     try {
       const check = await invoke('quant:checkMeasure', { ...req, confirmed: [] })
       if (seq !== checkSeq) return
