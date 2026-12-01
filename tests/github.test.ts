@@ -35,6 +35,19 @@ describe('latestRelease', () => {
     expect((await latestRelease('o/r1', 'image-organizer-v'))?.tag).toBe('image-organizer-v1.3.0')
   })
 
+  it('picks the highest version when GitHub lists one day by tag text (0.9.0 before 0.11.1)', async () => {
+    // The order GitHub returned on 2026-12-01: one day's releases sorted by tag name, descending, as text.
+    serve([[raw('music-trainer-v0.10.0'), raw('model-merger-v0.9.0'), raw('model-merger-v0.11.1'), raw('model-merger-v0.11.0'), raw('model-merger-v0.10.0'), raw('model-merger-v0.8.0')]])
+    expect((await latestRelease('o/r4', 'model-merger-v'))?.tag).toBe('model-merger-v0.11.1')
+  })
+
+  it('looks at the next page too, because a day of releases can straddle pages', async () => {
+    const full = [...Array.from({ length: 99 }, (_, i) => raw(`rulz-trainer-v3.${200 - i}.0`)), raw('model-merger-v0.9.0')]
+    const { calls } = serve([full, [raw('model-merger-v0.10.0'), raw('model-merger-v0.8.0')]])
+    expect((await latestRelease('o/r5', 'model-merger-v'))?.tag).toBe('model-merger-v0.10.0')
+    expect(calls).toHaveLength(2)
+  })
+
   it("keeps the launcher's own v1.2.3 releases apart from the apps'", async () => {
     serve([[raw('rulz-trainer-v2.14.0'), raw('vnext'), raw('v1.5.0')]])
     expect((await latestRelease('o/r2'))?.tag).toBe('v1.5.0')
