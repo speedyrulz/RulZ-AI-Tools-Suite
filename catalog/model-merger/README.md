@@ -4,8 +4,9 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**Version 0.10 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
-diffusion models to int8, nvfp4 or a measured mix of both and checks the result against the original, renders sweeps
+**Version 0.11 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
+diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and
+checks the result against the original, renders sweeps
 of a merge (or of several model files) with your own ComfyUI workflow, shows them on a Results page made for
 comparing, and keeps a history of everything you merged, quantized, verified or rendered.**
 
@@ -231,7 +232,9 @@ file, and compares each image with the original's.
 
 **Where: Rented GPU (vast.ai)** in the Measure section runs the same measurement on a GPU rented on vast.ai, for a
 model too large for your own cards. The bundled engine rents the machine, uploads what it needs, measures, brings the
-report back and destroys the machine. **This has not yet been run against the real vast.ai service** (see Limits).
+report back and destroys the machine. Example: Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed, all three
+files from Hugging Face) on an RTX 5090 at $0.685 per hour took 10 minutes and cost $0.12, about 4 of them for
+setting up the machine and downloading.
 
 - **Before the first rental:** store the vast.ai API key under **Settings, Cloud keys**, then **Create** the app's own
   SSH key there and **Add to my vast.ai account** (the app asks first; you can remove the key on vast.ai later).
@@ -429,12 +432,11 @@ npm test
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
 - Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a
   model-file sweep once each on an RTX 5060 Ti with the same model.
-- Measuring on a rented vast.ai GPU has **never run against the real vast.ai service**: no machine has been rented,
-  no price checked, no key added to an account. Its tests use a simulated WSL and vast.ai. Checked for real on this
-  PC: the run's start and its Cancel (the interrupt reaches the engine through the real WSL launch), and the engine's
-  output lines match what the app reads. Never tried at all: Cancel and quitting the app during a rental, the case
-  where vast.ai's answer to a rental is unclear, and building and uploading on the rental. Until it has run, check the
-  vast.ai console after every rental.
+- Measuring on a rented vast.ai GPU has run against the real vast.ai service twice, with one model (Qwen-Image 2.1
+  Turbo on an RTX 5090): adding the SSH key, the price check, renting, Hugging Face sources, the measurement, the
+  report and the destroy check all worked, and quitting the app during a rental destroyed the machine and confirmed
+  it. Never tried yet: **Cancel** during a measurement, the case where vast.ai's answer to a rental is unclear, and
+  building and uploading on the rental. Check the vast.ai console after a rental that ends in an error.
 - If quitting the app closes WSL's process for a rental, the engine destroys the machine when its terminal closes,
   and its watchdog at the time cap. A rental whose engine could write neither its own record nor its run file stays
   "not confirmed" even after it is gone; check the console then.
