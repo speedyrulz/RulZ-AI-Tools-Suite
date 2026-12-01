@@ -150,6 +150,19 @@ def _read_scaled_state(path: str | Path, dtype=torch.bfloat16) -> dict:
     return state
 
 
+def _read_dit_state(path: str | Path, dtype=torch.bfloat16) -> dict:
+    """_read_scaled_state, with the transformer's fp32 islands (wan22.single_file.is_fp32_key) read back from the
+    file unrounded, in fp32, where it stores them as plain fp32 / fp16 / bf16 (as pan2.single_file.read_state does)."""
+    state = _read_scaled_state(path, dtype)
+    with safe_open(str(path), "pt") as f:
+        for k in list(state):
+            name = wsf._convert(k.split("diffusion_model.", 1)[-1])
+            if (isinstance(state[k], torch.Tensor) and wsf.is_fp32_key(name)
+                    and f.get_slice(k).get_dtype() in ("F32", "F16", "BF16")):
+                state[k] = f.get_tensor(k).to(torch.float32)
+    return state
+
+
 # ---------------------------------------------------------------- locating
 
 
@@ -211,12 +224,37 @@ def build_transformer(state: dict, device, quant: str = "auto", dtype=torch.bflo
     _check_wan_family(state, source)
     if _is_diffusers_dit(state):
         state = wsf.diffusers_to_comfy(state)
-    cfg_dict = {**_default_transformer_config(), **(config or {}), **wsf.config_from_state(state)}
+    defaults, config = _default_transformer_config(), config or {}
+    cfg_dict = {**defaults, **config, **wsf.config_from_state(state)}
+    # the head split is not in the weights (config_from_state guesses 128-wide heads): a config.json's wins (the
+    # other half from the width when it gives one only), else the 5B's own (transformer_config.json) where it makes
+    # the width, else the guess
+    dim = wsf._shape(state["patch_embedding.weight"])[0]
+    if config.get("attention_head_dim") or config.get("num_attention_heads"):
+        head_dim = int(config.get("attention_head_dim") or dim // int(config["num_attention_heads"]))
+        heads = int(config.get("num_attention_heads") or dim // head_dim)
+    elif defaults.get("num_attention_heads", 0) * defaults.get("attention_head_dim", 0) == dim:
+        heads, head_dim = int(defaults["num_attention_heads"]), int(defaults["attention_head_dim"])
+    else:
+        heads, head_dim = cfg_dict["num_attention_heads"], cfg_dict["attention_head_dim"]
+    if heads * head_dim != dim:
+        raise ValueError(f"{source}: {heads} heads of {head_dim} (config.json) do not make the weights' width {dim}")
+    cfg_dict.update(num_attention_heads=heads, attention_head_dim=head_dim)
     with torch.device("meta"):
         model = WanTransformer.from_config(cfg_dict)
     if quant == "auto" and not any(isinstance(v, Q.QuantWeight) for v in state.values()):
         quant = resolve_quant("auto", quant_devices or device)
-    sf.install_state(model, state, quant, dtype, quant_filter=QUANT_FILTER, **sf.quant_target(device, quant_devices))
+    # the fp32 islands (time embedding and projection, modulation tables, norm3) stay fp32, as diffusers keeps them
+    # and the port computes them; install_state would rebuild their Linears in `dtype`. A file holding one quantized
+    # keeps it so, run in the compute dtype (as PAN 2). QUANT_FILTER never quantizes them (blocks.* Linears only: the
+    # modulation tables and norm3 are no Linears)
+    islands = {k: state.pop(k).to(torch.float32) for k in list(state)
+               if wsf.is_fp32_key(k) and isinstance(state[k], torch.Tensor) and state[k].is_floating_point()}
+    sf.install_state(model, state, quant, dtype, quant_filter=QUANT_FILTER, ignore_missing=tuple(islands),
+                     **sf.quant_target(device, quant_devices))
+    _, unexpected = model.load_state_dict(islands, strict=False, assign=True)
+    if unexpected:
+        raise ValueError(f"{source}: unexpected {unexpected[:5]}")
     model = model.to(device).eval().requires_grad_(False)
     log.info("Loaded Wan 2.2 transformer from %s: %d blocks, dim %d, quant=%s", source,
              len(model.blocks), model.hidden_size, quant)
@@ -226,7 +264,7 @@ def build_transformer(state: dict, device, quant: str = "auto", dtype=torch.bflo
 def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None):
     """Comfy-Org's wan2.2_ti2v_5B_fp16.safetensors (or fp8_scaled / int8_convrot / nvfp4 / diffusers-named file)."""
     name = Path(path).name
-    state = sf.strip_prefix(_read_scaled_state(path, dtype), DIT_PREFIXES)
+    state = sf.strip_prefix(_read_dit_state(path, dtype), DIT_PREFIXES)
     return build_transformer(state, device, quant, dtype, quant_devices, name=name)
 
 
@@ -237,7 +275,8 @@ def load_transformer_dir(tdir: Path, device, quant: str = "auto", dtype=torch.bf
     if config.get("_class_name") not in (*TRANSFORMER_CLASSES, None):
         raise ValueError(f"Not a Wan transformer: {config.get('_class_name')!r}")
     state = moss_loading._read_sharded(tdir, "diffusion_pytorch_model")
-    state = {k: (v.to(dtype) if v.is_floating_point() else v) for k, v in state.items()}
+    state = {k: (v.to(torch.float32 if wsf.is_fp32_key(wsf._convert(k)) else dtype) if v.is_floating_point() else v)
+             for k, v in state.items()}  # (the fp32 islands unrounded)
     return build_transformer(state, device, quant, dtype, quant_devices, config=config, name=str(tdir))
 
 

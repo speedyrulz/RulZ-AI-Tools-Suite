@@ -20,11 +20,13 @@ def sample_sigmas(steps, shift=SHIFT):
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, frames=1, steps=40, cfg=5.0,
            seed=0, generator=None, shift=None, skip_layer=-1, device='cuda', progress=None, callback=None, sigmas=None):
+    """`shift` (the trainer's sample_shift, made for MOSS-Image) and `skip_layer` are accepted for the shared signature
+    and ignored, as PAN 2's sampler does: Wan 2.2 TI2V-5B samples on its own shift of 5 (Wan22Arch.sample_sigmas)."""
     gen = generator if generator is not None else torch.Generator('cpu').manual_seed(seed)
     h, w = max(2, height // 32 * 2), max(2, width // 32 * 2)
     shape = (1, model.latent_channels, h, w) if frames <= 1 else (1, model.latent_channels, latent_frames(frames), h, w)
     x = torch.randn(shape, generator=gen, device=gen.device).to(device)
-    schedule = sample_sigmas(steps, SHIFT if shift is None else shift) if sigmas is None else torch.as_tensor(sigmas)
+    schedule = sample_sigmas(steps, SHIFT) if sigmas is None else torch.as_tensor(sigmas)
     schedule = schedule.to(device)
     pos_embeds = pos_embeds.to(device)
     pos_mask = pos_mask.to(device) if pos_mask is not None else None

@@ -288,7 +288,10 @@ def family_named_in(text: str) -> str | None:
     if "minimax-h3-image" in hint or "minimax_h3_image" in hint:
         if "adapter" not in hint or "minimax_h3_image_training_adapter_v" in hint:
             return "minimax_h3_image"
-    if re.search(r"wan[-_ ]?2[._-]?2.*(?:ti2v|5b)", hint):
+    # Wan-AI/Wan2.2-TI2V-5B(-Diffusers), wan2.2_ti2v_5B_fp16.safetensors: the last path part only, with "ti2v" or a
+    # word "5b" in it, so a 14B file (wan2.2_t2v_14B_a5b3) or a 5B folder's other files are not the 5B by name
+    wan_name = re.split(r"[\\/]", hint.rstrip("\\/"))[-1]
+    if re.search(r"wan[-_ ]?2[._-]?2", wan_name) and re.search(r"ti2v|(?<![0-9a-z])5b(?![0-9a-z])", wan_name):
         return "wan22_5b"
     if re.search(r"(^|[^a-z0-9])pan[-_ ]?2", hint):  # IFM/PAN2, PAN2_nvfp4.safetensors, pan2_int8.safetensors
         return "pan2"
@@ -923,12 +926,13 @@ class TrainConfig:
     # dataset's own repeats; the nearest such folder below the dataset's folder counts (the dataset folder itself never
     # does). Not applied to the regularisation set
     folder_repeats: bool = False
-    # a video model (PAN 2, MiniMax H3): video files in the dataset train as clips of this many frames at the model's
-    # 24 fps (snapped to what its VAE takes: PAN 2 4k + 1, H3 17n + 5); 1 = video files are skipped, pictures only
+    # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): video files in the dataset train as clips of this many frames
+    # at the model's fps (24; snapped to what its VAE takes: PAN 2 and Wan 4k + 1, H3 17n + 5); 1 = video files are
+    # skipped, pictures only
     train_frames: int = 1
     train_video_mode: str = "fps"  # fps: real time from the clip's start (ai-toolkit's trim) | spread: the whole video
     # a clip's bucket side in px (area = side^2, the video's aspect kept); 0 = the run's first training resolution. A
-    # clip holds a latent frame per 4 frames (PAN 2) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
+    # clip holds a latent frame per 4 frames (PAN 2, Wan) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
     # near the token count of a 4 MP picture
     video_resolution: int = 512
     caption_ext: str = ".txt"
@@ -1131,7 +1135,7 @@ class TrainConfig:
     sample_cfg: float = 1.0
     sample_shift: float = 5.0
     sample_seed: int = 42
-    sample_frames: int = 1  # a video model (PAN 2, MiniMax H3): frames per sample at 24 fps (PAN 2 4k + 1, H3 17n + 5); 1 = a still
+    sample_frames: int = 1  # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): frames per sample at its fps (PAN 2 and Wan 4k + 1, H3 17n + 5); 1 = a still
     sample_walk_seed: bool = True  # seed + i for the i-th sample prompt; off = same seed for every prompt
     sample_before_training: bool = False  # generate samples at step 0 before the first training step
     sample_negative: str = ""
@@ -1309,7 +1313,7 @@ class TrainConfig:
     noise_seeds: int = 16  # seeds per file (the same ones for every file: paired)
     # --- likeness probes & controller (character LoRAs) ---
     probe_every: int = 0  # steps between probe renders; 0 = off (needs face_refs and/or body_refs)
-    probe_frames: int = 1  # a video model (PAN 2, MiniMax H3): frames per probe render; its middle frame is scored. 1 = a still
+    probe_frames: int = 1  # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): frames per probe render; its middle frame is scored. 1 = a still
     probe_at_start: bool = True  # also probe at step 0 for a baseline
     probe_face_prompt: str = ""  # headshot prompt; empty = no face probe
     probe_body_prompt: str = ""  # full-body prompt; empty = no body probe

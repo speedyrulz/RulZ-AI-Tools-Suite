@@ -258,6 +258,95 @@ def test_alignment_taps_on_stills_and_none_on_clips():
     taps.end()
 
 
+@pytest.mark.parametrize("hw", [(32, 32), (32, 64), (8, 8)])  # 512 px; 512 x 1024 (512 tokens: the text's count); 128
+def test_face_tap_and_hull_reach_the_image_layers_and_never_the_text(hw):
+    from rulztrainer import alignment as A
+    from rulztrainer import lora as L
+
+    arch = arch_by_name("wan22_5b")
+    model = tiny(5)
+    names = arch.lora_module_names(model, arch.default_targets, None, include_text_embedder=True)
+    injected = L.inject_lora(model, 2, 2, arch.default_targets, names=names)
+    model.train()
+    model._rz_taps = taps = A.Taps()
+    rev = {m.lora_up.weight: n for n, m in injected.items()}
+    h, w = hw
+    x, text = torch.randn(1, 4, h, w), torch.randn(1, 512, 32)
+    face = torch.zeros(h, w, dtype=torch.bool)
+    face[: h // 2, : w // 2] = True
+    got = {}
+    L.arm_face_tap(injected, [face.flatten()], lambda: taps.layout,
+                   lambda p, ef, et: got.__setitem__(rev[p], (float(ef), float(et))))
+    taps.begin([[]], attention=False)
+    model(x, torch.tensor([300.0]), text).float().pow(2).mean().backward()
+    assert taps.layout["tokens"] == (h // 2, w // 2, 2, 2)
+    taps.end()
+    L.disarm_face_tap(injected)
+    text_side = {n for n in injected if ".cross_attn.k" in n or ".cross_attn.v" in n or n.startswith("text_embedding")}
+    assert len(text_side) == 2 * 2 + 2
+    assert set(got) == set(injected) - text_side  # every image-stream layer once, no text layer
+    assert all(0 < ef < et for ef, et in got.values())
+    # Hull: the region gains land on the image-stream layers' tokens only
+    extra = torch.zeros(h * w)
+    extra[: h * w // 2] = 1.0  # the top half of the cells
+    arm = L.HullArm([extra], [face.flatten()], lambda: taps.layout, lambda *a: None)
+    seen = {}
+    for name, m in injected.items():
+        m.hull_arm = arm
+    real = L.HullArm.tokens
+
+    def spy(self, t):
+        out = real(self, t)
+        seen.setdefault(t.shape[1], set()).add(out is not None)
+        return out
+    try:
+        L.HullArm.tokens = spy
+        taps.begin([[]], attention=False)
+        model(x, torch.tensor([300.0]), text).float().pow(2).mean().backward()
+        taps.end()
+    finally:
+        L.HullArm.tokens = real
+        L.arm_hull(injected, None)
+    assert seen == {h * w // 4: {True}}  # the text layers never asked (512 tokens at 512 x 1024 included)
+    gains, face_tokens = next(iter(arm.cache.values()))
+    assert gains.shape == (1, h * w // 4) and torch.equal(gains[0], (torch.arange(h * w // 4) < h * w // 8).float())
+    assert int(face_tokens.sum()) == (h // 4) * (w // 4)
+
+
+def test_cells_pool_onto_tokens():
+    from rulztrainer import lora as L
+
+    grid = (2, 3, 2, 2)  # 2 x 3 tokens of 2 x 2 cells: 4 x 6 cells
+    cells = torch.zeros(4, 6, dtype=torch.bool)
+    cells[0, 0] = cells[3, 5] = True
+    assert L.cells_to_tokens(cells.flatten(), grid, "any").tolist() == [True, False, False, False, False, True]
+    gains = torch.zeros(4, 6)
+    gains[0, 0], gains[1, 1] = 1.0, 3.0
+    assert L.cells_to_tokens(gains.flatten(), grid, "mean")[0] == 1.0
+    assert L.cells_to_tokens(torch.zeros(10), grid, "mean") is None
+    flat = cells.flatten()
+    assert L.cells_to_tokens(flat, None, "any") is flat  # no grid: the cells are the tokens
+    lay = {"img": (0, 24), "tokens": grid}
+    assert L.image_span(lay, 6) == (0, 6, grid) and L.image_span(lay, 5) is None
+    assert L.image_span({"img": (0, 24)}, 24) == (0, 24, None)  # a 1x1-patch family: unchanged
+    assert L.image_span({"img": (0, 24)}, 6) is None and L.image_span({"img": (2, 24)}, 30) == (2, 24, None)
+
+
+def test_odd_latent_grids_pad_and_crop_as_pan2_does():
+    model = tiny(6).eval()
+    text = torch.randn(1, 7, 32)
+    with torch.no_grad():  # (even grids against diffusers: test_wan22_model.test_reference, unchanged at 1e-5)
+        for shape in ((1, 4, 5, 7), (1, 4, 39, 26), (1, 4, 3, 5, 7)):  # 39 cells: probe_body_size(512)'s 624 px
+            x = torch.randn(*shape)
+            out = model(x, torch.tensor([400.0]), text)
+            assert out.shape == x.shape and torch.isfinite(out).all()
+        # an odd grid is its circular padding's output, cropped
+        odd = torch.randn(1, 4, 5, 7)
+        padded = torch.nn.functional.pad(odd, (0, 1, 0, 1), mode="circular")
+        torch.testing.assert_close(model(odd, torch.tensor([400.0]), text),
+                                   model(padded, torch.tensor([400.0]), text)[..., :5, :7])
+
+
 def test_model_split_places_blocks_and_head():
     from rulztrainer.multigpu import apply_assignment
 
@@ -362,6 +451,13 @@ def test_download_plan_for_the_preset_and_the_comfy_files(monkeypatch, tmp_path)
     assert MODEL_PRESETS["Wan 2.2 TI2V-5B"] == REPO == W.REPO
     assert family_named_in(REPO) == "wan22_5b" and family_named_in("wan2.2_ti2v_5B_fp16.safetensors") == "wan22_5b"
     assert family_named_in("Wan-AI/Wan2.1-T2V-14B") is None
+    # the last path part only, with "ti2v" or a word "5b": a 14B file whose name holds "a5b", or one in a 5B folder,
+    # is not the 5B by name
+    assert family_named_in("D:/models/wan2.2_t2v_14B_a5b3.safetensors") is None
+    assert family_named_in("D:/Wan2.2-TI2V-5B/wan2.2_t2v_14B_fp16.safetensors") is None
+    assert family_named_in(r"D:\models\Wan2.2-5B\\") == "wan22_5b"
+    assert family_named_in("D:/x/wan2.2_ti2v_fp16.safetensors") == "wan22_5b"
+    assert family_named_in("wan2.2_t2v_15b.safetensors") is None
     hf = TrainConfig(model_path=REPO, model_source="hf")
     assert hf.arch_name() == "wan22_5b" and CF.planned_downloads(hf) == []  # the folder comes whole (HF_PATTERNS)
     repo = "Comfy-Org/Wan_2.2_ComfyUI_Repackaged"

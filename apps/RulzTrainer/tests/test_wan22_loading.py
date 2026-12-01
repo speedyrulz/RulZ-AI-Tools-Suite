@@ -214,6 +214,92 @@ def test_wan_family_problem_called_before_loading(monkeypatch, tmp_path):
     assert len(calls) == 2
 
 
+TINY_DIT = dict(patch_size=(1, 2, 2), in_channels=4, out_channels=4, num_attention_heads=2, attention_head_dim=16,
+                num_layers=2, ffn_dim=64, freq_dim=32, text_dim=32, cross_attn_norm=True, eps=1e-6)
+FP32_PARTS = ("time_embedding.0.weight", "time_embedding.2.bias", "time_projection.1.weight", "head.modulation",
+              "blocks.1.modulation", "blocks.0.norm3.weight", "blocks.0.norm3.bias")
+
+
+def _diffusers_folder(tmp_path, monkeypatch, seed=7):
+    """A tiny diffusers WanTransformer3DModel saved as a transformer/ folder (fp32 on disk), the family guard off (a
+    32-wide model is no 5B)."""
+    from diffusers import WanTransformer3DModel
+
+    monkeypatch.setattr(W.wsf, "wan_family_problem", lambda state: None)
+    torch.manual_seed(seed)
+    ref = WanTransformer3DModel(**TINY_DIT).eval()
+    with torch.no_grad():  # (the scale_shift_tables start at randn / sqrt(dim): make them as big as trained ones)
+        for name, p in ref.named_parameters():
+            p.normal_(0, 0.5 if "scale_shift_table" in name else 0.1)
+    tdir = tmp_path / "transformer"
+    ref.save_pretrained(str(tdir), safe_serialization=True)
+    return ref, tdir
+
+
+def test_config_json_head_split_wins_over_the_shapes(tmp_path, monkeypatch):
+    """config_from_state assumes 128-wide heads (the weights do not hold the split): a 32-wide folder whose
+    config.json says 2 heads of 16 builds 2 heads of 16, not 0 heads of 128."""
+    _, tdir = _diffusers_folder(tmp_path, monkeypatch)
+    model = W.load_transformer_dir(tdir, "cpu", quant="none", dtype=torch.float32)
+    assert model.config["num_attention_heads"] == 2 and model.config["attention_head_dim"] == 16
+    assert model.blocks[0].self_attn.heads == 2
+    config = json.loads((tdir / "config.json").read_text(encoding="utf-8"))
+    config.pop("num_attention_heads")  # head_dim only: the count from the width
+    assert W.build_transformer(W.WanTransformer.from_config(TINY_DIT).state_dict(), "cpu", "none", torch.float32,
+                               config=config).config["num_attention_heads"] == 2
+    config["attention_head_dim"] = 12  # a split that does not make the width
+    with pytest.raises(ValueError, match="do not make the weights. width 32"):
+        W.build_transformer(W.WanTransformer.from_config(TINY_DIT).state_dict(), "cpu", "none", torch.float32,
+                            config=config)
+
+
+def test_bf16_load_keeps_the_fp32_islands_and_matches_diffusers_bf16(tmp_path, monkeypatch):
+    """Loaded in bf16, the time embedding / projection, the modulation tables and norm3 stay fp32 (diffusers'
+    _keep_in_fp32_modules: time_embedder, scale_shift_table, norm1/2/3), bit for bit the file's; the forward matches
+    diffusers loaded with torch_dtype=bfloat16 (its fp32 modules kept) within bf16's tolerance. A single file in fp16
+    keeps them as exact fp32 too."""
+    from diffusers import WanTransformer3DModel
+
+    ref, tdir = _diffusers_folder(tmp_path, monkeypatch)
+    model = W.load_transformer_dir(tdir, "cpu", quant="none", dtype=torch.bfloat16)
+    state = model.state_dict()
+    want = W.wsf.diffusers_to_comfy(ref.state_dict())
+    for key in FP32_PARTS:
+        assert state[key].dtype == torch.float32 and torch.equal(state[key], want[key]), key
+    assert state["blocks.0.self_attn.q.weight"].dtype == torch.bfloat16 and state["head.head.weight"].dtype == torch.bfloat16
+    bf16 = WanTransformer3DModel.from_pretrained(str(tdir), torch_dtype=torch.bfloat16).eval()
+    assert bf16.scale_shift_table.dtype == torch.float32 and bf16.blocks[0].norm2.weight.dtype == torch.float32
+    g = torch.Generator().manual_seed(3)
+    x, text = torch.randn(1, 4, 1, 8, 8, generator=g), torch.randn(1, 8, 32, generator=g)
+    t = torch.tensor([700.0])
+    with torch.no_grad():
+        full = ref(x, t, text).sample
+        got = model(x.squeeze(2).to(torch.bfloat16), t, text.to(torch.bfloat16)).float().unsqueeze(2)
+        theirs = bf16(x.to(torch.bfloat16), t, text.to(torch.bfloat16)).sample.float()
+    torch.testing.assert_close(got, theirs, atol=0.05, rtol=0.05)  # diffusers' own bf16 tolerance for the model
+    assert float((got - full).norm() / full.norm()) <= 1.5 * float((theirs - full).norm() / full.norm()) + 1e-3
+    # a ComfyUI single file in fp16: the islands read back from the file as fp32 (exact), not through bf16
+    single = tmp_path / "wan2.2_ti2v_5B_fp16.safetensors"
+    save_file({"model.diffusion_model." + k: v.to(torch.float16).contiguous() for k, v in want.items()}, str(single))
+    config = json.loads((tdir / "config.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(W, "_default_transformer_config", lambda: config)
+    loaded = W.load_transformer_file(single, "cpu", quant="none").state_dict()
+    for key in FP32_PARTS:
+        assert loaded[key].dtype == torch.float32 and torch.equal(loaded[key], want[key].to(torch.float16).float()), key
+
+
+def test_quantization_leaves_the_fp32_islands_alone(tmp_path, monkeypatch):
+    from rulztrainer import quant as Q
+
+    _, tdir = _diffusers_folder(tmp_path, monkeypatch)
+    model = W.load_transformer_dir(tdir, "cpu", quant="int8", dtype=torch.bfloat16)
+    for name in ("time_embedding.0", "time_embedding.2", "time_projection.1"):
+        layer = model.get_submodule(name)
+        assert not isinstance(layer, Q.QuantLinear) and layer.weight.dtype == torch.float32
+    assert not W.QUANT_FILTER("time_projection.1") and not W.QUANT_FILTER("head.head")
+    assert W.QUANT_FILTER("blocks.0.self_attn.q")
+
+
 # ---------------------------------------------------------------- VAE delegation to pan2
 
 

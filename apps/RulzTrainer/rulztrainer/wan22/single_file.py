@@ -39,6 +39,14 @@ def _convert(key, reverse=False):
     return key
 
 
+def is_fp32_key(key):
+    """A tensor the port keeps in fp32 (ComfyUI's names): the time embedding and projection, the blocks' and the
+    head's modulation tables and the cross-attention norm (norm3), which the model computes in fp32 and diffusers
+    keeps in fp32 (_keep_in_fp32_modules: time_embedder, scale_shift_table, norm1/2/3)."""
+    return (key.startswith(('time_embedding.', 'time_projection.')) or key == 'head.modulation'
+            or re.fullmatch(r'blocks\.\d+\.(?:modulation|norm3\.(?:weight|bias))', key) is not None)
+
+
 def diffusers_to_comfy(sd):
     return {_convert(k): v for k, v in sd.items()}
 
