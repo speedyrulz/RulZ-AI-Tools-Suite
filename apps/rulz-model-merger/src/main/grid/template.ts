@@ -81,6 +81,22 @@ function toPreview(out: Nodes, id: string): void {
   out[id] = { class_type: 'PreviewImage', inputs: { images: [...link] } }
 }
 
+/** ComfyUI's device pickers (input name passed through): a measure runs on the GPU mqo picks, so they are bypassed. */
+const DEVICE_NODES: Record<string, string> = { SelectModelDevice: 'model', SelectCLIPDevice: 'clip', SelectVAEDevice: 'vae' }
+
+/** Removes device-picker nodes, pointing what read them at their input. */
+function bypassDeviceNodes(out: Nodes): void {
+  for (const [id, n] of Object.entries(out)) {
+    const key = DEVICE_NODES[n.class_type]
+    const src = key ? n.inputs[key] : undefined
+    if (!isLink(src)) continue
+    delete out[id]
+    for (const m of Object.values(out)) {
+      for (const [k, v] of Object.entries(m.inputs)) if (isLink(v) && v[0] === id) m.inputs[k] = [...src]
+    }
+  }
+}
+
 function parseNodes(json: unknown): Nodes | null {
   if (!isRecord(json)) return null
   const out: Nodes = {}
@@ -511,6 +527,7 @@ export function buildMeasureWorkflow(template: Record<string, unknown>, info: Gr
   const primary = info.imageOutputs[0]
   if (!primary || !out[primary]) throw new Error('The workflow has no image output; load the workflow again.')
   toPreview(out, primary)
+  bypassDeviceNodes(out)
   const keep = upstream(out, [primary])
   const result: Record<string, unknown> = {}
   for (const [id, n] of Object.entries(out)) if (keep.has(id)) result[id] = n
