@@ -224,7 +224,7 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   if (!python) problems.push('Python could not be started from the ComfyUI environment. Check the Python setting on the Server page.')
   else if (!torch) problems.push(`Python has no working torch: ${val('TORCH_ERR') ?? 'import failed'}.`)
   if (python && !safetensors) problems.push(`Python has no working safetensors: ${val('SAFETENSORS_ERR') ?? 'import failed'}.`)
-  if (!lpips) warnings.push('The lpips package is not installed. Quick quantize does not need it; measuring runs later will.')
+  if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; only the image check of a later version will.')
   if (!systemdRun) warnings.push('systemd-run is not available in WSL, so a kernel memory cap cannot be set for later measuring runs.')
   const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError
   return {

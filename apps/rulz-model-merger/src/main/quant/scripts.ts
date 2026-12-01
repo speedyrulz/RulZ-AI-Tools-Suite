@@ -110,7 +110,7 @@ export function pythonExpr(s: OwnServerSettings): string {
   return shellQuote(py)
 }
 
-const START_TIME_OF = (pidExpr: string): string => `$(sed 's/.*) //' /proc/${pidExpr}/stat 2>/dev/null | cut -d' ' -f20)`
+export const START_TIME_OF =(pidExpr: string): string => `$(sed 's/.*) //' /proc/${pidExpr}/stat 2>/dev/null | cut -d' ' -f20)`
 
 export interface MqoScriptOptions {
   /** Absolute WSL folder to `cd` into (the run folder). */
@@ -328,4 +328,19 @@ export function buildProbeScript(s: OwnServerSettings): string {
     'true',
     ''
   ].join('\n')
+}
+
+/** Prints RULZ_COMFYROOT=<absolute ComfyUI folder> (a `~` in the setting is expanded), or RULZ_ERR. */
+export function buildResolveComfyScript(s: OwnServerSettings): string {
+  return [
+    `R="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
+    'echo "RULZ_COMFYROOT=$R"',
+    'true',
+    ''
+  ].join('\n')
+}
+
+export function parseComfyRoot(stdout: string): string | null {
+  const m = /RULZ_COMFYROOT=(\/[^\r\n]*)/.exec(stdout)
+  return /RULZ_ERR=/.test(stdout) || !m ? null : m[1]
 }

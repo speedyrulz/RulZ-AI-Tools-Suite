@@ -4,8 +4,8 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**Version 0.8 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
-diffusion models to int8 or nvfp4, renders sweeps of a merge at several values with your own ComfyUI workflow, shows
+**Version 0.9 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
+diffusion models to int8, nvfp4 or a measured mix of both, renders sweeps of a merge at several values with your own ComfyUI workflow, shows
 them on a Results page made for comparing, and keeps a history of everything you merged, quantized or rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
@@ -146,6 +146,62 @@ never changed.
 
 ![The Quantize page during an int8 run (made-up files)](docs/screenshots/07-quantize-dark.png)
 
+The page has three sections: **Quick** (above), **Measure** and **Mixes**.
+
+### Measuring
+
+**Measure** finds out, layer by layer, what each format costs. It runs your own ComfyUI workflow (saved in API format)
+with your prompts and seeds inside WSL, records what goes into every layer while the image is made (calibration),
+then measures each layer's error in int8 and nvfp4 and, with **Measure speed** on, its speed in each format. The
+result is a report the **Mixes** section uses.
+
+- **What it runs:** your workflow, reduced to what its image output needs (other outputs, previews and LLM or vision
+  prompt nodes are left out, as on the Sweep page). It needs a **Load Diffusion Model** node. The model files the
+  workflow loads (text encoder, VAE, LoRAs) must be in your models folder; the check lists them with found or
+  missing.
+- **Device:** pick a GPU or the CPU; no device is chosen for you. GPU numbers are the ones `nvidia-smi` shows. nvfp4
+  speed can only be timed on an RTX 50-series card; on other cards its error is still measured. The CPU works but
+  takes hours and gives no speed numbers.
+- **Checks before it starts:** the source and workflow checks, the files, and whether another run is going block the
+  start. Some things need your tick first: measuring on the CPU, a GPU the app's own ComfyUI server runs on, a GPU
+  with less than about 4 GiB free, or a memory cap that cannot be set.
+- **Memory:** the engine stops itself when it uses too much of WSL's memory (the limits are optional fields). When
+  `systemd-run` works in WSL, the run also gets a kernel memory cap (48 GiB by default), so a run that grows is
+  stopped without stopping WSL.
+- **While it runs:** stage, calibration run and measured layer counts, the log, **Cancel**. The recorded layer inputs
+  (the captures) can take several GB; **Delete captures** removes them and keeps the report.
+- **Import report** takes a `report.json` from the Model Quantization Optimizer itself, for example from a run on a
+  rented GPU.
+- **Speed** (RTX 5060 Ti, Qwen-Image 2.1 Turbo bf16, one prompt, 8 steps, 2 recorded timesteps, speed measured):
+  about 6 minutes, of which calibration 1.5 minutes and measuring 192 layers 3.7 minutes; the captures took 1.1 GB.
+  A mix from that report for a 5.5 GB target (55 nvfp4 and 137 int8 layers) built in 2.5 minutes on the CPU, within
+  0.01% of its estimated size, and ComfyUI loaded it.
+
+### Mixes
+
+**Mixes** picks a format for every layer from a report, to stay under an error budget or reach a file size, and
+builds the result. It works like the Model Quantization Optimizer's own dashboard and gives the same results.
+
+- **Error budget** moves the layers that save the most size for the least error to nvfp4 until the sum of their
+  errors reaches the budget; the others stay int8, and layers whose int8 error is above the **int8 protection
+  threshold** stay bf16. **VRAM target** moves layers to nvfp4 until the file reaches the size (in GB of 10⁹ bytes).
+  **Speed weight** lets measured layer speed count too (only with a report that has speed numbers).
+- **Estimate:** file size, step time against the original when the report has speed numbers, the sum of the layers'
+  errors (a ranking aid; only rendering with the built file shows the real result), and how many layers get each
+  format.
+- **Layers by block:** one cell per layer, labelled 16, 8 or 4 by its format (the colour is never the only cue).
+  **Sensitivity** colours the cells by their nvfp4 error instead. Press a cell to pin that layer to a format; press
+  again for the next format, then back to automatic. The **layer table** filters, sorts and pins too.
+- **Saved mixes:** save the settings and pins under a name, load, rename, duplicate or delete them, and **Export
+  recipe** as an mqo `recipe.json`. Mixes are saved with the report in the app's data folder.
+- **Build** turns a mix into a model file the way a quick quantize does (CPU, `models/diffusion_models/quantized/`,
+  never overwriting). The source file's SHA-256 must match the report's, so a report can only be built from the file
+  it was measured on; for an imported report you pick that file once.
+- **Keyboard:** the cell grid is one tab stop; arrow keys move between cells, Home and End go to a row's ends, Enter
+  or Space changes the pin.
+
+![The Mixes section with a FLUX.2 Klein 9B report: optimizer, estimate and layers by block](docs/screenshots/08-quantize-mixes-dark.png)
+
 ## Sweeps
 
 The **Sweep** page renders the merge set up on the Merge page at 2 to 8 values of one setting (the columns) as a grid
@@ -274,7 +330,8 @@ npm test
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files in WSL. |
 | `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
 | `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges and quantize runs. |
-| `src/main/quant/` | Quantizing: installs the bundled engine in WSL, runs it, parses its output, moves the result. |
+| `src/main/quant/` | Quantizing: installs the bundled engine in WSL, runs it (quick builds, measurements, mix builds), parses its output, moves the result; `reports.ts` keeps reports and mixes. |
+| `src/shared/quantOptimizer.ts` | The mix optimizer, ported from the Model Quantization Optimizer's dashboard. `tests/fixtures/quant/` holds golden results made by running the dashboard and `optimize.py` with `tools/quant-golden/`. |
 | `engine/` | The bundled Model Quantization Optimizer (Python), an unchanged copy; `MQO_VERSION.json` names its commit and the checksum of every file. Update it with `node tools/sync-mqo.mjs <mqo checkout> <commit>`, never by hand. |
 | `src/main/models/` | Reads the header of a `.safetensors` file. |
 | `src/main/server/` | The own server: WSL scripts, start and stop, checks before starting, GPUs, ports. |
@@ -291,5 +348,6 @@ npm test
 - The Results and History pages have been tried with made-up data in the built window, not yet with real renders.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
-- Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo). Measuring layers with your
-  own workflow and building mixed-format files (as mqo does) come in a later version.
+- Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring once on an RTX
+  5060 Ti with the same model. Checking a built mix by rendering it against the original (SSIM, LPIPS) and mixes
+  as columns on the Sweep page come in a later version.

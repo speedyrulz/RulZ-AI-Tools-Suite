@@ -420,3 +420,30 @@ export function buildGridPrompt(
   for (const [id, n] of Object.entries(all)) if (keep.has(id)) result[id] = n
   return result
 }
+
+/**
+ * The workflow a measurement calibrates with: the template cut down to what its primary image output needs. The model
+ * loader stays as it is (mqo swaps the file name), the prompt input (also when it came from another node, e.g. an LLM
+ * or vision node) is set to the literal `prompt`, the primary output becomes a PreviewImage and everything that does
+ * not feed it is removed. Seeds and steps stay as they are; mqo sets them per calibration run.
+ */
+export function buildMeasureWorkflow(template: Record<string, unknown>, info: GridTemplateInfo, prompt: string): Record<string, unknown> {
+  if (info.error) throw new Error(info.error)
+  if (!info.modelLoader) throw new Error('The workflow has no model loader.')
+  if (info.modelLoader.classType !== 'UNETLoader') {
+    throw new Error('A diffusion-model workflow with Load Diffusion Model (UNETLoader) is needed; this one loads a checkpoint.')
+  }
+  const out = JSON.parse(JSON.stringify(template)) as Nodes
+  if (!out[info.modelLoader.id]) throw new Error(`The workflow has no node ${info.modelLoader.id}; load the workflow again.`)
+  if (!info.promptInput) throw new Error('The workflow has no prompt input.')
+  const p = out[info.promptInput.id]
+  if (!p) throw new Error(`The workflow has no node ${info.promptInput.id}; load the workflow again.`)
+  for (const key of promptInputNames(p, info.promptInput.input)) p.inputs[key] = prompt
+  const primary = info.imageOutputs[0]
+  if (!primary || !out[primary]) throw new Error('The workflow has no image output; load the workflow again.')
+  if (out[primary].class_type === 'SaveImage') out[primary] = { class_type: 'PreviewImage', inputs: { images: out[primary].inputs.images } }
+  const keep = upstream(out, [primary])
+  const result: Record<string, unknown> = {}
+  for (const [id, n] of Object.entries(out)) if (keep.has(id)) result[id] = n
+  return result
+}

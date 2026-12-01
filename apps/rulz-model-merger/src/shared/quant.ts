@@ -60,7 +60,8 @@ export interface QuantSourceInfo {
 export interface QuickQuantRecipe {
   /** Name relative to <models>/diffusion_models. */
   source: string
-  format: QuickQuantFormat
+  /** A quick quantize puts every layer in one format; 'mix' = a build of a saved mix (job.kind 'mix', see job.mix). */
+  format: QuickQuantFormat | 'mix'
   /** File name stem; letters, digits, - _ . and spaces only (same rule as merges). */
   outputName: string
 }
@@ -82,7 +83,10 @@ export interface QuantOutput {
 
 export interface QuantJob {
   id: string
-  kind: 'quick'
+  /** 'quick' = every layer in recipe.format; 'mix' = a saved mix of a measured report (recipe.format is 'mix'). */
+  kind: 'quick' | 'mix'
+  /** kind 'mix' only (absent on older quick jobs): which mix was built and what it was expected to give. */
+  mix?: QuantMixRef | null
   recipe: QuickQuantRecipe
   status: QuantJobStatus
   stage: QuantStage
@@ -127,11 +131,200 @@ export interface QuantProbe {
 export interface QuantRecord {
   app: 'RulZ Model Merger'
   appVersion: string
-  kind: 'quick-quantize'
+  kind: 'quick-quantize' | 'mix-quantize'
+  /** kind 'mix-quantize' only. */
+  mix?: QuantMixRef
   createdAt: string
   recipe: QuickQuantRecipe
   engineCommit: string | null
   sourceSha256: string
   /** The mqo recipe (schema mqo/1, kind recipe) the file was built from. */
   mqoRecipe: Record<string, unknown>
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Q2: measuring. `mqo run job.json` (no recipe) runs the user's own ComfyUI workflow in-process to capture real layer
+// inputs (calibration), then measures each layer's error and speed per format and writes report.json
+// (engine/mqo docs: docs/CONTRACTS.md in the mqo repo; the report shape is QuantReport below).
+
+export const MEASURE_MAX_PROMPTS = 8
+export const MEASURE_MAX_SEEDS = 8
+
+/** cpu works but is very slow and gives no real speed numbers; gpu index = nvidia-smi (PCI bus) order. */
+export type QuantDevice = { kind: 'gpu'; index: number } | { kind: 'cpu' }
+
+export interface QuantMeasureRequest {
+  /** Name relative to <models>/diffusion_models; must not be quantized already (same source check as quick). */
+  source: string
+  /** Windows path of an API-format ComfyUI workflow (read like the Sweep page's template). */
+  workflowPath: string
+  /** 1..MEASURE_MAX_PROMPTS non-empty prompts. */
+  prompts: string[]
+  /** 1..MEASURE_MAX_SEEDS integers 0..2^53-1. Runs = max(prompts, seeds), as mqo pairs them. */
+  seeds: number[]
+  /** Sampler steps per calibration run, 1..200. */
+  steps: number
+  /** Denoise steps whose layer inputs are captured, 1..steps (mqo calibration.timestep_samples). */
+  timestepSamples: number
+  /** Rows kept per layer and capture, 16..4096 (mqo calibration.max_tokens_per_layer). */
+  maxTokensPerLayer: number
+  /** Also time every layer in every format (mqo measure.benchmark). Speed numbers need a GPU. */
+  benchmark: boolean
+  device: QuantDevice
+  /** mqo RAM guard (local.max_ram_gb / local.min_free_ram_gb); null = mqo's own default. */
+  maxRamGb: number | null
+  minFreeRamGb: number | null
+  /** Kernel memory cap through systemd-run (GiB), used when the probe found systemd-run; null = no cap. */
+  memCapGb: number | null
+  /** Issue codes from quant:checkMeasure the user confirmed (e.g. the own server uses the same GPU). */
+  confirmed: string[]
+}
+
+export const DEFAULT_MEASURE: Omit<QuantMeasureRequest, 'source' | 'workflowPath' | 'device'> = {
+  prompts: [],
+  seeds: [1],
+  steps: 8,
+  timestepSamples: 4,
+  maxTokensPerLayer: 512,
+  benchmark: true,
+  maxRamGb: null,
+  minFreeRamGb: null,
+  memCapGb: 48,
+  confirmed: []
+}
+
+export interface QuantMeasureIssue {
+  /** 'block' stops the start; 'confirm' needs the user's tick (its code in request.confirmed); 'info' is shown only. */
+  level: 'block' | 'confirm' | 'info'
+  code: string
+  message: string
+}
+
+/** What quant:checkMeasure found before a measurement. */
+export interface QuantMeasureCheck {
+  issues: QuantMeasureIssue[]
+  /** Model files the workflow loads besides the source (text encoders, VAE, LoRAs ...), with where they were found. */
+  extraFiles: Array<{ comfyFolder: string; name: string; found: boolean }>
+  /** What the app changed in the workflow (the Sweep page's warnings: outputs left out, prompt source ...). */
+  workflowWarnings: string[]
+  /** Calibration runs (max of prompts and seeds). */
+  runs: number
+}
+
+export type QuantMeasureStage = 'install' | 'prepare' | 'calibrate' | 'measure'
+export type QuantMeasureStatus = 'running' | 'done' | 'error' | 'cancelled'
+
+export interface QuantMeasureJob {
+  id: string
+  kind: 'measure'
+  request: QuantMeasureRequest
+  status: QuantMeasureStatus
+  stage: QuantMeasureStage
+  createdAt: number
+  finishedAt: number | null
+  /** calibrate: runs done/total ("[mqo] calibration run i/n"); measure: layers ("[mqo] measured i/n layers"). */
+  progress: { done: number; total: number } | null
+  error: string | null
+  /** WSL run folder (job.json, workflow.json, calibration captures, report.json, run.log). */
+  runDir: string | null
+  /** Bytes of the calibration captures still in the run folder (null = unknown). */
+  captureBytes: number | null
+  /** Set when done: the report stored in the app (see QuantReportMeta). */
+  reportId: string | null
+}
+
+/** One layer of an mqo report.json (schema mqo/1, kind report). */
+export interface QuantReportLayer {
+  name: string
+  block: string
+  kind: string
+  shape: [number, number]
+  params: number
+  calls_per_step?: number
+  allowed: QuantFormat[]
+  bytes: Partial<Record<QuantFormat, number>>
+  error: Partial<Record<QuantFormat, { rel_mse: number; cosine?: number }>>
+  /** null when not benchmarked. */
+  time_ms?: Partial<Record<QuantFormat, number>> | null
+}
+
+/** mqo report.json; unknown extra fields are kept. */
+export interface QuantReport {
+  schema: string
+  kind: 'report'
+  created?: string
+  job_name?: string
+  model: { name: string; source?: string; sha256: string; arch?: string; total_params?: number; orig_dtype?: string }
+  run?: Record<string, unknown>
+  formats?: QuantFormat[]
+  non_quantizable_bytes: number
+  baseline_step_ms?: number | null
+  baseline_offloaded_bytes?: number | null
+  layers: QuantReportLayer[]
+  notes?: string[]
+  [extra: string]: unknown
+}
+
+/** A report the app keeps (<userData>/quant/reports/<id>/report.json + meta.json + mixes.json). */
+export interface QuantReportMeta {
+  id: string
+  /** Display name: the report's model name plus the date. */
+  name: string
+  origin: 'measured' | 'imported'
+  /** Source file relative to diffusion_models when known (measured here, or picked after an import); null = pick one. */
+  source: string | null
+  modelName: string
+  modelSha256: string
+  /** sha256 of the report.json bytes (recipes carry it as report_sha256). */
+  reportSha256: string
+  createdAt: number
+  layers: number
+  /** baseline_step_ms present and every allowed format of every layer timed. */
+  hasTiming: boolean
+  /** The measurement job that made it, or null for an import. */
+  measureJobId: string | null
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Q3: mixes. A mix is a named set of optimizer settings and pinned layers for one report; the optimizer
+// (src/shared/quantOptimizer.ts, a port of the mqo dashboard) turns it into a per-layer format assignment.
+
+export type QuantMixMode = 'error_budget' | 'vram_target'
+
+export interface QuantOptimizerSettings {
+  mode: QuantMixMode
+  /** error_budget: highest allowed sum of rel_mse. */
+  budget: number
+  /** vram_target: target file size in decimal GB (1e9 bytes), as the dashboard. */
+  targetGb: number
+  /** 0..0.9: how much layer speed counts against size/error in the ranking (the dashboard's speed weight). */
+  speedWeight: number
+  /** A layer whose int8 rel_mse is above this starts at bf16 instead of int8 (error_budget mode). */
+  int8Threshold: number
+  /** Layers the user fixed to one format. */
+  pins: Record<string, QuantFormat>
+}
+
+export interface QuantMix {
+  id: string
+  name: string
+  settings: QuantOptimizerSettings
+  createdAt: number
+  updatedAt: number
+}
+
+/** Which mix a build used and what the optimizer expected (stored with the job and the sidecar). */
+export interface QuantMixRef {
+  reportId: string
+  mixId: string
+  mixName: string
+  /** The estimate when the build started. */
+  estimate: { bytes: number; stepMs: number | null; sumRelMse: number }
+}
+
+export interface QuantMixBuildRequest {
+  reportId: string
+  mixId: string
+  /** File name stem (same rule as quick). */
+  outputName: string
 }
