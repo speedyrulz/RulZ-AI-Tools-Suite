@@ -657,9 +657,14 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         remote("mkdir -p " + REMOTE + "/inputs " + REMOTE + "/packs")
                         copy_file(Path(__file__).resolve().parents[1], f"root@{host}:{REMOTE}/", recursive=True)
                         copy_file(workflow, f"root@{host}:{REMOTE}/workflow.json")
-                        for local, remote_path in uploads:
+                        for n, (local, remote_path) in enumerate(uploads):
+                            # scp may hand the remote path to the rental's shell, so a file name with spaces, quotes
+                            # or $ would break the copy (or run something). Copy to a plain name, then rename it
+                            # with a quoted mv.
+                            plain = f"{REMOTE}/inputs/.upload-{n}"
                             remote("mkdir -p " + shlex.quote(remote_path.rsplit("/", 1)[0]))
-                            copy_file(local, f"root@{host}:{remote_path}")
+                            copy_file(local, f"root@{host}:{plain}")
+                            remote(f"mv -f -- {shlex.quote(plain)} {shlex.quote(remote_path)}")
                         from mqo import packs
                         total = 0
                         for entry, remote_pack in zip(job.get("custom_node_packs", []), remote_job.get("custom_node_packs", [])):
