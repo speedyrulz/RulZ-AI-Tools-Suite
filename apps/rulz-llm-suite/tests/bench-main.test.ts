@@ -188,6 +188,23 @@ const finish = (h: Harness): Promise<void> => vi.waitFor(() => expect(h.runner.i
 const last = (h: Harness): BenchmarkRun => h.changes[h.changes.length - 1]
 
 describe('BenchmarkRunner', () => {
+  it('stores the raw estimate while the calibrated verdict controls skipping', async () => {
+    const h = harness({ estimate: () => est('tight') })
+    h.deps.rawEstimate = () => est('fits')
+    await h.runner.start(request([], { skipLikelyOom: true }))
+    await finish(h)
+    expect(last(h).results[0].status).toBe('skipped')
+    expect(last(h).results[0].estimate?.verdict).toBe('fits')
+  })
+
+  it('makes earlier completed results available before the next estimate', async () => {
+    const h = harness({ gpus: (n) => [gpu(0, n ? 200 : 100)] })
+    h.deps.estimate = () => est(h.saved.some((r) => r.results.some((x) => x.status === 'ok')) ? 'tight' : 'fits')
+    await h.runner.start(request([{ key: 'cacheType', values: ['f16', 'q8_0'] }], { skipLikelyOom: true }))
+    await finish(h)
+    expect(last(h).results.map((r) => r.status)).toEqual(['ok', 'skipped'])
+  })
+
   it('runs the combinations in order and records medians', async () => {
     const h = harness({ done: [{}, { genTps: 10, promptTps: 100, ttft: 30 }, { genTps: 30, promptTps: 300, ttft: 10 }, { genTps: 20, promptTps: 200, ttft: 20 }] })
     const req = request(
@@ -218,7 +235,7 @@ describe('BenchmarkRunner', () => {
     expect(run.results[0].genTps).toBe(20)
     expect(run.results[0].promptTps).toBe(200)
     expect(run.results[0].ttftMs).toBe(20)
-    expect(run.results[0].estimate).toEqual({ gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5 })
+    expect(run.results[0].estimate).toEqual({ gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5, perGpu: [], kvBytes: 1, contextLength: 4096 })
     expect(run.results[0].contextLength).toBe(8192)
     expect(run.results[0].loadMs).toBe(0)
     expect(run.results[0].draftAcceptance).toBeNull()
@@ -576,6 +593,21 @@ describe('BenchStore', () => {
       { combo: { cacheType: 'q8_0' }, status: 'ok', genTps: 11 }
     ],
     ...extra
+  })
+
+  it('round trips calibration fields and still reads old runs', async () => {
+    const store = new BenchStore(file)
+    const fresh = run('new', 2, { modelSize: 100 })
+    fresh.results[0].estimate = { gpuBytes: 100, totalBytes: 100, verdict: 'fits', cpuExpertBytes: 0,
+      perGpu: [{ index: 0, bytes: 100 }], kvBytes: 20, contextLength: 4096 }
+    fresh.results[0].baselineFree = [{ index: 0, freeMiB: 200 }]
+    fresh.results[0].offloadedLayers = { offloaded: 10, total: 10 }
+    await store.save(run('old', 1))
+    await store.save(fresh)
+    const list = await new BenchStore(file).list()
+    expect(list[0].modelSize).toBe(100)
+    expect(list[0].results[0]).toEqual(fresh.results[0])
+    expect(list[1].modelSize).toBeUndefined()
   })
 
   it('lists newest first and replaces by id', async () => {

@@ -25,6 +25,7 @@ const FILLER =
 
 export interface BenchInstances {
   load(modelId: string, config: LoadConfig | null): Promise<LoadedInstance>
+  getLog?(instanceId: string): string[]
   unload(instanceId: string): Promise<void>
   /** Only what runs on this PC: a benchmark must never unload a model on a rental. */
   unloadAllLocal(): Promise<void>
@@ -40,6 +41,7 @@ export interface BenchDeps {
   instances: BenchInstances
   getModel: (id: string) => ModelEntry | undefined
   estimate: (model: ModelEntry, cfg: LoadConfig) => MemoryEstimate | null
+  rawEstimate?: (model: ModelEntry, cfg: LoadConfig) => MemoryEstimate | null
   draftFor: (model: ModelEntry, cfg: LoadConfig) => SidecarFile | undefined
   /** One reading of every GPU's memory (nvidia-smi); [] when there is none. */
   sampleGpus: () => Promise<GpuStat[]>
@@ -73,7 +75,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 
 /** Reads GPU memory during one combination: the baseline before loading, then the highest use seen. */
 class VramMeter {
-  private baseline = new Map<number, { name: string; used: number }>()
+  private baseline = new Map<number, { name: string; used: number; free: number }>()
   private peak = new Map<number, number>()
   private timer: ReturnType<typeof setInterval> | null = null
   /** The newest reading still being taken; readings run one after another. */
@@ -87,7 +89,7 @@ class VramMeter {
   async begin(): Promise<void> {
     const gpus = await this.sample().catch(() => [] as GpuStat[])
     for (const g of gpus) {
-      this.baseline.set(g.index, { name: g.name, used: g.memUsedMiB })
+      this.baseline.set(g.index, { name: g.name, used: g.memUsedMiB, free: g.memTotalMiB - g.memUsedMiB })
       this.peak.set(g.index, g.memUsedMiB)
     }
     // A timer reading is skipped while another is still running.
@@ -124,6 +126,10 @@ class VramMeter {
       .sort((a, b) => a[0] - b[0])
       .map(([index, b]) => ({ index, name: b.name, peakMiB: Math.max(0, (this.peak.get(index) ?? b.used) - b.used) }))
     return { peakVramMiB: perGpu.reduce((s, g) => s + g.peakMiB, 0), perGpu }
+  }
+
+  baselineFree(): { index: number; freeMiB: number }[] {
+    return [...this.baseline].map(([index, g]) => ({ index, freeMiB: g.free }))
   }
 
   cancel(): void {
@@ -179,6 +185,7 @@ export class BenchmarkRunner {
       id: randomUUID(),
       modelId: req.modelId,
       modelName: model.name,
+      modelSize: model.sizeBytes,
       label: req.label,
       startedAt: this.now(),
       status: 'running',
@@ -294,8 +301,9 @@ export class BenchmarkRunner {
   private async runCombo(run: BenchmarkRun, model: ModelEntry, result: BenchResult): Promise<void> {
     const cfg = comboConfig(run.base, result.combo)
     const est = this.deps.estimate(model, cfg)
-    if (est)
-      result.estimate = { gpuBytes: est.gpuBytes, totalBytes: est.totalBytes, verdict: est.verdict, cpuExpertBytes: est.cpuExpertBytes }
+    const raw = this.deps.rawEstimate ? this.deps.rawEstimate(model, cfg) : est
+    if (raw)
+      result.estimate = { gpuBytes: raw.gpuBytes, totalBytes: raw.totalBytes, verdict: raw.verdict, cpuExpertBytes: raw.cpuExpertBytes, perGpu: raw.perGpu.map((g) => ({ index: g.index, bytes: g.bytes })), kvBytes: raw.kvBytes, contextLength: raw.contextLength }
     if (run.skipLikelyOom && est?.verdict === 'tight') {
       result.status = 'skipped'
       result.error = 'Skipped: the estimate says this would not fit.'
@@ -308,6 +316,7 @@ export class BenchmarkRunner {
     this.checkStop()
     const meter = new VramMeter(this.deps.sampleGpus, this.deps.sampleIntervalMs ?? SAMPLE_INTERVAL_MS)
     await meter.begin()
+    result.baselineFree = meter.baselineFree()
     if (this.stopping) {
       meter.cancel()
       throw new StopSignal()
@@ -325,6 +334,9 @@ export class BenchmarkRunner {
       }
       result.loadMs = this.now() - loadStart
       result.contextLength = instance.contextLength
+      const line = this.deps.instances.getLog?.(instance.instanceId).find((s) => /offloaded\s+\d+\s*\/\s*\d+\s+layers to GPU/i.test(s))
+      const match = line?.match(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers to GPU/i)
+      if (match) result.offloadedLayers = { offloaded: Number(match[1]), total: Number(match[2]) }
       release = this.deps.instances.acquire(instance.instanceId)
       await meter.tick()
       this.checkStop()
