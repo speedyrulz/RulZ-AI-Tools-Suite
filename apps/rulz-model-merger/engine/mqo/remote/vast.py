@@ -31,6 +31,7 @@ BASE = reaper.BASE
 IMAGE = "pytorch/pytorch:2.9.1-cuda13.0-cudnn9-devel"
 REMOTE = "/root/mqo-work"
 ONSTART_LIMIT = 4000  # vast.ai limits onstart to 4048 characters
+PACKS_TOTAL_LIMIT = 800 * 1024 * 1024
 GRACE_S = 300
 # Planning estimate for compare jobs (the step time is MiniMax H3 bf16 on an RTX PRO 6000, 832x480, 124 frames).
 COMPARE_SETUP_H = 0.6
@@ -196,7 +197,7 @@ def _plan_inputs(job_path, job):
     _send_tokens(job)
     remote_job = copy.deepcopy(job)
     remote_job["target"] = "local"
-    remote_job["local"] = {"comfy_root": "/root/ComfyUI", "cuda_device": 0}
+    remote_job["local"] = {"comfy_root": "/root/ComfyUI", "cuda_device": 0, "load_custom_nodes": True}
     remote_job["output"] = {"dir": REMOTE + "/results", "model_dir": REMOTE + "/models"}
     if job.get("compare") is not None:
         from mqo import compare
@@ -215,6 +216,40 @@ def _plan_inputs(job_path, job):
         raise FileNotFoundError("Workflow file not found")
     remote_job["workflow"] = REMOTE + "/workflow.json"
     uploads = []
+    from mqo import packs
+    pack_specs = job.get("custom_node_packs", [])
+    if not isinstance(pack_specs, list):
+        raise ValueError("custom_node_packs must be a list")
+    remote_packs, seen, total = [], set(), 0
+    for entry in pack_specs:
+        if not isinstance(entry, dict):
+            raise ValueError("custom_node_packs entries must be objects")
+        name = _segment(entry.get("name"), "pack name")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            raise ValueError("pack name contains unsafe characters")
+        if name.lower() in seen:
+            raise ValueError("duplicate custom node pack name: " + name)
+        seen.add(name.lower())
+        source = entry.get("source")
+        if not isinstance(source, str) or not Path(source).is_absolute():
+            raise ValueError("pack source must be an absolute path")
+        path = Path(source).resolve()
+        if not (path.is_dir() or (path.is_file() and path.suffix == '.py')):
+            raise ValueError("pack source must be an existing folder or .py file")
+        if (path.stem if path.is_file() else path.name) != name:
+            raise ValueError("pack name and source name must match")
+        method, files, problem = packs.pack_files(path)
+        if problem:
+            raise ValueError(problem)
+        base = path.parent if method == 'file' else path
+        total += sum((base / f).stat().st_size for f in files)
+        remote_packs.append({"name": name, "archive": f"{REMOTE}/packs/{name}.tar.gz", "single_file": method == 'file'})
+    if total > PACKS_TOTAL_LIMIT:
+        raise ValueError("custom node packs exceed the 800 MB total limit")
+    if remote_packs:
+        remote_job["custom_node_packs"] = remote_packs
+    else:
+        remote_job.pop("custom_node_packs", None)
     has_model = remote_job.get("model") is not None
     if not has_model and job.get("compare") is None:
         raise ValueError("job.model is required")
@@ -618,11 +653,29 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                     else:
                         raise RuntimeError("SSH to the instance never became available")
                     with tempfile.TemporaryDirectory() as tmp:
-                        remote("mkdir -p " + REMOTE + "/inputs")
+                        remote("mkdir -p " + REMOTE + "/inputs " + REMOTE + "/packs")
                         copy_file(Path(__file__).resolve().parents[1], f"root@{host}:{REMOTE}/", recursive=True)
                         copy_file(workflow, f"root@{host}:{REMOTE}/workflow.json")
                         for local, remote_path in uploads:
                             copy_file(local, f"root@{host}:{remote_path}")
+                        from mqo import packs
+                        total = 0
+                        for entry, remote_pack in zip(job.get("custom_node_packs", []), remote_job.get("custom_node_packs", [])):
+                            path = Path(entry["source"]).resolve()
+                            single = path.is_file() and path.suffix == '.py'
+                            if (not (path.is_dir() or single) or single != remote_pack["single_file"]
+                                    or (path.stem if single else path.name) != remote_pack["name"]):
+                                raise ValueError("pack source changed since planning")
+                            method, files, problem = packs.pack_files(path)
+                            if problem:
+                                raise ValueError(problem)
+                            base = path.parent if single else path
+                            total += sum((base / f).stat().st_size for f in files)
+                            if total > PACKS_TOTAL_LIMIT:
+                                raise ValueError("custom node packs exceed the 800 MB total limit")
+                            archive = Path(tmp) / (remote_pack["name"] + ".tar.gz")
+                            packs.make_archive(path, method, files, archive)
+                            copy_file(archive, f"root@{host}:{remote_pack['archive']}")
                         job_file = Path(tmp) / "job.json"
                         job_file.write_text(json.dumps(remote_job), encoding="utf-8")
                         copy_file(job_file, f"root@{host}:{REMOTE}/job.json")

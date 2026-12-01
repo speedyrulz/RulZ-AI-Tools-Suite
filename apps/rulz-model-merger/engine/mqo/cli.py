@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -16,6 +17,33 @@ from . import __version__
 
 def _print_json(obj) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def cmd_node_packs(args) -> int:
+    from contextlib import redirect_stdout
+    from . import comfy_env, packs
+
+    workflow = packs.read_workflow(args.workflow)
+    sys.stdout.flush()
+    saved_stdout = os.dup(1)
+    try:
+        os.dup2(2, 1)
+        with redirect_stdout(sys.stderr):
+            comfy_env.setup(args.comfy_root, "cpu", init_nodes=True, load_custom_nodes=True)
+            import nodes
+            result = packs.discover(args.comfy_root, workflow, nodes.NODE_CLASS_MAPPINGS)
+            sys.stdout.flush()
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved_stdout, 1)
+        os.close(saved_stdout)
+    _print_json(result)
+    # --check asks "can this ComfyUI run the workflow": only missing node types fail it. Pack problems are about
+    # sending a pack, which an installed copy (the rental) never does again.
+    if args.check and result["missing"]:
+        print("missing node types: " + ", ".join(result["missing"]), file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_inspect(args) -> int:
@@ -121,6 +149,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mqo", description="Model Quantization Optimizer")
     p.add_argument("--version", action="version", version=f"mqo {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("node-packs", help="identify custom packs used by an API workflow")
+    s.add_argument("--comfy-root", required=True)
+    s.add_argument("--workflow", required=True)
+    s.add_argument("--check", action="store_true")
+    s.set_defaults(fn=cmd_node_packs)
 
     s = sub.add_parser("inspect", help="list the quantizable layers of a safetensors model")
     s.add_argument("model")

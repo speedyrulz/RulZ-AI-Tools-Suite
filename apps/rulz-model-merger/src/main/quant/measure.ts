@@ -15,6 +15,31 @@ import { validateVastRequest, vastJobBlocks } from './vast'
 
 /** Free VRAM below this asks for a confirmation before a measurement. */
 export const GPU_MIN_FREE_MIB = 4096
+/** Maximum total size of custom node packs sent to a rented vast.ai machine (800 MiB). */
+export const NODE_PACKS_MAX_BYTES = 800 * 1024 * 1024
+
+export type NodePackMethod = 'git' | 'tracking' | 'file' | null
+
+export interface NodePackInfo {
+  name: string
+  path: string
+  method: NodePackMethod
+  files: number
+  bytes: number
+  classes: string[]
+  problem: string | null
+}
+
+export interface NodePacksResult {
+  packs: NodePackInfo[]
+  missing: string[]
+  builtin: number
+}
+
+export interface CustomNodePackSpec {
+  name: string
+  source: string
+}
 
 type Nodes = Record<string, { class_type: string; inputs: Record<string, unknown> }>
 
@@ -169,8 +194,10 @@ export function workflowInputFiles(nodes: Nodes): WorkflowInputFile[] {
     if (hit) { hit.readers.push({ nodeId, input: loader.input }); continue }
     const base = baseName(relativePath)
     let name = base
-    for (let i = 2; names.has(name.toLowerCase()); i++) name = `${i}_${base}`
-    names.add(name.toLowerCase())
+    // Upper then lower case folds like Python's casefold (mqo checks names with it): "Straße" and "strasse" clash.
+    const fold = (n: string): string => n.toUpperCase().toLowerCase()
+    for (let i = 2; names.has(fold(name)); i++) name = `${i}_${base}`
+    names.add(fold(name))
     files.set(key, { readers: [{ nodeId, input: loader.input }], folder, relativePath, name })
   }
   return [...files.values()]
@@ -223,6 +250,8 @@ export interface MeasureJobParts {
   modelNode: string
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
   inputFiles?: Array<{ source: string; name: string }>
+  /** target "vast" only: local ComfyUI custom node packs to upload and install on the rental. */
+  customNodePacks?: CustomNodePackSpec[]
   runDir: string
   comfyRoot: string
 }
@@ -244,6 +273,7 @@ export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadC
     // For a rental the caller has already put each file's remote source (from extraSources) in place of its path.
     extra_files: p.extraFiles,
     ...(p.inputFiles?.length ? { input_files: p.inputFiles } : {}),
+    ...(remote && p.customNodePacks?.length ? { custom_node_packs: p.customNodePacks } : {}),
     model_node: p.modelNode,
     calibration: {
       prompts: req.prompts.map((t) => t.trim()),
@@ -326,6 +356,169 @@ export function parseCheckEnv(stdout: string): { systemdRun: boolean; lpips: str
   return { systemdRun: /^RULZ_CHK_SYSTEMD=1/m.test(stdout), lpips: lp ? lp : null }
 }
 
+export interface NodePacksScriptOptions {
+  /** Absolute ComfyUI folder in WSL. */
+  comfyRoot: string
+  /** Absolute WSL path of the pruned API-format workflow JSON. */
+  workflowPath: string
+  /** Absolute WSL folder holding the bundled mqo package. */
+  installDir: string
+}
+
+const NODE_PACKS_START = 'RULZ_NODE_PACKS_START'
+const NODE_PACKS_END = 'RULZ_NODE_PACKS_END'
+
+/** Runs `mqo node-packs` on CPU (CUDA_VISIBLE_DEVICES empty for this command only) and wraps stdout in markers. */
+export function buildNodePacksScript(s: OwnServerSettings, o: NodePacksScriptOptions): string {
+  return [
+    `RULZ_COMFY=${shellQuote(o.comfyRoot)}`,
+    'export PYTHONUNBUFFERED=1',
+    `export PYTHONPATH=${shellQuote(o.installDir)}`,
+    `echo ${NODE_PACKS_START}`,
+    `CUDA_VISIBLE_DEVICES= ${pythonExpr(s)} -m mqo node-packs --comfy-root ${shellQuote(o.comfyRoot)} --workflow ${shellQuote(o.workflowPath)}`,
+    'RULZ_RC=$?',
+    'echo ""',
+    `echo ${NODE_PACKS_END}`,
+    'exit "$RULZ_RC"',
+    ''
+  ].join('\n')
+}
+
+function extractBalancedObject(text: string, start: number): { json: string; end: number } | null {
+  let depth = 0
+  let inString = false
+  let escape = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escape) escape = false
+      else if (ch === '\\') escape = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) return { json: text.slice(start, i + 1), end: i + 1 }
+    }
+  }
+  return null
+}
+
+function nextNonSpace(text: string, from: number): string {
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]
+    if (c !== ' ' && c !== '\t' && c !== '\r' && c !== '\n') return c
+  }
+  return ''
+}
+
+/**
+ * The JSON object that ends the output (only whitespace after it), starting at the beginning of a line; log lines
+ * before it are ignored. null when the output does not end with a complete object.
+ */
+function trailingJsonObject(text: string): Record<string, unknown> | null {
+  const body = text.replace(/\s+$/, '')
+  for (let at = body.lastIndexOf('{'); at >= 0; at = at > 0 ? body.lastIndexOf('{', at - 1) : -1) {
+    if (at > 0 && body[at - 1] !== '\n') continue
+    const next = nextNonSpace(body, at + 1)
+    if (next !== '"' && next !== '}') continue
+    const found = extractBalancedObject(body, at)
+    if (!found || body.slice(found.end).trim() !== '') continue
+    try {
+      const parsed = JSON.parse(found.json)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+    } catch {
+      // not valid JSON from here; an earlier line start may hold the object
+    }
+  }
+  return null
+}
+
+const PACK_METHODS = new Set(['git', 'tracking', 'file'])
+
+/** Parses `mqo node-packs` stdout (with or without wrapper markers, tolerating surrounding log lines). */
+export function parseNodePacks(stdout: string): NodePacksResult {
+  let slice = stdout
+  const startMatch = new RegExp(`^${NODE_PACKS_START}\\r?$`, 'm').exec(stdout)
+  if (startMatch) {
+    const afterStart = stdout.slice(startMatch.index + startMatch[0].length)
+    const endMatch = new RegExp(`^${NODE_PACKS_END}\\r?$`, 'm').exec(afterStart)
+    slice = endMatch ? afterStart.slice(0, endMatch.index) : afterStart
+  }
+  // mqo prints the result last: it must run to the end of the output, so an earlier complete object (a log line) can
+  // never stand in for a cut-off result.
+  const raw = trailingJsonObject(slice)
+  if (!raw) {
+    const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)?.[1]?.trim()
+    throw new Error(err || 'mqo node-packs printed no valid JSON.')
+  }
+  if (raw.schema !== 'mqo/1' || raw.kind !== 'node-packs') {
+    throw new Error('mqo node-packs returned an unexpected result.')
+  }
+  if (!Array.isArray(raw.packs) || !Array.isArray(raw.missing)) {
+    throw new Error('mqo node-packs returned an unexpected result.')
+  }
+  if (typeof raw.builtin !== 'number' || !Number.isFinite(raw.builtin) || raw.builtin < 0) {
+    throw new Error('mqo node-packs returned an invalid builtin node count.')
+  }
+  if (!raw.missing.every((m) => typeof m === 'string')) {
+    throw new Error('mqo node-packs returned an invalid missing node list.')
+  }
+  const packs: NodePackInfo[] = []
+  for (const item of raw.packs) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('mqo node-packs returned an invalid pack entry.')
+    }
+    const p = item as Record<string, unknown>
+    if (typeof p.name !== 'string' || p.name.trim() === '') {
+      throw new Error('mqo node-packs returned a pack without a name.')
+    }
+    if (typeof p.path !== 'string') {
+      throw new Error(`mqo node-packs returned an invalid path for ${p.name}.`)
+    }
+    if (p.method !== null && (typeof p.method !== 'string' || !PACK_METHODS.has(p.method))) {
+      throw new Error(`mqo node-packs returned an unknown method for ${p.name}.`)
+    }
+    if (typeof p.files !== 'number' || !Number.isFinite(p.files) || p.files < 0) {
+      throw new Error(`mqo node-packs returned an invalid file count for ${p.name}.`)
+    }
+    if (typeof p.bytes !== 'number' || !Number.isFinite(p.bytes) || p.bytes < 0) {
+      throw new Error(`mqo node-packs returned an invalid size for ${p.name}.`)
+    }
+    if (!Array.isArray(p.classes) || !p.classes.every((c) => typeof c === 'string')) {
+      throw new Error(`mqo node-packs returned an invalid node list for ${p.name}.`)
+    }
+    if (p.problem !== null && typeof p.problem !== 'string') {
+      throw new Error(`mqo node-packs returned an invalid problem for ${p.name}.`)
+    }
+    const problem = typeof p.problem === 'string' && p.problem.trim() !== '' ? p.problem.trim() : null
+    if (!problem && p.path.trim() === '') {
+      throw new Error(`mqo node-packs returned an empty path for ${p.name}.`)
+    }
+    packs.push({
+      name: p.name,
+      path: p.path,
+      method: p.method as NodePackMethod,
+      files: p.files,
+      bytes: p.bytes,
+      classes: p.classes as string[],
+      problem
+    })
+  }
+  return { packs, missing: raw.missing as string[], builtin: raw.builtin }
+}
+
+/** Human-readable byte size for custom node packs (B, KB, MB, GB). */
+export function formatPackBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${Math.round(bytes)} B`
+}
+
 /** For every wanted file the first candidate that exists: `RULZ_XFILE|<index>|<absolute path>` (nothing when none exists). */
 export function buildFindFilesScript(modelsAbs: string, wanted: string[][]): string {
   const base = modelsAbs.replace(/\/+$/, '')
@@ -348,8 +541,14 @@ export function parseFoundFiles(stdout: string): Map<number, string> {
 }
 
 /** Check absolute input paths in one WSL call using the same protocol as model file checks. */
-export function buildFindInputFilesScript(paths: string[]): string {
-  return buildFindFilesScript('', paths.map((path) => [path.replace(/^\//, '')]))
+export function buildFindInputFilesScript(files: Array<{ path: string; base: string }>): string {
+  // A file counts only when its real path (symlinks followed) stays inside its ComfyUI folder, so a symlink in
+  // ComfyUI/input can never send a file from elsewhere (an SSH key, say) to a rented machine. The real path is reported.
+  const lines = files.map(
+    (f, i) =>
+      `P=${shellQuote(f.path)}; B=${shellQuote(f.base)}; if [ -f "$P" ]; then R=$(realpath -e -- "$P" 2>/dev/null) && RB=$(realpath -e -- "$B" 2>/dev/null) && case "$R" in "$RB"/*) echo "RULZ_XFILE|${i}|$R";; esac; fi`
+  )
+  return [...lines, 'true', ''].join('\n')
 }
 
 export function parseFoundInputFiles(stdout: string): Map<number, string> {

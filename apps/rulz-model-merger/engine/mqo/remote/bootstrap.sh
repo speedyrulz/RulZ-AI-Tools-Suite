@@ -139,6 +139,7 @@ open('/root/mqo-work/requirements.txt', 'w').write('\n'.join(l for l in lines if
 open('/root/mqo-work/torch.before', 'w').write(metadata.version('torch'))
 PY
 /root/mqo-venv/bin/python -m pip install -c "$work/constraints.txt" -r "$work/requirements.txt"
+/root/mqo-venv/bin/python -m mqo.remote.install_packs
 if /root/mqo-venv/bin/python -c 'import json,sys; sys.exit(not json.load(open("job.json")).get("verify", {}).get("lpips", False))'; then
     /root/mqo-venv/bin/python -m pip install -c "$work/constraints.txt" lpips
 fi
@@ -147,8 +148,10 @@ if grep -q hf-bucket job.json && ! /root/mqo-venv/bin/python -c 'import sys, hug
     /root/mqo-venv/bin/python -m pip install -c "$work/constraints.txt" -U "huggingface_hub>=1.5"
 fi
 after=$(/root/mqo-venv/bin/python -c 'from importlib import metadata; print(metadata.version("torch"))')
-[[ "$after" == "$(cat "$work/torch.before")" ]] || { echo "torch changed during install: $after"; exit 1; }
+[[ "$after" == "$(cat "$work/torch.before")" ]] || fail "torch changed during install: $after"
 /root/mqo-venv/bin/python "$work/gpucheck.py"
+workflow=$(/root/mqo-venv/bin/python -c 'import json; print(json.load(open("job.json"))["workflow"])')
+CUDA_VISIBLE_DEVICES= /root/mqo-venv/bin/python -m mqo node-packs --comfy-root /root/ComfyUI --workflow "$workflow" --check > "$work/node-packs.json" || fail "workflow node preflight failed; see missing node types above"
 echo running > "$work/status"
 /root/mqo-venv/bin/python -m mqo run job.json --force-local
 echo complete > "$work/status"
