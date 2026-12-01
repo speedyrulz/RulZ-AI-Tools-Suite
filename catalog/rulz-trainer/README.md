@@ -527,6 +527,24 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   **Change save folder** on the Fleet tab puts downloads somewhere else (another drive, say). It offers to move what is
   already downloaded there or to start fresh; a move copies, checks every file, switches, and only then deletes the old
   copy, and one that stops half way can be resumed or cancelled. Downloads are paused while a move runs.
+- **Resume points off the instance (since 4.21.0).** *Training state (newest)* is a download kind of its own. The
+  default is *While it runs* every 30 minutes for interruptible rentals, and *When the run ends* otherwise. A state is about three times
+  the LoRA, because it keeps the optimizer as well as the weights, and each download is traffic off the instance.
+  When a state is on this computer, **Past runs** and a vast.ai row of **Previous Runs** offer three buttons.
+  *Continue on this PC* fills the Train tab with this PC's model and dataset paths (check them) and the same job
+  name, and does not start training. *Continue on an instance* asks you to pick an instance, then queues the run
+  there from that downloaded state. *Continue on the same instance* is shown when the run was lost and its instance
+  is known, and asks that instance to carry on from the state still on it. The fleet also continues a lost run on
+  that same instance by itself, at most 3 times, and never after Stop, Kill or a finished run. A state downloaded
+  from an instance is read only with PyTorch's safe loader, including when uploaded to another instance; if that
+  cannot read it, it is not loaded. An unmarked state that cannot be read safely is also refused unless you trust
+  an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
+  state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
+  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA or target groups,
+  unless you turn on *Resume even when the model, rank or targets differ* (`resume_force`), which makes those
+  warnings. The model family and target groups are checked again after automatic model detection. A different
+  transformer file or quantization only warns, so a run trained int8 on an instance can
+  continue here on nvfp4.
 - **Watches.** A watch raises an event when a number goes above or below a value: a run's (`step`, `progress`, `loss`,
   `avg_loss`, `lr`, `grad_norm`, `eta`, `elapsed`, `step_time`, `cost`), its last probe's (`face`, `body`, `combined`
   and their `_ema`, `best`, `since_improve`, `copy`, ...) or the machine's (`disk_free_gb`, `gpu_temp`, `gpu_util`,
