@@ -20,7 +20,7 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, OPTIMIZERS, TrainConfig, keel_b
 from rulztrainer.moss.model import MOSSImageTransformer  # noqa: E402
 from rulztrainer.optimizers import keel as keel_mod  # noqa: E402
 from rulztrainer.optimizers.automagic4 import Automagic4  # noqa: E402
-from rulztrainer.optimizers.keel import Keel, band_of, consensus_gate, gauge_precondition  # noqa: E402
+from rulztrainer.optimizers.keel import Keel, Keel3, band_of, consensus_gate, gauge_precondition  # noqa: E402
 from rulztrainer.trainer import build_optimizer, build_scheduler, current_lr, draw_sigmas, pairs_sigma  # noqa: E402
 
 TINY = dict(dim=64, ffn_dim=128, num_heads=2, num_layers=2, text_dim=32, freq_dim=16, latent_channels=128)
@@ -242,6 +242,8 @@ def test_keel_options_are_checked():
         Keel([down, up], lr=1e-4, fused=False, consensus_power=0.0)
     with pytest.raises(ValueError, match="lookahead_pullback"):
         Keel([down, up], lr=1e-4, fused=False, lookahead_pullback=1.5)
+    with pytest.raises(ValueError, match="lookahead_lr_to"):
+        Keel([down, up], lr=1e-4, fused=False, lookahead_lr_to=-1e-5)
     with pytest.raises(ValueError, match="lookahead_grace"):
         Keel([down, up], lr=1e-4, fused=False, lookahead_grace=-1)
     # no pairs (a LoKr / OFT adapter, a fine-tune): the step is Automagic 4's
@@ -457,8 +459,11 @@ def test_keel_config_race_and_wizard_wiring(tmp_path):
 
     keys = {"keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
             "keel_consensus", "keel_consensus_power", "keel_lookahead", "keel_lookahead_pullback", "keel_lookahead_lr",
-            "keel_lookahead_grace", "keel_face_gain", "keel_face_gain_max", "keel_face_gain_beta"}
-    for bad in (dict(keel_lookahead_pullback=0), dict(keel_lookahead_lr=1.5), dict(keel_lookahead_grace=-1)):
+            "keel_lookahead_lr_to", "keel_lookahead_grace", "keel_face_gain", "keel_face_gain_max", "keel_face_gain_beta"}
+    _cfg(keel_lookahead_lr_to=0.0).validate()
+    _cfg(keel_lookahead_lr_to=5e-5).validate()
+    for bad in (dict(keel_lookahead_pullback=0), dict(keel_lookahead_lr=1.5), dict(keel_lookahead_lr_to=-1e-5),
+                dict(keel_lookahead_lr_to=1e-3), dict(keel_lookahead_lr_to=2e-3), dict(keel_lookahead_grace=-1)):
         with pytest.raises(ValueError, match="keel_lookahead"):
             _cfg(**bad).validate()
     for bad in (dict(keel_face_gain=-1), dict(keel_face_gain_max=0.5), dict(keel_face_gain_beta=1)):
@@ -828,6 +833,192 @@ def test_lookahead_anchors_accepts_holds_and_pulls():
         st["lr"].fill_(1e-5)
     opt._misses = 3
     assert opt.on_probe(46.0, 1.0) == "pull" and float(opt.state[p]["lr"]) == pytest.approx(1e-5)
+
+
+@pytest.mark.parametrize("cls", [Keel, Keel3])
+def test_lookahead_lr_to_sets_absolute_lr_in_place(cls):
+    torch.manual_seed(140)
+    p = torch.nn.Parameter(torch.randn(4, 4))
+    q = torch.nn.Parameter(torch.randn(3))
+    with pytest.raises(ValueError, match="lookahead_lr_to"):
+        cls([p, q], lr=1e-4, fused=False, lookahead_lr_to=-1e-6)
+
+    # lookahead_lr_to > 0: every lr mirror is set in place to the clamped absolute value, ignoring lookahead_lr
+    opt = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True,
+              lookahead_pullback=0.5, lookahead_lr=0.7, lookahead_lr_to=5e-5, lookahead_grace=0)
+    for _ in range(2):
+        opt.zero_grad()
+        p.grad = torch.randn_like(p)
+        q.grad = torch.randn_like(q)
+        opt.step()
+    assert opt.on_probe(50.0, 1.0) == "anchor"
+    mirrors_before = {t: opt.state[t]["lr"] for t in (p, q)}
+    group_lr_before = opt._group_lr[0]
+    assert group_lr_before is mirrors_before[p]
+    assert opt.on_probe(49.0, 1.0) == "pull"
+    for t in (p, q):
+        assert opt.state[t]["lr"] is mirrors_before[t]
+        assert float(opt.state[t]["lr"]) == pytest.approx(5e-5)
+    assert opt._group_lr[0] is group_lr_before and float(opt._group_lr[0]) == pytest.approx(5e-5)
+
+    # below min_lr lands on min_lr; above max_lr clamps to max_lr (still in place)
+    opt.lookahead_lr_to = 1e-6
+    assert opt.on_probe(48.0, 1.0) == "pull"
+    for t in (p, q):
+        assert opt.state[t]["lr"] is mirrors_before[t]
+        assert float(opt.state[t]["lr"]) == pytest.approx(1e-5)
+    opt.lookahead_lr_to = 5e-3
+    assert opt.on_probe(47.0, 1.0) == "pull"
+    for t in (p, q):
+        assert opt.state[t]["lr"] is mirrors_before[t]
+        assert float(opt.state[t]["lr"]) == pytest.approx(1e-3)
+
+    # lookahead_lr_to == 0: old multiply behaviour unchanged
+    opt_mul = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True,
+                  lookahead_pullback=0.5, lookahead_lr=0.7, lookahead_lr_to=0.0, lookahead_grace=0)
+    assert opt_mul.on_probe(50.0, 1.0) == "anchor"
+    mul_mirrors = {t: opt_mul.state[t]["lr"] for t in (p, q)}
+    lr0 = float(opt_mul.state[p]["lr"])
+    assert opt_mul.on_probe(49.0, 1.0) == "pull"
+    for t in (p, q):
+        assert opt_mul.state[t]["lr"] is mul_mirrors[t]
+        assert float(opt_mul.state[t]["lr"]) == pytest.approx(lr0 * 0.7)
+
+
+def test_lookahead_lr_to_below_floor_warns_in_build_optimizer(caplog):
+    _, inj, pa = _model(43)
+    cfg = _cfg(keel_lookahead=True, keel_lookahead_lr_to=1e-6, learning_rate=2e-4, automagic_min_lr=4e-5)
+    with caplog.at_level("WARNING", logger="rulztrainer.trainer"):
+        opt = build_optimizer(cfg, pa, pairs=lora_mod.lora_pairs(inj))
+    assert opt.lookahead_lr_to == pytest.approx(1e-6)
+    assert any("keel_lookahead_lr_to" in r.message and "automagic_min_lr" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("cls", [Keel, Keel3])
+def test_lookahead_lock_lowers_max_lr_and_caps_future_steps(cls, caplog):
+    torch.manual_seed(141)
+    p = torch.nn.Parameter(torch.randn(4, 4))
+    q = torch.nn.Parameter(torch.randn(3))
+    with caplog.at_level("INFO", logger="rulztrainer"):
+        opt = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
+                  polarity_history=4, lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
+                  lookahead_lr_to=5e-5, lookahead_lock=True, lookahead_grace=0)
+    assert any("pull lowers Max lr" in r.message for r in caplog.records)
+    for _ in range(2):
+        opt.zero_grad()
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+        opt.step()
+    assert opt.on_probe(50.0, 1.0) == "anchor"
+    mirrors_before = {t: opt.state[t]["lr"] for t in (p, q)}
+    caplog.clear()
+    with caplog.at_level("INFO", logger="rulztrainer"):
+        assert opt.on_probe(49.0, 1.0) == "pull"
+    assert any("Max lr now 5e-05" in r.message for r in caplog.records)
+    assert opt.param_groups[0]["max_lr"] == pytest.approx(5e-5)
+    for t in (p, q):
+        assert opt.state[t]["lr"] is mirrors_before[t]
+        assert float(opt.state[t]["lr"]) == pytest.approx(5e-5)
+        assert float(opt.state[t]["locked_max_lr"]) == pytest.approx(5e-5)
+        assert opt.state[t]["locked_max_lr"].dtype == torch.float32 and opt.state[t]["locked_max_lr"].dim() == 0
+
+    # Consistent-sign gradients that would otherwise push lr up must never take it above 5e-5
+    for _ in range(20):
+        opt.zero_grad()
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+        opt.step()
+        for t in (p, q):
+            assert opt.state[t]["lr"] is mirrors_before[t]
+            assert float(opt.state[t]["lr"]) <= 5e-5 + 1e-12
+
+    # Late-joining param gets locked_max_lr copied and lr clamped to locked max_lr
+    r = torch.nn.Parameter(torch.randn(2, 2))
+    opt.param_groups[0]["params"].append(r)
+    opt._rebuild_group_index()
+    opt._refresh_group_lrs()
+    opt.zero_grad()
+    r.grad = torch.ones_like(r)
+    opt.step()
+    assert float(opt.state[r]["locked_max_lr"]) == pytest.approx(5e-5)
+    assert float(opt.state[r]["lr"]) <= 5e-5 + 1e-12
+
+
+@pytest.mark.parametrize("cls", [Keel, Keel3])
+def test_lookahead_lock_with_lr_to_zero_and_lock_off(cls):
+    torch.manual_seed(142)
+    p = torch.nn.Parameter(torch.randn(4, 4))
+    q = torch.nn.Parameter(torch.randn(3))
+    # lock on + lr_to == 0: max_lr becomes the post-multiply lr
+    opt = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
+              lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7, lookahead_lr_to=0.0,
+              lookahead_lock=True, lookahead_grace=0)
+    assert opt.on_probe(50.0, 1.0) == "anchor"
+    lr0 = float(opt.state[p]["lr"])
+    assert opt.on_probe(49.0, 1.0) == "pull"
+    expected = lr0 * 0.7
+    assert opt.param_groups[0]["max_lr"] == pytest.approx(expected)
+    assert float(opt.state[p]["lr"]) == pytest.approx(expected)
+    assert float(opt.state[p]["locked_max_lr"]) == pytest.approx(expected)
+
+    # lock off: max_lr unchanged after a pull
+    opt_off = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
+                  lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7, lookahead_lr_to=5e-5,
+                  lookahead_lock=False, lookahead_grace=0)
+    assert opt_off.on_probe(50.0, 1.0) == "anchor"
+    assert opt_off.on_probe(49.0, 1.0) == "pull"
+    assert opt_off.param_groups[0]["max_lr"] == pytest.approx(1e-3)
+    assert all("locked_max_lr" not in opt_off.state[t] for t in (p, q))
+
+
+@pytest.mark.parametrize("cls", [Keel, Keel3])
+def test_lookahead_lock_survives_state_dict_round_trip(cls):
+    torch.manual_seed(143)
+    p1 = torch.nn.Parameter(torch.randn(4, 4))
+    q1 = torch.nn.Parameter(torch.randn(3))
+    kw = dict(lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0, polarity_history=4,
+              lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7, lookahead_lr_to=5e-5,
+              lookahead_lock=True, lookahead_grace=0)
+    o1 = cls([p1, q1], **kw)
+    for _ in range(2):
+        o1.zero_grad()
+        p1.grad = torch.ones_like(p1)
+        q1.grad = torch.ones_like(q1)
+        o1.step()
+    assert o1.on_probe(50.0, 1.0) == "anchor"
+    assert o1.on_probe(49.0, 1.0) == "pull"
+    assert o1.param_groups[0]["max_lr"] == pytest.approx(5e-5)
+    sd = o1.state_dict()
+    # Bump saved lr in state_dict above locked value to confirm load clamps mirrors back to locked max_lr
+    for st in sd["state"].values():
+        if "lr" in st:
+            st["lr"] = torch.tensor(2e-4, dtype=torch.float32)
+
+    p2 = torch.nn.Parameter(p1.detach().clone())
+    q2 = torch.nn.Parameter(q1.detach().clone())
+    o2 = cls([p2, q2], **kw)  # fresh optimizer with original constructor max_lr=1e-3
+    o2.load_state_dict(sd)
+    assert o2.param_groups[0]["max_lr"] == pytest.approx(5e-5)
+    for t in (p2, q2):
+        assert float(o2.state[t]["lr"]) == pytest.approx(5e-5)
+        assert float(o2.state[t]["locked_max_lr"]) == pytest.approx(5e-5)
+    # Further steps stay capped at 5e-5
+    for _ in range(12):
+        o2.zero_grad()
+        p2.grad = torch.ones_like(p2)
+        q2.grad = torch.ones_like(q2)
+        o2.step()
+        assert float(o2.state[p2]["lr"]) <= 5e-5 + 1e-12
+
+
+def test_keel_lookahead_lr_to_config_check_only_applies_to_keel():
+    base = dict(datasets=[{"path": "a"}], automagic_min_lr=2e-5, automagic_max_lr=1e-3, keel_lookahead_lr_to=2e-3)
+    for name in ("keel", "keel_fb", "keel3", "keel3_fb"):
+        with pytest.raises(ValueError, match="keel_lookahead_lr_to"):
+            TrainConfig(optimizer=name, **base).validate()
+    # Non-Keel optimizers are never refused for keel_lookahead_lr_to >= automagic_max_lr
+    for name in ("adamw8bit", "automagic3", "automagic4"):
+        TrainConfig(optimizer=name, **base).validate()
 
 
 def test_lookahead_follows_the_weight_average():
@@ -1659,3 +1850,77 @@ def test_keel3_config_and_trainer_wiring():
     plain.load_state_dict(fbo.state_dict())
     _step(model, params, plain, 4, sigma=0.3)
     assert all(torch.isfinite(t).all() for t in params)
+
+
+def _locked_keel(cls, lock=True, seed=151):
+    """A Keel whose lookahead has pulled once with Pull to lr 5e-5 (locked when `lock`), on two parameters."""
+    torch.manual_seed(seed)
+    p = torch.nn.Parameter(torch.randn(4, 4))
+    q = torch.nn.Parameter(torch.randn(3))
+    opt = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
+              polarity_history=4, lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
+              lookahead_lr_to=5e-5, lookahead_lock=lock, lookahead_grace=0)
+    for _ in range(2):
+        opt.zero_grad()
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+        opt.step()
+    assert opt.on_probe(50.0, 1.0) == "anchor"
+    assert opt.on_probe(49.0, 1.0) == "pull"
+    return opt, p, q
+
+
+@pytest.mark.parametrize("cls", [Keel, Keel3])
+def test_reset_at_max_leaves_a_locked_group_alone(cls):
+    from rulztrainer.trainer import reset_lr_at_ceiling
+
+    opt, p, q = _locked_keel(cls)
+    assert opt.param_groups[0]["max_lr"] == pytest.approx(5e-5)
+    counter = reset_lr_at_ceiling(opt, 1e-5)  # the lr sits on the locked ceiling: no reset may undo the pull
+    assert counter is None or int(counter) == 0
+    for t in (p, q):
+        assert float(opt.state[t]["lr"]) == pytest.approx(5e-5)
+
+
+@pytest.mark.parametrize("cls", [Keel, Keel3])
+def test_a_relay_carries_the_lock_and_drops_a_stale_one(cls):
+    from types import SimpleNamespace
+
+    from rulztrainer.race import follow_leader
+
+    win, p, q = _locked_keel(cls)
+    fol = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
+              polarity_history=4, lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
+              lookahead_lr_to=5e-5, lookahead_lock=True, lookahead_grace=0)
+    w = SimpleNamespace(name="win", weights={}, state={"optimizer": win}, offloaded=[])
+    f = SimpleNamespace(name="fol", weights={}, state={"optimizer": fol}, offloaded=[])
+    follow_leader(w, f)  # the winner locked: the follower's ceiling follows the state it took over
+    assert fol.param_groups[0]["max_lr"] == pytest.approx(5e-5)
+    for _ in range(10):
+        fol.zero_grad()
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+        fol.step()
+        assert all(float(fol.state[t]["lr"]) <= 5e-5 * (1 + 1e-6) for t in (p, q))
+
+    fresh, _, _ = _locked_keel(cls, lock=False, seed=152)  # a winner that never locked
+    w2 = SimpleNamespace(name="win2", weights={}, state={"optimizer": fresh}, offloaded=[])
+    fresh_params = fresh.param_groups[0]["params"]
+    fol2 = cls(fresh_params, lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
+               polarity_history=4, lookahead=True, lookahead_lr_to=5e-5, lookahead_lock=True, lookahead_grace=0)
+    fol2.param_groups[0]["max_lr"] = 5e-5  # as if the follower had locked in an earlier round
+    f2 = SimpleNamespace(name="fol2", weights={}, state={"optimizer": fol2}, offloaded=[])
+    follow_leader(w2, f2)
+    assert fol2.param_groups[0]["max_lr"] == pytest.approx(1e-3)
+    assert not any("locked_max_lr" in st for st in fol2.state.values())
+
+
+@pytest.mark.parametrize("cls", [Keel, Keel3])
+def test_a_saved_lock_is_dropped_when_the_lock_is_switched_off_for_the_resume(cls):
+    opt, p, q = _locked_keel(cls)
+    sd = opt.state_dict()
+    off = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
+              polarity_history=4, lookahead=True, lookahead_lr_to=5e-5, lookahead_lock=False, lookahead_grace=0)
+    off.load_state_dict(sd)
+    assert off.param_groups[0]["max_lr"] == pytest.approx(1e-3)
+    assert not any("locked_max_lr" in st for st in off.state.values())

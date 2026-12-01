@@ -2557,6 +2557,8 @@ class Form:
             max_grad_norm=float(v("max_grad_norm")), timestep_sampling=v("timestep_sampling"),
             weight_decay=num("weight_decay", float), sample_skip_layer=num("sample_skip_layer", int),
             automagic_min_lr=float(v("automagic_min_lr")), automagic_max_lr=float(v("automagic_max_lr")),
+            automagic_lr_reset=bool(v("automagic_lr_reset")),
+            automagic_lr_reset_to=num("automagic_lr_reset_to", float),
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
             automagic_sensitivity_quantile=float(v("automagic_sensitivity_quantile")), automagic_vote=v("automagic_vote"),
@@ -2568,7 +2570,8 @@ class Form:
             keel_consensus=float(v("keel_consensus")), keel_consensus_power=float(v("keel_consensus_power")),
             keel_consensus_mode=str(v("keel_consensus_mode") or "auto"),
             keel_lookahead=bool(v("keel_lookahead")), keel_lookahead_pullback=float(v("keel_lookahead_pullback")),
-            keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
+            keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_lr_to=num("keel_lookahead_lr_to", float),
+            keel_lookahead_lock=bool(v("keel_lookahead_lock")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
             keel_face_gain=float(v("keel_face_gain")), keel_face_gain_max=float(v("keel_face_gain_max")),
             keel_face_gain_beta=float(v("keel_face_gain_beta")), keel_body_weight=float(v("keel_body_weight")),
             timestep_shift=float(v("timestep_shift")), resolution_shift=bool(v("resolution_shift")),
@@ -7359,6 +7362,7 @@ RACE_LABELS = {
     "warmup_fraction": "Warm-up share", "lr_min_factor": "Final lr share", "lr_cycles": "Restart cycles",
     "adam_beta1": "Adam beta 1", "adam_beta2": "Adam beta 2", "adam_eps": "Adam epsilon",
     "automagic_min_lr": "Automagic min lr", "automagic_max_lr": "Automagic max lr",
+    "automagic_lr_reset": "Automagic reset lr at max", "automagic_lr_reset_to": "Automagic reset to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
     "automagic_groups": "Automagic lr groups", "automagic_sensitivity_quantile": "Automagic sensitivity quantile",
     "automagic_vote": "Automagic vote", "automagic_max_lr_change": "Automagic max lr change",
@@ -7374,7 +7378,8 @@ RACE_LABELS = {
     "keel_consensus": "Keel consensus gate", "keel_consensus_power": "Keel consensus power",
     "keel_consensus_mode": "Keel consensus vote",
     "keel_lookahead": "Keel lookahead", "keel_lookahead_pullback": "Keel pull-back",
-    "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_grace": "Keel grace probes",
+    "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_lr_to": "Keel pull to lr",
+    "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
     "lora_ema": "Weight average", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
@@ -18454,12 +18459,40 @@ def build_page(local: bool = True):
                                     .classes("w-32") \
                                     .tooltip("The floor of the self-tuned rate. When it is not below the learning "
                                              "rate, a fifth of the learning rate is the floor.")
+                                automagic_start_lr = ui.number("Start lr", value=d.learning_rate, format="%.2e",
+                                                               step=1e-5).classes("w-32") \
+                                    .tooltip("Step 1 starts here; same value as Learning rate above.")
+                                _syncing_start_lr = False
+
+                                def _sync_start_lr(dst, e):
+                                    nonlocal _syncing_start_lr
+                                    if _syncing_start_lr:
+                                        return
+                                    _syncing_start_lr = True
+                                    try:
+                                        if dst.value != e.value:
+                                            dst.value = e.value
+                                    finally:
+                                        _syncing_start_lr = False
+
+                                w["learning_rate"].on_value_change(lambda e: _sync_start_lr(automagic_start_lr, e))
+                                automagic_start_lr.on_value_change(lambda e: _sync_start_lr(w["learning_rate"], e))
                                 w["automagic_max_lr"] = ui.number("Max lr", value=d.automagic_max_lr, format="%.1e") \
                                     .classes("w-32") \
                                     .tooltip("The ceiling of the self-tuned rate. Keel climbs to the default 1e-3 by "
                                              "about step 200. In a race over 8 seeds, 1e-3, 5e-4 and 3e-4 tied at 1000 "
                                              "steps on one body-only set, so keep the default or use 3e-4 for the "
                                              "gentlest setting at the same score.")
+                                w["automagic_lr_reset_to"] = ui.number("Reset to", value=d.automagic_lr_reset_to,
+                                                                       format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("The rate it drops back to each time it reaches Max lr; 0 = the start "
+                                             "lr; below Min lr lands on Min lr; must be below Max lr.")
+                                w["automagic_lr_reset"] = ui.switch("Reset lr at Max lr",
+                                                                    value=d.automagic_lr_reset) \
+                                    .tooltip("Each time the self-tuned rate reaches Max lr it drops back to Reset to "
+                                             "(or the start lr) and the run goes on; not measured yet.")
+                                w["automagic_lr_reset_to"].bind_visibility_from(w["automagic_lr_reset"], "value")
+                            with fields():
                                 w["automagic_polarity_history"] = ui.number("Polarity history",
                                                                             value=d.automagic_polarity_history,
                                                                             min=2, max=64, precision=0).classes("w-36")
@@ -18565,7 +18598,17 @@ def build_page(local: bool = True):
                                 w["keel_lookahead_lr"] = ui.number("Pull lr factor", value=d.keel_lookahead_lr,
                                                                    min=0.1, max=1, step=0.05, format="%.2f") \
                                     .classes("w-32") \
-                                    .tooltip("The learning-rate multiplier at each pull (within the Automagic rails).")
+                                    .tooltip("The learning-rate multiplier at each pull when Pull to lr is 0 "
+                                             "(within the Automagic rails).")
+                                w["keel_lookahead_lr_to"] = ui.number("Pull to lr", value=d.keel_lookahead_lr_to,
+                                                                      format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("At each pull, set the learning rate to this value instead of "
+                                             "multiplying it (0 = use Pull lr factor). Can be below the start lr; "
+                                             "below Min lr lands on Min lr; must be below Max lr.")
+                                w["keel_lookahead_lock"] = ui.switch("Pull lowers Max lr", value=d.keel_lookahead_lock) \
+                                    .tooltip("After a pull, Max lr becomes the pulled rate for the rest of the run, "
+                                             "so the rate can only drop or hold: start high, then finish low once "
+                                             "likeness stops improving. Kept across a resume.")
                                 w["keel_lookahead_grace"] = ui.number("Grace probes", value=d.keel_lookahead_grace,
                                                                       min=0, max=20, precision=0).classes("w-32") \
                                     .tooltip("Probes without a gain before a pull; the count starts over after a "
