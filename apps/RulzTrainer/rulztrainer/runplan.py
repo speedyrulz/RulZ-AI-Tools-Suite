@@ -25,6 +25,7 @@ records mixed with (or written over) the earlier one's. A new run is refused a f
 not a new run (carries_on), and a folder whose run saved nothing (only its config, logs and step-0 pictures) is free."""
 from __future__ import annotations
 
+import dataclasses
 import functools
 import importlib
 import os
@@ -235,6 +236,131 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
         newest = max(children, key=lambda p: p.name)  # state_<step, 6 digits>: the highest step
         raise ValueError(f"Resume folder {state} contains saved states; select the newest state folder: {newest}")
     raise ValueError(f"Resume folder {state} is not a saved training state (needs train_state.pt and lora.safetensors).")
+
+
+# What a resume must share with the state it continues. oom_recovery.plan changes only gradient_checkpointing,
+# checkpoint_keep_blocks, block_swap and resume_state, and none of those are here: a recovery restart still resumes.
+_RESUME_REFUSE = (
+    ("arch", "model"),
+    ("network_type", "network type"),
+    ("lora_rank", "rank"),
+    ("lokr_factor", "LoKr factor"),
+    ("oft_block_size", "OFT block size"),
+    ("dora", "DoRA"),
+    ("targets", "target groups"),
+)
+# A different file or quantization is a warning: a run trained int8 on an instance may continue here on nvfp4.
+_RESUME_QUANT = (
+    ("transformer_quant", "quantization"),
+    ("model_file_quant", "model file quantization"),
+    ("text_encoder_quant", "text encoder quantization"),
+    ("text_encoder_file_quant", "text encoder file quantization"),
+)
+# Keys that mean the state actually recorded what it trained. A state with none of them is not checked.
+_RESUME_RECORDED = tuple(dict.fromkeys(
+    [name for name, _ in _RESUME_REFUSE if name not in ("arch", "targets")]
+    + [name for name, _ in _RESUME_QUANT]
+    + ["model_arch", "lora_targets", "transformer_file", "model_path", "model_source"]))
+
+
+def _resume_config(obj):
+    """A TrainConfig from a saved or current config (a TrainConfig, or a dict of the keys this version knows)."""
+    from .config import TrainConfig
+
+    if isinstance(obj, TrainConfig):
+        return obj
+    if not isinstance(obj, dict):
+        return None
+    known = {f.name for f in dataclasses.fields(TrainConfig)}
+    data = {k: v for k, v in obj.items() if k in known}
+    return TrainConfig(**TrainConfig.numbers(data))
+
+
+def _transformer_ref(cfg) -> str:
+    """The transformer this config names: the file when it trains from files and one is set, else model_path."""
+    if str(cfg.model_source or "") == "files" and str(cfg.transformer_file or "").strip():
+        return str(cfg.transformer_file).strip()
+    return str(cfg.model_path or "").strip()
+
+
+def _same_path(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def _file_size(path: str):
+    try:
+        file = Path(path)
+        if file.is_file():
+            return file.stat().st_size
+    except OSError:
+        return None
+    return None
+
+
+def resume_identity(saved, current, force: bool = False) -> tuple[list[str], list[str]]:
+    """(refusals, warnings) for resuming `current` from a state's saved config.
+
+    Refuse when the resolved model, network type, rank, LoKr factor, OFT block size, DoRA or resolved target
+    groups differ. For an auto current architecture, skip model and target checks because its family is not yet
+    detected. Warn when the transformer file (its name, path or size) or a quantization differs. `force`
+    or current.resume_force turns the refusals into warnings. An empty saved config warns and refuses nothing:
+    there is nothing to compare. Target groups are compared resolved and sorted, so the family's defaults and
+    an explicit list of those defaults are the same, and order alone is not a difference."""
+    raw = saved.to_dict() if hasattr(saved, "to_dict") and not isinstance(saved, dict) else saved
+    if not isinstance(raw, dict) or not any(k in raw for k in _RESUME_RECORDED):
+        return [], ["this state has no saved settings, so its model and rank were not checked"]
+    saved_cfg = _resume_config(saved)
+    current_cfg = _resume_config(current)
+    if saved_cfg is None or current_cfg is None:
+        return [], ["this state has no saved settings, so its model and rank were not checked"]
+    refusals = []
+    # An auto architecture is only a path-name guess until the model is inspected.
+    resolved_arch = bool(current_cfg.model_arch and current_cfg.model_arch != "auto")
+    if resolved_arch and saved_cfg.arch_name() != current_cfg.arch_name():
+        refusals.append(f"the state was trained as {saved_cfg.arch_name()}, this run uses {current_cfg.arch_name()}")
+    if str(saved_cfg.network_type) != str(current_cfg.network_type):
+        refusals.append(f"the state was trained with network type {saved_cfg.network_type}, "
+                        f"this run uses {current_cfg.network_type}")
+    if int(saved_cfg.lora_rank) != int(current_cfg.lora_rank):
+        refusals.append(f"the state was trained with rank {int(saved_cfg.lora_rank)}, "
+                        f"this run uses rank {int(current_cfg.lora_rank)}")
+    if int(saved_cfg.lokr_factor) != int(current_cfg.lokr_factor):
+        refusals.append(f"the state was trained with LoKr factor {int(saved_cfg.lokr_factor)}, "
+                        f"this run uses LoKr factor {int(current_cfg.lokr_factor)}")
+    if int(saved_cfg.oft_block_size) != int(current_cfg.oft_block_size):
+        refusals.append(f"the state was trained with OFT block size {int(saved_cfg.oft_block_size)}, "
+                        f"this run uses OFT block size {int(current_cfg.oft_block_size)}")
+    if bool(saved_cfg.dora) != bool(current_cfg.dora):
+        refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
+                        f"this run has DoRA {'on' if current_cfg.dora else 'off'}")
+    saved_targets = tuple(sorted(saved_cfg.resolved_lora_targets()))
+    current_targets = tuple(sorted(current_cfg.resolved_lora_targets()))
+    if resolved_arch and saved_targets != current_targets:
+        refusals.append("the state was trained on target groups "
+                        f"{', '.join(saved_targets) or 'none'}, this run uses "
+                        f"{', '.join(current_targets) or 'none'}")
+    warnings = []
+    for key, label in _RESUME_QUANT:
+        old, new = str(getattr(saved_cfg, key) or "").strip(), str(getattr(current_cfg, key) or "").strip()
+        if old != new:
+            warnings.append(f"the state was trained with {label} {old}, this run uses {new}")
+    old_file, new_file = _transformer_ref(saved_cfg), _transformer_ref(current_cfg)
+    if old_file and new_file and not _same_path(old_file, new_file):
+        old_name, new_name = os.path.basename(old_file), os.path.basename(new_file)
+        if os.path.normcase(old_name) != os.path.normcase(new_name):
+            warnings.append(f"the state was trained on transformer file {old_name}, this run uses {new_name}")
+        else:
+            warnings.append(f"the state was trained from transformer path {old_file}, this run uses {new_file}")
+        old_size, new_size = _file_size(old_file), _file_size(new_file)
+        if old_size is not None and new_size is not None and old_size != new_size:
+            warnings.append(f"the state was trained on a transformer file of {old_size} bytes, "
+                            f"this run's file is {new_size} bytes")
+    if (force or bool(getattr(current_cfg, "resume_force", False))) and refusals:
+        warnings = refusals + warnings
+        refusals = []
+    return refusals, warnings
 
 
 def holds_output(folder) -> bool:

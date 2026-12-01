@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import copy
 import fnmatch
+import hashlib
 import inspect
 import json
 import os
@@ -39,6 +40,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -71,9 +73,10 @@ def config_bytes(config: dict) -> bytes:
 
 
 DOWNLOAD_KINDS = {"logs": "Logs and settings", "probes": "Probe images", "samples": "Sample images",
-                  "maps": "Training maps", "best": "Best LoRA", "loras": "Every LoRA / checkpoint"}
+                  "maps": "Training maps", "best": "Best LoRA", "loras": "Every LoRA / checkpoint",
+                  "states": "Training state (newest)"}
 DOWNLOAD_MODES = {"off": "Never", "end": "When the run ends", "during": "While it runs"}
-DEFAULT_SETTINGS = {"poll_every": 20, "download_every": 300, "discover_every": 120, "auto_discover": True,
+DEFAULT_SETTINGS = {"poll_every": 20, "download_every": 300, "states_every": 1800, "discover_every": 120, "auto_discover": True,
                     "download": {"logs": "during", "probes": "during", "samples": "end", "maps": "end",
                                  "best": "end", "loras": "off"}}
 # what a watch can be set on: a run's numbers (while it runs), its last likeness probe, and the machine
@@ -86,7 +89,7 @@ METRICS = RUN_METRICS + PROBE_METRICS + MACHINE_METRICS
 # the events a wait ends on unless told otherwise: the ones somebody has to look at
 WAIT_KINDS = ("watch", "run_done", "run_failed", "run_ended", "run_lost", "dispatch_failed", "instance_down",
               "instance_gone", "download_failed", "queue_empty", "update_failed", "send_failed", "send_alert")
-EVENT_KINDS = WAIT_KINDS + ("run_started", "dispatched", "instance_up", "instance_added", "instance_rebooting",
+EVENT_KINDS = WAIT_KINDS + ("run_started", "run_continued", "dispatched", "instance_up", "instance_added", "instance_rebooting",
                             "instance_rebooted", "instance_updated", "send_started", "instance_stopped_after_run",
                             "instance_destroyed_after_run")
 # a kind of file that is only asked for by name (rulz_send.py's check before a destroy), never a rule of its own
@@ -620,7 +623,7 @@ class Fleet:
     def downloading(self, key: str) -> bool:
         """Whether a download of this run is going now (here or in another program)."""
         with self.guard:
-            if ("pull", key) in self.busy:
+            if ("pull", key) in self.busy or ("pull_states", key) in self.busy:
                 return True
         return any(e.get("run") == key and e.get("state") == "going" for e in self.downloads())
 
@@ -741,7 +744,8 @@ class Fleet:
                 raw = listed.get(iid)
                 status = raw.get("actual_status") if raw else "destroyed"
                 if raw:
-                    inst.update(gpu=raw.get("gpu_name"), dph=raw.get("dph_total"))
+                    inst.update(gpu=raw.get("gpu_name"), dph=raw.get("dph_total"),
+                                intended_status=raw.get("intended_status"))
                 inst["status"] = status
                 if status == "running":
                     inst.pop("gone", None)
@@ -750,7 +754,7 @@ class Fleet:
                 elif not inst.get("gone"):
                     inst["gone"] = self.now()
                     self.event(st, "instance_gone", instance=int(iid), status=status)
-                    self._lose_runs(st, iid, status)
+                    self._lose_runs(st, iid, status, raw.get("intended_status") if raw else None)
                     with self.guard:
                         self.remotes.pop(iid, None)
         return ""
@@ -781,9 +785,11 @@ class Fleet:
         label = raw.get("label")
         return bool(label) and str(label) in self.held_back_labels()
 
-    def _lose_runs(self, st: dict, iid: str, status: str) -> None:
+    def _lose_runs(self, st: dict, iid: str, status: str, intended=None) -> None:
         for rec in self.runs(instance=iid, state="running"):
-            rec.update(state="lost", ended=self.now(), final_pull=False,
+            rec.pop("auto_continued_at", None)
+            rec.pop("auto_continue_note", None)
+            rec.update(state="lost", ended=self.now(), lost_at=self.now(), lost_intended=intended, final_pull=False,
                        error=rec.get("error") or f"the instance is {status}")
             self.save_run(rec)
             self.event(st, "run_lost", instance=int(iid), job=rec["job"], run=rec["key"], step=rec.get("step"))
@@ -895,11 +901,15 @@ class Fleet:
                     self.event(st, "run_started", instance=int(iid), job=rec["job"], run=key, group=rec.get("group"))
                 if state != "running" and ours:
                     self._close(st, rec, state, line)
-            elif rec.get("state") == "running" and state != "running":
+            elif rec.get("state") in ("running", "lost") and state != "running":
                 self._close(st, rec, state, line)
             for field in ("step", "total", "avg_loss", "elapsed", "best", "best_step", "error", "modified"):
                 if line.get(field) is not None:
                     rec[field] = line[field]
+            if rec.get("state") == "lost" and state == "running":
+                current_id = (snap.get("job") or {}).get("run_id")
+                if current_id != rec.get("run_id"):
+                    continue
             rec["state"] = state
             if state == "running":
                 running_key = key
@@ -927,7 +937,7 @@ class Fleet:
 
     def _close(self, st: dict, rec: dict, state: str, line: dict) -> None:
         """A run that was running and is not any more."""
-        rec.update(ended=self.now(), final_pull=True, fill=True, pull_fails=0)
+        rec.update(ended=self.now(), final_pull=True, fill=True, pull_fails=0, state_pull_fails=0)
         kind = {"done": "run_done", "error": "run_failed"}.get(state, "run_ended")
         self.event(st, kind, instance=rec["instance"], job=rec["job"], run=rec["key"], group=rec.get("group"),
                    step=line.get("step", rec.get("step")), total=line.get("total", rec.get("total")),
@@ -993,6 +1003,84 @@ class Fleet:
         return fired
 
     # ---------------------------------------------------------------- the queue
+
+    def continue_run(self, key, instance=None, local_state=None) -> list[dict]:
+        rec = self.find_run(key)
+        key = rec["key"]
+        if rec.get("state") == "running":
+            raise Refused("The run is still running.")
+        if rec.get("state") == "done":
+            raise Refused("The run finished; start a new one instead.")
+        config = rec.get("config") or {}
+        if config.get("race") or config.get("finetune"):
+            raise Refused("Races and full fine-tunes cannot be continued.")
+        if not config:
+            raise Refused("The run has no recorded settings.")
+        st = self.read()
+        if (any(e.get("continued_from") == key for e in st["queue"]["waiting"] + st["queue"]["active"]) or
+                any(p.get("continued_from") == key for i in st["instances"].values()
+                    for p in (i.get("pending") or {}).values()) or
+                any(r.get("continued_from") == key for r in self.runs())):
+            raise Refused("A continue for this run is already queued or started.")
+        if (instance is None) != (local_state is None):
+            raise Refused("Specify both --instance and --from-local, or neither.")
+        iid = str(instance if instance is not None else rec.get("instance") or "")
+        inst = self.instance(iid)
+        if inst.get("gone") or inst.get("status") != "running":
+            raise Refused(f"Instance {iid} is not running and reachable.")
+        target = self.remote_for(inst)
+        try:
+            if local_state is None:
+                listing = target.agent_json("files", rec["job"], "--what", "states")
+                files = listing.get("files") or []
+                if not files:
+                    raise Refused("no complete training state on the instance")
+                if remote.listing_problem(files, under=rec["job"]):
+                    raise Refused("Invalid training state listing.")
+                paths = [f["path"].replace("\\", "/").split("/") for f in files]
+                if (len(paths) != 2 or any(len(p) != 3 for p in paths) or
+                        len({p[1] for p in paths}) != 1 or not re.fullmatch(r"state_\d+", paths[0][1]) or
+                        {p[2] for p in paths} != {"train_state.pt", "lora.safetensors"}):
+                    raise Refused("Invalid training state listing.")
+                state = str(listing["base"]).rstrip("/") + "/" + "/".join(paths[0][:2])
+            else:
+                folder = Path(local_state).resolve()
+                marker = self._read_json(folder / "pulled.json", {}) or {}
+                listed = any(Path(x.get("path", "")).resolve() == folder for x in rec.get("states_pulled") or [])
+                if marker.get("run") != key and not listed:
+                    raise Refused("The local state does not belong to this run.")
+                if not re.fullmatch(r"state_\d+", folder.name) or any(
+                        not (folder / n).is_file() for n in ("train_state.pt", "lora.safetensors")):
+                    raise Refused("The local folder is not a complete training state.")
+                jobs = target.agent_json("jobs", "--all")
+                if any(j.get("job", "").casefold() == rec["job"].casefold() for j in jobs):
+                    raise Refused("The target already has a job folder with that name.")
+                import rulz_files
+                state = f"models/sent/{uuid.uuid4().hex[:12]}/{folder.name}"
+                lock = folder / ".upload.lock"
+                try:
+                    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    os.close(fd)
+                    try:
+                        if any(not (folder / name).is_file() for name in ("lora.safetensors", "train_state.pt")):
+                            raise Refused("The local folder is not a complete training state.")
+                        for name in ("lora.safetensors", "train_state.pt"):
+                            rulz_files.upload_file(target, folder / name, f"{state}/{name}")
+                    finally:
+                        lock.unlink(missing_ok=True)
+                except rulz_files.FilesError as e:
+                    raise Refused(str(e)) from e
+        except (SystemExit, remote.Unreachable, OSError, ValueError) as e:
+            raise Refused(str(e) or "The instance could not be reached.") from e
+        entries = self.plan(rec["job"], config, sets=[f"resume_state={state}"], instance=iid,
+                            download=rec.get("download"), label=rec.get("label", ""))
+        entries[0].update(continued_from=key, continues=rec.get("continues", 0) + 1)
+        if "auto_continue" in rec:
+            entries[0]["auto_continue"] = rec["auto_continue"]
+        self.enqueue(entries=entries)
+        with self.edit() as st:
+            self.event(st, "run_continued", instance=int(iid), job=rec["job"], run=key, **{"from": key})
+        return entries
 
     def plan(self, job: str, config: dict, sets=(), preset: str = "", instance=None, push=(), download=None,
              overwrite: bool = False, split: int = 0, label: str = "", entry_id: str = "",
@@ -1119,7 +1207,9 @@ class Fleet:
                 live.setdefault("pending", {})[entry["job"]] = {
                     k: v for k, v in (("entry", entry["id"]), ("group", entry.get("group")),
                                       ("download", entry.get("download")), ("label", entry.get("label")),
-                                      ("send", entry.get("send"))) if v}
+                                      ("send", entry.get("send")), ("continued_from", entry.get("continued_from")),
+                                      ("continues", entry.get("continues")),
+                                      ("auto_continue", entry.get("auto_continue"))) if v or k == "auto_continue" and v is not None}
             note = "the connection dropped after it was sent"
             q["recent"] = ([{"id": entry["id"], "job": entry["job"], "instance": int(held), "group": entry.get("group"),
                              "time": now, "state": state, "note": note}] + q["recent"])[:RECENT_KEPT]
@@ -1161,8 +1251,18 @@ class Fleet:
                     fills += 1
                     self.submit(iid, "io", ("fill", key), lambda inst=dict(inst), key=key: self.fill(inst, key))
                 modes = {**settings["download"], **(rec.get("download") or {})}
+                mode = self.states_mode(rec, settings)
+                state_final = rec.get("state") != "running" and rec.get("ended") and not snap.get("job_running")
+                if not moving and not rec.get("imported") and mode != "off" and not rec.get("state_pull_unsupported"):
+                    if state_final and not rec.get("states_final") and rec.get("state_pull_fails", 0) < PULL_RETRIES:
+                        self.submit(iid, "io", ("pull_states", key),
+                                    lambda inst=dict(inst), key=key: self.pull_states(inst, key, final=True))
+                    elif rec.get("state") == "running" and mode == "during" and \
+                            now - rec.get("states_pulled_at", 0) >= settings.get("states_every", 1800):
+                        self.submit(iid, "io", ("pull_states", key),
+                                    lambda inst=dict(inst), key=key: self.pull_states(inst, key))
                 if rec.get("final_pull"):
-                    kinds = [k for k in DOWNLOAD_KINDS if modes.get(k, "off") != "off"]
+                    kinds = [k for k in DOWNLOAD_KINDS if k != "states" and modes.get(k, "off") != "off"]
                     if not kinds or rec.get("pull_fails", 0) >= PULL_RETRIES:
                         self.update_run(key, lambda r: r.update(final_pull=False))
                         continue
@@ -1172,7 +1272,7 @@ class Fleet:
                                 lambda inst=dict(inst), key=key, kinds=kinds: self.pull(inst, key, kinds, final=True))
                 elif rec.get("state") == "running" and not moving \
                         and now - rec.get("pulled_at", 0) >= settings["download_every"]:
-                    kinds = [k for k in DOWNLOAD_KINDS if modes.get(k) == "during"]
+                    kinds = [k for k in DOWNLOAD_KINDS if k != "states" and modes.get(k) == "during"]
                     if kinds:
                         self.submit(iid, "io", ("pull", key),
                                     lambda inst=dict(inst), key=key, kinds=kinds: self.pull(inst, key, kinds))
@@ -1330,7 +1430,9 @@ class Fleet:
                     live.setdefault("pending", {})[entry["job"]] = {
                         k: v for k, v in (("entry", entry["id"]), ("group", entry.get("group")),
                                           ("download", entry.get("download")), ("label", entry.get("label")),
-                                          ("send", entry.get("send"))) if v}
+                                          ("send", entry.get("send")), ("continued_from", entry.get("continued_from")),
+                                          ("continues", entry.get("continues")),
+                                          ("auto_continue", entry.get("auto_continue"))) if v or k == "auto_continue" and v is not None}
                 q["recent"] = ([dict(done_line, state=reply.get("state"), note=message or None)]
                                + q["recent"])[:RECENT_KEPT]
                 self.event(st, "dispatched", instance=int(iid), job=entry["job"], entry=entry["id"],
@@ -1448,6 +1550,154 @@ class Fleet:
             self._download_store(entry)
         return True
 
+    def states_mode(self, rec: dict, settings: dict) -> str:
+        """Explicit run and fleet rules take precedence over the rental default."""
+        for rules in (rec.get("download") or {}, settings.get("download") or {}):
+            if "states" in rules:
+                return rules["states"]
+        return "during" if self.interruptible(rec) else "end"
+
+    def interruptible(self, rec: dict) -> bool:
+        rentals = self._read_json(self.home.parent / "rentals.json", {})
+        for rental in rentals.get("rentals", []) if isinstance(rentals, dict) else []:
+            if isinstance(rental, dict) and str(rental.get("id")) == str(rec.get("instance")):
+                return rental.get("type") == "bid"
+        return False
+
+    def pull_states(self, inst: dict, key: str, final: bool = False) -> dict:
+        """Stage and verify a complete state before publishing it locally."""
+        rec = self.load_run(key)
+        if not rec or rec.get("state_pull_unsupported"):
+            return {}
+        folder = self.pull_folder(rec)
+        entry = {"run": key, "job": str(rec["job"]), "instance": int(rec["instance"]), "kinds": ["states"],
+                 "state": "going", "started": self.now(), "updated": self.now(), "pid": os.getpid(),
+                 "files_done": 0, "files_total": 0, "bytes_done": 0, "bytes_total": 0, "speed": 0.0}
+        if not self._download_begin(entry):
+            return {"error": "The downloads folder is being moved."}
+        failure, unsupported, soft = None, False, False
+        result = {}
+        try:
+            if folder.parent == self.pulls / str(rec["instance"]) and self.pulls_missing() is not None:
+                raise OSError("the downloads folder was not found")
+            target = self.remote_for(inst)
+            try:
+                listing = target.agent_json("files", rec["job"], "--what", "states")
+            except SystemExit as e:
+                if "invalid choice" in str(e) and "states" in str(e):
+                    unsupported = True
+                raise
+            files = listing.get("files")
+            problem = remote.listing_problem(files, under=str(rec["job"]))
+            if problem:
+                raise ValueError(problem)
+            if not files:
+                soft = True
+                raise ValueError("no complete training state is available")
+            parts = [Path(f["path"].replace("\\", "/")).parts for f in files]
+            if (len(files) != 2 or any(len(p) != 3 for p in parts) or
+                    len({p[1] for p in parts}) != 1 or not re.fullmatch(r"state_\d+", parts[0][1]) or
+                    {p[2] for p in parts} != {"train_state.pt", "lora.safetensors"} or
+                    any(not isinstance(f.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) for f in files)):
+                raise ValueError("invalid training state listing")
+            step = int(parts[0][1][6:])
+            entry.update(files_total=len(files), bytes_total=sum(f["size"] for f in files))
+            self._download_write(entry)
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".rulz-state-", dir=folder.parent) as tmp:
+                stage = Path(tmp)
+                def progress(byte_count, file_count):
+                    entry["bytes_done"] += byte_count
+                    entry["files_done"] += file_count
+                    now = self.now()
+                    if now - entry["updated"] >= 1:
+                        entry.update(updated=now, speed=entry["bytes_done"] / max(now - entry["started"], 0.001))
+                        self._download_write(entry)
+                try:
+                    args = (target, listing["base"], [f["path"] for f in files], stage)
+                    try:
+                        inspect.signature(self.fetch).bind(*args, progress=progress)
+                    except (TypeError, ValueError):
+                        self.fetch(*args)
+                    else:
+                        self.fetch(*args, progress=progress)
+                except (OSError, subprocess.SubprocessError, tarfile.TarError):
+                    soft = True
+                    raise
+                for f, p in zip(files, parts):
+                    h = hashlib.sha256()
+                    with (stage.joinpath(*p)).open("rb") as stream:
+                        for block in iter(lambda: stream.read(1024 * 1024), b""):
+                            h.update(block)
+                    if h.hexdigest() != f["sha256"]:
+                        raise ValueError(f"SHA-256 mismatch for {p[-1]}")
+                state_folder = folder / parts[0][1]
+                if state_folder.is_symlink() or state_folder.resolve().parent != folder.resolve():
+                    raise ValueError("unsafe local training state folder")
+                state_folder.mkdir(parents=True, exist_ok=True)
+                now = self.now()
+                metadata = {"v": 1, "run": key, "instance": int(rec["instance"]), "job": rec["job"], "step": step,
+                            "sha256": {p[-1]: f["sha256"] for f, p in zip(files, parts)}, "at": now}
+                marker_tmp = stage / "pulled.json"
+                marker_tmp.write_text(json.dumps(metadata), encoding="utf-8")
+                os.replace(marker_tmp, state_folder / "pulled.json")
+                for p in parts:
+                    os.replace(stage.joinpath(*p), state_folder / p[-1])
+            kept = []
+            for old in rec.get("states_pulled") or []:
+                try:
+                    path = Path(old["path"]).resolve()
+                    if path == state_folder.resolve():
+                        continue
+                    if path.parent != folder.resolve() or not re.fullmatch(r"state_\d+", path.name):
+                        kept.append(old)
+                        continue
+                    marker = json.loads((path / "pulled.json").read_text(encoding="utf-8"))
+                    if marker.get("run") == key and int(old.get("step", -1)) < step:
+                        lock = path / ".upload.lock"
+                        try:
+                            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                        except FileExistsError:
+                            kept.append(old)
+                            continue
+                        os.close(fd)
+                        try:
+                            shutil.rmtree(path)
+                        except OSError:
+                            lock.unlink(missing_ok=True)
+                            raise
+                    else:
+                        kept.append(old)
+                except (OSError, ValueError, TypeError, KeyError):
+                    kept.append(old)
+            kept.append({"path": str(state_folder.resolve()), "step": step, "at": now})
+            def success(r):
+                r.update(folder=str(folder), states_pulled=kept, states_pulled_at=now, state_pull_fails=0)
+                r.pop("state_pull_note", None)
+                if final:
+                    r["states_final"] = True
+            self.update_run(key, success)
+            with self.edit() as st:
+                self.event(st, "state_pulled", instance=int(rec["instance"]), job=rec["job"], run=key, step=step)
+            result = {"folder": str(state_folder), "step": step}
+        except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
+                tarfile.TarError) as e:
+            failure = str(e)[:300] or type(e).__name__
+            def failed(r):
+                r["states_pulled_at"] = self.now()
+                r["state_pull_note"] = "the instance's agent is older than 4.21.0" if unsupported else failure
+                if unsupported:
+                    r["state_pull_unsupported"] = True
+                elif final or not soft:
+                    r["state_pull_fails"] = r.get("state_pull_fails", 0) + 1
+            self.update_run(key, failed)
+            result = {"error": failure}
+        entry.update(state="failed" if failure else "done", updated=self.now())
+        if failure:
+            entry["error"] = failure
+        self._download_write(entry)
+        return result
+
     def pull(self, inst: dict, key: str, kinds: list[str], final: bool = False, *, manual: bool = False) -> dict:
         """Copy a run's files of these kinds here (the ones not here yet at their size)."""
         rec = self.load_run(key)
@@ -1543,13 +1793,15 @@ class Fleet:
         bad = [k for k in kinds if k not in DOWNLOAD_KINDS and k not in MANUAL_KINDS]
         if bad or not kinds or (set(kinds) & set(MANUAL_KINDS) and len(kinds) > 1):
             raise Refused(f"Pick what to download: {', '.join(DOWNLOAD_KINDS)}.")
+        if "states" in kinds and len(kinds) != 1:
+            raise Refused("Download training states separately from other kinds.")
         iid = str(rec["instance"])
         inst = self.read()["instances"].get(iid)
         if inst is None or inst.get("gone"):
             raise Refused(f"Instance {iid} is gone: its files can no longer be downloaded.")
         if self._moving():
             raise Refused("The downloads folder is being moved; try again when that is done.")
-        mark = ("pull", key)
+        mark = ("pull_states" if kinds == ["states"] else "pull", key)
         elsewhere = any(e.get("run") == key and e.get("state") == "going" and e.get("pid") not in (None, os.getpid())
                         for e in self.downloads())  # another program (a daemon) is pulling it
         with self.guard:
@@ -1557,7 +1809,7 @@ class Fleet:
                 raise Refused("A download of this run is already going; it finishes on its own.")
             self.busy.add(mark)
         try:
-            return self.pull(inst, key, list(kinds), manual=True)
+            return self.pull_states(inst, key) if kinds == ["states"] else self.pull(inst, key, list(kinds), manual=True)
         finally:
             with self.guard:
                 self.busy.discard(mark)
@@ -1570,7 +1822,7 @@ class Fleet:
         if any(e.get("state") == "going" for e in (self._downloads(15.0) if held else self.downloads())):
             return "A download is going. Change the folder when it has finished."
         with self.guard:
-            if any(m and m[0] == "pull" for m in self.busy):
+            if any(m and m[0] in ("pull", "pull_states") for m in self.busy):
                 return "A download is going. Change the folder when it has finished."
         return ""
 
@@ -1716,7 +1968,11 @@ class Fleet:
                                            retry=False)
         if done.returncode != 0:
             raise Refused((done.stderr or b"").decode("utf-8", "replace").strip() or "stop failed")
-        return dict(json.loads(done.stdout), instance=inst["id"])
+        reply = json.loads(done.stdout)
+        stopped_job = job or reply.get("job")
+        for rec in self.runs(instance=inst["id"], state="running", job=stopped_job) if stopped_job else []:
+            self.update_run(rec["key"], lambda r: r.update(stopped_by_user=True))
+        return dict(reply, instance=inst["id"])
 
     # ---------------------------------------------------------------- an instance itself: reboot, update, its WebUI
 
@@ -1983,7 +2239,54 @@ class Fleet:
             else:  # out of reach: keep the last good look, marked stale
                 kept[iid] = dict(kept[iid], ok=False, error=snap.get("error"), failed=snap.get("polled"))
         self._write_json(self.snaps_file, kept)
+        if act:
+            self.auto_continue(snaps)
         return snaps
+
+    def auto_continue(self, snaps: dict) -> None:
+        st = self.read()
+        for rec in self.runs():
+            iid = str(rec.get("instance"))
+            inst, snap = st["instances"].get(iid) or {}, snaps.get(iid) or {}
+            if (not rec.get("lost_at") or rec.get("lost_intended") != "running" or
+                    not rec.get("auto_continue", self.interruptible(rec)) or rec.get("auto_continued_at") is not None or
+                    rec.get("stopped_by_user") or rec.get("continues", 0) >= 3 or inst.get("gone") or
+                    inst.get("status") != "running" or not snap.get("ok") or snap.get("job_running") or
+                    inst.get("dispatching") or inst.get("pending")):
+                continue
+            try:
+                with (self.home.parent / "instance_actions.jsonl").open(encoding="utf-8") as actions:
+                    stopped = any(str(a.get("id")) == iid and a.get("action") in ("stop", "destroy") and
+                                  a.get("at", 0) >= rec.get("started", rec.get("first_seen", 0))
+                                  for a in (json.loads(line) for line in actions))
+            except FileNotFoundError:
+                stopped = False
+            except (OSError, ValueError, TypeError):
+                continue  # fail closed if the action history cannot be trusted
+            if stopped:
+                continue
+            if any(e.get("continued_from") == rec["key"] for e in st["queue"]["waiting"] + st["queue"]["active"]) or any(
+                    r.get("continued_from") == rec["key"] for r in self.runs()):
+                continue
+            try:
+                status = self.remote_for(inst).agent_json("job", rec["job"])
+            except (SystemExit, remote.Unreachable, OSError, ValueError):
+                continue
+            if (status.get("done") or status.get("error") or
+                    not isinstance(status.get("step"), (int, float)) or
+                    not isinstance(status.get("total"), (int, float)) or status["step"] >= status["total"]):
+                note = "The job is finished, failed, or has no remaining steps."
+            else:
+                try:
+                    self.continue_run(rec["key"])
+                    note = None
+                except (Refused, SystemExit, remote.Unreachable, OSError, ValueError) as e:
+                    note = str(e) or type(e).__name__
+            def mark(r):
+                r["auto_continued_at"] = self.now()
+                if note:
+                    r["auto_continue_note"] = note
+            self.update_run(rec["key"], mark)
 
     def step(self, every: float | None = None) -> bool:
         """For a loop: look when this object is the looker, there is something to look at, and a look is due.
@@ -2397,6 +2700,11 @@ def cmd_stop(fleet: Fleet, args) -> int:
     return 0
 
 
+def cmd_continue(fleet: Fleet, args) -> int:
+    show(fleet.continue_run(args.run_key, args.instance, args.from_local))
+    return 0
+
+
 def cmd_update(fleet: Fleet, args) -> int:
     if args.check:
         show(fleet.check_update(args.id))
@@ -2437,6 +2745,10 @@ def parser() -> argparse.ArgumentParser:
     p = command("status", cmd_status, "every instance with its run, the queue, the watches")
     p.add_argument("--no-poll", action="store_true", help="only what the last look saw")
     p.add_argument("--series", action="store_true", help="with the loss and probe series and the datasets")
+    p = command("continue", cmd_continue, "continue an interrupted run")
+    p.add_argument("run_key")
+    p.add_argument("--instance", type=int)
+    p.add_argument("--from-local")
     p = command("instances", cmd_instances, "the fleet's instances")
     p.add_argument("--refresh", action="store_true", help="ask vast.ai first: new instances join, gone ones are marked")
     for name, text in (("add", "take an instance into the fleet"), ("remove", "take it out (its runs stay on record)"),

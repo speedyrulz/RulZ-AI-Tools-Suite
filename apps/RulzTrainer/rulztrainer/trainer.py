@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import pickle
 import random
 import sys
 import time
@@ -770,6 +771,122 @@ def build_scheduler(cfg: TrainConfig, optimizer, offset: int = 0):
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: lr_factor(cfg, step + offset))
 
 
+# Numpy scalars and the dtype classes a scalar unpickles as. save_state writes tensors and plain Python, which
+# weights_only=True already allows. A numpy scalar stored by a library needs these exact types on torch's safe
+# list. A custom class is not added: a state from another machine that needs one is refused.
+_RESUME_NUMPY_DTYPES = ("Float64DType", "Float32DType", "Float16DType", "Int64DType", "Int32DType", "Int16DType",
+                        "Int8DType", "UInt64DType", "UInt32DType", "UInt16DType", "UInt8DType", "BoolDType",
+                        "Complex64DType", "Complex128DType")
+_RESUME_GLOBALS_READY = False
+RESUME_SAFE_GLOBALS: list = []  # the types actually passed to add_safe_globals (install_resume_safe_globals)
+
+
+def install_resume_safe_globals() -> list:
+    """Allowlist the numpy scalar types above, once. Returns the types that were added."""
+    global _RESUME_GLOBALS_READY, RESUME_SAFE_GLOBALS
+    if _RESUME_GLOBALS_READY:
+        return list(RESUME_SAFE_GLOBALS)
+    candidates = []
+    try:
+        import numpy
+        from numpy._core.multiarray import scalar
+
+        candidates.append(scalar)
+        candidates.append(numpy.dtype)
+        dtypes = getattr(numpy, "dtypes", None)
+        if dtypes is not None:
+            for name in _RESUME_NUMPY_DTYPES:
+                cls = getattr(dtypes, name, None)
+                if cls is not None:
+                    candidates.append(cls)
+    except Exception:  # noqa: BLE001 - no numpy, or a build without these names: the tensor state still loads
+        candidates = []
+    added = []
+    for item in candidates:
+        try:
+            torch.serialization.add_safe_globals([item])
+        except Exception:  # noqa: BLE001 - one type torch will not allowlist does not drop the others
+            log.debug("resume safe global not added: %s", getattr(item, "__name__", item), exc_info=True)
+            continue
+        added.append(item)
+    RESUME_SAFE_GLOBALS = added
+    _RESUME_GLOBALS_READY = True
+    return list(added)
+
+
+def resume_safe_global_names() -> list[str]:
+    """module.qualname of each type install_resume_safe_globals added."""
+    names = []
+    for item in install_resume_safe_globals():
+        mod = getattr(item, "__module__", "") or ""
+        name = getattr(item, "__qualname__", None) or getattr(item, "__name__", type(item).__name__)
+        names.append(f"{mod}.{name}" if mod else str(name))
+    return names
+
+
+def state_folder(path) -> Path:
+    """The state directory: a file inside it names its parent, as load_state does."""
+    folder = Path(path)
+    if folder.is_file():
+        folder = folder.parent
+    return folder
+
+
+def state_cache_key(path) -> str:
+    folder = state_folder(path)
+    try:
+        return str(folder.resolve())
+    except OSError:
+        return str(folder)
+
+
+def read_pulled_marker(folder: Path) -> dict | None:
+    """pulled.json when this state was downloaded from a vast.ai instance, else None. A marker that cannot be
+    read still counts ({}), so a broken marker is not treated as a state written on this PC."""
+    marker = folder / "pulled.json"
+    if not marker.is_file():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _weights_only_refused(exc: BaseException) -> bool:
+    """True when torch's safe loader refused the pickle, rather than the file being missing or unreadable."""
+    if isinstance(exc, pickle.UnpicklingError):
+        return True
+    text = str(exc)
+    return "Unsupported global" in text or "add_safe_globals" in text or "Weights only load failed" in text
+
+
+def load_train_state(path) -> dict:
+    """Read train_state.pt. weights_only=True first (numpy scalars allowlisted). A folder with pulled.json that
+    still cannot be read that way is refused: it came from another machine and a full pickle can run code. A state
+    with no marker was written on this PC and falls back to a full pickle load, which is logged."""
+    folder = state_folder(path)
+    pt = folder / "train_state.pt"
+    pulled = read_pulled_marker(folder)
+    install_resume_safe_globals()
+    try:
+        return torch.load(pt, map_location="cpu", weights_only=True)
+    except FileNotFoundError:
+        raise
+    except Exception as exc:
+        if not _weights_only_refused(exc):
+            raise
+        if pulled is not None:
+            inst = pulled.get("instance")
+            shown = inst if inst not in (None, "") else "unknown"
+            raise ValueError(
+                f"This training state came from vast.ai instance {shown} and could not be read safely; "
+                "it was not loaded.") from exc
+        log.warning("weights_only=True could not read %s (%s); loading the pickle because this state was "
+                    "written on this computer", pt, exc)
+        return torch.load(pt, map_location="cpu", weights_only=False)
+
+
 class Trainer(RaceParallelMixin):
     # maps_async / sweep_async: the probe process (probeworker.ProbeProcess) while it also reads this run's region sweeps and
     # training maps; the same object as probe_worker when probes use it too (class default: stand-ins built without
@@ -785,6 +902,7 @@ class Trainer(RaceParallelMixin):
     remote_samples: tuple = ()
     remote_plan: tuple = ()
     probe_rendered_on = "instance"
+    _resume_state_cache = None  # (folder, train_state dict) read once in the preflight, used by load_state
 
     def __init__(self, cfg: TrainConfig):
         self.cfg = cfg
@@ -1388,6 +1506,7 @@ class Trainer(RaceParallelMixin):
         from .runplan import check_state_paths
 
         check_state_paths(cfg)  # (validate() lets a state not written yet pass: a queued run waits for it)
+        self._preflight_resume(cfg)  # safe load and the model/rank check, before the model is read
         rows = race_mod.variant_configs(cfg) if cfg.race else [("", cfg, {})]
         for row_name, row_cfg, _ in rows:
             name, lr, reason = effective_optimizer(row_cfg)
@@ -2875,6 +2994,26 @@ class Trainer(RaceParallelMixin):
             log.warning("torch.compile failed (%s); running without compile", e)
             return False
 
+    def _preflight_resume(self, cfg) -> None:
+        """Before the model is loaded: read the training state safely and refuse one that is a different model,
+        network, rank or target set, unless resume_force is on (those become warnings). A different transformer
+        file or quantization only warns. The loaded dict is kept for load_state so the file is unpickled once."""
+        if not getattr(cfg, "resume_state", ""):
+            self._resume_state_cache = None
+            return
+        from .runplan import resume_identity
+
+        st = load_train_state(cfg.resume_state)
+        self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+        saved = st.get("config") if isinstance(st, dict) else None
+        refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg)
+        if refusals:
+            raise ValueError("This training state does not match this run: " + " ".join(refusals))
+        if warnings:
+            text = " ".join(warnings)
+            log.warning("Resume: %s", text)
+            self.status.update(resume_notice=text)
+
     def load_state(self, path, injected, optimizer, scheduler, gen, rng) -> int:
         state_dir = Path(path)
         if state_dir.is_file():
@@ -2882,7 +3021,13 @@ class Trainer(RaceParallelMixin):
         n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank/targets?")
-        st = torch.load(state_dir / "train_state.pt", map_location="cpu", weights_only=False)
+        cached = getattr(self, "_resume_state_cache", None)
+        key = state_cache_key(state_dir)
+        if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
+            st = cached[1]
+            self._resume_state_cache = None
+        else:
+            st = load_train_state(state_dir)
         # the optimizer the state holds (an isolation run's AdamW, effective_optimizer; older states: the one named)
         saved_opt = str(st.get("effective_optimizer")
                         or (st.get("config") or {}).get("optimizer", "") or "").lower()
