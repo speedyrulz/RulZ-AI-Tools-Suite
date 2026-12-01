@@ -247,6 +247,46 @@ class HullBackward(torch.autograd.Function):
         return grad_x, grad_a, grad_b, None
 
 
+def image_span(lay: dict, n_tok: int):
+    """Where a layer's input of n_tok tokens holds the image tokens under the model's layout (the alignment Taps'):
+    (start, count, grid), or None when it holds none of them. The layout's "img" counts latent cells (16 px), which
+    are the image tokens of a 1x1-patch family; a family whose token is a patch of several cells (Wan 2.2, PAN 2: 2 x 2
+    cells) adds "tokens" (rows, columns, cell rows, cell columns per token), so the count is its tokens and `grid` that
+    tuple, for cells_to_tokens. An input of exactly that many tokens is the image tokens alone (a separate image
+    stream); a longer one holds them from the layout's start."""
+    i0, n_img = lay["img"]
+    grid = lay.get("tokens")
+    if grid is not None:
+        n_img = grid[0] * grid[1]
+    if n_tok == n_img:
+        return 0, n_img, grid
+    if n_tok < i0 + n_img:
+        return None
+    return i0, n_img, grid
+
+
+def cells_to_tokens(m: torch.Tensor | None, grid, how: str) -> torch.Tensor | None:
+    """A mask or gain map over the latent cells (row-major, the regions' grid) pooled onto the image tokens of `grid`
+    (image_span): "any" a token is in when any of its cells is (face and body masks), "mean" its cells' mean (Hull's
+    gains). Unchanged without a grid; None when the map is not that grid's cells."""
+    if m is None or grid is None:
+        return m
+    hp, wp, ph, pw = grid
+    if m.numel() != hp * ph * wp * pw:
+        return None
+    g = m.reshape(hp, ph, wp, pw).to(torch.float32)
+    return (g.amax(dim=(1, 3)) > 0).flatten() if how == "any" else g.mean(dim=(1, 3)).flatten()
+
+
+def mark_text_inputs(modules) -> None:
+    """Mark the layers a model feeds its text tokens alone (rz_text_input): the face tap and Hull's region gains skip
+    them, as a token count cannot tell text from image (Wan 2.2's 512 text tokens are the image tokens of a 512 x 1024
+    picture). Set on whatever sits there, so it holds once a LoRA wraps the layer."""
+    for m in modules:
+        if not getattr(m, "rz_text_input", False):
+            m.rz_text_input = True
+
+
 class HullArm:
     """One batch's region gains on the image tokens, one tensor per sample (None: no gains on that sample): `extra`
     w - 1 and `face` the face tokens' mask, row-major over the cells. `layout` is the alignment Taps' current layout
@@ -261,29 +301,30 @@ class HullArm:
         lay = self.layout()
         if lay is None or x.ndim != 3 or not torch.is_grad_enabled():
             return None
-        i0, n_img = lay["img"]
         count, n_tok = x.shape[:2]
-        if n_tok == n_img:
-            i0 = 0
-        elif n_tok < i0 + n_img:
+        span = image_span(lay, n_tok)
+        if span is None:
             return None
-        key = (x.device, x.dtype, lay["sample"], count, n_tok, i0)
+        i0, n_img, grid = span
+        key = (x.device, x.dtype, lay["sample"], count, n_tok, i0, grid)
         if key not in self.cache:
-            self.cache[key] = self._lay(x, lay["sample"], i0, n_img)
+            self.cache[key] = self._lay(x, lay["sample"], i0, n_img, grid)
         return self.cache[key]
 
-    def _lay(self, x: torch.Tensor, first: int, i0: int, n_img: int):
+    def _lay(self, x: torch.Tensor, first: int, i0: int, n_img: int, grid=None):
         count, n_tok = x.shape[:2]
         extra, face = None, None
         for j in range(count):
             e = self.extra[first + j] if first + j < len(self.extra) else None
+            e = cells_to_tokens(e, grid, "mean")  # a token's gain: its cells' mean
             if e is None or e.numel() != n_img:
                 continue
             if extra is None:
                 extra, face = x.new_zeros(count, n_tok), x.new_zeros(count, n_tok)
             extra[j, i0:i0 + n_img] = e.to(x.device, x.dtype)
-            if self.face[first + j] is not None:
-                face[j, i0:i0 + n_img] = self.face[first + j].to(x.device, x.dtype)
+            f = cells_to_tokens(self.face[first + j], grid, "any")
+            if f is not None:
+                face[j, i0:i0 + n_img] = f.to(x.device, x.dtype)
         if extra is None:
             return None
         return extra, face if bool(face.any()) else None
@@ -355,6 +396,9 @@ class LoRALinear(nn.Module):
         self.face_layout = None
         self.face_sink = None
         self.hull_arm: HullArm | None = None  # Hull's region gains for the batch being forwarded (arm_hull)
+        # set by a model whose text tokens go through this layer alone (mark_text_inputs): the face tap and Hull's
+        # gains skip it, whatever its token count (a count can equal the image tokens')
+        self.rz_text_input = False
 
     # ---- the adapter API (both kinds)
     def adapter_params(self) -> dict[str, nn.Parameter]:
@@ -488,14 +532,16 @@ class LoRALinear(nn.Module):
         if self.kind == "lora":
             h = self.dropout(x)
             tokens = (self.hull_arm.tokens(h) if self.hull_arm is not None and self.lora_down.weight.requires_grad
-                      else None)  # (gradless: no gains for weights that learn nothing from this batch)
+                      and not self.rz_text_input else None)  # (gradless: no gains for weights that learn nothing
+            # from this batch; a text layer: none either)
             if tokens is not None:
                 arm = (self.hull_arm.sink, self.lora_down.weight, self.lora_up.weight, *tokens)
                 u = HullBackward.apply(h, self.lora_down.weight.to(h.dtype), self.lora_up.weight.to(h.dtype), arm)
                 return u * self.scale if self.scale != 1.0 else u
             h = nn.functional.linear(h, self.lora_down.weight.to(h.dtype))
             u = nn.functional.linear(h, self.lora_up.weight.to(h.dtype))
-            if self.face_sink is not None and u.requires_grad and self.lora_up.weight.requires_grad:
+            if (self.face_sink is not None and u.requires_grad and self.lora_up.weight.requires_grad
+                    and not self.rz_text_input):
                 self._tap_face(h, u)
             return u * self.scale if self.scale != 1.0 else u
         u = lokr_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype))
@@ -514,19 +560,20 @@ class LoRALinear(nn.Module):
         masks, bmasks = self.face_masks, self.body_masks
         if lay is None or not masks or h.ndim != 3:
             return
-        i0, n_img = lay["img"]
-        n_tok = h.shape[1]
-        if n_tok == n_img:
-            i0 = 0
-        elif n_tok < i0 + n_img:
+        span = image_span(lay, h.shape[1])
+        if span is None:
             return
+        i0, n_img, grid = span
         first = lay["sample"]
 
         def pick(ms):
             per = [ms[first + j] if ms is not None and first + j < len(ms) else None for j in range(h.shape[0])]
+            per = [cells_to_tokens(m, grid, "any") for m in per]
             return [m if m is not None and m.numel() == n_img else None for m in per]
 
         per, per_b = pick(masks), pick(bmasks)
+        if grid is not None:  # a token holding face and body cells is a face token, as a cell is one or the other
+            per_b = [b & ~m if b is not None and m is not None else b for m, b in zip(per, per_b)]
         if all(m is None and b is None for m, b in zip(per, per_b)):
             return
         hd, sink, p = h.detach(), self.face_sink, self.lora_up.weight

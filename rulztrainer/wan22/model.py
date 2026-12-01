@@ -9,6 +9,7 @@ from torch import nn
 from ..attention import sdpa
 from ..checkpointing import checkpointed
 from ..compiling import thread_prepare
+from ..lora import mark_text_inputs
 from ..pan2.model import timestep_embedding, _wdtype, _module_device
 
 SHIFT = 5.0
@@ -137,10 +138,16 @@ class Wan22Transformer(nn.Module):
         if not clip:
             hidden_states = hidden_states.unsqueeze(2)
         device = hidden_states.device
-        batch, _, frames, height, width = hidden_states.shape
+        batch, _, frames, out_h, out_w = hidden_states.shape
         pt, ph, pw = self.patch_size
-        if frames % pt or height % ph or width % pw:
-            raise ValueError('latent dimensions must be divisible by the patch size')
+        if frames % pt:
+            raise ValueError('latent frames must be divisible by the temporal patch size')
+        if out_h % ph or out_w % pw:  # not a 32 px image (a probe or reward size): padded to whole tokens, cropped
+            # after, as PAN 2 does (frames ride in the batch axis for the circular padding of the last two axes)
+            flat = hidden_states.transpose(1, 2).flatten(0, 1)
+            flat = F.pad(flat, (0, out_w % pw, 0, out_h % ph), mode='circular')
+            hidden_states = flat.unflatten(0, (batch, frames)).transpose(1, 2)
+        height, width = hidden_states.shape[-2:]
         sizes = (frames // pt, height // ph, width // pw)
         axes = (self.head_dim - 4 * (self.head_dim // 6), 2 * (self.head_dim // 6), 2 * (self.head_dim // 6))
         grids = torch.meshgrid(*(torch.arange(n, device=device, dtype=torch.float64) for n in sizes), indexing='ij')
@@ -166,6 +173,11 @@ class Wan22Transformer(nn.Module):
         if taps is not None:
             if taps.armed:
                 taps.set_layout(0, (0, height * width), (0, context.shape[1]), None)
+                # the LoRA layers' token taps (Keel's face gain, Hull's region gains) see a token per 2 x 2 cells,
+                # and the text alone in cross-attention k / v and the text embedding (lora.image_span)
+                taps.layout["tokens"] = (sizes[1], sizes[2], ph, pw)
+                mark_text_inputs([m for block in self.blocks for m in (block.cross_attn.k, block.cross_attn.v)]
+                                 + [self.text_embedding[0], self.text_embedding[2]])
         for i, block in enumerate(self.blocks):
             if i in (skip_layers or ()):
                 continue
@@ -183,7 +195,7 @@ class Wan22Transformer(nn.Module):
         x = (F.layer_norm(x.float(), (self.hidden_size,), eps=self.eps) * (1 + scale) + shift).to(x.dtype)
         x = self.head.head(x.to(_wdtype(self.head.head))).float()
         x = x.reshape(batch, *sizes, pt, ph, pw, self.latent_channels).permute(0, 7, 1, 4, 2, 5, 3, 6)
-        x = x.reshape(batch, self.latent_channels, frames, height, width).to(device)
+        x = x.reshape(batch, self.latent_channels, frames, height, width)[..., :out_h, :out_w].to(device)
         return x if clip else x.squeeze(2)
 
 

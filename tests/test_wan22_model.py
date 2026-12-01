@@ -86,6 +86,32 @@ def test_sampler():
     assert torch.equal(result, expected)
 
 
+def test_sampler_ignores_sample_shift():
+    """sample_shift is ignored for wan22_5b (capabilities, WebUI): the sampler runs on the shift of 5, as
+    Wan22Arch.sample_sigmas does, whatever the trainer passes."""
+    from rulztrainer.archs import arch_by_name
+
+    class Record:
+        latent_channels = 4
+
+        def __init__(self):
+            self.t = []
+
+        def __call__(self, x, t, *args):
+            self.t.append(float(t))
+            return torch.zeros_like(x)
+    embedding = torch.zeros(1, 2, 32)
+    seen = {}
+    for shift in (None, 1.0, 5.0, 9.0):
+        model = Record()
+        sample(model, embedding, None, None, None, width=64, height=64, steps=6, device='cpu', shift=shift)
+        seen[shift] = model.t
+    want = [float(s) * 1000 for s in sample_sigmas(6, 5.0)[:-1]]
+    assert all(t == pytest.approx(want) for t in seen.values())
+    assert [float(s) for s in arch_by_name("wan22_5b").sample_sigmas(None, 6, 64, 64, 1.0)] == \
+        pytest.approx([float(s) for s in sample_sigmas(6, 5.0)])
+
+
 def test_checkpoint(models):
     _, model = models
     other = copy.deepcopy(model)

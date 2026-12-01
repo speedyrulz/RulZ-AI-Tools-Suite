@@ -269,6 +269,37 @@ def test_alignment_taps_read_the_image_tokens_on_their_latent_cells():
     taps.end()
 
 
+@pytest.mark.parametrize("hw,n_txt", [((32, 32), 20), ((4, 20), 20)])  # 512 px; 20 tokens, the text's count
+def test_face_tap_reaches_the_image_stream_and_never_the_text(hw, n_txt):
+    """Keel's face gain on the LoRA layers: a token is 2 x 2 latent cells, so the cell mask is pooled onto the tokens
+    (before, every layer skipped it: none had the cells' count of tokens), and the text stream's layers never take it,
+    even where their token count equals the image's."""
+    from rulztrainer import alignment as A
+
+    torch.manual_seed(2)
+    model = PAN2Transformer(**TINY)
+    names = ARCH.lora_module_names(model, ARCH.default_targets + ("token_refiner",), None)
+    injected = L.inject_lora(model, 2, 2, ARCH.default_targets, names=names)
+    model.train()
+    model._rz_taps = taps = A.Taps()
+    rev = {m.lora_up.weight: n for n, m in injected.items()}
+    h, w = hw
+    face = torch.zeros(h, w, dtype=torch.bool)
+    face[: h // 2, : w // 2] = True
+    got = {}
+    L.arm_face_tap(injected, [face.flatten()], lambda: taps.layout,
+                   lambda p, ef, et: got.__setitem__(rev[p], (float(ef), float(et))))
+    taps.begin([[]], attention=False)
+    model(torch.randn(1, 48, h, w), torch.tensor([300.0]), torch.randn(1, n_txt, 24),
+          torch.ones(1, n_txt, dtype=torch.bool)).float().pow(2).mean().backward()
+    taps.end()
+    L.disarm_face_tap(injected)
+    text = {n for n in injected if n.startswith("context_") or ".add_" in n or ".to_add_out" in n
+            or ".ff_context." in n}
+    assert text and set(got) == set(injected) - text
+    assert all(0 < ef < et for ef, et in got.values())
+
+
 # ---------------------------------------------------------------- the released layout
 
 
