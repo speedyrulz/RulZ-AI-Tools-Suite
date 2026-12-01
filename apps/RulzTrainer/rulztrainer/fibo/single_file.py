@@ -1,6 +1,7 @@
 """FIBO 2.0 from ComfyUI's single files (Comfy-Org/Fibo-2.0): the diffusion model in ComfyUI's layout (bf16 or
 int8_convrot); the text encoder is the Qwen3-VL-4B file Krea 2 uses too (byte-identical in both repos) and the VAE the
-Flux2 file MOSS-Image uses.
+Flux2 file MOSS-Image uses. Edit training loads that text-encoder file with its vision tower
+(load_vision_text_encoder_file); the tower stays bf16 and only the language model's Linear layers are quantized.
 
 ComfyUI's layout differs from Bria's diffusers one (rulztrainer.fibo.model) in names and fusion:
 
@@ -152,3 +153,209 @@ def lora_to_diffusers_layout(state: dict, hidden: int | None = None) -> dict:
         else:
             out[_rename(stem) + suf] = v
     return out
+
+
+# ---------------------------------------------------------------- text encoder with the vision tower (edit training)
+
+# The official ComfyUI Qwen3-VL-4B file stores the tower (model.visual.*, bf16). A text-only repack does not.
+NO_VISION_TOWER = "this text encoder file has no vision tower; edit training needs the full Qwen3-VL-4B"
+# quantize the language model's Linear layers only; the tower is ~1 GB in bf16 and the official files already store it so
+LANGUAGE_QUANT_FILTER = lambda name: not name.startswith("visual.")  # noqa: E731
+_TEXT_JSON = Path(__file__).resolve().parents[1] / "krea2" / "qwen3vl_4b_text_config.json"
+_VISION_FIELDS = ("depth", "hidden_size", "hidden_act", "intermediate_size", "num_heads", "in_channels", "patch_size",
+                  "spatial_merge_size", "temporal_patch_size", "out_hidden_size", "num_position_embeddings",
+                  "deepstack_visual_indexes", "initializer_range", "rope_parameters")
+# ComfyUI's 4B/2B tower and the 8B tower. HF's Qwen3VLVisionConfig defaults are the 8B numbers, so they are not used.
+_VISION_INDEXES = {(1024, 24): [5, 11, 17], (1152, 27): [8, 16, 24]}
+
+
+def _tensor_shape(weight) -> tuple:
+    return tuple(weight.orig_shape) if isinstance(weight, Q.QuantWeight) else tuple(weight.shape)
+
+
+def has_vision_tower(state) -> bool:
+    """True when a state dict (ComfyUI's model.visual.* or HF's visual.*) holds the patch embed."""
+    return any(str(k).endswith("visual.patch_embed.proj.weight") for k in state)
+
+
+def _qwen3vl_key(key: str) -> str | None:
+    """A file key to a Qwen3VLModel name (visual.* / language_model.*). The LM head is dropped."""
+    if key.endswith("comfy_attention.config"):
+        return None
+    prefix = "text_encoders.qwen3vl_4b.transformer."
+    if key.startswith(prefix):
+        key = key[len(prefix):]
+    if key.startswith(("lm_head.", "model.lm_head.")):
+        return None
+    if key.startswith("model."):
+        key = key[len("model."):]
+    if key.startswith("lm_head."):
+        return None
+    if key.startswith(("visual.", "language_model.")):
+        return key
+    if key.startswith(("layers.", "embed_tokens.", "norm.")):
+        return "language_model." + key
+    return key
+
+
+def to_qwen3vl_state(state: dict) -> dict:
+    """ComfyUI / HF keys to Qwen3VLModel names. Vision QuantWeights are dequantized to bf16 (the tower is not
+    quantized); every float is bf16. Language QuantWeights are left for install_state."""
+    out = {}
+    for key, value in state.items():
+        mapped = _qwen3vl_key(key)
+        if mapped is None:
+            continue
+        if isinstance(value, Q.QuantWeight) and mapped.startswith("visual."):
+            value = value.dequantize(torch.bfloat16)
+        elif isinstance(value, torch.Tensor) and value.is_floating_point() and value.dtype != torch.bfloat16:
+            value = value.to(torch.bfloat16)
+        out[mapped] = value
+    return out
+
+
+def vision_config_from_state(state: dict) -> dict:
+    """The vision config from a state dict already in Qwen3VLModel names (visual.*).
+
+    Shapes decide the tower: the 4B file is hidden 1024, depth 24, deepstack layers 5/11/17, patch 16, merger out
+    2560. An unrecognized tower raises rather than falling back to HF's 8B defaults."""
+    proj = state.get("visual.patch_embed.proj.weight")
+    if proj is None:
+        raise ValueError(NO_VISION_TOWER)
+    shape = _tensor_shape(proj)
+    if len(shape) != 5:
+        raise ValueError(f"visual.patch_embed.proj.weight has shape {shape}; expected a Conv3d weight")
+    hidden, in_ch, temporal, patch, patch_w = shape
+    if patch != patch_w:
+        raise ValueError(f"visual patch is not square: {shape}")
+    pos = _tensor_shape(state["visual.pos_embed.weight"])
+    depth = 0
+    while f"visual.blocks.{depth}.norm1.weight" in state:
+        depth += 1
+    fc1 = state.get("visual.blocks.0.mlp.linear_fc1.weight")
+    if fc1 is None:
+        raise ValueError("visual.blocks.0.mlp.linear_fc1.weight is missing from the text encoder file")
+    intermediate = _tensor_shape(fc1)[0]
+    out_h = _tensor_shape(state["visual.merger.linear_fc2.weight"])[0]
+    n_ds = 0
+    while f"visual.deepstack_merger_list.{n_ds}.norm.weight" in state:
+        n_ds += 1
+    indexes = _VISION_INDEXES.get((int(hidden), int(depth)))
+    if indexes is None:
+        raise ValueError(f"unrecognized Qwen3-VL vision tower (hidden={hidden}, depth={depth}); {NO_VISION_TOWER}")
+    if n_ds != len(indexes):
+        raise ValueError(f"vision tower has {n_ds} deepstack mergers, expected {len(indexes)} for hidden {hidden}")
+    if int(hidden) % 16 != 0:
+        raise ValueError(f"vision hidden {hidden} is not divisible by 16 heads")
+    return dict(
+        depth=int(depth), hidden_size=int(hidden), hidden_act="gelu_pytorch_tanh",
+        intermediate_size=int(intermediate), num_heads=16, in_channels=int(in_ch), patch_size=int(patch),
+        spatial_merge_size=2, temporal_patch_size=int(temporal), out_hidden_size=int(out_h),
+        num_position_embeddings=int(pos[0]), deepstack_visual_indexes=list(indexes), initializer_range=0.02,
+        rope_parameters={"rope_type": "axial", "rope_theta": 10000.0},
+    )
+
+
+def _vision_fields(raw: dict) -> dict:
+    """The vision fields Qwen3VLVisionConfig accepts, with the axial rope the tower builds."""
+    out = {k: raw[k] for k in _VISION_FIELDS if k in raw and k != "rope_parameters"}
+    rope = raw.get("rope_parameters") or raw.get("rope_scaling") or {}
+    if not isinstance(rope, dict):
+        rope = {}
+    out["rope_parameters"] = {"rope_type": rope.get("rope_type", "axial"),
+                              "rope_theta": float(rope.get("rope_theta", 10000.0))}
+    out.setdefault("hidden_act", "gelu_pytorch_tanh")
+    out.setdefault("num_heads", 16)
+    out.setdefault("spatial_merge_size", 2)
+    out.setdefault("in_channels", 3)
+    out.setdefault("initializer_range", 0.02)
+    return out
+
+
+def _rebuild_ropes(model) -> None:
+    """Rotary buffers are created on the meta device and are not in the file (persistent=False). Build them again."""
+    lang = model.language_model
+    lang.rotary_emb = type(lang.rotary_emb)(config=lang.config)
+    vis = model.visual
+    vis.rotary_pos_emb = type(vis.rotary_pos_emb)(config=vis.config)
+
+
+def build_vision_text_model(state: dict, quant: str, text_config: dict, vision_config: dict, work_device=None):
+    """Qwen3VLModel (language + vision, no LM head) from a state dict in its own names. `state` is consumed.
+
+    quant "auto" keeps a quantized file's language-model format; int8 / int8_convrot / nvfp4 quantizes the language
+    Linear layers; "none" dequantizes them. A vision QuantWeight is dequantized to bf16 here (install_state would
+    otherwise keep a file's format on quant "auto"), and LANGUAGE_QUANT_FILTER keeps a later quant off the tower.
+    work_device is where that language quantization runs."""
+    from transformers import Qwen3VLConfig, Qwen3VLModel
+
+    for key, value in list(state.items()):
+        if key.startswith("visual.") and isinstance(value, Q.QuantWeight):
+            state[key] = value.dequantize(torch.bfloat16)
+    text_config = dict(text_config)
+    vision_config = dict(vision_config)
+    text_h = int(text_config.get("hidden_size", 0))
+    if text_h and int(vision_config.get("out_hidden_size", text_h)) != text_h:
+        raise ValueError(f"vision merger writes {vision_config.get('out_hidden_size')} but the language model is "
+                         f"hidden {text_h}; {NO_VISION_TOWER}")
+    cfg = Qwen3VLConfig(text_config=text_config, vision_config=vision_config, image_token_id=151655,
+                        video_token_id=151656, vision_start_token_id=151652, vision_end_token_id=151653)
+    with torch.device("meta"):
+        model = Qwen3VLModel(cfg)
+    sf.install_state(model, state, quant, torch.bfloat16, ignore_missing=("inv_freq",),
+                     quant_filter=LANGUAGE_QUANT_FILTER, work_device=work_device)
+    _rebuild_ropes(model)
+    left = [name for name, tensor in (*model.named_parameters(), *model.named_buffers()) if tensor.device.type == "meta"]
+    if left:
+        raise ValueError(f"Qwen3-VL parameter {left[0]} was not loaded")
+    return sf.weight_only(model).to("cpu").eval().requires_grad_(False)
+
+
+def _text_config_for(te_dir: Path | None) -> dict:
+    if te_dir is not None and (Path(te_dir) / "config.json").is_file():
+        from ..krea2.single_file import hf_text_config
+
+        return hf_text_config(Path(te_dir))
+    return json.loads(_TEXT_JSON.read_text(encoding="utf-8"))
+
+
+def _vision_config_for(te_dir: Path | None, state: dict) -> dict:
+    if te_dir is not None and (Path(te_dir) / "config.json").is_file():
+        raw = json.loads((Path(te_dir) / "config.json").read_text(encoding="utf-8")).get("vision_config")
+        if isinstance(raw, dict) and "hidden_size" in raw and "depth" in raw:
+            return _vision_fields(raw)
+    return vision_config_from_state(state)
+
+
+def load_vision_text_encoder_file(path: str | Path, device: str = "auto", quant: str = "auto"):
+    """Qwen3-VL-4B language model and vision tower from a ComfyUI single file. The tower stays bf16; quant applies
+    to the language model's Linear layers the way the text-only loader does ("auto" keeps the file's format)."""
+    from .loading import place_text_encoder
+
+    path = Path(path)
+    state = sf.read_state(path, torch.bfloat16)
+    if not has_vision_tower(state):
+        raise ValueError(f"{path.name}: {NO_VISION_TOWER}")
+    state = to_qwen3vl_state(state)
+    model = build_vision_text_model(state, quant, _text_config_for(None), vision_config_from_state(state),
+                                    work_device=sf.quant_target(device).get("work_device"))
+    n_q = sum(1 for m in model.modules() if isinstance(m, Q.QuantLinear))
+    log.info("Loaded Qwen3-VL-4B with vision tower from %s (%d language Linear layers quantized, vision bf16)",
+             path.name, n_q)
+    del state
+    return place_text_encoder(model, device)
+
+
+def load_hf_vision_text_model(te_dir: Path, quant: str = "none", device="auto"):
+    """Qwen3-VL-4B language model and vision tower from an HF text_encoder/ folder. The LM head is dropped, the tower
+    stays bf16, and `quant` applies to the language Linear layers only. Built on the CPU; `device` is where a
+    quantization runs. The caller places the model."""
+    from ..moss.loading import _read_sharded
+
+    te_dir = Path(te_dir)
+    state = _read_sharded(te_dir, "model")
+    if not has_vision_tower(state):
+        raise ValueError(f"{te_dir}: {NO_VISION_TOWER}")
+    state = to_qwen3vl_state(state)
+    return build_vision_text_model(state, quant, _text_config_for(te_dir), _vision_config_for(te_dir, state),
+                                   work_device=sf.quant_target(device).get("work_device"))

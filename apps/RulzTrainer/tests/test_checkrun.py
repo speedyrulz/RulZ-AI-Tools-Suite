@@ -99,13 +99,15 @@ MESSAGES = {
                         '"Relay race over: %s won the last round (%s); its LoRA is the run\'s'],
     "h3_image_likeness": ['"clean_share on %s: the share is the steps at its last noise level (0.232'],
     "run_report": ['"Run report: %s"', '"Run report not written (%s: %s).'],
+    "fibo2_edit": ['EDIT_PROBES_NOTE = "Edit training: likeness probes are off; judge the samples"',
+                   '"Edit samples: %d pair(s) rendered at every sample point beside the sample prompts (%s)"'],
 }
 
 
 def test_the_log_lines_the_cases_wait_for_are_the_trainer_s_own():
     """Every message a case passes on (or is explained by) is still in the source as MESSAGES has it."""
     source = "\n".join((checkrun.ROOT / rel).read_text(encoding="utf-8") for rel in (
-        "rulztrainer/trainer.py", "rulztrainer/bodyshape.py", "rulztrainer/compiling.py", "webui.py"))
+        "rulztrainer/trainer.py", "rulztrainer/runplan.py", "rulztrainer/bodyshape.py", "rulztrainer/compiling.py", "webui.py"))
     for name, fragments in MESSAGES.items():
         checkrun.case_named(name)
         for fragment in fragments:
@@ -332,6 +334,8 @@ LINES = {
                         "Relay race over: a won the last round (seed=101); its LoRA is the run's"],
     "h3_image_likeness": ["clean_share on MiniMax-H3-Image: the share is the steps at its last noise level (0.232"],
     "run_report": ["Run report: /out/job/report/job_report.png, /out/job/report/job_report.pdf"],
+    "fibo2_edit": ["Edit training: likeness probes are off; judge the samples",
+                   "Edit samples: 3 pair(s) rendered at every sample point beside the sample prompts (edit_00.png)"],
 }
 
 
@@ -688,7 +692,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "13 of 16 cases" in out
+    assert "dry run: nothing is queued" in out and "13 of 17 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out

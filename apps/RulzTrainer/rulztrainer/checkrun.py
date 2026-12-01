@@ -80,7 +80,17 @@ PLANNED = {
     "<plan, at least 4>": "the wizard's block swap for a card of --vram GB, the base config's if that is more, and "
                           "at least 4 blocks",
     "<steps>": "the run's own step count",
+    "<edit_set>": "a synthetic edit set made in the check run's own folder when it is queued (make_edit_set: 24 "
+                  "fictional 512x512 colour pictures, a grayscale copy of each in control/, every caption \"colorize "
+                  "the picture\"; 4 pairs held out of training for the edit check)",
 }
+
+# the fibo2_edit case's synthetic set (make_edit_set) and its check after the run (edit_control_check)
+EDIT_CAPTION = "colorize the picture"
+EDIT_PAIRS, EDIT_HELD_OUT, EDIT_SIDE, EDIT_SEED = 24, 4, 512, 1234
+EDIT_SIGMAS = (0.25, 0.5, 0.75)  # the fixed noise levels the held-out losses are measured at
+EDIT_CHECK_FILE = "edit_check.json"  # what edit_control_check writes into the job folder (evaluate reads it)
+EDIT_RENDER_FILE = "edit_check_render.png"
 
 CASES: tuple[Case, ...] = (
     Case("baseline", "The base config, short and plain: the reference the other runs' peak VRAM and step time are "
@@ -198,6 +208,17 @@ CASES: tuple[Case, ...] = (
     Case("run_report", "The run report written when a training ends (run_report, 3.5.0); needs matplotlib",
          overrides={"run_report": True},
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),
+    Case("fibo2_edit", "FIBO 2.0 edit training (a dataset with control_dir, 4.22.0) on a synthetic colorize set",
+         overrides={"datasets": "<edit_set>", "resolutions": [0.25], "trigger_word": "", "caption_ext": ".txt",
+                    "caption_lines": False, "sample_prompts": [], "crop_augment": "none", "multi_gpu": "off"},
+         families=("fibo2",), steps=200,
+         expect={"log": [r"Edit training: likeness probes are off; judge the samples",
+                         r"Edit samples: \d+ pair\(s\) rendered at every sample point"],
+                 "files": ["samples/edit_*_step*.png"], "edit_check": {}},
+         note="Made on this computer only (not --fleet). After the run, on the machine that holds its job folder: "
+              "python -m rulztrainer.checkrun edit-check <tag> (loads the model on the GPU, compares the held-out "
+              "loss with the right control against a shuffled one at fixed noise and renders one held-out pair); "
+              "the report then reads edit_check.json."),
 )
 
 
@@ -206,6 +227,193 @@ def case_named(name: str) -> Case:
         if case.name == name:
             return case
     raise ValueError(f"No case named {name!r}: {', '.join(c.name for c in CASES)}")
+
+
+# ---------------------------------------------------------------- the edit case's set and check
+
+
+def draw_edit_picture(rng, side: int = EDIT_SIDE):
+    """One fictional procedural colour picture: a two-colour gradient with random coloured shapes on it (PIL only)."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    def colour():
+        return tuple(rng.randrange(256) for _ in range(3))
+
+    a, b = np.array(colour(), dtype=np.float32), np.array(colour(), dtype=np.float32)
+    angle = rng.uniform(0, 2 * math.pi)
+    yy, xx = np.mgrid[0:side, 0:side].astype(np.float32) / max(1, side - 1)
+    t = (xx * math.cos(angle) + yy * math.sin(angle))
+    t = (t - t.min()) / max(1e-6, float(t.max() - t.min()))
+    img = Image.fromarray((a * (1 - t[..., None]) + b * t[..., None]).round().clip(0, 255).astype("uint8"), "RGB")
+    draw = ImageDraw.Draw(img)
+    for _ in range(rng.randint(4, 9)):
+        x0, y0 = rng.randrange(side), rng.randrange(side)
+        w, h = rng.randint(side // 12, side // 3), rng.randint(side // 12, side // 3)
+        box = (x0 - w // 2, y0 - h // 2, x0 + w // 2, y0 + h // 2)
+        kind = rng.choice(("ellipse", "rectangle", "polygon"))
+        if kind == "ellipse":
+            draw.ellipse(box, fill=colour())
+        elif kind == "rectangle":
+            draw.rectangle(box, fill=colour())
+        else:
+            draw.polygon([(rng.randint(box[0], box[2]), rng.randint(box[1], box[3])) for _ in range(3)], fill=colour())
+    return img
+
+
+def make_edit_set(folder, pairs: int = EDIT_PAIRS, held_out: int = EDIT_HELD_OUT, side: int = EDIT_SIDE,
+                  seed: int = EDIT_SEED) -> dict:
+    """The fibo2_edit case's synthetic edit set in `folder`: train/ (the colour targets, their captions, control/ with
+    a grayscale copy of each) and heldout/ the same way with the last `held_out` pairs, outside train/ so the run's
+    dataset scan never reads them. Fixed seed: the same pictures every time. Returns the folders and counts."""
+    import random
+
+    folder = Path(folder)
+    rng = random.Random(seed)
+    out = {"train": folder / "train", "heldout": folder / "heldout"}
+    for sub in out.values():
+        (sub / "control").mkdir(parents=True, exist_ok=True)
+    for i in range(int(pairs)):
+        img = draw_edit_picture(rng, side)
+        where = out["heldout"] if i >= int(pairs) - int(held_out) else out["train"]
+        name = f"edit_{i:02d}"
+        img.save(where / f"{name}.png")
+        img.convert("L").convert("RGB").save(where / "control" / f"{name}.png")
+        (where / f"{name}.txt").write_text(EDIT_CAPTION, encoding="utf-8")
+    return {"train": str(out["train"]), "heldout": str(out["heldout"]), "pairs": int(pairs) - int(held_out),
+            "held_out": int(held_out)}
+
+
+def edit_pairs_in(folder) -> list[tuple[Path, Path, str]]:
+    """(target, control, caption) of every pair in a make_edit_set folder, by name."""
+    folder = Path(folder)
+    out = []
+    for target in sorted(folder.glob("*.png")):
+        control = folder / "control" / target.name
+        caption = target.with_suffix(".txt")
+        if control.is_file():
+            out.append((target, control, caption.read_text(encoding="utf-8").strip() if caption.is_file() else ""))
+    return out
+
+
+def shuffled_order(n: int, seed: int = EDIT_SEED) -> list[int]:
+    """A fixed derangement of range(n): every pair gets another pair's control (n >= 2)."""
+    import random
+
+    if n < 2:
+        raise ValueError("a shuffled control needs at least two pairs")
+    order = list(range(n))
+    random.Random(seed).shuffle(order)
+    while any(i == j for i, j in enumerate(order)):  # rotate the fixed points away, deterministically
+        order = order[1:] + order[:1]
+    return order
+
+
+def loss_fell(losses, share: float = 0.2) -> tuple[bool | None, str]:
+    """Did the training loss fall: the mean of its last `share` of steps below the mean of its first? None when there
+    are too few numbers to tell."""
+    values = [float(v) for v in losses or [] if _number(v) is not None]
+    k = max(1, int(len(values) * share))
+    if len(values) < 2 * k or len(values) < 4:
+        return None, f"{len(values)} loss values: too few to tell"
+    first, last = statistics.fmean(values[:k]), statistics.fmean(values[-k:])
+    return last < first, f"mean of the first {k} steps {first:.4f}, of the last {k} {last:.4f}"
+
+
+def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
+    """The fibo2_edit case's check after its run (needs the GPU and the model; never run by the report): the trained
+    LoRA on the base model, the held-out pairs' loss at fixed noise and sigmas with their own control (text read with
+    it and its latent as context_latents) and with another pair's (shuffled_order), and one held-out pair rendered.
+    Writes EDIT_CHECK_FILE and EDIT_RENDER_FILE into the job folder and returns the result."""
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    from . import lora as lora_mod
+    from .archs import detect_arch, get_arch
+    from .comfy_files import resolve_downloads
+    from .config import TrainConfig
+    from .dataset import load_image_fit
+
+    folder = Path(folder)
+    spec = (entry.get("expect") or {}).get("edit_check") or {}
+    pairs = edit_pairs_in(spec.get("heldout") or "")
+    if len(pairs) < 2:
+        raise ValueError(f"the held-out pairs are not there: {spec.get('heldout')}")
+    lora_path = folder / f"{entry['job']}.safetensors"
+    if not lora_path.is_file():
+        raise FileNotFoundError(f"no trained LoRA: {lora_path}")
+    cfg = resolve_downloads(TrainConfig.from_dict({**entry["config"], "device": device}))
+    arch = get_arch(cfg)
+    model_dir = arch.resolve_for_config(cfg)
+    arch = detect_arch(cfg, model_dir)
+    side = EDIT_SIDE
+
+    def pixels(path):
+        img = load_image_fit(path, side, side)
+        return torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
+
+    order = shuffled_order(len(pairs))
+    with torch.no_grad():  # the text: each caption read with each control picture it is paired with
+        te, tok = arch.get_text_encoder(cfg, model_dir)
+        caps = [c for _, _, c in pairs]
+        right = arch.encode_prompts(te, tok, caps, cfg.max_token_length,
+                                    images=[load_image_fit(c, side, side) for _, c, _ in pairs])
+        wrong = arch.encode_prompts(te, tok, caps, cfg.max_token_length,
+                                    images=[load_image_fit(pairs[j][1], side, side) for j in order])
+        negative = arch.encode_prompts(te, tok, [cfg.sample_negative or arch.render_negative()],
+                                       cfg.max_token_length)[0]
+        del te, tok
+        torch.cuda.empty_cache()
+        vae = arch.get_vae(cfg, model_dir)
+        vdev = next(vae.parameters()).device if hasattr(vae, "parameters") else device
+        targets = [arch.encode_images(vae, pixels(t)[None].to(vdev))[0].cpu() for t, _, _ in pairs]
+        controls = [arch.encode_images(vae, pixels(c)[None].to(vdev))[0].cpu() for _, c, _ in pairs]
+    model = arch.get_transformer(cfg, model_dir, device=device)
+    blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(model.layers))
+    targets = cfg.lora_targets or list(arch.default_targets)
+    injected = lora_mod.inject_lora(model, cfg.lora_rank, cfg.lora_alpha, targets,
+                                    include_text_embedder=cfg.train_text_embedder, blocks=blocks,
+                                    names=arch.lora_module_names(model, targets, blocks, cfg.train_text_embedder),
+                                    kind=cfg.network_type, factor=cfg.lokr_factor, block=cfg.oft_block_size,
+                                    constraint=cfg.oft_constraint, dora=cfg.dora)
+    if lora_mod.load_lora_weights(injected, lora_path) == 0:
+        raise ValueError(f"{lora_path}: none of its layers fit the model")
+    model.eval()
+    gen = torch.Generator("cpu").manual_seed(EDIT_SEED)
+    noises = [torch.randn(t.shape, generator=gen) for t in targets]
+
+    @torch.no_grad()
+    def loss(i: int, emb, ref) -> float:
+        e, m = arch.pad_embeds([emb])
+        total = 0.0
+        for s in EDIT_SIGMAS:
+            lat, noise = targets[i][None], noises[i][None]
+            noisy = ((1 - s) * lat + s * noise).to(device, torch.bfloat16)
+            pred = model(noisy, torch.full((1,), s * 1000.0, device=device), e.to(device), m.to(device),
+                         **arch.model_kwargs(ref[None].to(device, torch.bfloat16))).float()
+            total += float((pred.cpu() - (noise - lat)).pow(2).mean())
+        return total / len(EDIT_SIGMAS)
+
+    per = [{"pair": pairs[i][0].name, "right": loss(i, right[i], controls[i]),
+            "shuffled": loss(i, wrong[i], controls[order[i]]), "shuffled_with": pairs[order[i]][0].name}
+           for i in range(len(pairs))]
+    result = {"right": statistics.fmean(p["right"] for p in per),
+              "shuffled": statistics.fmean(p["shuffled"] for p in per), "pairs": per,
+              "sigmas": list(EDIT_SIGMAS), "seed": EDIT_SEED}
+    with torch.no_grad():  # one held-out pair edited from its own control
+        pos_e, pos_m = arch.pad_embeds([right[0]])
+        neg_e, neg_m = arch.pad_embeds([negative])
+        lat = arch.sample(model, pos_e, pos_m, neg_e, neg_m, width=side, height=side, steps=cfg.sample_steps,
+                          cfg=cfg.sample_cfg, shift=cfg.sample_shift, seed=cfg.sample_seed,
+                          skip_layer=cfg.sample_skip_layer, device=device, context_latents=[controls[0][None]])
+        img = arch.decode_latents(vae, lat.to(vdev))[0]
+        arr = ((img.permute(1, 2, 0).float().cpu().numpy() + 1) * 127.5).round().clip(0, 255).astype("uint8")
+        Image.fromarray(arr).save(folder / EDIT_RENDER_FILE)
+    result["render"] = EDIT_RENDER_FILE
+    result["render_pair"] = pairs[0][0].name
+    (folder / EDIT_CHECK_FILE).write_text(json.dumps(result, indent=1), encoding="utf-8")
+    return result
 
 
 # ---------------------------------------------------------------- planning
@@ -369,6 +577,14 @@ def plan(base: dict, cases=None, tag: str = "", steps: int = DEFAULT_STEPS, vram
             own["reg_dir"] = str(reg_dir or base.get("reg_dir") or "").strip()
         if own.get("save_state_every") == "<steps>":
             own["save_state_every"] = n_steps
+        edit_folder = None
+        if own.get("datasets") == "<edit_set>":  # made by cmd_queue (prepare_files) once the run is queued
+            if fleet:
+                leave_out("makes its synthetic edit set on this computer and checks it here: not with --fleet")
+                continue
+            edit_folder = manifest_dir(tag) / case.name
+            own["datasets"] = [{"path": str(edit_folder / "train"), "control_dir": "control",
+                                "resolutions": [0.25]}]
         data.update({k: v for k, v in own.items() if k != "block_swap"})
         missing = [need for need in case.needs if need != "vram" and not (
             (data.get("face_refs") or data.get("body_refs")) if need == "refs" else data.get(need))]
@@ -429,6 +645,10 @@ def plan(base: dict, cases=None, tag: str = "", steps: int = DEFAULT_STEPS, vram
             expect.setdefault("probe", {})
         if expect.get("files"):
             expect["files"] = [pattern.replace("{job}", job) for pattern in expect["files"]]
+        if "edit_check" in expect and edit_folder is not None:
+            expect["edit_check"] = {"folder": str(edit_folder), "heldout": str(edit_folder / "heldout"),
+                                    "pairs": EDIT_PAIRS - EDIT_HELD_OUT, "held_out": EDIT_HELD_OUT,
+                                    "caption": EDIT_CAPTION, "seed": EDIT_SEED}
         entry["plan"]["adapter_gb"] = adapter_gb(cfg)
         entry.update(job=job, config=cfg.to_dict(), expect=expect,
                      changed={k: [base.get(k), v] for k, v in cfg.to_dict().items()
@@ -437,6 +657,15 @@ def plan(base: dict, cases=None, tag: str = "", steps: int = DEFAULT_STEPS, vram
                             if k not in own and base.get(k) != v})
     return {"tag": tag, "created": time.time(), "version": __version__, "mode": "fleet" if fleet else "local",
             "family": family, "output_dir": output_dir, "steps": int(steps), "vram_gb": vram, "cases": entries}
+
+
+def prepare_files(manifest: dict) -> None:
+    """What queued cases need on disk before they start: the fibo2_edit case's synthetic set (make_edit_set)."""
+    for entry in manifest["cases"]:
+        spec = (entry.get("expect") or {}).get("edit_check")
+        if entry.get("state") == "queued" and spec and spec.get("folder"):
+            made = make_edit_set(spec["folder"])
+            entry["plan"]["edit_set"] = made
 
 
 NEEDS = {
@@ -763,8 +992,22 @@ def evaluate(entry: dict, folder=None) -> dict:
         check(f"the peak VRAM stays within the {limit:g} GB card the block swap was planned for",
               None if gib is None else gib <= limit,
               "no peak_mem in status.json" if gib is None else f"{peak:g} GB, which is {gib:.2f} of the card's {limit:g}")
+    edit_pending = ""
+    if "edit_check" in expect:  # fibo2_edit: the loss fell, and the held-out pairs need their own control
+        fell, detail = loss_fell(losses)
+        check("the training loss fell", fell, detail)
+        res = _json(job["folder"] / EDIT_CHECK_FILE, None)
+        if not isinstance(res, dict):
+            edit_pending = (f"no {EDIT_CHECK_FILE} in the job folder yet: run python -m rulztrainer.checkrun "
+                            f"edit-check on the machine that holds it (it loads the model on the GPU)")
+        else:
+            r, s = _number(res.get("right")), _number(res.get("shuffled"))
+            check("held-out loss with the right control is below the loss with a shuffled control",
+                  r is not None and s is not None and r < s, f"right {res.get('right')}, shuffled {res.get('shuffled')}")
+            render = str(res.get("render") or EDIT_RENDER_FILE)
+            check("a held-out pair was rendered", (job["folder"] / render).is_file(), render)
     # ---- the verdict
-    unexercised = []
+    unexercised = [edit_pending] if edit_pending else []
     for pattern, why in expect.get("unexercised") or []:
         m = re.search(pattern, log_text)
         if m:
@@ -951,6 +1194,11 @@ def passes_when(expect: dict) -> list[str]:
             f", with a {k} score" for k in probe.get("scored") or []))
     if "recovery" in expect:
         out.append("oom_recovery.json holds at least one automatic try (else: not exercised)")
+    if "edit_check" in expect:
+        out.append("the training loss fell (the last 20% of steps against the first 20%)")
+        out.append(f"{EDIT_CHECK_FILE} (checkrun edit-check, after the run) has the held-out loss with the right "
+                   f"control below the loss with a shuffled control, at fixed noise and sigmas, and a held-out pair "
+                   f"rendered (else: not exercised)")
     if "peak_max_gb" in expect:
         out.append(f"the peak VRAM is at most {expect['peak_max_gb']:g} GB")
     if expect.get("peak_within_vram"):
@@ -1106,6 +1354,7 @@ def cmd_queue(args) -> int:
         print(plan_text(manifest))
         print(problem or "No case can run on this base config: nothing was queued.", file=sys.stderr)
         return 1
+    prepare_files(manifest)
     if args.fleet:
         state = queue_fleet(manifest, instance=args.instance, push=args.push, check=not args.no_check)
         note = ("Something is looking after the fleet's queue, so the runs go out as instances fall idle."
@@ -1139,6 +1388,30 @@ def cmd_report(args) -> int:
         print(f"\nSaved {paths['markdown']} and {paths['json']}")
     verdicts = set(rep["counts"])
     return 1 if "fail" in verdicts else 2 if verdicts & {"not finished", "not started"} else 0
+
+
+def cmd_edit_check(args) -> int:
+    """The fibo2_edit case's check after its run (edit_control_check): loads the model on --device."""
+    try:
+        manifest, _path = load_manifest(args.tag)
+    except FileNotFoundError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    entries = [e for e in manifest["cases"] if e.get("state") == "queued" and "edit_check" in (e.get("expect") or {})]
+    if not entries:
+        print("This check run has no queued fibo2_edit case.", file=sys.stderr)
+        return 1
+    code = 0
+    for entry in entries:
+        folder = find_job(entry["job"], manifest, roots=args.jobs_dir)
+        if folder is None:
+            print(f"{entry['name']}: no job folder for {entry['job']}", file=sys.stderr)
+            code = 1
+            continue
+        res = edit_control_check(entry, folder, device=args.device)
+        print(f"{entry['name']}: held-out loss with the right control {res['right']:.5f}, with a shuffled control "
+              f"{res['shuffled']:.5f}; rendered {folder / res['render']}")
+    return code
 
 
 def parser() -> argparse.ArgumentParser:
@@ -1180,6 +1453,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default="", help="where report.md and report.json go (default: beside the manifest)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_report)
+    p = sub.add_parser("edit-check", help="fibo2_edit, after its run: held-out loss with the right against a "
+                                          "shuffled control, and one held-out render (loads the model on the GPU)")
+    p.add_argument("tag", nargs="?", default="", help="the check run's tag or its manifest file (default: the newest)")
+    p.add_argument("--device", default="cuda:0")
+    p.add_argument("--jobs-dir", action="append", default=[], metavar="FOLDER")
+    p.set_defaults(func=cmd_edit_check)
     return ap
 
 
