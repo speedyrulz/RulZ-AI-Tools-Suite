@@ -299,17 +299,21 @@ def _file_size(path: str):
     return None
 
 
-def resume_identity(saved, current, force: bool = False, arch_only: bool = False) -> tuple[list[str], list[str]]:
+def resume_identity(saved, current, force: bool = False, arch_only: bool = False, pulled: bool = False) -> tuple[list[str], list[str]]:
     """(refusals, warnings) for resuming `current` from a state's saved config.
 
     Refuse when the resolved model, network type, rank, LoKr factor, OFT block size, DoRA or resolved target
     groups differ. For an auto current architecture, skip model and target checks because its family is not yet
     detected. Warn when the transformer file (its name, path or size) or a quantization differs. `force`
-    or current.resume_force turns the refusals into warnings. An empty saved config warns and refuses nothing:
-    there is nothing to compare. Target groups are compared resolved and sorted, so the family's defaults and
+    or current.resume_force turns the refusals into warnings. An empty saved config is refused for pulled states
+    and warns for local states. Target groups are compared resolved and sorted, so the family's defaults and
     an explicit list of those defaults are the same, and order alone is not a difference."""
     raw = saved.to_dict() if hasattr(saved, "to_dict") and not isinstance(saved, dict) else saved
     if not isinstance(raw, dict) or not any(k in raw for k in _RESUME_RECORDED):
+        if pulled:
+            message = "this training state has no saved settings, so it cannot be checked against this run"
+            forced = force or (current.get("resume_force", False) if isinstance(current, dict) else getattr(current, "resume_force", False))
+            return ([], [message]) if forced else ([message], [])
         return [], ["this state has no saved settings, so its model and rank were not checked"]
     saved_cfg = _resume_config(saved)
     current_cfg = _resume_config(current)
@@ -355,7 +359,9 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
             warnings.append(f"the state was trained on transformer file {old_name}, this run uses {new_name}")
         else:
             warnings.append(f"the state was trained from transformer path {old_file}, this run uses {new_file}")
-        old_size, new_size = _file_size(old_file), _file_size(new_file)
+        old_size = raw.get("transformer_file_size")
+        old_size = old_size if isinstance(old_size, (int, float)) and not isinstance(old_size, bool) else None
+        new_size = _file_size(new_file) if old_size is not None else None
         if old_size is not None and new_size is not None and old_size != new_size:
             warnings.append(f"the state was trained on a transformer file of {old_size} bytes, "
                             f"this run's file is {new_size} bytes")

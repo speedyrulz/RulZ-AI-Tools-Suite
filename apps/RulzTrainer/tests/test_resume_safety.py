@@ -2,6 +2,7 @@
 import json
 import logging
 import random
+from pathlib import Path
 
 import pytest
 import torch
@@ -143,6 +144,42 @@ def test_rank_or_arch_differences_refuse():
     assert any("krea2" in line and "moss_image" in line for line in refusals)
 
 
+def test_saved_unc_transformer_path_is_never_statted(monkeypatch):
+    saved, current = _pair(model_path="C:/current/a.safetensors")
+    saved["model_path"] = r"\\attacker\share\a.safetensors"
+    original_stat, original_is_file = Path.stat, Path.is_file
+    def check(path):
+        assert "attacker" not in str(path)
+    def stat(path, *args, **kwargs):
+        check(path)
+        return original_stat(path, *args, **kwargs)
+    def is_file(path):
+        check(path)
+        return original_is_file(path)
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "is_file", is_file)
+    resume_identity(saved, current)
+
+
+def test_missing_settings_pulled_refuses_local_warns_and_force_warns(monkeypatch, tmp_path):
+    from rulztrainer import trainer
+    monkeypatch.setattr(trainer, "load_train_state", lambda path: {})
+    subject = trainer.Trainer.__new__(trainer.Trainer)
+    notices = []
+    subject.status = type("Status", (), {"update": lambda self, **kw: notices.append(kw)})()
+    folder = tmp_path / "state_000001"
+    folder.mkdir()
+    cfg = TrainConfig(resume_state=str(folder))
+    subject._preflight_resume(cfg)
+    assert notices
+    (folder / "pulled.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="no saved settings"):
+        subject._preflight_resume(cfg)
+    cfg.resume_force = True
+    subject._preflight_resume(cfg)
+    assert "cannot be checked" in notices[-1]["resume_notice"]
+
+
 def test_auto_arch_unnamed_model_passes_early_preflight_but_explicit_mismatch_refuses(monkeypatch):
     from rulztrainer import trainer
 
@@ -177,7 +214,11 @@ def test_quantization_or_path_difference_warns(tmp_path):
     assert refusals == []
     text = " ".join(warnings)
     assert "path" in text
-    assert "2 bytes" in text and "3 bytes" in text
+    # a path from the state is never looked up on this PC (4.21.0), so its size is unknown and not compared
+    assert "bytes" not in text
+    saved["transformer_file_size"] = 2
+    _, warnings = resume_identity(saved, current)
+    assert any("2 bytes" in line and "3 bytes" in line for line in warnings)
     # a dataset path is not the transformer, so it neither refuses nor warns
     left = TrainConfig(model_arch="krea2", dataset_dir="D:/one").to_dict()
     right = TrainConfig(model_arch="krea2", dataset_dir="D:/two")

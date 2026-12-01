@@ -3013,7 +3013,8 @@ class Trainer(RaceParallelMixin):
         st = load_train_state(cfg.resume_state)
         self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
         saved = st.get("config") if isinstance(st, dict) else None
-        refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg)
+        refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg,
+                                              pulled=read_pulled_marker(state_folder(cfg.resume_state)) is not None)
         if refusals:
             raise ValueError("This training state does not match this run: " + " ".join(refusals))
         if warnings:

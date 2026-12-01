@@ -1285,6 +1285,17 @@ def test_destroy_checks_the_tree_downloads_it_and_destroys_only_what_this_app_re
     assert (folder / "t1_best.safetensors").stat().st_size == 7
 
 
+def test_unsupported_state_pull_downgrades_destroy_to_stop(tmp_path):
+    w, send = rented_world(tmp_path)
+    w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["run"])
+    rec = w.fleet.runs()[0]
+    w.fleet.update_run(rec["key"], lambda r: r.update(state_pull_unsupported=True))
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done" and w.market.of("stop") == [("stop", 500)]
+    assert not w.market.of("destroy")
+    assert "not destroyed" in done["result"] and "not all downloaded" in done["result"]
+
+
 @pytest.mark.parametrize("case", ["failed_run", "foreign_job", "tests", "missing_file"])
 def test_a_destroy_that_cannot_be_proven_safe_stops_instead_with_the_reason(tmp_path, case):
     w, send = rented_world(tmp_path)
