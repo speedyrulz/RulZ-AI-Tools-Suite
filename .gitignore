@@ -6,6 +6,7 @@ dist/
 # agent instructions kept local to this machine (not in the repository)
 /AGENTS.md
 /CLAUDE.md
+/.agents/
 # community training knowledge compiled from Discord logs (local reference, not published)
 /apps/RulzTrainer/docs/community-training-knowledge.md
 /apps/RulzTrainer/docs/onetrainer-review-*.md
