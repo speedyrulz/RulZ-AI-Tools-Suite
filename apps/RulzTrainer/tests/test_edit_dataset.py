@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import random
 
 import pytest
@@ -42,6 +43,20 @@ def test_pairing_and_exclusions(tmp_path):
     picture(tmp_path / "control" / "sub" / "photo.png")
     with pytest.raises(ValueError, match="Multiple control"):
         D.scan_dataset(cfg)
+
+
+@pytest.mark.parametrize("control", ["..", "../elsewhere", ".", "ABSOLUTE"])
+def test_a_control_folder_outside_the_dataset_is_refused(tmp_path, control):
+    root = tmp_path / "set"
+    picture(root / "photo.png")
+    picture(tmp_path / "elsewhere" / "photo.png")
+    if control == "ABSOLUTE":
+        control = str(tmp_path / "elsewhere")
+    cfg = TrainConfig(model_arch="fibo2", datasets=[{"path": str(root), "control_dir": control}], resolution=64)
+    with pytest.raises(ValueError, match="subfolder of the dataset folder"):
+        D.scan_dataset(cfg)
+    with pytest.raises(ValueError, match="subfolder of the dataset folder"):
+        cfg.validate()
 
 
 def test_cache_keys_and_batch_separation(tmp_path):
@@ -103,3 +118,55 @@ def test_old_config_and_unsupported_arch(tmp_path):
     assert TrainConfig.from_dict(edit.to_dict()).dataset_specs()[0].control_dir == "control"
     with pytest.raises(ValueError, match="only supported for FIBO"):
         D.scan_dataset(config(tmp_path, "moss_image"))
+    with pytest.raises(ValueError, match="only supported for FIBO"):
+        config(tmp_path, "moss_image").validate()
+
+
+def test_single_encoder_receives_edit_image(tmp_path):
+    picture(tmp_path / "a.png")
+    picture(tmp_path / "control" / "a.png", (123, 0, 0))
+    cfg = config(tmp_path)
+    item = D.scan_dataset(cfg)[0]
+    calls = []
+    def fake(te, tok, text, length, image=None):
+        if image is not None:
+            calls.append(image.getpixel((0, 0))[0])
+        return torch.ones(1, 2)
+    D.cache_text([item], cfg, None, None, encode_fn=fake)
+    assert calls == [123]
+
+
+def test_edit_json_preserves_structure_and_adds_trigger(tmp_path):
+    image = picture(tmp_path / "a.png")
+    original = {"structured_caption": {"short_description": "a cat", "text_render": []},
+                "edit_instruction": "recolor"}
+    image.with_suffix(".json").write_text(json.dumps(original), encoding="utf-8")
+    result = json.loads(D.read_caption(image, config(tmp_path), "sks"))
+    assert result == {**original, "edit_instruction": "sks, recolor"}
+
+
+def test_mixed_reference_batch_is_refused(tmp_path):
+    picture(tmp_path / "a.png")
+    picture(tmp_path / "control" / "a.png")
+    cfg = config(tmp_path)
+    item = D.scan_dataset(cfg)[0]
+    with pytest.raises(ValueError, match="mix items"):
+        D.load_batch([item, dataclasses.replace(item, ref=None)], cfg, random.Random(0))
+
+
+def test_scan_reg_ignores_invalid_control_exclusion(tmp_path):
+    image = picture(tmp_path / "a.png")
+    image.with_suffix(".txt").write_text("a cat", encoding="utf-8")
+    cfg = dataclasses.replace(config(tmp_path), reg_dir=str(tmp_path),
+                              datasets=[{"path": str(tmp_path), "control_dir": ".."}])
+    assert len(D.scan_reg(cfg)) == 1
+
+
+def test_load_report_excludes_control_from_staleness(tmp_path):
+    target = picture(tmp_path / "a.png")
+    picture(tmp_path / "control" / "a.png")
+    cache = tmp_path / datacheck.CACHE_DIR
+    cache.mkdir()
+    report = {"version": datacheck.VERSION, "stamps": {"a.png": datacheck.stamp_of(target)}}
+    (cache / datacheck.REPORT_FILE).write_text(json.dumps(report), encoding="utf-8")
+    assert datacheck.load_report(tmp_path, exclude_dirs=[tmp_path / "control"])["stale"] is False

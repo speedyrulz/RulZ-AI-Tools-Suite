@@ -231,6 +231,15 @@ def read_caption(image: Path, cfg: TrainConfig, trigger: str | None = None) -> s
     cap = arch.caption_file(image, cfg)
     text = read_caption_text(cap).strip() if cap.is_file() else ""
     if cap.suffix.lower() == ".json" and text:
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and "edit_instruction" in obj:
+            trig = cfg.trigger_word if trigger is None else trigger
+            if trig:
+                obj["edit_instruction"] = f"{trig}, {obj['edit_instruction']}"
+            return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
         text = arch.clean_prompt(text)
     return arch.add_trigger(text, cfg.trigger_word if trigger is None else trigger)
 
@@ -304,6 +313,10 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         control = (root / spec.control_dir).resolve() if spec.control_dir else None
         if not root.is_dir():
             raise FileNotFoundError(f"Dataset dir not found: {root}")
+        if control is not None and (control == root.resolve() or not control.is_relative_to(root.resolve())):
+            # inside the dataset, so copying the dataset and sending it to vast.ai carry the control pictures along
+            raise ValueError(f"The control folder must be a subfolder of the dataset folder {root}: "
+                             f"{spec.control_dir!r} is not")
         cache = cfg.dataset_cache_dir(root)
         (cache / "latents").mkdir(parents=True, exist_ok=True)
         sides = cfg.dataset_sides(spec)
@@ -503,7 +516,9 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     triggered: list[Path] = []
     n_images = n_videos = 0
     control_dirs = [(root / s.control_dir).resolve() for s in cfg.dataset_specs()
-                    if s.control_dir and Path(s.path).resolve() == root.resolve()]
+                    if s.control_dir and Path(s.path).resolve() == root.resolve()
+                    and (root / s.control_dir).resolve() != root.resolve()
+                    and (root / s.control_dir).resolve().is_relative_to(root.resolve())]
     for p in sorted(root.rglob("*")):
         if skipped(p, root) or any(p.resolve().is_relative_to(d) for d in control_dirs):
             continue
@@ -888,7 +903,7 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
             def encode_batch_fn(te, tok, texts, n, images=None):
                 if images is None:
                     return [encode_fn(te, tok, t, n) for t in texts]
-                return [encode_fn(te, tok, t, n, images=[image]) for t, image in zip(texts, images)]
+                return [encode_fn(te, tok, t, n, image=image) for t, image in zip(texts, images)]
         else:
             encode_batch_fn = get_arch(cfg).encode_prompts
 
@@ -1175,6 +1190,8 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
 
     Only this function knows whether the flipped latent was picked, so it flips the region map (and mirrors
     its landmarks) to match."""
+    if batch and any(it.ref is not None for it in batch) and not all(it.ref is not None for it in batch):
+        raise ValueError("A batch cannot mix items with and without reference images")
     from .regions import flip_region_map, load_region_map, uniform_region_map
 
     pad_embeds = get_arch(cfg).pad_embeds

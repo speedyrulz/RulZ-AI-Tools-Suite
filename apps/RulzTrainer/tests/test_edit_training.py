@@ -51,6 +51,7 @@ def test_sampler_supplies_both_branches():
     ("region_sweep_every", 1, "region_sweep_every"), ("training_maps", True, "training_maps"),
     ("isolation", True, "isolation"), ("train_frames", 2, "train_frames"),
     ("sample_async", True, "sample_async"), ("probe_async", True, "probe_async"),
+    ("attn_localize", True, "attn_localize"),
     ("remote_render", "auto", "remote_render"), ("reward_steps", 1, "reward_steps"),
     ("selftrain", True, "selftrain"),
     ("resolution_step_up", True, "resolution_step_up"),
@@ -319,7 +320,7 @@ def test_checkrun_edit_helpers():
 def test_checkrun_edit_case_plans_on_fibo_and_not_on_the_fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(checkrun, "MANIFESTS", tmp_path / "manifests")
     base = {"model_arch": "fibo2", "dataset_dir": str(tmp_path / "ds"), "output_dir": str(tmp_path / "out"),
-            "steps": 2000}
+            "steps": 2000, "region_weights": True, "sample_async": True}
     case = checkrun.case_named("fibo2_edit")
     manifest = checkrun.plan(base, [case], tag="e1", planner=lambda cfg, vram: 0)
     entry = manifest["cases"][0]
@@ -352,6 +353,12 @@ def test_checkrun_evaluates_the_edit_check(tmp_path):
                                                    encoding="utf-8")
     (folder / "r.png").write_bytes(b"x")
     assert checkrun.evaluate(entry, folder)["verdict"] == "pass"
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"x")
+    (folder / checkrun.EDIT_CHECK_FILE).write_text(json.dumps({"right": 0.2, "shuffled": 0.5,
+                                                              "render": str(outside)}), encoding="utf-8")
+    escaped = checkrun.evaluate(entry, folder)
+    assert escaped["verdict"] == "fail" and any("outside the job folder" in n for n in escaped["notes"])
     (folder / checkrun.EDIT_CHECK_FILE).write_text(json.dumps({"right": 0.6, "shuffled": 0.5, "render": "r.png"}),
                                                    encoding="utf-8")
     assert checkrun.evaluate(entry, folder)["verdict"] == "fail"

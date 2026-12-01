@@ -210,7 +210,13 @@ CASES: tuple[Case, ...] = (
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),
     Case("fibo2_edit", "FIBO 2.0 edit training (a dataset with control_dir, 4.22.0) on a synthetic colorize set",
          overrides={"datasets": "<edit_set>", "resolutions": [0.25], "trigger_word": "", "caption_ext": ".txt",
-                    "caption_lines": False, "sample_prompts": [], "crop_augment": "none", "multi_gpu": "off"},
+                    "caption_lines": False, "sample_prompts": [], "crop_augment": "none", "multi_gpu": "off",
+                    "region_weights": False, "region_class_weights": "", "region_steer": False,
+                    "id_loss_weight": 0, "train_frames": 1, "sample_async": False, "probe_async": False,
+                    "race": False, "race_follow": False, "race_configs": [], "attn_localize": False,
+                    "training_maps": False, "isolation": False, "reward_steps": 0, "selftrain": False,
+                    "resolution_step_up": False, "region_sweep_every": 0, "holdout_images": 0,
+                    "finetune": False, "remote_render": "off"},
          families=("fibo2",), steps=200,
          expect={"log": [r"Edit training: likeness probes are off; judge the samples",
                          r"Edit samples: \d+ pair\(s\) rendered at every sample point"],
@@ -371,10 +377,11 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
         controls = [arch.encode_images(vae, pixels(c)[None].to(vdev))[0].cpu() for _, c, _ in pairs]
     model = arch.get_transformer(cfg, model_dir, device=device)
     blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(model.layers))
-    targets = cfg.lora_targets or list(arch.default_targets)
-    injected = lora_mod.inject_lora(model, cfg.lora_rank, cfg.lora_alpha, targets,
+    lora_targets = cfg.lora_targets or list(arch.default_targets)  # not `targets`: those are the target latents
+    injected = lora_mod.inject_lora(model, cfg.lora_rank, cfg.lora_alpha, lora_targets,
                                     include_text_embedder=cfg.train_text_embedder, blocks=blocks,
-                                    names=arch.lora_module_names(model, targets, blocks, cfg.train_text_embedder),
+                                    names=arch.lora_module_names(model, lora_targets, blocks,
+                                                                 cfg.train_text_embedder),
                                     kind=cfg.network_type, factor=cfg.lokr_factor, block=cfg.oft_block_size,
                                     constraint=cfg.oft_constraint, dora=cfg.dora)
     if lora_mod.load_lora_weights(injected, lora_path) == 0:
@@ -630,6 +637,8 @@ def plan(base: dict, cases=None, tag: str = "", steps: int = DEFAULT_STEPS, vram
         data["job_name"] = job
         try:
             cfg = TrainConfig.from_dict(data)
+            runplan.edit_run_settings(cfg)
+            runplan.check_edit_settings(cfg)
             cfg.validate()
         except (TypeError, ValueError) as e:
             leave_out(f"its settings do not go with this base config: {e}")
@@ -1005,7 +1014,13 @@ def evaluate(entry: dict, folder=None) -> dict:
             check("held-out loss with the right control is below the loss with a shuffled control",
                   r is not None and s is not None and r < s, f"right {res.get('right')}, shuffled {res.get('shuffled')}")
             render = str(res.get("render") or EDIT_RENDER_FILE)
-            check("a held-out pair was rendered", (job["folder"] / render).is_file(), render)
+            root = job["folder"].resolve()
+            render_path = (root / render).resolve()
+            if not render_path.is_relative_to(root) or render_path == root:
+                out["notes"].append("Ignored edit render path outside the job folder")
+                check("a held-out pair was rendered", False, "render path outside the job folder")
+            else:
+                check("a held-out pair was rendered", render_path.is_file(), render)
     # ---- the verdict
     unexercised = [edit_pending] if edit_pending else []
     for pattern, why in expect.get("unexercised") or []:

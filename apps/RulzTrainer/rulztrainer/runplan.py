@@ -78,6 +78,7 @@ def check_edit_settings(cfg) -> None:
         (cfg.isolation, "isolation (LoRA Isolation / DOP)"),
         (cfg.train_frames > 1, "train_frames"),
         (cfg.sample_async, "sample_async"),
+        (cfg.attn_localize, "attn_localize"),
         (cfg.probe_async, "probe_async"),
         (cfg.remote_render != "off", "remote_render"),
         (cfg.reward_steps > 0, "reward_steps"),
