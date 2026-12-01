@@ -284,6 +284,10 @@ to see whether a difference holds for other seeds).
   Export (API)). The app replaces its model loader with the merge, writes your prompt into its positive prompt node
   and your seed into its seed inputs, and keeps the rest: sampler, steps, size, text encoder, VAE, model patches. A
   diffusion-model merge needs a workflow with a UNETLoader, a checkpoint merge one with a CheckpointLoaderSimple.
+- **Video workflows work too.** When a workflow has no image output, its video output (SaveVideo with CreateVideo,
+  SaveWEBM, SaveAnimatedWEBP, SaveAnimatedPNG or VHS_VideoCombine) is used: the app previews the decoded frames as
+  images instead of making the video. A grid cell shows the first frame; no video file or audio is written. This is
+  how a MiniMax H3 video model is measured for quantization.
 - **Only what the image needs runs.** The app picks one image output (a SaveImage first) and leaves out every node that
   output does not need: other outputs and previews, comparers, a second pass that only feeds a preview, and prompt
   generators such as LLM or vision-API nodes, because the grid's prompt replaces their text. A model loader on a side
