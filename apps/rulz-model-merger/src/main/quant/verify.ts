@@ -127,6 +127,7 @@ export function buildVerifyJobJson(req: QuantVerifyRequest, p: VerifyJobParts, l
     model: { source: p.modelPath },
     workflow: 'workflow.json',
     extra_files: p.extraFiles,
+    ...(p.inputFiles?.length ? { input_files: p.inputFiles } : {}),
     model_node: p.modelNode,
     calibration: { prompts: req.prompts.map((t) => t.trim()), steps: req.steps },
     verify: { enabled: true, seeds: req.seeds, lpips: p.lpips, references: req.referenceInt8 ? [VERIFY_REFERENCE_FORMAT] : [] },

@@ -599,7 +599,7 @@ COMFY_VAE_FILES["wan22_5b"] = "split_files/vae/wan2.2_vae.safetensors"
 COMFY_DEFAULT_QUANT["wan22_5b"] = "bf16"
 
 # Suggested starting settings for a family where TrainConfig's own defaults do not fit it (family_run_defaults). They
-# are NOT applied automatically (4.23.0): the README lists them as starting points, and the wizard recommends the
+# are NOT applied automatically (4.25.0): the README lists them as starting points, and the wizard recommends the
 # rank and learning rate it already knows. Wan 2.2 TI2V-5B:
 #   resolution 640        about 480p's area (832 x 480 = 399,360 px; 640^2 = 409,600, a multiple of the 32 px bucket
 #                         grid), the size diffusers' WanPipeline renders by default (height 480, width 832); the model
@@ -1038,6 +1038,10 @@ class TrainConfig:
     #                                 (ostris; Qwen-Image 2.1, FLUX.3, MOSS, FIBO 2, Ideogram), fixed with a floor of
     #                                 2e-5 to 3e-5. A floor at or above learning_rate drops to a fifth of it
     automagic_max_lr: float = 1e-3  # automagic3/4: hard ceiling for the adapted lr (about 10x the start lr)
+    automagic_lr_reset: bool = False  # automagic3/4 and keel: drop the adapted lr back to automagic_lr_reset_to (or
+    #                                   learning_rate) each time a group reaches automagic_max_lr (a saw-tooth)
+    automagic_lr_reset_to: float = 0.0  # automagic3/4 and keel: rate to reset to when automagic_lr_reset is on;
+    #                                     0 = learning_rate (any non-negative value below automagic_max_lr is allowed)
     automagic_polarity_history: int = 8  # automagic3/4: sign-history window (2-64)
     automagic_clip_threshold: float = 1.0  # automagic3/4: update trust region
     automagic_groups: str = "single"  # automagic3/4: single (one adaptive lr) | by_type (text / attention / feed-forward
@@ -1073,6 +1077,8 @@ class TrainConfig:
     #                               without a gain the weights are pulled back toward it (needs likeness probes)
     keel_lookahead_pullback: float = 0.5  # keel: how far a pull moves the weights toward the anchor (1 = all the way)
     keel_lookahead_lr: float = 0.7  # keel: the learning-rate multiplier at each pull (within the Automagic rails)
+    keel_lookahead_lr_to: float = 0.0  # keel: an absolute lr for every pull, 0 = multiply by keel_lookahead_lr
+    keel_lookahead_lock: bool = False  # keel: after a pull, lower each group's max_lr to the pulled lr for the rest of the run
     keel_lookahead_grace: int = 2  # keel: probes without a gain before a pull (the count starts over after one)
     keel_face_gain: float = 0.0  # keel: face-token gain: a LoRA pair's step is scaled by (the share of its gradient
     #                              from the face's tokens / the median pair's share) ** this; needs region maps with
@@ -1956,6 +1962,14 @@ class TrainConfig:
             raise ValueError(f"automagic_groups must be single or by_type, got {self.automagic_groups!r}")
         if self.automagic_min_lr > self.automagic_max_lr:
             raise ValueError("automagic_min_lr must not be above automagic_max_lr")
+        if self.automagic_lr_reset and effective_optimizer(self)[0] in AUTOMAGIC:
+            if self.automagic_lr_reset_to < 0:
+                raise ValueError("automagic_lr_reset_to must be 0 (start lr) or above")
+            if self.learning_rate >= self.automagic_max_lr:
+                raise ValueError("automagic_lr_reset requires learning_rate to be below automagic_max_lr")
+            reset_lr = self.automagic_lr_reset_to if self.automagic_lr_reset_to > 0 else self.learning_rate
+            if reset_lr >= self.automagic_max_lr:
+                raise ValueError("automagic_lr_reset_to must be below automagic_max_lr")
         if not 2 <= self.automagic_polarity_history <= 64:
             raise ValueError("automagic_polarity_history must be between 2 and 64")
         if self.automagic_clip_threshold <= 0:
@@ -1980,6 +1994,11 @@ class TrainConfig:
             raise ValueError("keel_lookahead_pullback must be above 0 and at most 1")
         if not 0 < self.keel_lookahead_lr <= 1:
             raise ValueError("keel_lookahead_lr must be above 0 and at most 1")
+        if self.keel_lookahead_lr_to < 0:
+            raise ValueError("keel_lookahead_lr_to must be 0 or above")
+        if (effective_optimizer(self)[0] in KEEL and self.keel_lookahead_lr_to > 0
+                and self.keel_lookahead_lr_to >= self.automagic_max_lr):
+            raise ValueError("keel_lookahead_lr_to must be below automagic_max_lr")
         if self.keel_lookahead_grace < 0:
             raise ValueError("keel_lookahead_grace must be 0 or more")
         if self.keel_face_gain < 0:

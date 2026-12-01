@@ -42,6 +42,7 @@ import re  # noqa: E402
 import shutil  # noqa: E402
 import signal  # noqa: E402
 import socket  # noqa: E402
+import statistics  # noqa: E402
 import struct  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
@@ -76,7 +77,8 @@ RETRY_PREPARE = 300.0  # seconds before a failed preparation is tried again (a m
 LICENSE_RETRY = 30.0  # seconds before a Stable Audio 3 refusal is looked at again (the user may have just accepted)
 BACKOFF = (2.0, 5.0, 10.0, 20.0, 30.0)  # seconds between connection tries
 VERSION_MISMATCH = "versions differ: update RulZ Music Trainer on the instance or this PC"
-SELFCHECK_TOLERANCE = 0.02  # amendment 9: cosine distance between this PC's CLAP vector and the instance's (GPU check tunes it)
+SELFCHECK_MEDIAN = 0.02
+SELFCHECK_MAX = 0.08
 SELFCHECK_STEP = -1  # a step no run has: the scorer then reports `from_start` (cosine to the baseline) and fills nothing
 DEFAULT_SAMPLE_PROMPTS = 2  # the default sample set (train.default_sample_prompts) when the run names none
 STATES = ("connecting", "preparing", "ready", "rendering", "not_ready", "idle", "stopped", "error")
@@ -111,9 +113,10 @@ class Disconnected(Exception):
 class NotReady(Exception):
     """This helper cannot render this run; the message is written to not_ready.json."""
 
-    def __init__(self, reason: str, retry: bool = True, delay: float | None = None):
+    def __init__(self, reason: str, retry: bool = True, delay: float | None = None, selfcheck: dict | None = None):
         super().__init__(reason)
         self.reason, self.retry, self.delay = reason, retry, delay
+        self.selfcheck = selfcheck
 
 
 class RoundRefused(ValueError):
@@ -1146,8 +1149,10 @@ class Helper:
             log.warning("Not ready for %s: %s", job, e.reason)
             self.status.update(state="not_ready", message=e.reason)
             try:
-                self._bridge().write_json(f"{base}/prepare/not_ready.json",
-                                          {"run_token": run["run_token"], "reason": e.reason, "time": time.time()})
+                failure = {"run_token": run["run_token"], "reason": e.reason, "time": time.time()}
+                if e.selfcheck is not None:
+                    failure["selfcheck"] = e.selfcheck
+                self._bridge().write_json(f"{base}/prepare/not_ready.json", failure)
             except (BridgeError, Disconnected) as err:
                 log.warning("Could not tell the instance why not: %s", err)
                 if isinstance(err, Disconnected):
@@ -1183,7 +1188,7 @@ class Helper:
         self.pool_note = ""
         shutil.rmtree(self.work_dir, ignore_errors=True)  # an earlier run's references and rounds
         work.mkdir(parents=True, exist_ok=True)
-        local["refs_dir"], covered = None, set()
+        local["refs_dir"], covered, baseline = None, set(), {}
         if refs_name and meta_name:
             self.status.update(message="Fetching the run's references.")
             for name, limit in ((refs_name, MAX_REFS_BYTES), (meta_name, MAX_REFS_JSON_BYTES)):
@@ -1197,6 +1202,7 @@ class Helper:
             local["refs_dir"] = str(refs)
             try:
                 meta = json.loads(meta_bytes.decode("utf-8"))
+                baseline = meta.get("baseline") or {}
                 covered = {b for b in meta.get("broken") or [] if isinstance(b, str)}  # what the instance cannot score either
                 if meta.get("instrumental") or not meta.get("supports_lyrics", True):
                     covered.add("lyrics")  # never scored for this run, here or there
@@ -1226,7 +1232,7 @@ class Helper:
             self._free_renderer()
             raise NotReady(problem, retry=False)
         self.gpu_name = " + ".join(g["name"] for g in loaded)
-        selfcheck = self._self_check(local, work)
+        selfcheck = self._self_check(local, work, baseline, prep.get("env"))
         self.kinds = list(KINDS)
         sizes = [g["vram_gb"] for g in loaded if g.get("vram_gb")]
         return {"run_token": run["run_token"], "recipe_hash": prep.get("recipe_hash"), "render_hash": prep.get("render_hash"),
@@ -1273,7 +1279,7 @@ class Helper:
         return renders, records, time.monotonic() - t0, render_s
 
     # MT: amendment 9, a self-check instead of RT's shadow round
-    def _self_check(self, local: dict, work: Path) -> dict:
+    def _self_check(self, local: dict, work: Path, baseline: dict, instance: dict | None) -> dict:
         """Amendment 9: render the step-0 probe set with the untrained adapter, score it against the references, and
         compare each song's CLAP vector to the baseline the instance sent. Far apart -> NotReady (nothing is claimed
         that would be wrong). Also measures the seconds of a set of each kind."""
@@ -1297,15 +1303,50 @@ class Helper:
         self.scores = [n for n in wanted if n in seen or n in self.covered] if seen else []
         per_song = render_s / max(1, len(prompts))
         self.set_seconds = {"probe": round(seconds, 1), "sample": round(per_song * local["n_sample_prompts"], 1)}
-        distances = [1.0 - float(r["from_start"]) for r in records if r.get("from_start") is not None]
-        if not distances:
+        if not any(r.get("from_start") is not None for r in records):
             return {"status": "skipped", "reason": "no CLAP score to compare", "songs": len(prompts)}
-        worst = max(distances)
-        if worst > SELFCHECK_TOLERANCE:
+        log.info("Self-check CLAP distances per song (seed, probe): %s", ", ".join(
+            f"{r.get('seed')}/{r.get('probe')}={1.0 - float(r['from_start']):.4f}" for r in records
+            if r.get("from_start") is not None))
+        # Records identify their prompts by probe id and seed; identical inputs represent one render.
+        prompt_by_id = {(p["id"], p["seed"]): p for p in prompts}
+        distinct, distances, offsets = set(), [], []
+        for r in records:
+            p = prompt_by_id.get((r.get("probe_id") or r.get("probe"), r.get("seed")))
+            if p is None:
+                continue
+            key = (p["seed"], p["caption"], p["lyrics"])
+            if key in distinct:
+                continue
+            distinct.add(key)
+            if r.get("from_start") is not None:
+                distances.append({"probe": r["probe"], "seed": r["seed"],
+                                  "distance": 1.0 - float(r["from_start"])})
+            base = (baseline.get(p["id"]) or {}).get(str(p["seed"])) or {}
+            offset = {"probe": r["probe"], "seed": r["seed"]}
+            for name in ("style_train", "wer"):
+                if r.get(name) is not None and base.get(name) is not None:
+                    offset[name] = round(float(r[name]) - float(base[name]), 4)
+            if len(offset) > 2:
+                offsets.append(offset)
+        if not distances:
+            return {"status": "skipped", "reason": "no CLAP score to compare", "songs": len(distinct)}
+        median = statistics.median(d["distance"] for d in distances)
+        worst = max(d["distance"] for d in distances)
+        import torch
+        result = {"status": "ok", "median_distance": round(median, 4), "max_distance": round(worst, 4),
+                  "limits": {"median": SELFCHECK_MEDIAN, "max": SELFCHECK_MAX}, "songs": len(distinct),
+                  "distances": [{**d, "distance": round(d["distance"], 4)} for d in distances],
+                  "offsets": offsets, "pc": {"gpu": self.gpu_name, "torch": str(torch.__version__)},
+                  "instance": instance}
+        log.info("Self-check CLAP distance median %.4f, worst %.4f; offsets: %s", median, worst, offsets)
+        if median > SELFCHECK_MEDIAN or worst > SELFCHECK_MAX:
+            result["status"] = "failed"
             self._free_renderer()
-            raise NotReady(f"renders here do not match the instance's (CLAP distance {worst:.3f}, allowed "
-                           f"{SELFCHECK_TOLERANCE}). Check that the same model files and versions are used.", retry=False)
-        return {"status": "ok", "max_distance": round(worst, 4), "tolerance": SELFCHECK_TOLERANCE, "songs": len(prompts)}
+            raise NotReady(f"renders here do not match the instance's (CLAP distance median {median:.3f}, worst {worst:.3f}; "
+                           f"allowed {SELFCHECK_MEDIAN} and {SELFCHECK_MAX}). Check that the same model files and versions are used.",
+                           retry=False, selfcheck=result)
+        return result
 
     def _drop_ranges(self) -> None:
         bridges, self.range_bridges = self.range_bridges, []

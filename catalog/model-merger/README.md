@@ -160,7 +160,11 @@ result is a report the **Mixes** section uses.
 - **What it runs:** your workflow, reduced to what its image output needs (other outputs, previews and LLM or vision
   prompt nodes are left out, as on the Sweep page). It needs a **Load Diffusion Model** node. The model files the
   workflow loads (text encoder, VAE, LoRAs) must be in your models folder; the check lists them with found or
-  missing.
+  missing. Images, videos and audio loaded by the workflow are found in ComfyUI's input folder and sent with the job
+  (or its output or temp folder when specified). A video workflow works too: its decoded frames are used instead of the video.
+- **Custom nodes:** a workflow that uses nodes from a node pack needs **Load my custom nodes** on the Server page;
+  without it the measure stops and names the missing node. The model-device nodes (Select Model, CLIP and VAE Device)
+  are bypassed, because the measure runs on the device you pick here.
 - **Device:** pick a GPU or the CPU; no device is chosen for you. GPU numbers are the ones `nvidia-smi` shows. nvfp4
   speed can only be timed on an RTX 50-series card; on other cards its error is still measured. The CPU works but
   takes hours and gives no speed numbers.
@@ -232,7 +236,7 @@ file, and compares each image with the original's.
 
 **Where: Rented GPU (vast.ai)** in the Measure section runs the same measurement on a GPU rented on vast.ai, for a
 model too large for your own cards. The bundled engine rents the machine, uploads what it needs, measures, brings the
-report back and destroys the machine. Example: Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed, all three
+report back and destroys the machine. Workflow input images, videos and audio are uploaded to the rented machine too. Example: Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed, all three
 files from Hugging Face) on an RTX 5090 at $0.685 per hour took 10 minutes and cost $0.12, about 4 of them for
 setting up the machine and downloading.
 

@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import torch
 
 from . import race as race_mod
+from .config import AUTOMAGIC, effective_optimizer
 from .multigpu import SpeedMeter, job_order, split_batches, step_seconds
 
 log = logging.getLogger("rulztrainer")
@@ -333,6 +334,8 @@ class RaceParallelMixin:
                 if lr_mult != 1.0:
                     for g, lr0 in zip(st["optimizer"].param_groups, saved_lrs):
                         g["lr"] = lr0
+                if effective_optimizer(cfg)[0] in AUTOMAGIC and cfg.automagic_lr_reset:
+                    self._maybe_reset_lr(cfg, st["optimizer"])
                 if st["ema"] is not None:
                     st["ema"].update(step_images[v.idx])
                 if cfg.weight_noise > 0:  # on the configuration's own LoRA, before attach hands it to the replicas
@@ -352,7 +355,7 @@ class RaceParallelMixin:
         self._rp_log(lanes, by_lane, current_lr)
 
     def _rp_log(self, lanes, by_lane, current_lr) -> None:
-        from .trainer import format_grad_norm, round_norms
+        from .trainer import LR_READ_EVERY, format_grad_norm, round_norms
 
         elapsed = time.time() - self.rp_t0
         total = self.race.estimate["total"]
@@ -362,6 +365,8 @@ class RaceParallelMixin:
             losses = st["losses"]
             avg = sum(losses[-50:]) / len(losses[-50:])
             lr_now = current_lr(st["optimizer"], st["scheduler"])
+            if st["step"] % LR_READ_EVERY == 0 and effective_optimizer(v.cfg)[0] in AUTOMAGIC and v.cfg.automagic_lr_reset:
+                self._poll_lr_resets(v.cfg, st["optimizer"], who=f"[{v.name}] ")
             if st["step"] % 5 == 0 or self.rp_done <= len(lanes):
                 last = self.rp_times[-5:]
                 where = "+".join(str(self.replicas[r][2]) for r in reps)

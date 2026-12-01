@@ -1852,6 +1852,13 @@ learning has stalled. Set `automagic_min_lr: 1e-8` for the old behaviour (the Ke
 picked: ai-toolkit's author advised staying on Automagic 3 until a rework (8 November 2026), and a P-H3-Image run it
 ruined trained fine on Automagic 3. Both were ai-toolkit's v4; this port's changes below are untested against them.
 
+**Reset lr at Max lr** (`automagic_lr_reset`, off by default; `automagic_lr_reset_to: 0` = the start rate): opt-in for
+Automagic 3, Automagic 4 and every Keel variant (silently ignored with other optimizers). Each time a param group's
+adapted rate reaches `automagic_max_lr`, it drops back to `automagic_lr_reset_to` (or `learning_rate` when 0) and
+training continues, forming a saw-tooth. With `automagic_groups: by_type`, only the group that hit the ceiling resets.
+The reset value must be below `automagic_max_lr`; if it is below the floor (`automagic_min_lr`), the run warns once and
+the reset lands on the floor. Both keys can be raced; not measured yet.
+
 **With LoRA Isolation** (and its pull-back on, `dop_weight` above 0) an Automagic or Keel pick trains with AdamW instead (at the learning rate when it is between
 1e-6 and 1e-3, else 2e-4; after Fizgig 9.7.6): Isolation's pull-back step every `dop_every` steps flips each weight's
 update, and Automagic reads that as overshooting and lowers its rate to the floor (Fizgig measured 1e-8 from the second
@@ -1975,17 +1982,22 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   a crop's gradient is tiny with a random sign, a full vote against it under the sign rule and almost none under the
   magnitude rule. `auto` is sign for `keel` and magnitude for `keel_fb`. The mean gate is logged every 250 steps;
   the copy check (`copy_check: on`) is where its effect on memorised backgrounds shows.
-- **Lookahead** (`keel_lookahead` off, `keel_lookahead_pullback` 0.5, `keel_lookahead_lr` 0.7, `keel_lookahead_grace`
-  2): the likeness probes with the held-out judge are the one signal nothing trains on, and lookahead (Zhang et al.
-  2019) keeps slow weights and pulls the fast weights toward them; here the probe decides. Keel keeps an fp32 anchor
-  copy of every trained tensor in its state (parked, moved and relayed with the rest): the first probe sets it, a
-  probe that beats the anchor's smoothed score by the noise band moves it to the weights that scored (the weight
-  average when `lora_ema` is on), and after more than `keel_lookahead_grace` probes without a gain the weights are
-  pulled `keel_lookahead_pullback` of the way back toward the anchor (the average too) and every Automagic lr mirror
-  is multiplied by `keel_lookahead_lr`; the second moments and sign histories stay. No pull while the score rose
-  since the previous probe, so a slow climb is never pulled and an oscillating run is damped to its best. One fp32
-  copy of the LoRA; needs probes with face references. With `probe_async` the anchor is the copy that was sent to
-  the probe GPU, and the decision lands up to `probe_every` steps later, on the weights of that moment.
+- **Lookahead** (`keel_lookahead` off, `keel_lookahead_pullback` 0.5, `keel_lookahead_lr` 0.7, `keel_lookahead_lr_to`
+  0, `keel_lookahead_lock` off, `keel_lookahead_grace` 2): the likeness probes with the held-out judge are the one
+  signal nothing trains on, and lookahead (Zhang et al. 2019) keeps slow weights and pulls the fast weights toward
+  them; here the probe decides. Keel keeps an fp32 anchor copy of every trained tensor in its state (parked, moved and
+  relayed with the rest): the first probe sets it, a probe that beats the anchor's smoothed score by the noise band
+  moves it to the weights that scored (the weight average when `lora_ema` is on), and after more than
+  `keel_lookahead_grace` probes without a gain the weights are pulled `keel_lookahead_pullback` of the way back toward
+  the anchor (the average too) and every Automagic lr mirror is multiplied by `keel_lookahead_lr`; the second moments
+  and sign histories stay. Set `keel_lookahead_lr_to` above 0 to set every lr mirror to that absolute rate at each pull
+  instead of multiplying (clamped to `[automagic_min_lr, automagic_max_lr]`; must be below `automagic_max_lr`, and may
+  be below `learning_rate`). Turn `keel_lookahead_lock` on so each pull also lowers every group's `max_lr` ceiling to
+  the pulled rate for the rest of the run (persisted across a resume), preventing Keel from climbing back to the
+  original ceiling (a full fine-tune's next layer window starts from the configured ceiling again). No pull while the score rose since the previous probe, so a slow climb is never pulled and an
+  oscillating run is damped to its best. One fp32 copy of the LoRA; needs probes with face references. With
+  `probe_async` the anchor is the copy that was sent to the probe GPU, and the decision lands up to `probe_every` steps
+  later, on the weights of that moment.
 - **Face-token gain** (`keel_face_gain` off, `keel_face_gain_max` 2, `keel_face_gain_beta` 0.9): weights whose
   gradient mostly flows through the face's tokens take a larger step, weights serving the background a smaller one.
   A tap in every LoRA layer (armed per micro-batch with each sample's face box from its region map, so it needs
@@ -4760,7 +4772,7 @@ took about 20 s on that card (from a warm disk cache); the folder's 58 GB are ne
   (`to_q` with `add_q_proj`, `ff` with `ff_context`, ...). In the last block the text stream's query, attention
   output and feed-forward layers reach no output, so they are left out. **Token refiner** adds the 4 text-refiner
   blocks.
-- **Keel's face gain and Hull's region gains (changed in 4.23.0).** Before 4.23.0 they did nothing on PAN 2: they
+- **Keel's face gain and Hull's region gains (changed in 4.25.0).** Before 4.25.0 they did nothing on PAN 2: they
   counted the picture in latent cells while each PAN 2 token holds 2 x 2 of them, so no layer matched. They now work
   on the video stream's layers (a token is a face token when any of its cells is; its region gain is its cells'
   mean) and skip the text stream. A PAN 2 run with `keel_face_gain` or Hull's region gains on trains differently
@@ -4806,7 +4818,7 @@ subject's `display_name`.
 **Licence.** IFM releases the code under Apache-2.0; check the model page for the terms of the weights before
 sharing a LoRA or converted files.
 
-## Wan 2.2 TI2V-5B: text-to-video LoRAs (since 4.23.0)
+## Wan 2.2 TI2V-5B: text-to-video LoRAs (since 4.25.0)
 
 RulZ AI Trainer trains text-to-video LoRAs for [Wan-AI/Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B)
 (Apache-2.0, not gated), Wan-AI's 5B, 30-block video model. Pick the **Wan 2.2 TI2V-5B** preset (`wan22_5b`).

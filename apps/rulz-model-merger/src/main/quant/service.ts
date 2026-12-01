@@ -77,10 +77,12 @@ import {
   buildCheckEnvScript,
   buildDeleteCapturesScript,
   buildFindFilesScript,
+  buildFindInputFilesScript,
   buildJobJson,
   buildMeasureScript,
   deviceIssues,
   flattenLoaderNames,
+  flattenInputNames,
   measureJobName,
   measureRuns,
   measureWarnings,
@@ -89,10 +91,12 @@ import {
   parseCaptureSize,
   parseCheckEnv,
   parseFoundFiles,
+  parseFoundInputFiles,
   parseMeasureLine,
   safeModelName,
   validateMeasureRequest,
   workflowFiles,
+  workflowInputFiles,
   type WorkflowFile
 } from './measure'
 import {
@@ -293,6 +297,7 @@ interface MeasurePrep {
   modelNode: string
   workflow: Record<string, unknown>
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
+  inputFiles: Array<{ source: string; name: string }>
   systemdRun: boolean
   /** target "vast": bytes of the local files mqo uploads. */
   uploadBytes?: number | null
@@ -309,6 +314,7 @@ interface VerifyPrep {
   modelNode: string
   workflow: Record<string, unknown>
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
+  inputFiles: Array<{ source: string; name: string }>
   systemdRun: boolean
   lpips: boolean
 }
@@ -741,6 +747,7 @@ export class QuantService extends EventEmitter {
     workflow: Record<string, unknown> | null
     modelNode: string | null
     resolved: Array<{ comfy_folder: string; name: string; source: string }>
+    inputFiles: Array<{ source: string; name: string }>
     extraFiles: QuantMeasureCheck['extraFiles']
     workflowWarnings: string[]
   }> {
@@ -749,6 +756,7 @@ export class QuantService extends EventEmitter {
     let workflowWarnings: string[] = []
     const extraFiles: QuantMeasureCheck['extraFiles'] = []
     const resolved: Array<{ comfy_folder: string; name: string; source: string }> = []
+    const inputFiles: Array<{ source: string; name: string }> = []
     if (typeof workflowPath === 'string' && workflowPath.trim() !== '') {
       try {
         const text = await this.readLocal(workflowPath, WORKFLOW_MAX_BYTES)
@@ -784,13 +792,28 @@ export class QuantService extends EventEmitter {
             else add('block', 'file-missing', `The workflow loads ${f.name} (${f.comfyFolder}), which was not found in the models folder.`)
           })
           workflow = flattenLoaderNames(pruned, found.files)
+          const inputs = workflowInputFiles(pruned as never)
+          const badInput = inputs.find((f) => !safeModelName(f.relativePath) || /[\x00-\x1f]/.test(f.relativePath))
+          if (badInput) add('block', 'input-name', `The workflow names an input file ("${badInput.relativePath}") that is not inside a ComfyUI folder.`)
+          else if (inputs.length) {
+            const root = parseComfyRoot((await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })).stdout)
+            if (!root) throw new Error('The ComfyUI folder was not found in WSL.')
+            const paths = inputs.map((f) => `${root.replace(/\/+$/, '')}/${f.folder}/${f.relativePath.replace(/\\/g, '/')}`)
+            const locations = parseFoundInputFiles((await this.d.wsl.run(s.distro, buildFindInputFilesScript(paths), { timeoutMs: 30000 })).stdout)
+            inputs.forEach((f, i) => {
+              const source = locations.get(i)
+              if (source) inputFiles.push({ source, name: f.name })
+              else add('block', 'input-missing', `The workflow reads ${f.relativePath} from ComfyUI's ${f.folder} folder, which was not found.`)
+            })
+            workflow = flattenInputNames(workflow, inputs)
+          }
           modelNode = loaderId
         }
       } catch (e) {
         add('block', 'workflow', (e as Error).message)
       }
     }
-    return { workflow, modelNode, resolved, extraFiles, workflowWarnings }
+    return { workflow, modelNode, resolved, inputFiles, extraFiles, workflowWarnings }
   }
 
   /** The NVIDIA cards and their compute capabilities when a GPU is chosen. */
@@ -868,7 +891,7 @@ export class QuantService extends EventEmitter {
     const prep: MeasurePrep | null =
       blocked || !modelsAbs || !modelPath || !workflow || !modelNode
         ? null
-        : { modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, systemdRun: env.systemdRun }
+        : { modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun }
     return { check: { issues, extraFiles, workflowWarnings, runs }, prep }
   }
 
@@ -972,7 +995,7 @@ export class QuantService extends EventEmitter {
 
     // local files that go up to the machine
     let uploadBytes = remoteModel ? 0 : modelBytes
-    const localExtras = resolved.filter((f) => f.source.startsWith('/'))
+    const localExtras = [...resolved.filter((f) => f.source.startsWith('/')), ...wf.inputFiles]
     if (localExtras.length) {
       try {
         const r = await this.d.wsl.run(s.distro, buildFileSizesScript(localExtras.map((f) => f.source)), { timeoutMs: 30000 })
@@ -1001,7 +1024,7 @@ export class QuantService extends EventEmitter {
     const prep: MeasurePrep | null =
       blocked || !workflow || !modelNode || (!remoteModel && !modelPath)
         ? null
-        : { modelsAbs: modelsAbs ?? '', modelPath: modelPath ?? '', modelNode, workflow, extraFiles: resolved, systemdRun: false, uploadBytes }
+        : { modelsAbs: modelsAbs ?? '', modelPath: modelPath ?? '', modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: false, uploadBytes }
     return { check: { issues, extraFiles: wf.extraFiles, workflowWarnings: wf.workflowWarnings, runs, uploadBytes }, prep }
   }
 
@@ -1028,7 +1051,7 @@ export class QuantService extends EventEmitter {
     const runDir = await this.makeRunDir(s, `dry-${this.newJobId()}`.slice(0, 64))
     const jobJson = buildJobJson(
       req,
-      { name: measureJobName(vastSourceName(req)), modelPath: prep.modelPath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, runDir, comfyRoot: '' },
+      { name: measureJobName(vastSourceName(req)), modelPath: prep.modelPath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot: '' },
       s.loadCustomNodes
     )
     await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
@@ -1294,7 +1317,7 @@ export class QuantService extends EventEmitter {
       }
       const jobJson = buildJobJson(
         req,
-        { name: measureJobName(vast ? vastSourceName(req) : req.source), modelPath: prep.modelPath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, runDir, comfyRoot },
+        { name: measureJobName(vast ? vastSourceName(req) : req.source), modelPath: prep.modelPath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot },
         s.loadCustomNodes
       )
       await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
@@ -1494,7 +1517,7 @@ export class QuantService extends EventEmitter {
     const prep: VerifyPrep | null =
       blocked || !modelsAbs || !targetPath || !sourceAbs || !facts || !wf.workflow || !wf.modelNode
         ? null
-        : { modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, systemdRun: env.systemdRun, lpips: !!env.lpips }
+        : { modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun, lpips: !!env.lpips }
     return done(prep)
   }
 
@@ -1522,7 +1545,7 @@ export class QuantService extends EventEmitter {
       if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
       const jobJson = buildVerifyJobJson(
         req,
-        { name: verifyJobName(req.target), modelPath: prep.sourcePath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, runDir, comfyRoot, lpips: prep.lpips },
+        { name: verifyJobName(req.target), modelPath: prep.sourcePath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot, lpips: prep.lpips },
         s.loadCustomNodes
       )
       await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)

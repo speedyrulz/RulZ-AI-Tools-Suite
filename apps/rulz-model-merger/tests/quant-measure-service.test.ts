@@ -303,6 +303,19 @@ describe('loadWorkflow', () => {
 })
 
 describe('checkMeasure', () => {
+  it('blocks missing and unsafe workflow inputs before starting', async () => {
+    const f = setup()
+    const wf = workflow() as Record<string, { class_type: string; inputs: Record<string, unknown> }>
+    wf['21'] = { class_type: 'LoadImage', inputs: { image: 'pasted/x.png [output]' } }
+    wf['12'].inputs.image = ['21', 0]
+    f.files[WF_PATH] = JSON.stringify(wf)
+    const missing = await f.svc.checkMeasure(mreq())
+    expect(codes(missing)).toContain('block:input-missing')
+    expect(missing.issues.find((i) => i.code === 'input-missing')?.message).toContain("pasted/x.png from ComfyUI's output folder")
+    wf['21'].inputs.image = '../x.png'
+    f.files[WF_PATH] = JSON.stringify(wf)
+    expect(codes(await f.svc.checkMeasure(mreq()))).toContain('block:input-name')
+  })
   it('a good request has no block; it lists the extra files and the runs', async () => {
     const f = setup()
     const c = await f.svc.checkMeasure(mreq())
@@ -366,6 +379,29 @@ describe('checkMeasure', () => {
 })
 
 describe('startMeasure', () => {
+  it('sends workflow inputs and rewrites their names in the saved workflow', async () => {
+    const f = setup()
+    const wf = workflow() as Record<string, { class_type: string; inputs: Record<string, unknown> }>
+    wf['21'] = { class_type: 'LoadImage', inputs: { image: 'pasted/x.png' } }
+    wf['22'] = { class_type: 'LoadImage', inputs: { image: 'x.png [output]' } }
+    wf['12'].inputs.image = ['21', 0]
+    wf['12'].inputs.other = ['22', 0]
+    f.files[WF_PATH] = JSON.stringify(wf)
+    f.present.add('/home/jeff/ComfyUI/input/pasted/x.png')
+    f.present.add('/home/jeff/ComfyUI/output/x.png')
+    await f.svc.startMeasure(mreq())
+    const job = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/job.json`)!.text)
+    expect(job.input_files).toEqual([
+      { source: '/home/jeff/ComfyUI/input/pasted/x.png', name: 'x.png' },
+      { source: '/home/jeff/ComfyUI/output/x.png', name: '2_x.png' }
+    ])
+    const saved = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/workflow.json`)!.text)
+    expect(saved['21'].inputs.image).toBe('x.png')
+    expect(saved['22'].inputs.image).toBe('2_x.png')
+    await until(() => f.spawned.length === 1, 'spawn')
+    f.spawned[0].close(2)
+    await until(() => lastM(f).status === 'error', 'end')
+  })
   it('refuses a block and an unconfirmed confirm code, accepts a confirmed one', async () => {
     const f = setup()
     await expect(f.svc.startMeasure(mreq({ prompts: [] }))).rejects.toThrow(/prompts/)
@@ -389,6 +425,7 @@ describe('startMeasure', () => {
     expect(wf['3'].inputs.vae_name).toBe('vae.safetensors')
     expect(wf['4'].inputs.text).toBe('a red fox')
     const jobJson = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/job.json`)!.text)
+    expect(jobJson).not.toHaveProperty('input_files')
     expect(jobJson).toMatchObject({
       schema: 'mqo/1',
       kind: 'job',

@@ -139,6 +139,51 @@ export function baseName(name: string): string {
   return parts[parts.length - 1]
 }
 
+export interface WorkflowInputFile {
+  readers: Array<{ nodeId: string; input: string }>
+  folder: 'input' | 'output' | 'temp'
+  relativePath: string
+  name: string
+}
+
+/** Input assets read by supported ComfyUI loaders, with distinct names for the staged input folder. */
+export function workflowInputFiles(nodes: Nodes): WorkflowInputFile[] {
+  const loaders: Record<string, { input: string; folder: WorkflowInputFile['folder'] }> = {
+    LoadImage: { input: 'image', folder: 'input' }, LoadImageMask: { input: 'image', folder: 'input' },
+    LoadImageOutput: { input: 'image', folder: 'output' }, LoadVideo: { input: 'file', folder: 'input' },
+    LoadAudio: { input: 'audio', folder: 'input' }, VHS_LoadVideo: { input: 'video', folder: 'input' },
+    VHS_LoadAudioUpload: { input: 'audio', folder: 'input' }
+  }
+  const files = new Map<string, WorkflowInputFile>()
+  const names = new Set<string>()
+  for (const [nodeId, node] of Object.entries(nodes)) {
+    const loader = loaders[node.class_type]
+    if (!loader) continue
+    const value = node.inputs[loader.input]
+    if (typeof value !== 'string' || !value.trim()) continue
+    const annotation = / \[(input|output|temp)\]$/.exec(value)
+    const folder = (annotation?.[1] ?? loader.folder) as WorkflowInputFile['folder']
+    const relativePath = annotation ? value.slice(0, -annotation[0].length) : value
+    const key = `${folder}\0${relativePath.replace(/\\/g, '/')}`
+    const hit = files.get(key)
+    if (hit) { hit.readers.push({ nodeId, input: loader.input }); continue }
+    const base = baseName(relativePath)
+    let name = base
+    for (let i = 2; names.has(name.toLowerCase()); i++) name = `${i}_${base}`
+    names.add(name.toLowerCase())
+    files.set(key, { readers: [{ nodeId, input: loader.input }], folder, relativePath, name })
+  }
+  return [...files.values()]
+}
+
+export function flattenInputNames(workflow: Record<string, unknown>, files: WorkflowInputFile[]): Record<string, unknown> {
+  const out = JSON.parse(JSON.stringify(workflow)) as Nodes
+  for (const file of files) for (const reader of file.readers) {
+    if (out[reader.nodeId]) out[reader.nodeId].inputs[reader.input] = file.name
+  }
+  return out
+}
+
 /**
  * Two workflow files of one folder that would get the same plain name once the folders are dropped (mqo gives ComfyUI
  * one folder per file, so the workflow names its files by their plain names). Returns the clashing names.
@@ -177,6 +222,7 @@ export interface MeasureJobParts {
   modelPath: string
   modelNode: string
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
+  inputFiles?: Array<{ source: string; name: string }>
   runDir: string
   comfyRoot: string
 }
@@ -197,6 +243,7 @@ export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadC
     workflow: 'workflow.json',
     // For a rental the caller has already put each file's remote source (from extraSources) in place of its path.
     extra_files: p.extraFiles,
+    ...(p.inputFiles?.length ? { input_files: p.inputFiles } : {}),
     model_node: p.modelNode,
     calibration: {
       prompts: req.prompts.map((t) => t.trim()),
@@ -298,6 +345,15 @@ export function parseFoundFiles(stdout: string): Map<number, string> {
     if (m) out.set(Number(m[1]), m[2])
   }
   return out
+}
+
+/** Check absolute input paths in one WSL call using the same protocol as model file checks. */
+export function buildFindInputFilesScript(paths: string[]): string {
+  return buildFindFilesScript('', paths.map((path) => [path.replace(/^\//, '')]))
+}
+
+export function parseFoundInputFiles(stdout: string): Map<number, string> {
+  return parseFoundFiles(stdout)
 }
 
 /** `du -sb` of the calibration folder: RULZ_DU=<bytes> (0 when the folder is missing). */

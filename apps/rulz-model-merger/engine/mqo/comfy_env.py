@@ -21,7 +21,7 @@ from pathlib import Path
 
 DEFAULT_ROOT = "/home/jeff/ComfyUI"
 
-_STATE: dict = {"root": None, "device": None, "nodes": False}
+_STATE: dict = {"root": None, "device": None, "nodes": False, "custom_nodes": False}
 
 
 def default_root() -> Path:
@@ -89,6 +89,7 @@ def setup(comfy_root, device="cpu", *, init_nodes: bool = False, load_custom_nod
 
         asyncio.run(nodes.init_extra_nodes(init_custom_nodes=load_custom_nodes, init_api_nodes=False))
         _STATE["nodes"] = True
+        _STATE["custom_nodes"] = bool(load_custom_nodes)
 
 
 def ensure(init_nodes: bool = False) -> None:

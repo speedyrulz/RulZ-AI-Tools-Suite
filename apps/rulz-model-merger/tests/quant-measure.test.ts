@@ -7,10 +7,12 @@ import {
   buildCheckEnvScript,
   buildDeleteCapturesScript,
   buildFindFilesScript,
+  buildFindInputFilesScript,
   buildJobJson,
   buildMeasureScript,
   deviceIssues,
   flattenLoaderNames,
+  flattenInputNames,
   measureRuns,
   measureWarnings,
   nameClashes,
@@ -18,11 +20,14 @@ import {
   parseCheckEnv,
   parseComputeCaps,
   parseFoundFiles,
+  parseFoundInputFiles,
   parseMeasureLine,
   safeModelName,
   validateMeasureRequest,
-  workflowFiles
+  workflowFiles,
+  workflowInputFiles
 } from '../src/main/quant/measure'
+import { buildVerifyJobJson } from '../src/main/quant/verify'
 
 const s = { ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }
 const RUN = '/home/jeff/.rulz-model-merger/quant/q-1'
@@ -86,6 +91,31 @@ describe('validateMeasureRequest', () => {
 })
 
 describe('workflow files', () => {
+  it('finds and rewrites supported inputs, annotations, duplicates and case-insensitive clashes', () => {
+    const nodes = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'pasted/x.png' } },
+      '2': { class_type: 'LoadImageMask', inputs: { image: 'pasted/x.png [input]' } },
+      '3': { class_type: 'LoadImage', inputs: { image: 'x.png [output]' } },
+      '4': { class_type: 'LoadImageOutput', inputs: { image: 'X.png' } },
+      '5': { class_type: 'LoadVideo', inputs: { file: 'v.mp4 [temp]' } },
+      '6': { class_type: 'LoadAudio', inputs: { audio: 'a.wav' } },
+      '7': { class_type: 'VHS_LoadVideo', inputs: { video: 'v2.mp4' } },
+      '8': { class_type: 'VHS_LoadAudioUpload', inputs: { audio: 'b.wav' } },
+      '9': { class_type: 'VHS_LoadImagesPath', inputs: { directory: 'ignored' } }
+    }
+    const files = workflowInputFiles(nodes)
+    expect(files.map((f) => [f.folder, f.relativePath, f.name])).toEqual([
+      ['input', 'pasted/x.png', 'x.png'], ['output', 'x.png', '2_x.png'], ['output', 'X.png', '3_X.png'],
+      ['temp', 'v.mp4', 'v.mp4'], ['input', 'a.wav', 'a.wav'], ['input', 'v2.mp4', 'v2.mp4'], ['input', 'b.wav', 'b.wav']
+    ])
+    expect(files[0].readers).toEqual([{ nodeId: '1', input: 'image' }, { nodeId: '2', input: 'image' }])
+    const flat = flattenInputNames(nodes, files) as typeof nodes
+    expect(flat['2'].inputs.image).toBe('x.png')
+    expect(flat['3'].inputs.image).toBe('2_x.png')
+    expect(nodes['3'].inputs.image).toBe('x.png [output]')
+    expect(buildFindInputFilesScript(["/c/input/it's.png"])).toContain("'/c/input/it'\\''s.png'")
+    expect(parseFoundInputFiles('RULZ_XFILE|0|/c/input/x.png\n').get(0)).toBe('/c/input/x.png')
+  })
   it('lists the loaders of the pruned workflow, not the unused LoRA, and flattens folder names', () => {
     const wf = qwenWorkflow()
     const info = inspectTemplate(wf, 'C:\\w.json')
@@ -132,6 +162,15 @@ describe('workflow files', () => {
 })
 
 describe('job.json', () => {
+  it('adds input files only when supplied for measure and verify', () => {
+    const parts = { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }
+    const inputs = [{ source: '/c/input/x.png', name: 'x.png' }]
+    expect(buildJobJson(req(), parts, false)).not.toHaveProperty('input_files')
+    expect(buildJobJson(req(), { ...parts, inputFiles: inputs }, false).input_files).toEqual(inputs)
+    const verifyReq = { ...req(), referenceInt8: false } as never
+    expect(buildVerifyJobJson(verifyReq, { ...parts, lpips: false }, false)).not.toHaveProperty('input_files')
+    expect(buildVerifyJobJson(verifyReq, { ...parts, inputFiles: inputs, lpips: false }, false).input_files).toEqual(inputs)
+  })
   it('follows the mqo contract and holds no secret', () => {
     const job = buildJobJson(
       req({ maxRamGb: 40, minFreeRamGb: 8, prompts: [' a ', 'b'] }),
