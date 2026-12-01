@@ -84,7 +84,7 @@ def test_klein_and_ideogram_mu():
 
 
 def test_reference_mode_is_not_shifted():
-    for family in ("krea2", "moss_image", "zimage"):
+    for family in ("krea2", "moss_image", "zimage", "wan22_5b"):
         a = draw(timestep_sampling="reference", arch=family)
         b = draw(timestep_sampling="reference", arch=family, resolution_shift=True)
         assert torch.equal(a, b), family

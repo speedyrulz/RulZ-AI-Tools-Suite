@@ -47,13 +47,9 @@ class Attention(nn.Module):
             q, k = rotate(q), rotate(k)
         q, k, v = (z.transpose(1, 2) for z in (q, k, v))
         tap = getattr(self, '_rz_tap', None)
-        if tap is not None and context is not None:
-            grid = getattr(self, 'rz_grid', None)
-            if grid is not None:
-                qtap = q.unflatten(2, grid).repeat_interleave(2, 2).repeat_interleave(2, 3).flatten(2, 3)
-            else:
-                qtap = q
-            tap(qtap, k)
+        grid = getattr(self, 'rz_grid', None)  # (token rows, columns) of a still; None on a clip: no tap
+        if tap is not None and context is not None and grid is not None:
+            tap(q.unflatten(2, grid).repeat_interleave(2, 2).repeat_interleave(2, 3).flatten(2, 3), k)
         return self.o(sdpa(q, k, v).transpose(1, 2).flatten(2).to(x.dtype))
 
 
@@ -160,10 +156,14 @@ class Wan22Transformer(nn.Module):
         proj = self.time_projection[1](F.silu(t).to(_wdtype(self.time_projection[1]))).float().unflatten(-1, (6, -1))
         context = self.text_embedding(encoder_hidden_states.to(device=device, dtype=_wdtype(self.text_embedding[0])))
         x = self.patch_embedding(hidden_states.to(_wdtype(self.patch_embedding))).flatten(2).transpose(1, 2).contiguous()
-        taps = getattr(self, '_rz_taps', None) if not clip else None
+        taps = getattr(self, '_rz_taps', None)
         if taps is not None:
+            # a clip clears the grid a still left behind, so an installed attention tap is not called with it
             for block in self.blocks:
-                block.cross_attn.rz_grid = sizes[1:]
+                block.cross_attn.rz_grid = None if clip else sizes[1:]
+            if clip:
+                taps = None
+        if taps is not None:
             if taps.armed:
                 taps.set_layout(0, (0, height * width), (0, context.shape[1]), None)
         for i, block in enumerate(self.blocks):

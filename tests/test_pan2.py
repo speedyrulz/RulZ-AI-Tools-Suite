@@ -261,6 +261,12 @@ def test_alignment_taps_read_the_image_tokens_on_their_latent_cells():
     probs = taps.attn[1][1]
     assert torch.allclose(probs.sum(-1), torch.ones(24), atol=1e-5) and float(probs[:, 4:].abs().max()) == 0.0
     taps.end()
+    # a clip after the still (a mixed dataset): the still's grid must not reach it, and no tap runs on a clip
+    taps.begin([[1, 2]])
+    with torch.no_grad():
+        model(torch.randn(1, 48, 3, 4, 6), torch.tensor([500.0]), torch.randn(1, 7, 24), torch.ones(1, 7, dtype=torch.bool))
+    assert taps.hidden == {} and taps.attn == {}
+    taps.end()
 
 
 # ---------------------------------------------------------------- the released layout

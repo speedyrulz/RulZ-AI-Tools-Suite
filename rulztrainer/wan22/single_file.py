@@ -64,6 +64,14 @@ def _facts(state):
     return channels, blocks, image
 
 
+def looks_like_wan(names):
+    """True when the key names are a Wan DiT's (any version or variant, ComfyUI's or diffusers' names): the gate
+    before is_wan22_5b / wan_family_problem, which read every other file as an unsupported Wan variant."""
+    names = {k.split('diffusion_model.', 1)[-1] for k in names}
+    return 'patch_embedding.weight' in names and ('blocks.0.self_attn.q.weight' in names
+                                                  or 'blocks.0.attn1.to_q.weight' in names)
+
+
 def is_wan22_5b(sd_or_keys_and_shapes):
     channels, blocks, image = _facts(sd_or_keys_and_shapes)
     return channels == 48 and blocks == set(range(30)) and not image
@@ -73,7 +81,11 @@ def wan_family_problem(state):
     channels, blocks, image = _facts(state)
     if is_wan22_5b(state):
         return None
-    variant = ('an image variant' if image else 'Wan 2.1' if channels == 16 else
+    # (Wan 2.2 A14B text-to-video reads Wan 2.1's 16-channel latents with 40 blocks, as Wan 2.1 14B does: the shapes
+    # cannot tell the two apart)
+    variant = ('an image variant' if image else
+               'Wan 2.1 14B or Wan 2.2 A14B' if channels == 16 and len(blocks) == 40 else
+               'Wan 2.1' if channels == 16 else
                'Wan 2.2 A14B' if len(blocks) == 40 else 'a Fun or unsupported Wan variant')
     return f'this is {variant}; RulZ AI Trainer trains Wan 2.2 TI2V-5B only'
 

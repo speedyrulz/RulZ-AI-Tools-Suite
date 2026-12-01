@@ -354,9 +354,35 @@ def test_dataset_clip_items_latents_and_batches(tmp_path, monkeypatch):
     assert lat.shape == (1, 48, 3, clip.height // 16, clip.width // 16) and regions is None
 
 
+def test_wan22_clip_items_keep_plain_captions(tmp_path):
+    from PIL import Image
+
+    from rulztrainer import dataset as D
+
+    wan = archs.arch_by_name("wan22_5b")
+    root = tmp_path / "set"
+    root.mkdir()
+    Image.new("RGB", (640, 480), (90, 90, 90)).save(root / "photo.png")
+    (root / "photo.txt").write_text("a photo", encoding="utf-8")
+    _write_video(root / "walk.mp4", 30)
+    (root / "walk.txt").write_text("a woman walks", encoding="utf-8")
+    cfg = TrainConfig(model_arch="wan22_5b", dataset_dir=str(root), resolution=512, min_bucket_side=128,
+                      train_frames=10, video_resolution=256)
+    cfg.validate()
+    items = D.scan_dataset(cfg)
+    clip = next(it for it in items if it.frames > 1)
+    assert clip.frames == 9 and clip.latent_frames == 3 and clip.width % 32 == 0  # 4k + 1, the 32 px grid
+    assert clip.caption == "a woman walks"  # Wan reads plain prompts (PAN 2 wraps them in its JSON)
+    assert clip.text_path == D.text_cache_path(cfg, clip.caption) and "_512_wan22_5b" in clip.text_path.name
+    assert wan.render_prompt("a fox", 49) == "a fox" and wan.render_negative(49) == ""
+    assert wan.latent_frames(49) == 13 and wan.snap_frames(50) == 49
+    assert wan.latent_tag == PAN2.latent_tag  # the same VAE and normalization: the same latents
+
+
 def test_clip_training_config_checks():
     TrainConfig(model_arch="minimax_h3", train_frames=39, sample_frames=22, probe_frames=22).validate()
     TrainConfig(model_arch="pan2", train_frames=49).validate()
+    TrainConfig(model_arch="wan22_5b", train_frames=49, sample_frames=49, probe_frames=17).validate()
     for arch in ("krea2", "minimax_h3_image", "p_h3_image"):
         with pytest.raises(ValueError, match="video model"):
             TrainConfig(model_arch=arch, train_frames=49).validate()
