@@ -1,0 +1,74 @@
+# Wan 2.2 TI2V-5B: unmeasured character LoRA starting recipe.
+id: wan22_5b
+name: Wan 2.2 TI2V-5B
+kind: video
+updated: 2026-12-01
+summary: >-
+  Wan 2.2 TI2V-5B is a 5B video model supported for text-to-video LoRAs on stills and clips.
+  It has never been run on the real model in RulZ AI Trainer. Character likeness, step counts and resolution
+  are guesses; the recipe is an untested starting point based on published defaults, not measured results.
+model_preset: Wan 2.2 TI2V-5B
+model_path: Wan-AI/Wan2.2-TI2V-5B-Diffusers
+facts:
+  - text: "Wan 2.2 TI2V-5B is Apache-2.0 licensed, with 5B parameters and 30 blocks; it uses UMT5-XXL with 512 tokens."
+    confidence: DOC
+    sources: [wan_official, trainer_wan]
+  - text: "The Wan 2.2 VAE is shared with PAN 2: spatial compression 16x, temporal compression 4x and 48 latent channels. Clips use 24 fps and 4k+1 frames."
+    confidence: DOC
+    sources: [wan_official, trainer_wan]
+  - text: "The flow shift is 5.0. The published pipeline samples with UniPC; RulZ AI Trainer previews use Euler with shift 5."
+    confidence: DOC
+    sources: [wan_official, trainer_wan]
+  - text: "ai-toolkit supports wan22_5b, using rank 32, alpha 32 and learning rate 1e-4 defaults, LoRA on every Linear in the blocks, and unshifted sigmoid timesteps (sigmoid of a normal draw; the shift of 5 is only its inference scheduler's)."
+    confidence: DOC
+    sources: [ai_toolkit, trainer_wan]
+  - text: "Character likeness, steps and resolution are untested guesses; RulZ AI Trainer has never run this on the real model."
+    confidence: GUESS
+    sources: [trainer_wan]
+base:
+  network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ai_toolkit]}
+  lora_rank: {value: 32, why: "ai-toolkit's default; untested for character likeness here.", confidence: GUESS, sources: [ai_toolkit]}
+  lora_alpha: {value: 32.0, why: "ai-toolkit's default equals rank; untested here.", confidence: GUESS, sources: [ai_toolkit]}
+  learning_rate: {value: 1.0e-4, why: "ai-toolkit's default; untested for character likeness here.", confidence: GUESS, sources: [ai_toolkit]}
+  optimizer: {value: adamw8bit, why: "A memory-saving starting choice; untested on this model here.", confidence: GUESS, sources: [ai_toolkit]}
+  timestep_sampling: {value: reference, why: "The trainer's reference schedule follows ai-toolkit's unshifted sigmoid timesteps; untested here.", confidence: GUESS, sources: [ai_toolkit, trainer_wan]}
+  resolutions: {value: [0.4096], why: "640 squared pixels, about 480p's area; an untested character training size.", confidence: GUESS, sources: [trainer_wan]}
+  train_frames: {value: 1, why: "A character LoRA from photos trains them as one-frame videos, as PAN 2 does (LoRA Isolation and the face features take photos only); clips (49 frames, about 2 s at 24 fps) are for motion and untested.", confidence: GUESS, sources: [trainer_wan]}
+  sample_frames: {value: 49, why: "Match the suggested clip length; untested here.", confidence: GUESS, sources: [trainer_wan]}
+  training_adapter: {value: "", why: "No training adapter is specified for this family; untested here.", confidence: GUESS, sources: [trainer_wan]}
+steps:
+  epochs: 20
+  min: 500
+  max: 2000
+  round_to: 50
+  why: "A tentative range only; character training steps have never been measured on the real model."
+  confidence: GUESS
+  sources: [trainer_wan]
+adjust: []
+evaluate:
+  strength: "Start at 1.0; character likeness is untested."
+  sampler: "Trainer previews use Euler, shift 5; the published pipeline uses UniPC."
+  steps: "40 for trainer previews."
+  cfg: "5.0 for trainer previews."
+  notes:
+    - "Compare checkpoints and clips by eye; likeness and motion have not been measured."
+flaws: []
+open_questions:
+  - "What rank, learning rate, resolution and number of steps produce good character likeness?"
+  - "How well do still and clip training preserve identity and motion on the real model?"
+sources:
+  wan_official:
+    kind: official
+    where: "Wan 2.2 TI2V-5B model card and pipeline"
+    date: "2025-07"
+    url: https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers
+  ai_toolkit:
+    kind: official
+    where: "ai-toolkit Wan 2.2 model implementation and job defaults"
+    date: "2026-12"
+    url: https://github.com/ostris/ai-toolkit
+  trainer_wan:
+    kind: official
+    where: "RulZ AI Trainer Wan 2.2 TI2V-5B documentation and configuration"
+    date: "2026-12"
+    url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite

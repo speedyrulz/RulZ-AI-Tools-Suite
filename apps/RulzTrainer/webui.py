@@ -8269,8 +8269,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["timestep_shift"] = (1.0, "leave it at 1: the reference timesteps already carry Z-Image's shift of 3, and "
                                     "this setting would be applied on top of it")
     elif wan22:
-        r["timestep_sampling"] = ("reference", "logit-normal draws with Wan 2.2's shift of 5 built in")
-        r["timestep_shift"] = (1.0, "leave it at 1: the reference timesteps already carry Wan 2.2's shift of 5")
+        r["timestep_sampling"] = ("reference", "ai-toolkit's Wan 2.2 training draws: sigmoid of a normal draw, centred "
+                                               "on the middle noise levels (the shift of 5 is the sampler's only)")
+        r["timestep_shift"] = (1.0, "leave it at 1, as ai-toolkit trains Wan 2.2")
     elif moss and character:  # over the identity recipe's logit_normal (the wizard applies it: MODEL_WIZARD_AUTO)
         r["timestep_sampling"] = ("reference", "MOSS-Image's own high-noise training curve (sigma = 1 - sigmoid(Z), Z "
                                                "~ N(-1.09, 0.95), median sigma about 0.75). Community: the best posted "

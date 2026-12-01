@@ -464,9 +464,9 @@ def _has_tokenizer_files(path: Path) -> bool:
 
 
 def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
-    """Locate a local UMT5-XXL tokenizer (no network / no download): explicit tokenizer_path, a Wan 2.2 / 2.1 or
-    umt5-xxl folder under models_dir, or the local Hugging Face hub cache (Wan-AI/Wan2.2-TI2V-5B-Diffusers/tokenizer
-    then google/umt5-xxl)."""
+    """The UMT5-XXL tokenizer folder: explicit tokenizer_path, a Wan 2.2 / 2.1 or umt5-xxl folder under models_dir, the
+    local Hugging Face hub cache (Wan-AI/Wan2.2-TI2V-5B-Diffusers/tokenizer then google/umt5-xxl), else Wan-AI's
+    tokenizer/ folder downloaded once to models_dir/tokenizer__Wan2.2-TI2V-5B."""
     if tokenizer_path:
         p = Path(tokenizer_path).expanduser()
         for cand in (p, p / "tokenizer"):
@@ -499,10 +499,20 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
                 continue
     except ImportError:
         pass
-    raise FileNotFoundError(
-        "No local UMT5-XXL tokenizer found (checked models_dir and local HF cache without downloading). "
-        f"Set tokenizer_path to a local {REPO}/tokenizer or {TOKENIZER_FALLBACK_REPO} folder"
-    )
+    # none here yet: download the tokenizer alone (a few MB) once, as the other families' single-file modes do
+    local = Path(models_dir) / "tokenizer__Wan2.2-TI2V-5B"
+    try:
+        from huggingface_hub import snapshot_download
+
+        log.info("Downloading the UMT5-XXL tokenizer of %s to %s", REPO, local)
+        snapshot_download(REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])
+    except Exception as e:  # noqa: BLE001
+        raise FileNotFoundError(
+            f"No UMT5-XXL tokenizer here and it could not be downloaded ({e}). Set tokenizer_path to a local "
+            f"{REPO}/tokenizer or {TOKENIZER_FALLBACK_REPO} folder") from e
+    if _has_tokenizer_files(local / "tokenizer"):
+        return local / "tokenizer"
+    raise FileNotFoundError(f"The UMT5-XXL tokenizer download to {local} has no tokenizer files")
 
 
 def get_tokenizer(cfg: TrainConfig, model_dir: Path | None):

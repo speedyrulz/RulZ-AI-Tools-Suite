@@ -1703,8 +1703,9 @@ class Wan22Arch(Pan2Arch):
         return list(model.blocks)
 
     def reference_sigmas(self, n, gen, tokens):
-        u = torch.sigmoid(torch.randn(n, generator=gen))
-        return 5.0 * u / (1.0 + 4.0 * u)
+        # ai-toolkit's Wan 2.2 training: sigma = sigmoid(N(0, 1)) with no shift (its custom_flowmatch_sampler's
+        # "sigmoid" timesteps; the shift of 5 is its inference scheduler's only)
+        return torch.sigmoid(torch.randn(n, generator=gen))
 
 
 _ARCHS["wan22_5b"] = Wan22Arch

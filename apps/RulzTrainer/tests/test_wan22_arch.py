@@ -46,6 +46,9 @@ def test_arch_and_forward():
     assert arch.snap_frames(8) == 5 and arch.latent_frames(8) == 2
     sigmas = arch.reference_sigmas(100, torch.Generator().manual_seed(1), 0)
     assert sigmas.shape == (100,) and torch.all((sigmas > 0) & (sigmas < 1))
+    # ai-toolkit's unshifted sigmoid(N(0, 1)): centred on 0.5, not pushed to the noisy end by a shift of 5
+    many = arch.reference_sigmas(100000, torch.Generator().manual_seed(2), 0)
+    assert abs(float(many.mean()) - 0.5) < 0.01
     result = model(torch.randn(1, 4, 4, 4), torch.tensor([500.]), torch.randn(1, 8, 32))
     result.sum().backward()
     assert injected["blocks.0.self_attn.q"].lora_up.weight.grad is not None
