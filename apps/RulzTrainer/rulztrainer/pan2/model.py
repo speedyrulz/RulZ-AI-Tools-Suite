@@ -36,6 +36,7 @@ from torch import nn
 from ..attention import sdpa
 from ..checkpointing import checkpointed
 from ..compiling import thread_prepare
+from ..lora import mark_text_inputs
 
 PATCH = 2
 SHIFT = 9.0  # the released model's training and sampling shift (config/sft_29B_720p.yaml: train_timestep_shift)
@@ -369,12 +370,23 @@ class PAN2Transformer(nn.Module):
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses), on the latent cells
         if clip:
+            if taps is not None:  # a still before it left its grid on the attention: no tap runs on a clip
+                for blk in self.transformer_blocks:
+                    blk.attn.rz_grid = None
             taps = None
         if taps is not None:
             for blk in self.transformer_blocks:
                 blk.attn.rz_grid = (hp, wp)
         if taps is not None and taps.armed:
             taps.set_layout(0, (0, height * width), (n_video, text_len), valid)
+            # the LoRA layers' token taps (Keel's face gain, Hull's region gains) see a token per 2 x 2 cells, and the
+            # text alone in the text stream's layers (lora.image_span)
+            taps.layout["tokens"] = (hp, wp, PATCH, PATCH, out_h, out_w)  # + the cells before any padding
+            text_side = [self.context_embedder, *self.context_refiner]
+            for blk in self.transformer_blocks:
+                text_side += [blk.attn.add_q_proj, blk.attn.add_k_proj, blk.attn.add_v_proj, blk.attn.to_add_out,
+                              blk.ff_context]
+            mark_text_inputs([m for part in text_side for m in part.modules() if hasattr(m, "in_features")])
 
         def cells(rows):  # [B, N, D] token states -> [B, h * w, D], each token's state on its 4 cells
             return rows.unflatten(1, (hp, wp)).repeat_interleave(PATCH, 1).repeat_interleave(PATCH, 2).flatten(1, 2)

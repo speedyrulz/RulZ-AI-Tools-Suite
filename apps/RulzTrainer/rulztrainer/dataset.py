@@ -421,7 +421,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         if n_skipped_videos:
             log.info("Dataset %s: %d video file(s) left out: %s", root, n_skipped_videos,
                      "set train_frames above 1 to train them as clips" if getattr(arch, "supports_video", False)
-                     else f"{arch.label} trains on pictures (video clips need PAN 2 or MiniMax H3)")
+                     else f"{arch.label} trains on pictures (video clips need PAN 2, MiniMax H3 or Wan 2.2 TI2V-5B)")
         if not n_images:
             raise ValueError(f"No images found in {root}")
         summary.append((root, n_images, sides, spec.repeats))
@@ -973,6 +973,8 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         from .pan2.loading import text_length  # reused (the key names the length encoded)
 
         length = text_length(length)
+    if arch == "wan22_5b":
+        length = 512
     if arch == "sdxl":
         tag += _sdxl_text_tag(cfg)
     return cfg.resolved_cache_dir() / "text" / f"{_hash(prompt)}_{length}{tag}.safetensors"

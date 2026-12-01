@@ -64,7 +64,8 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
             else:
                 out.append(("transformer_file", repo, pattern.format(quant=quant)))
         if not cfg.text_encoder_file:
-            te_quant = _file_quant(fam, cfg.text_encoder_file_quant)
+            te_quant = (cfg.text_encoder_file_quant if fam == "wan22_5b"
+                        else _file_quant(fam, cfg.text_encoder_file_quant))
             if te_quant not in COMFY_TEXT_ENCODER_QUANTS[fam]:
                 raise ValueError(f"text_encoder_file_quant {cfg.text_encoder_file_quant!r}: {COMFY_REPOS[fam]} has "
                                  f"{', '.join(COMFY_TEXT_ENCODER_QUANTS[fam])}")

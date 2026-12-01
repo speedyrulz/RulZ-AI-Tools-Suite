@@ -205,6 +205,15 @@ CASES: tuple[Case, ...] = (
               "run passes on the checks every run gets (it trains, saves the LoRA and renders the 8-step sample); "
               "read train.log for the training adapter's 'matched N modules' line and the sample for whether Turbo "
               "still renders at 8 steps with the adapter off."),
+    Case("wan22_5b_stills", "Wan 2.2 TI2V-5B short still-image LoRA run",
+         overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora"},
+         families=("wan22_5b",)),
+    Case("wan22_5b_clips", "Wan 2.2 TI2V-5B short video LoRA run",
+         overrides={"train_frames": 5, "sample_frames": 5, "network_type": "lora"},
+         families=("wan22_5b",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames"]},
+         note="Needs video files (.mp4, .webm, ...) in the base config's dataset: with pictures alone it would train "
+              "stills only, so it fails on the missing clips line. The sample is a 5-frame clip."),
     Case("run_report", "The run report written when a training ends (run_report, 3.5.0); needs matplotlib",
          overrides={"run_report": True},
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),

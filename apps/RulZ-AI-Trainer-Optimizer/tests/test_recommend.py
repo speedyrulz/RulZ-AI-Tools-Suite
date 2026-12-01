@@ -43,6 +43,26 @@ def test_zimage_base_and_turbo():
     assert (turbo['probe_steps'], turbo['probe_cfg']) == (8, 1.0)
 
 
+def test_wan22_5b():
+    from rulz_optimizer.knowledge import load, validate
+    from rulz_optimizer.trainer_keys import KEYS
+    knowledge = load()
+    model = knowledge.models['wan22_5b']
+    assert model.kind == 'video' and model.model_preset == 'Wan 2.2 TI2V-5B'
+    assert not validate(knowledge, set(KEYS))
+    rec = recommend(knowledge, model.id, None, Goals())
+    config = rec.config()
+    assert config['model_arch'] == model.id
+    assert config['model_path'] == 'Wan-AI/Wan2.2-TI2V-5B-Diffusers'
+    assert (config['lora_rank'], config['lora_alpha'], config['learning_rate']) == (32, 32.0, 1e-4)
+    assert config['optimizer'] == 'adamw8bit' and config['timestep_sampling'] == 'reference'
+    assert config['resolutions'] == [0.4096] and config['train_frames'] == 1  # photos as one-frame videos
+    assert config['sample_frames'] == 49 and config['training_adapter'] == ''
+    assert all(rec.choices[key].confidence == 'GUESS' for key in
+               ('lora_rank', 'lora_alpha', 'learning_rate', 'optimizer', 'timestep_sampling', 'resolutions', 'train_frames'))
+    assert all(fact['confidence'] != 'MEAS' for fact in model.facts)
+
+
 def test_variant(knowledge):
     rec = recommend(knowledge, 'minimax_h3', None, Goals(variant='ref2va'))
     assert rec.config()['model_path'].endswith('#ref2va')

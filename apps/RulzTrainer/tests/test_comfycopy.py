@@ -264,3 +264,4 @@ def test_family_note():
     assert "diffusers" in CC.family_note("fibo2")
     assert "LoRA loader" in CC.family_note("fibo2")
     assert "PAN 2 support" in CC.family_note("pan2")
+    assert CC.family_note("wan22_5b") == ""  # stock ComfyUI loads Wan 2.2 TI2V-5B and its diffusion_model.* LoRAs

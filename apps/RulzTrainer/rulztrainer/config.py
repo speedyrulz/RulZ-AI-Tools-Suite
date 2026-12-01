@@ -288,6 +288,11 @@ def family_named_in(text: str) -> str | None:
     if "minimax-h3-image" in hint or "minimax_h3_image" in hint:
         if "adapter" not in hint or "minimax_h3_image_training_adapter_v" in hint:
             return "minimax_h3_image"
+    # Wan-AI/Wan2.2-TI2V-5B(-Diffusers), wan2.2_ti2v_5B_fp16.safetensors: the last path part only, with "ti2v" or a
+    # word "5b" in it, so a 14B file (wan2.2_t2v_14B_a5b3) or a 5B folder's other files are not the 5B by name
+    wan_name = re.split(r"[\\/]", hint.rstrip("\\/"))[-1]
+    if re.search(r"wan[-_ ]?2[._-]?2", wan_name) and re.search(r"ti2v|(?<![0-9a-z])5b(?![0-9a-z])", wan_name):
+        return "wan22_5b"
     if re.search(r"(^|[^a-z0-9])pan[-_ ]?2", hint):  # IFM/PAN2, PAN2_nvfp4.safetensors, pan2_int8.safetensors
         return "pan2"
     # SDXL and its fine-tune families (sd_xl_base_1.0.safetensors, Illustrious-XL, ponyDiffusionV6XL, noobaiXL): all the
@@ -577,6 +582,55 @@ MODEL_PRESETS["PAN-2"] = "IFM/PAN2"
 ARCH_NAMES += ("pan2",)
 ARCH_DEFAULT_TARGETS["pan2"] = _CORE_TARGETS
 ARCH_FULL_SAMPLE["pan2"] = (50, 2.5)
+
+MODEL_PRESETS["Wan 2.2 TI2V-5B"] = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+ARCH_NAMES += ("wan22_5b",)
+ARCH_DEFAULT_TARGETS["wan22_5b"] = _CORE_TARGETS
+ARCH_FULL_SAMPLE["wan22_5b"] = (40, 5.0)
+COMFY_REPOS["wan22_5b"] = "Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+COMFY_DIFFUSION_FILES["Wan-AI/Wan2.2-TI2V-5B-Diffusers"] = "split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors"
+COMFY_DIFFUSION_QUANTS["wan22_5b"] = ("bf16",)
+COMFY_TEXT_ENCODER_FILES["wan22_5b"] = {
+    "bf16": "split_files/text_encoders/umt5_xxl_fp16.safetensors",
+    "fp8_scaled": "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "int8_convrot": "split_files/text_encoders/umt5_xxl_int8_convrot.safetensors"}
+COMFY_TEXT_ENCODER_QUANTS["wan22_5b"] = ("bf16", "fp8_scaled", "int8_convrot")
+COMFY_VAE_FILES["wan22_5b"] = "split_files/vae/wan2.2_vae.safetensors"
+COMFY_DEFAULT_QUANT["wan22_5b"] = "bf16"
+
+# Suggested starting settings for a family where TrainConfig's own defaults do not fit it (family_run_defaults). They
+# are NOT applied automatically (4.25.0): the README lists them as starting points, and the wizard recommends the
+# rank and learning rate it already knows. Wan 2.2 TI2V-5B:
+#   resolution 640        about 480p's area (832 x 480 = 399,360 px; 640^2 = 409,600, a multiple of the 32 px bucket
+#                         grid), the size diffusers' WanPipeline renders by default (height 480, width 832); the model
+#                         itself was released for 720p (1280 x 704)
+#   video_resolution 0    clips at the training resolution (480p): a 49-frame clip at 640^2 is 13 latent frames of
+#                         20 x 20 tokens, 5,200 tokens, against the 27,000 of the model's own 121 frames at 720p
+#   sample 832 x 480, 49 frames   WanPipeline's size, about 2 s at 24 fps on the VAE's 4k + 1 grid (its own 81
+#                         frames halved, as PAN 2 / H3's training-data presets are about 2 s)
+#   lora_rank 32, lora_alpha 32, learning_rate 1e-4   ai-toolkit's: its job defaults (ui jobConfig.ts: linear 32,
+#                         linear_alpha 32, lr 1e-4), which its Wan 2.2 TI2V-5B model entry (ui.tsx) leaves as they are,
+#                         and its Wan 2.2 example (train_lora_wan22_14b_24gb.yaml); the WebUI wizard's basics agree
+ARCH_RUN_DEFAULTS: dict[str, dict] = {
+    "wan22_5b": {"resolution": 640, "video_resolution": 0, "sample_width": 832, "sample_height": 480,
+                 "sample_frames": 49, "lora_rank": 32, "lora_alpha": 32.0, "learning_rate": 1e-4},
+}
+
+# Weight sizes in GB, ESTIMATES (from the parameter counts, not measured on a run): Wan 2.2 TI2V-5B's DiT is 5.0B
+# parameters (bf16 about 10 GB, int8 about 5 GB, nvfp4 about 3 GB at about 4.5 bits a weight); UMT5-XXL's encoder about
+# 5.7B (fp16 / bf16 about 11.4 GB, fp8 about 6.7 GB with its kept layers, int8 about 5.7 GB); the Wan 2.2 VAE about
+# 1.4 GB. For the WebUI's memory plan (its MODEL_GB rows)
+WAN22_5B_PARAMS = 5.0e9
+WAN22_5B_MEMORY_GB = {"transformer": {"bf16": 10.0, "int8": 5.0, "nvfp4": 3.0},
+                      "text_encoder": {"bf16": 11.4, "fp8": 6.7, "int8": 5.7},
+                      "vae": 1.4}
+
+
+def family_run_defaults(family: str) -> dict:
+    """The TrainConfig fields (and values) a family starts from instead of TrainConfig's defaults ({} for none)."""
+    return dict(ARCH_RUN_DEFAULTS.get(family, {}))
+
+
 # families that train on video clips (train_frames) and render samples and probes as clips (sample_frames,
 # probe_frames). MiniMax H3 is the video + audio model, not MiniMax-H3-Image or P-H3-Image (stills only).
 VIDEO_ARCHS = VIDEO_FAMILIES  # (defined in capabilities.py, with the rest of what each family cannot do)
@@ -587,7 +641,7 @@ VIDEO_ARCHS = VIDEO_FAMILIES  # (defined in capabilities.py, with the rest of wh
 # the whole LoRA, batches of photos its feed-forward layers only (still_lora_targets; his "very experimental" mixed
 # recipe). Video only: the whole LoRA on every block.
 STILL_FFN_TARGETS = ("ffn_up_gate", "ffn_down")
-VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1)
+VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49, "wan22_5b": 49}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1)
 VIDEO_DATA_PRESETS = {"video": "Video only", "photos": "Photos only", "mixed": "Photos + video (mixed)"}
 
 
@@ -872,12 +926,13 @@ class TrainConfig:
     # dataset's own repeats; the nearest such folder below the dataset's folder counts (the dataset folder itself never
     # does). Not applied to the regularisation set
     folder_repeats: bool = False
-    # a video model (PAN 2, MiniMax H3): video files in the dataset train as clips of this many frames at the model's
-    # 24 fps (snapped to what its VAE takes: PAN 2 4k + 1, H3 17n + 5); 1 = video files are skipped, pictures only
+    # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): video files in the dataset train as clips of this many frames
+    # at the model's fps (24; snapped to what its VAE takes: PAN 2 and Wan 4k + 1, H3 17n + 5); 1 = video files are
+    # skipped, pictures only
     train_frames: int = 1
     train_video_mode: str = "fps"  # fps: real time from the clip's start (ai-toolkit's trim) | spread: the whole video
     # a clip's bucket side in px (area = side^2, the video's aspect kept); 0 = the run's first training resolution. A
-    # clip holds a latent frame per 4 frames (PAN 2) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
+    # clip holds a latent frame per 4 frames (PAN 2, Wan) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
     # near the token count of a 4 MP picture
     video_resolution: int = 512
     caption_ext: str = ".txt"
@@ -1086,7 +1141,7 @@ class TrainConfig:
     sample_cfg: float = 1.0
     sample_shift: float = 5.0
     sample_seed: int = 42
-    sample_frames: int = 1  # a video model (PAN 2, MiniMax H3): frames per sample at 24 fps (PAN 2 4k + 1, H3 17n + 5); 1 = a still
+    sample_frames: int = 1  # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): frames per sample at its fps (PAN 2 and Wan 4k + 1, H3 17n + 5); 1 = a still
     sample_walk_seed: bool = True  # seed + i for the i-th sample prompt; off = same seed for every prompt
     sample_before_training: bool = False  # generate samples at step 0 before the first training step
     sample_negative: str = ""
@@ -1264,7 +1319,7 @@ class TrainConfig:
     noise_seeds: int = 16  # seeds per file (the same ones for every file: paired)
     # --- likeness probes & controller (character LoRAs) ---
     probe_every: int = 0  # steps between probe renders; 0 = off (needs face_refs and/or body_refs)
-    probe_frames: int = 1  # a video model (PAN 2, MiniMax H3): frames per probe render; its middle frame is scored. 1 = a still
+    probe_frames: int = 1  # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): frames per probe render; its middle frame is scored. 1 = a still
     probe_at_start: bool = True  # also probe at step 0 for a baseline
     probe_face_prompt: str = ""  # headshot prompt; empty = no face probe
     probe_body_prompt: str = ""  # full-body prompt; empty = no body probe

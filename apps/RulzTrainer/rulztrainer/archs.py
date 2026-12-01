@@ -38,6 +38,7 @@ ARCH_NAMES += ("minimax_h3_image",)
 ARCH_NAMES += ("pan2",)
 ARCH_NAMES += ("sdxl",)
 ARCH_NAMES += ("zimage",)
+ARCH_NAMES += ("wan22_5b",)
 
 
 def _match_suffix(name: str, suffixes: Iterable[str]) -> bool:
@@ -1617,6 +1618,99 @@ class Pan2Arch(Arch):
 _ARCHS["pan2"] = Pan2Arch
 
 
+class Wan22Arch(Pan2Arch):
+    """Wan 2.2 TI2V-5B, using the same normalized VAE latents as PAN 2.
+
+    LoRA targets: the six default groups are every Linear inside the 30 blocks (self- and cross-attention q, k, v, o
+    and the feed-forward's two layers: 10 per block, 300 in all), which is what ai-toolkit adapts for Wan
+    (transformer_only, get_transformer_block_names() == ["blocks"], every Linear under them). The patch, time and
+    text embedders and the head stay frozen, as there; train_text_embedder adds the text projection (text_embedding.0
+    and .2), which ai-toolkit leaves out."""
+    name = modelspec = "wan22_5b"
+    label = "Wan 2.2 TI2V-5B"
+    n_blocks = 30
+    GROUPS = {"q": ("self_attn.q", "cross_attn.q"), "k": ("self_attn.k", "cross_attn.k"),
+              "v": ("self_attn.v", "cross_attn.v"), "o": ("self_attn.o", "cross_attn.o"),
+              "ffn_up_gate": ("ffn.0",), "ffn_down": ("ffn.2",)}
+    TEXT_EMBEDDER = ("text_embedding.0", "text_embedding.2")
+    target_groups = {"q": "attention q (self- and cross-attention)", "k": "attention k (self and cross)",
+                     "v": "attention v (self and cross)", "o": "attention out (self and cross)",
+                     "ffn_up_gate": "feed-forward in", "ffn_down": "feed-forward out"}
+    default_targets = ARCH_DEFAULT_TARGETS["wan22_5b"]
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["wan22_5b"]
+    text_prefixes = ("text_embedding.",)
+    default_negative = ""
+
+    def __init__(self):
+        from .wan22 import loading
+        self._loading = loading
+
+    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
+        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, 512)
+
+    def encode_prompts(self, text_encoder, tokenizer, prompts, max_length, images=None):
+        if images is not None and any(image is not None for image in images):
+            raise ValueError("edit training is only supported for FIBO 2.0")
+        return self._loading.encode_prompts(text_encoder, tokenizer, prompts, 512)
+
+    def prompt_tokens(self, tokenizer, prompt, max_length=None):
+        return self._loading.prompt_tokens(tokenizer, prompt, 512)
+
+    def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
+        from .wan22.sampler import sample
+        return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def sample_sigmas(self, model, steps, height, width, shift):
+        from .wan22.sampler import sample_sigmas
+        return sample_sigmas(steps)
+
+    def snap_frames(self, frames):
+        from .wan22.sampler import snap_frames
+        return snap_frames(frames)
+
+    def latent_frames(self, frames):
+        from .wan22.sampler import latent_frames
+        return latent_frames(frames)
+
+    def render_prompt(self, prompt, frames=1):
+        return prompt
+
+    def render_negative(self, frames=1):
+        return self.default_negative
+
+    def add_trigger(self, caption, trigger):
+        return Arch.add_trigger(self, caption, trigger)
+
+    def lora_module_names(self, model, targets, blocks, include_text_embedder=False):
+        from .lora import _is_linear_like
+        suffixes = tuple(s for t in targets for s in self.GROUPS.get(t, ()))
+        block_set = None if blocks is None else {int(b) for b in blocks}
+        names = [name for name, module in model.named_modules()
+                 if name.startswith("blocks.") and _is_linear_like(module)
+                 and (block_set is None or int(name.split(".")[1]) in block_set)
+                 and _match_suffix(name, suffixes)]
+        if include_text_embedder:  # (whatever lora_blocks says: it is not a block)
+            names += [name for name, module in model.named_modules()
+                      if name in self.TEXT_EMBEDDER and _is_linear_like(module)]
+        return names
+
+    def param_group_of(self, name):
+        if ".ffn." in name:  # blocks.N.ffn.0 / .2 (the base rule reads "ffn*" from the last part only)
+            return "mlp"
+        return super().param_group_of(name)
+
+    def compile_blocks(self, model):
+        return list(model.blocks)
+
+    def reference_sigmas(self, n, gen, tokens):
+        # ai-toolkit's Wan 2.2 training: sigma = sigmoid(N(0, 1)) with no shift (its custom_flowmatch_sampler's
+        # "sigmoid" timesteps; the shift of 5 is its inference scheduler's only)
+        return torch.sigmoid(torch.randn(n, generator=gen))
+
+
+_ARCHS["wan22_5b"] = Wan22Arch
+
+
 class SdxlArch(Arch):
     """SDXL (Stability AI): a DDPM UNet with two CLIP text encoders, trained here as a LoRA (rulztrainer.sdxl). The
     trainer's convention (flow matching, velocity target, `model(latents, sigma * 1000, embeds, mask)`, 2x2-patchified
@@ -2008,12 +2102,19 @@ def arch_from_transformer_file(path: str) -> str | None:
             with safe_open(str(p), "pt") as f:
                 names = {k.split("diffusion_model.", 1)[-1] for k in f.keys()}
                 klein2 = _klein2_family_of_file(f)  # (9B or 4B, used if the keys say FLUX.2 Klein)
+                from .wan22.single_file import looks_like_wan
+
+                # any Wan DiT (2.1, A14B, I2V too) is read as the Wan family, so a path typed in the WebUI does not
+                # throw; wan22.loading refuses the variants it cannot train by name (wan_family_problem)
+                wan = looks_like_wan(f.keys())
                 zkind = None
                 if "cap_pad_token" in names:  # Z-Image (Base / Turbo / De-Turbo) or Omni / Edit, by keys and shapes
                     from .zimage.single_file import zimage_kind
 
                     zkind = zimage_kind({k: f.get_slice(k).get_shape() for k in f.keys()})
-            if zkind == "zimage":
+            if wan:
+                found = "wan22_5b"
+            elif zkind == "zimage":
                 found = "zimage"
             elif zkind == "zimage_omni":
                 found = "zimage_omni"
@@ -2101,7 +2202,19 @@ def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
                 ucls = None
             if ucls == "UNet2DConditionModel":
                 cls = ucls
-        found = {"BriaFibo2Transformer2DModel": "fibo2", "Krea2Transformer2DModel": "krea2",
+        if cls == "WanTransformer3DModel":
+            image = bool(tconf.get("image_dim") or tconf.get("added_kv_proj_dim"))  # I2V / FLF2V: an image stream
+            if tconf.get("in_channels") != 48 or tconf.get("num_layers") != 30 or image:
+                from .wan22.single_file import wan_family_problem
+                channels = tconf.get("in_channels", 0)
+                layers = tconf.get("num_layers", 0)
+                facts = {"patch_embedding.weight": (1, channels)}
+                facts.update({f"blocks.{i}.x": (1,) for i in range(layers)})
+                if image:
+                    facts["img_emb.proj.0.weight"] = (1,)
+                raise ValueError(wan_family_problem(facts))
+            cls = "Wan22TI2V5B"
+        found = {"Wan22TI2V5B": "wan22_5b", "BriaFibo2Transformer2DModel": "fibo2", "Krea2Transformer2DModel": "krea2",
                  "MOSImageTransformer": "moss_image", "MOSSImageTransformer": "moss_image",
                  "QwenImage21Transformer2DModel": "qwen_image21",
                  "Flux3Transformer2DModel": "flux3_klein", "Flux2Transformer2DModel": "flux2_klein",

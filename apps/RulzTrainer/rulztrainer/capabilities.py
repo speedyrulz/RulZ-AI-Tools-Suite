@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 # families that train on video clips (train_frames) and render samples and probes as clips (sample_frames,
 # probe_frames). MiniMax H3 is the video + audio model, not MiniMax-H3-Image or P-H3-Image (stills only).
-VIDEO_FAMILIES = ("pan2", "minimax_h3")
+VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b")
 # families that train edit LoRAs from control + target picture pairs (DatasetSpec.control_dir)
 EDIT_FAMILIES = ("fibo2",)
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
@@ -153,11 +153,40 @@ _SDXL.append(_only("text_encoder_quant", "SDXL's CLIP text encoders stay unquant
 _SDXL.append(_only("resolution_shift", "SDXL trains on the model's own timesteps (timestep_sampling: reference), "
                                        "which no shift moves", False, ignored=True))
 
+# Wan 2.2 TI2V-5B (rulztrainer.wan22): everything PAN 2 trains with, checked on the port without weights (block swap
+# and the model split through model.layers / split_tail_modules, compile_blocks, int8 / nvfp4 on the blocks' linears,
+# LoRA / LoKr / OFT / DoRA and fine-tune on the block linears, the text projection with train_text_embedder, gradient
+# checkpointing, the alignment taps on stills). Only the text length is its own: UMT5 always encodes 512 tokens, the
+# length Wan was trained with (WanPipeline's max_sequence_length), so max_token_length is not read.
+_WAN22 = [_only("max_token_length", "Wan 2.2 always encodes 512 UMT5 tokens, the length it was trained with", 1024,
+                ignored=True)]
+
 _TABLES: dict[str, list[Rule]] = {
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
                                                    "which no shift moves", False, ignored=True)],
+    "wan22_5b": _WAN22,
 }
+
+# What a video family's clip batches (train_frames above 1) train without: the model turns its attention taps off on a
+# clip and the trainer gives clips no region map, so these act on the batches of stills only (a mixed dataset keeps
+# them there). Not a refusal: the run-start check cannot tell a mixed dataset from a clip-only one, and Rule.when only
+# matches values. Read by the WebUI as a note beside the setting.
+CLIP_STILL_ONLY = {
+    "attn_localize": "attention localization reads the attention taps, which a clip turns off",
+    "id_align": "identity alignment reads the attention taps' hidden states, which a clip turns off",
+    "body_align": "body alignment reads the attention taps' hidden states, which a clip turns off",
+    "training_maps": "the attention heat maps read the taps, which a clip turns off",
+    "keel_face_gain": "Keel's face-token gain needs the taps' token layout, which a clip turns off",
+    "id_loss_weight": "the identity loss needs a face region map, which clips do not get",
+    "region_weights": "region weighting needs a region map, which clips do not get",
+}
+
+
+def clip_still_only(family: str) -> dict[str, str]:
+    """{TrainConfig field: why} for the settings a video family applies to its batches of stills only ({} for a
+    family that trains on stills alone)."""
+    return dict(CLIP_STILL_ONLY) if family in VIDEO_FAMILIES else {}
 
 # settings only some families read: (rules, the families that read them). Everywhere else they are ignored.
 _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
