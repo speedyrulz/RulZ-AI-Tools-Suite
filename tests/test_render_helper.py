@@ -750,6 +750,7 @@ class FakePool:
 
     def run_round(self, rnd, prompts, state, kind, deadline_s=None, claim=None):
         self.rounds.append((rnd, kind, deadline_s))
+        self.claims = getattr(self, "claims", []) + [claim]
         out = Path(rnd["out_dir"])
         out.mkdir(parents=True, exist_ok=True)
         renders = []
@@ -786,6 +787,27 @@ def test_several_devices_use_the_pool_with_the_shared_factories(world, monkeypat
     assert pool.rounds[-1][1:] == ("probe", 300.0)
     records = read_json(w.base / "done/000001_probe_100/out/scores.json")
     assert {r["rendered_on"] for r in records} == {"box GPU 0", "box GPU 1"}  # each record says which card made it
+
+
+def test_the_round_clock_starts_after_the_weights_download(world, monkeypatch):
+    # review fix: a slow link fetching lora.pt must not use up the round's stall cap
+    w = world
+    FakePool.instances.clear()
+    monkeypatch.setattr(rh.renderpool, "RenderPool", FakePool)
+    h = ready_state(w, device="cuda:0,cuda:2")
+    orig = h._fetch_lora
+    fetched = []
+
+    def slow_fetch(bridge, path):
+        got = orig(bridge, path)
+        time.sleep(0.2)
+        fetched.append(time.monotonic())
+        return got
+
+    h._fetch_lora = slow_fetch
+    w.add_round("000001_probe_100", "probe", 100, lora=lora_bytes({"x": torch.zeros(1)}), deadline_s=300)
+    drive(h, lambda: (w.base / "done/000001_probe_100").exists())
+    assert FakePool.instances[0].claims[-1] >= fetched[-1]
 
 
 def test_a_pool_card_that_is_not_the_chosen_one_is_not_ready(world, monkeypatch):
