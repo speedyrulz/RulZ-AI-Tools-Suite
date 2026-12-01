@@ -12,7 +12,9 @@ import { useMerge } from './merge'
 import { blockState, useQuant } from './quant'
 import { useMeasure } from './quantMeasure'
 import { useMix } from './quantMix'
+import { useVerify } from './quantVerify'
 import { measureJobIsActive } from '../lib/quantMeasure'
+import { verifyJobIsActive } from '../lib/quantVerify'
 import { quantBlockReason } from '../lib/quant'
 
 interface HistoryStore {
@@ -76,6 +78,7 @@ function gridForm(): unknown {
     recipe: useMerge.getState().recipe,
     axisKey: g.axisKey,
     valuesText: g.valuesText,
+    models: g.models,
     rowKind: g.rowKind,
     prompts: g.prompts,
     seed: g.seed,
@@ -132,6 +135,10 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       await useMeasure.getState().replaceRequest(e.job.request)
       return true
     }
+    if (e.kind === 'quantVerify') {
+      await useVerify.getState().replaceRequest(e.job.request)
+      return true
+    }
     openPage('sweep')
     return useGrid.getState().loadRequest(e.job.request)
   },
@@ -142,7 +149,8 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       merges: useMerge.getState().jobs,
       loraMerges: useLoraMerge.getState().jobs,
       quantizes: useQuant.getState().jobs,
-      measures: useMeasure.getState().jobs
+      measures: useMeasure.getState().jobs,
+      verifies: useVerify.getState().jobs
     })
     if (blocked) {
       toast.error(blocked)
@@ -152,10 +160,14 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       await useMeasure.getState().rerun(e.job.request)
       return
     }
+    if (e.kind === 'quantVerify') {
+      await useVerify.getState().rerun(e.job.request)
+      return
+    }
     const ok = await get().reopen(e)
     if (e.kind === 'quantize') {
       await useQuant.getState().ensureReady()
-      const reason = quantBlockReason({ ...blockState(useQuant.getState()), measureBusy: useMeasure.getState().jobs.some((j) => measureJobIsActive(j.status)) })
+      const reason = quantBlockReason({ ...blockState(useQuant.getState()), measureBusy: useMeasure.getState().jobs.some((j) => measureJobIsActive(j.status)), verifyBusy: useVerify.getState().jobs.some((j) => verifyJobIsActive(j.status)), lpipsBusy: useQuant.getState().lpipsInstalling })
       if (reason) {
         toast.error(`Re-run did not start: ${reason}`)
         return
@@ -228,6 +240,7 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       recipe,
       axis: resolveAxisOption(recipe, g.axisKey),
       valuesText: g.valuesText,
+      models: g.models,
       rowKind: g.rowKind,
       prompts: g.prompts,
       seed: g.seed,

@@ -3,7 +3,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryEntry } from '../src/shared/history'
 import type { GridTemplateInfo } from '../src/shared/grid'
-import type { QuantJob, QuantMeasureCheck, QuantMeasureJob, QuantMix, QuantProbe, QuantReport, QuantReportMeta, QuantSourceInfo } from '../src/shared/quant'
+import type { QuantJob, QuantMeasureCheck, QuantMeasureJob, QuantMix, QuantProbe, QuantReport, QuantReportMeta, QuantSourceInfo, QuantVerifyCheck, QuantVerifyJob } from '../src/shared/quant'
+
+// Every test re-imports the renderer stores (vi.resetModules); the first import of the file transforms them all, which
+// takes longer than vitest's 5 s default when the whole suite runs in parallel (about 2 s alone).
+vi.setConfig({ testTimeout: 30000 })
 
 const probe = (over: Partial<QuantProbe> = {}): QuantProbe => ({
   ok: true,
@@ -73,13 +77,30 @@ async function freshStore() {
   const { useHistory } = await import('../src/renderer/src/stores/history')
   const { useMeasure } = await import('../src/renderer/src/stores/quantMeasure')
   const { useMix } = await import('../src/renderer/src/stores/quantMix')
-  return { useQuant, useApp, useHistory, useMeasure, useMix }
+  const { useVerify } = await import('../src/renderer/src/stores/quantVerify')
+  const { useResults } = await import('../src/renderer/src/stores/results')
+  const { useGrid } = await import('../src/renderer/src/stores/grid')
+  return { useQuant, useApp, useHistory, useMeasure, useMix, useVerify, useResults, useGrid }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
 describe('quant store', () => {
   beforeEach(() => undefined)
+
+  it('History re-runs model-file sweeps and notices model edits while loading', async () => {
+    const { useGrid, useHistory, useApp } = await freshStore()
+    useApp.setState({ status: { url: null, reachable: true, own: true, version: null, devices: [], sharedQueueAccepted: false, error: null } })
+    const start = vi.fn(async () => undefined)
+    useGrid.setState({ axisKey: 'modelFile', models: ['a.safetensors', 'b.safetensors'], template: workflow(), prompts: ['test'], seed: 1, grids: [], start, loadList: async () => undefined })
+    useHistory.setState({ reopen: async () => true })
+    const entry = { kind: 'grid', job: {} } as HistoryEntry
+    await useHistory.getState().rerun(entry)
+    expect(start).toHaveBeenCalledTimes(1)
+    useGrid.setState({ loadList: async () => { useGrid.setState({ models: ['a.safetensors', 'c.safetensors'] }) } })
+    await useHistory.getState().rerun(entry)
+    expect(start).toHaveBeenCalledTimes(1)
+  })
 
   it('openWithSource picks the file, opens the page and reads the file', async () => {
     const { useQuant, useApp } = await freshStore()
@@ -869,5 +890,266 @@ describe('measure store: replacing the request', () => {
     answers[0]({ ...clean, runs: 5 })
     await flush()
     expect(useMeasure.getState().check).toBeNull()
+  })
+})
+
+// ---- verify store ----
+
+const vcheck: QuantVerifyCheck = { issues: [], source: 'm/x.safetensors', targetLabel: 'nvfp4', extraFiles: [], workflowWarnings: [], images: 6 }
+const verifyJob = (id: string, status: QuantVerifyJob['status'], createdAt = 1, over: Partial<QuantVerifyJob> = {}): QuantVerifyJob => ({
+  id,
+  kind: 'verify',
+  request: {
+    target: 'quantized/x_nvfp4.safetensors',
+    workflowPath: 'C:\\w\\flow.json',
+    prompts: ['a red fox'],
+    seeds: [11, 12],
+    steps: 8,
+    referenceInt8: true,
+    device: { kind: 'cpu' },
+    maxRamGb: null,
+    minFreeRamGb: null,
+    memCapGb: 48,
+    confirmed: []
+  },
+  source: 'm/x.safetensors',
+  targetLabel: 'nvfp4',
+  status,
+  stage: 'render',
+  createdAt,
+  finishedAt: status === 'running' ? null : createdAt + 5,
+  progress: null,
+  error: null,
+  runDir: null,
+  referenceBytes: null,
+  result: null,
+  ...over
+})
+
+describe('verify store', () => {
+  async function ready() {
+    const s = await freshStore()
+    s.useQuant.setState({ probe: probe() })
+    s.useVerify.setState({
+      target: 'quantized/x_nvfp4.safetensors',
+      workflow: workflow(),
+      form: { ...s.useVerify.getState().form, workflowPath: 'C:\\w\\flow.json', prompts: ['a red fox'], device: { kind: 'cpu' } }
+    })
+    return s
+  }
+
+  it('blocks Verify and Measure while lpips is installing and Measure during verification', async () => {
+    const { useQuant, useVerify, useMeasure } = await ready()
+    useQuant.setState({ lpipsInstalling: true })
+    expect(useVerify.getState().startReason()).toBe('lpips is being installed.')
+    expect(useMeasure.getState().startReason()).toBe('lpips is being installed.')
+    useQuant.setState({ lpipsInstalling: false })
+    useVerify.setState({ jobs: [verifyJob('v', 'running')] })
+    expect(useMeasure.getState().startReason()).toContain('run is going')
+  })
+
+  it('clears Verify confirmations on a changed device or target', async () => {
+    const { useVerify } = await ready()
+    const check: QuantVerifyCheck = { ...vcheck, issues: [{ level: 'confirm', code: 'gpu-busy', message: 'Busy.' }] }
+    invoke.mockResolvedValue(check)
+    await useVerify.getState().runCheck()
+    useVerify.getState().setConfirmed('gpu-busy', true)
+    useVerify.getState().patchForm({ device: { kind: 'gpu', index: 1 } })
+    expect(useVerify.getState().confirmed).toEqual([])
+    await useVerify.getState().runCheck()
+    useVerify.getState().setConfirmed('gpu-busy', true)
+    useVerify.getState().setTarget('quantized/other.safetensors')
+    expect(useVerify.getState().confirmed).toEqual([])
+  })
+
+  it('clears Measure confirmations when the device changes', async () => {
+    const { useMeasure, useQuant } = await freshStore()
+    useQuant.setState({ probe: probe(), source: 'm/x.safetensors', info: info() })
+    useMeasure.setState({ workflow: workflow(), form: { ...useMeasure.getState().form, workflowPath: 'C:\\w\\flow.json', prompts: ['one'], device: { kind: 'cpu' } } })
+    invoke.mockResolvedValue({ ...clean, issues: [{ level: 'confirm', code: 'gpu-busy', message: 'Busy.' }] })
+    await useMeasure.getState().runCheck()
+    useMeasure.getState().setConfirmed('gpu-busy', true)
+    useMeasure.getState().patchForm({ device: { kind: 'gpu', index: 1 } })
+    expect(useMeasure.getState().confirmed).toEqual([])
+  })
+
+  it('keeps the selected verification cached when older reads finish', async () => {
+    const { useVerify, useResults } = await freshStore()
+    useVerify.setState({ jobs: ['a', 'b', 'c', 'd'].map((id) => verifyJob(id, 'done')) })
+    invoke.mockImplementation(async (_ch: string, id: string) => `data:${id}`)
+    await useVerify.getState().ensureImage('a', 'o.png')
+    useResults.getState().showVerification('a')
+    for (const id of ['b', 'c', 'd']) await useVerify.getState().ensureImage(id, 'o.png')
+    expect(useVerify.getState().images['a/o.png']).toBe('data:a')
+    expect(Object.keys(useVerify.getState().images)).toHaveLength(3)
+  })
+
+  it('ignores lpips status replies older than an install or a newer request', async () => {
+    const { useQuant } = await freshStore()
+    const pending: Array<(v: { installed: boolean; version: string | null }) => void> = []
+    invoke.mockImplementation((ch: string) => ch === 'quant:lpipsStatus'
+      ? new Promise((resolve) => pending.push(resolve))
+      : Promise.resolve({ installed: true, version: '0.1.4' }))
+    const old = useQuant.getState().loadLpips()
+    await useQuant.getState().installLpips()
+    pending[0]({ installed: false, version: null })
+    await old
+    expect(useQuant.getState().lpips?.installed).toBe(true)
+    const first = useQuant.getState().loadLpips()
+    const second = useQuant.getState().loadLpips()
+    pending[2]({ installed: true, version: 'new' })
+    await second
+    pending[1]({ installed: false, version: null })
+    await first
+    expect(useQuant.getState().lpips?.version).toBe('new')
+  })
+
+  it('checks the request without confirmations and starts only when nothing blocks', async () => {
+    const { useVerify } = await ready()
+    invoke.mockImplementation(async (ch: string) => (ch === 'quant:checkVerify' ? vcheck : ch === 'quant:startVerify' ? verifyJob('v1', 'running', 3) : undefined))
+    await useVerify.getState().runCheck()
+    expect(invoke).toHaveBeenCalledWith('quant:checkVerify', expect.objectContaining({ target: 'quantized/x_nvfp4.safetensors', seeds: [11, 12, 13], referenceInt8: true, confirmed: [] }))
+    expect(useVerify.getState().startReason()).toBeNull()
+    await useVerify.getState().start()
+    expect(invoke).toHaveBeenCalledWith('quant:startVerify', expect.objectContaining({ steps: 8, confirmed: [] }))
+    expect(useVerify.getState().jobs.map((j) => j.id)).toEqual(['v1'])
+    // The run that is going blocks the next one.
+    expect(useVerify.getState().startReason()).toContain('run is going')
+  })
+
+  it('a confirm issue blocks until ticked, and only ticked still-current codes are sent', async () => {
+    const { useVerify } = await ready()
+    const ask: QuantVerifyCheck = { ...vcheck, issues: [{ level: 'confirm', code: 'slow', message: 'Slow.' }] }
+    invoke.mockImplementation(async (ch: string) => (ch === 'quant:checkVerify' ? ask : ch === 'quant:startVerify' ? verifyJob('v1', 'running') : undefined))
+    useVerify.setState({ confirmed: ['gone'] })
+    await useVerify.getState().runCheck()
+    expect(useVerify.getState().confirmed).toEqual([])
+    expect(useVerify.getState().startReason()).toContain('Tick the boxes')
+    useVerify.getState().setConfirmed('slow', true)
+    await useVerify.getState().start()
+    expect(invoke).toHaveBeenCalledWith('quant:startVerify', expect.objectContaining({ confirmed: ['slow'] }))
+  })
+
+  it('a late check answer for earlier inputs is ignored', async () => {
+    const { useVerify } = await ready()
+    const answers: Array<(c: QuantVerifyCheck) => void> = []
+    invoke.mockImplementation((ch: string) => (ch === 'quant:checkVerify' ? new Promise((res) => answers.push(res)) : Promise.resolve(undefined)))
+    void useVerify.getState().runCheck()
+    await flush()
+    useVerify.setState({ form: { ...useVerify.getState().form, steps: 12 } })
+    answers[0](vcheck)
+    await flush()
+    expect(useVerify.getState().check).toBeNull()
+  })
+
+  it('init follows verifyJob events, loads earlier verifications and the log of a running one', async () => {
+    const { useVerify, useQuant } = await freshStore()
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:verifications') return [verifyJob('old', 'running', 1), verifyJob('fin', 'done', 0)]
+      if (ch === 'quant:log') return 'line 1\n'
+      return undefined
+    })
+    const off = useVerify.getState().init()
+    await flush()
+    await flush()
+    expect(useVerify.getState().jobs.map((j) => j.id)).toEqual(['old', 'fin'])
+    expect(useQuant.getState().logs.old).toBe('line 1\n')
+    handlers.get('quant:verifyJob')?.(verifyJob('old', 'done', 1))
+    expect(useVerify.getState().jobs[0].status).toBe('done')
+    off()
+  })
+
+  it('openWithTarget opens the Verify section with that file', async () => {
+    const { useVerify, useQuant, useApp } = await freshStore()
+    invoke.mockImplementation(async (ch: string) => (ch === 'quant:verifiableFiles' ? [] : undefined))
+    useVerify.getState().openWithTarget('quantized/new_int8.safetensors')
+    await flush()
+    expect(useQuant.getState().section).toBe('verify')
+    expect(useApp.getState().page).toBe('quantize')
+    expect(useVerify.getState().target).toBe('quantized/new_int8.safetensors')
+    expect(useVerify.getState().targets).toContain('quantized/new_int8.safetensors')
+  })
+
+  it('History > Reopen fills the Verify section; Re-run stops with the reason on a block', async () => {
+    const { useVerify, useQuant, useHistory } = await freshStore()
+    const entry: HistoryEntry = { kind: 'quantVerify', job: verifyJob('h', 'done') }
+    const block: QuantVerifyCheck = { ...vcheck, issues: [{ level: 'block', code: 'b', message: 'The original is missing.' }] }
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:loadWorkflow') return workflow()
+      if (ch === 'quant:probe') return probe()
+      if (ch === 'quant:checkVerify') return block
+      return undefined
+    })
+    await useHistory.getState().reopen(entry)
+    expect(useQuant.getState().section).toBe('verify')
+    expect(useVerify.getState().target).toBe('quantized/x_nvfp4.safetensors')
+    expect(useVerify.getState().form.seedsText).toBe('11, 12')
+    await useHistory.getState().rerun(entry)
+    expect(invoke).not.toHaveBeenCalledWith('quant:startVerify', expect.anything())
+  })
+
+  it('Re-run starts when the check is clean', async () => {
+    const { useHistory } = await freshStore()
+    const entry: HistoryEntry = { kind: 'quantVerify', job: verifyJob('h', 'done') }
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:loadWorkflow') return workflow()
+      if (ch === 'quant:probe') return probe()
+      if (ch === 'quant:checkVerify') return vcheck
+      if (ch === 'quant:startVerify') return verifyJob('n', 'running', 9)
+      return undefined
+    })
+    await useHistory.getState().rerun(entry)
+    expect(invoke).toHaveBeenCalledWith('quant:startVerify', expect.objectContaining({ target: 'quantized/x_nvfp4.safetensors', seeds: [11, 12] }))
+  })
+
+  it('Remove calls history:remove with the quantVerify kind', async () => {
+    const { useHistory } = await freshStore()
+    const entry: HistoryEntry = { kind: 'quantVerify', job: verifyJob('h', 'done') }
+    useHistory.setState({ entries: [entry] })
+    invoke.mockResolvedValue(undefined)
+    await useHistory.getState().remove(entry)
+    expect(invoke).toHaveBeenCalledWith('history:remove', 'quantVerify', 'h')
+    expect(useHistory.getState().entries).toEqual([])
+  })
+
+  it('images are cached per verification and deleting one drops its images and job', async () => {
+    const { useVerify, useResults } = await freshStore()
+    useVerify.setState({ jobs: [verifyJob('a', 'done'), verifyJob('b', 'done', 2)] })
+    invoke.mockImplementation(async (ch: string, id?: string, file?: string) => (ch === 'quant:verifyImage' ? `data:${id}/${file}` : undefined))
+    await useVerify.getState().ensureImage('a', 'o.png')
+    await useVerify.getState().ensureImage('a', 'o.png')
+    expect(invoke.mock.calls.filter((c) => c[0] === 'quant:verifyImage')).toHaveLength(1)
+    expect(useVerify.getState().images['a/o.png']).toBe('data:a/o.png')
+    expect(await useVerify.getState().deleteVerification('a')).toBe(true)
+    expect(useVerify.getState().images).toEqual({})
+    expect(useVerify.getState().jobs.map((j) => j.id)).toEqual(['b'])
+    // Open in Results picks the list and the verification.
+    useResults.getState().showVerification('b')
+    expect(useResults.getState().kind).toBe('verifications')
+    expect(useResults.getState().verifyId).toBe('b')
+  })
+
+  it('lpips: the status is read after a good engine check and install shows the new status', async () => {
+    const { useQuant } = await freshStore()
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:probe') return probe()
+      if (ch === 'quant:lpipsStatus') return { installed: false, version: null }
+      if (ch === 'quant:installLpips') return { installed: true, version: '0.1.4' }
+      return undefined
+    })
+    await useQuant.getState().runProbe()
+    await flush()
+    expect(useQuant.getState().lpips).toEqual({ installed: false, version: null })
+    await useQuant.getState().installLpips()
+    expect(useQuant.getState().lpips).toEqual({ installed: true, version: '0.1.4' })
+    expect(useQuant.getState().lpipsInstalling).toBe(false)
+  })
+
+  it('a failed lpips install keeps the message', async () => {
+    const { useQuant } = await freshStore()
+    invoke.mockRejectedValue(new Error("Error invoking remote method 'quant:installLpips': Error: no network"))
+    await useQuant.getState().installLpips()
+    expect(useQuant.getState().lpipsError).toBe('no network')
+    expect(useQuant.getState().lpipsInstalling).toBe(false)
   })
 })

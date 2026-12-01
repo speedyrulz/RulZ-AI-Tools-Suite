@@ -152,12 +152,17 @@ export interface QuantBlockState {
   starting: boolean
   /** A measurement is running (the page adds it; the store does not know the measure store). */
   measureBusy?: boolean
+  /** A verification is running. */
+  verifyBusy?: boolean
+  lpipsBusy?: boolean
 }
 
 /** Why Quantize cannot start now (one plain sentence), or null. */
 export function quantBlockReason(s: QuantBlockState): string | null {
+  if (s.lpipsBusy) return 'lpips is being installed.'
   if (s.jobs.some((j) => quantJobIsActive(j.status))) return 'A quantize run is going.'
   if (s.measureBusy) return 'A measure run is going.'
+  if (s.verifyBusy) return 'A verify run is going.'
   if (s.starting) return 'Starting.'
   const engine = engineBlockReason(s)
   if (engine) return engine

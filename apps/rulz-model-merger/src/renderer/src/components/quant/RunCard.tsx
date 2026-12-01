@@ -1,4 +1,4 @@
-import { Copy, Square } from 'lucide-react'
+import { Copy, ShieldCheck, Square } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { QuantJob } from '@shared/quant'
@@ -16,6 +16,7 @@ import {
 } from '../../lib/quant'
 import { TerminalBuffer } from '../../lib/terminal'
 import { useQuant } from '../../stores/quant'
+import { useVerify } from '../../stores/quantVerify'
 import { Button, Card, IconButton, StatusChip } from '../ui'
 
 export function useNow(active: boolean): number {
@@ -37,7 +38,7 @@ export function copyText(text: string, done: string): void {
 }
 
 /** The log of one run, drawn the way a terminal draws it (progress lines update in place). */
-export function QuantLog({ text }: { text: string }) {
+export function QuantLog({ text, height = 'h-72', label = 'Quantize log' }: { text: string; height?: string; label?: string }) {
   const rendered = useMemo(() => {
     const t = new TerminalBuffer(2000)
     t.write(text)
@@ -54,12 +55,12 @@ export function QuantLog({ text }: { text: string }) {
       <pre
         ref={box}
         tabIndex={0}
-        aria-label="Quantize log"
+        aria-label={label}
         onScroll={(e) => {
           const el = e.currentTarget
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
         }}
-        className="h-72 overflow-auto rounded-lg border border-border bg-black/[0.03] p-3 font-mono text-xs leading-relaxed whitespace-pre text-body dark:bg-black/40"
+        className={cn(height, 'overflow-auto rounded-lg border border-border bg-black/[0.03] p-3 font-mono text-xs leading-relaxed whitespace-pre text-body dark:bg-black/40')}
       >
         {rendered || <span className="text-faint">The log of this run appears here.</span>}
       </pre>
@@ -93,6 +94,12 @@ function Result({ job }: { job: QuantJob }) {
       <p className="text-[13px] text-muted">
         It is in diffusion_models/quantized/. ComfyUI lists it under the name above; load it with a diffusion model loader.
       </p>
+      {job.status === 'done' && (
+        <Button size="sm" onClick={() => useVerify.getState().openWithTarget(out.modelName)}>
+          <ShieldCheck size={14} />
+          Verify this
+        </Button>
+      )}
     </div>
   )
 }

@@ -328,3 +328,128 @@ export interface QuantMixBuildRequest {
   /** File name stem (same rule as quick). */
   outputName: string
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Q4: verify. `mqo verify job.json --recipe recipe.json` renders the original model, optionally an all-int8 reference,
+// and a quantized file with the user's workflow for the same seeds, then scores each image against the original's
+// (SSIM, and LPIPS when the lpips package is installed) and records step time and sampling VRAM (verify.json).
+// The quantized file is one this app built (it has a .recipe.json sidecar, QuantRecord): its source and mqo recipe
+// come from the sidecar. The run folder links the file under the recipe's output_name, so mqo sees it is up to date
+// and does not build it again.
+
+export const VERIFY_MAX_SEEDS = 8
+
+export interface QuantVerifyRequest {
+  /** The quantized file, relative to <models>/diffusion_models (normally "quantized/<name>.safetensors"). */
+  target: string
+  /** Windows path of an API-format workflow with a Load Diffusion Model node (as for measuring). */
+  workflowPath: string
+  /** 1..MEASURE_MAX_PROMPTS prompts; seed i uses prompts[i % prompts.length] (mqo's pairing). */
+  prompts: string[]
+  /** 1..VERIFY_MAX_SEEDS integers 0..2^53-1: one image per seed and model. */
+  seeds: number[]
+  /** Sampler steps, 1..200. */
+  steps: number
+  /** Also build (in the run folder) and render an all-int8 reference of the same source. */
+  referenceInt8: boolean
+  device: QuantDevice
+  maxRamGb: number | null
+  minFreeRamGb: number | null
+  memCapGb: number | null
+  /** Issue codes from quant:checkVerify the user confirmed. */
+  confirmed: string[]
+}
+
+export const DEFAULT_VERIFY: Omit<QuantVerifyRequest, 'target' | 'workflowPath' | 'device'> = {
+  prompts: [],
+  seeds: [11, 12, 13],
+  steps: 8,
+  referenceInt8: true,
+  maxRamGb: null,
+  minFreeRamGb: null,
+  memCapGb: 48,
+  confirmed: []
+}
+
+export interface QuantVerifyCheck {
+  issues: QuantMeasureIssue[]
+  /** From the target's sidecar: the original it was made from (relative to diffusion_models), null when unknown. */
+  source: string | null
+  /** What the target is: "int8_convrot", "nvfp4" or "mix: <name>" (from the sidecar), null when unknown. */
+  targetLabel: string | null
+  extraFiles: Array<{ comfyFolder: string; name: string; found: boolean }>
+  workflowWarnings: string[]
+  /** Images that will be rendered: seeds x (original + reference? + target). */
+  images: number
+}
+
+/** reference = building the all-int8 reference; render = rendering images; score = SSIM/LPIPS. */
+export type QuantVerifyStage = 'install' | 'prepare' | 'reference' | 'render' | 'score'
+
+export interface QuantVerifySample {
+  seed: number
+  prompt: string
+  /** Image file names inside the verification's folder (read with quant:verifyImage). */
+  original: string
+  target: string
+  reference: string | null
+  /** Against the original's image; null = not available. */
+  ssim: number | null
+  lpips: number | null
+  referenceSsim: number | null
+  referenceLpips: number | null
+}
+
+/** One model's numbers in a verification. */
+export interface QuantVerifyModelStats {
+  label: string
+  bytes: number | null
+  /** Mean step time while rendering, ms; null when not measured. */
+  stepMs: number | null
+  /** Peak VRAM of the whole workflow, bytes; null on the CPU. */
+  peakVramBytes: number | null
+  /** The diffusion model's own VRAM while sampling (verify.json sampling_vram.diffusion_bytes), bytes; null when unknown. */
+  samplingVramBytes: number | null
+  /** Part of the model that streamed from RAM while sampling, bytes; null when unknown. */
+  offloadedBytes: number | null
+  meanSsim: number | null
+  meanLpips: number | null
+}
+
+export interface QuantVerifyResult {
+  original: QuantVerifyModelStats
+  reference: QuantVerifyModelStats | null
+  target: QuantVerifyModelStats
+  samples: QuantVerifySample[]
+  /** mqo's notes (offloading, lpips missing ...). */
+  notes: string[]
+}
+
+export type QuantVerifyStatus = 'running' | 'done' | 'error' | 'cancelled'
+
+export interface QuantVerifyJob {
+  id: string
+  kind: 'verify'
+  request: QuantVerifyRequest
+  /** Filled at start from the sidecar. */
+  source: string | null
+  targetLabel: string | null
+  status: QuantVerifyStatus
+  stage: QuantVerifyStage
+  createdAt: number
+  finishedAt: number | null
+  /** reference: layers i/n; render: images i/n over all sets. */
+  progress: { done: number; total: number } | null
+  error: string | null
+  runDir: string | null
+  /** Bytes of the all-int8 reference file left in the run folder (null = none); quant:deleteVerifyFiles removes it. */
+  referenceBytes: number | null
+  /** When done: the numbers and image names; images are copied to <userData>/quant/verify/<id>/. */
+  result: QuantVerifyResult | null
+}
+
+/** lpips in the ComfyUI venv. */
+export interface QuantLpipsStatus {
+  installed: boolean
+  version: string | null
+}

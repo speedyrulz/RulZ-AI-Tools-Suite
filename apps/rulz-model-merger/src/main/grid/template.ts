@@ -401,6 +401,11 @@ export function buildGridPrompt(
     }
   }
 
+  return finishCellPrompt(out, sub.nodes as Nodes, info, prompt, seed)
+}
+
+/** Sets the prompt and seeds, turns the primary output into a PreviewImage and prunes what does not feed it. */
+function finishCellPrompt(out: Nodes, extra: Nodes, info: GridTemplateInfo, prompt: string, seed: number): Record<string, unknown> {
   if (info.promptInput) {
     const n = out[info.promptInput.id]
     if (!n) throw new Error(`The template has no node ${info.promptInput.id}; load the template again.`)
@@ -414,11 +419,42 @@ export function buildGridPrompt(
     out[primary] = { class_type: 'PreviewImage', inputs: { images: out[primary].inputs.images } }
   }
 
-  const all: Nodes = { ...out, ...(sub.nodes as Nodes) }
+  const all: Nodes = { ...out, ...extra }
   const keep = upstream(all, [primary])
   const result: Record<string, unknown> = {}
   for (const [id, n] of Object.entries(all)) if (keep.has(id)) result[id] = n
   return result
+}
+
+/** Why the template cannot take a diffusion-model file per column (Model file sweep), or null. */
+export function checkTemplateForModelFile(info: GridTemplateInfo): string | null {
+  if (info.error) return info.error
+  if (!info.modelLoader) return 'The template has no model loader.'
+  if (info.modelLoader.classType !== 'UNETLoader') {
+    return 'The template loads a checkpoint (CheckpointLoaderSimple), which cannot take a diffusion-model file. Use a template with a Load Diffusion Model (UNETLoader) node.'
+  }
+  return null
+}
+
+/**
+ * One cell of a Model file sweep: the template as it is, with its own UNETLoader pointed at `modelName` (relative to
+ * diffusion_models, forward slashes; weight_dtype and everything else stay). No merge graph; the template's LoRA loaders
+ * stay as they are.
+ */
+export function buildModelFilePrompt(
+  template: Record<string, unknown>,
+  info: GridTemplateInfo,
+  modelName: string,
+  prompt: string,
+  seed: number
+): Record<string, unknown> {
+  const problem = checkTemplateForModelFile(info)
+  if (problem) throw new Error(problem)
+  const loader = info.modelLoader as { id: string; classType: string }
+  const out = JSON.parse(JSON.stringify(template)) as Nodes
+  if (!out[loader.id]) throw new Error(`The template has no node ${loader.id}; load the template again.`)
+  out[loader.id].inputs.unet_name = modelName
+  return finishCellPrompt(out, {}, info, prompt, seed)
 }
 
 /**

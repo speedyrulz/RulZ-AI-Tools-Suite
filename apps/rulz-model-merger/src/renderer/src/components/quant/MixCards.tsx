@@ -47,6 +47,7 @@ import {
 } from '../../lib/quantMix'
 import { useQuant } from '../../stores/quant'
 import { useMeasure } from '../../stores/quantMeasure'
+import { useVerify } from '../../stores/quantVerify'
 import { useMix, workingDirty, type HeatMode } from '../../stores/quantMix'
 import { ModelSelect } from '../merge/controls'
 import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, Input, NumberInput, Segmented } from '../ui'
@@ -275,7 +276,7 @@ export function OptimizerCard() {
                 onChange={(e) => patch({ targetGb: Number(e.target.value) })}
               />
             }
-            number={<NumberInput value={settings.targetGb} min={0.1} max={Math.max(hi, settings.targetGb)} step={0.1} onCommit={(v) => patch({ targetGb: v })} />}
+            number={<NumberInput ariaLabel="Target size" value={settings.targetGb} min={0.1} max={Math.max(hi, settings.targetGb)} step={0.1} onCommit={(v) => patch({ targetGb: v })} />}
           />
         ) : (
           <SliderRow
@@ -292,7 +293,7 @@ export function OptimizerCard() {
                 onChange={(e) => patch({ budget: valueAtLog(Number(e.target.value), 4) })}
               />
             }
-            number={<NumberInput value={settings.budget} min={BUDGET_NUMBER.min} max={BUDGET_NUMBER.max} step={BUDGET_NUMBER.step} onCommit={(v) => patch({ budget: v })} />}
+            number={<NumberInput ariaLabel="Error budget" value={settings.budget} min={BUDGET_NUMBER.min} max={BUDGET_NUMBER.max} step={BUDGET_NUMBER.step} onCommit={(v) => patch({ budget: v })} />}
           />
         )}
         <SliderRow
@@ -330,7 +331,7 @@ export function OptimizerCard() {
             />
           }
           number={
-            <NumberInput disabled={vram} value={settings.int8Threshold} min={INT8_NUMBER.min} max={INT8_NUMBER.max} step={INT8_NUMBER.step} onCommit={(v) => patch({ int8Threshold: v })} />
+            <NumberInput ariaLabel="int8 protection threshold" disabled={vram} value={settings.int8Threshold} min={INT8_NUMBER.min} max={INT8_NUMBER.max} step={INT8_NUMBER.step} onCommit={(v) => patch({ int8Threshold: v })} />
           }
         />
       </div>
@@ -339,7 +340,7 @@ export function OptimizerCard() {
 }
 
 function SpeedNumber({ value, disabled, onCommit }: { value: number; disabled: boolean; onCommit: (v: number) => void }) {
-  return <NumberInput disabled={disabled} value={Math.round(value * 100)} min={0} max={SPEED_MAX * 100} step={1} onCommit={(v) => onCommit(v / 100)} />
+  return <NumberInput ariaLabel="Speed weight (%)" disabled={disabled} value={Math.round(value * 100)} min={0} max={SPEED_MAX * 100} step={1} onCommit={(v) => onCommit(v / 100)} />
 }
 
 // ---- estimate ----
@@ -736,6 +737,8 @@ function MixItem({ mix, loaded, dirty }: { mix: QuantMix; loaded: boolean; dirty
   // The reason also depends on running quantize and measure jobs: subscribe so it is worked out again when one starts or ends.
   const quantBusy = useQuant((s) => s.jobs.some((j) => j.status === 'running'))
   const measureBusy = useMeasure((s) => s.jobs.some((j) => j.status === 'running'))
+  const lpipsBusy = useQuant((s) => s.lpipsInstalling)
+  const verifyBusy = useVerify((s) => s.jobs.some((j) => j.status === 'running'))
   const [renaming, setRenaming] = useState<string | null>(null)
   const [confirm, setConfirm] = useState(false)
   const mixes = useMix((s) => s.mixes)
@@ -743,6 +746,8 @@ function MixItem({ mix, loaded, dirty }: { mix: QuantMix; loaded: boolean; dirty
   const nameBad = outputName.trim() === '' ? false : !validQuantName(outputName)
   void quantBusy
   void measureBusy
+  void lpipsBusy
+  void verifyBusy
   return (
     <li className={cn('space-y-3 rounded-lg border bg-panel-2 p-4', loaded ? 'border-border-strong' : 'border-border')}>
       <div className="flex flex-wrap items-center justify-between gap-3">

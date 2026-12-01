@@ -4,9 +4,10 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**Version 0.9 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
-diffusion models to int8, nvfp4 or a measured mix of both, renders sweeps of a merge at several values with your own ComfyUI workflow, shows
-them on a Results page made for comparing, and keeps a history of everything you merged, quantized or rendered.**
+**Version 0.10 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
+diffusion models to int8, nvfp4 or a measured mix of both and checks the result against the original, renders sweeps
+of a merge (or of several model files) with your own ComfyUI workflow, shows them on a Results page made for
+comparing, and keeps a history of everything you merged, quantized, verified or rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
 
@@ -202,6 +203,30 @@ builds the result. It works like the Model Quantization Optimizer's own dashboar
 
 ![The Mixes section with a FLUX.2 Klein 9B report: optimizer, estimate and layers by block](docs/screenshots/08-quantize-mixes-dark.png)
 
+### Verifying
+
+**Verify** checks a quantized file this app built (quick or mix) against the original it came from. It renders your
+workflow with the same prompts and seeds three ways, the original, an optional all-int8 reference and the quantized
+file, and compares each image with the original's.
+
+- **SSIM** (1.0 = identical) is always measured. **LPIPS** (0 = identical, closer to how people see differences) needs
+  the `lpips` package in your ComfyUI Python: **Install lpips** on the Engine card runs `pip install lpips` there,
+  only when you click it. It needs the internet once.
+- Also shown: file size, step time and the diffusion model's own VRAM while sampling, for every model. A model that
+  did not fit on the GPU is marked, because its step time then includes streaming from RAM.
+- **All-int8 reference** (on by default) builds an all-int8 copy in the run folder (about half the original's size)
+  so a mix can be compared with plain int8. **Delete reference file** removes it afterwards; the results stay.
+- The quantized file is not built again: the run folder links to it under the name in its recipe, and the engine sees
+  it is up to date. The original's checksum must still match the one recorded when the file was built.
+- Checks before it starts work as for measuring (workflow, files, GPU, memory). **Verify this** on a finished build
+  opens this section with that file. Results open on the **Results** page.
+- **Example** (RTX 5060 Ti, Qwen-Image 2.1 Turbo, 3 seeds, 8 steps, a 5.5 GB mix of 55 nvfp4 and 137 int8 layers):
+  mean SSIM 0.990 for all-int8 and 0.962 for the mix; step time 1586 ms for the original, 700 ms for all-int8 and
+  653 ms for the mix; the diffusion model's sampling VRAM 14.7 GB, 7.6 GB and 6.0 GB. The whole run, with the
+  reference build, took about 10 minutes.
+
+![Results: a verification with the original, the all-int8 reference and a mix for three seeds](docs/screenshots/14-verify-results-dark.png)
+
 ## Sweeps
 
 The **Sweep** page renders the merge set up on the Merge page at 2 to 8 values of one setting (the columns) as a grid
@@ -216,6 +241,7 @@ to see whether a difference holds for other seeds).
 | Ratio (share of A) | Weighted, or Per block for the blocks that have no value of their own |
 | Multiplier | Add difference |
 | Strength of one LoRA | Any mode with LoRAs, including Bake LoRAs |
+| Model file | None: 2 to 8 diffusion-model files, one per column, for example a model and its quantized copies |
 
 - **Your own workflow renders the images.** Pick a ComfyUI workflow saved in API format (in ComfyUI: Workflow >
   Export (API)). The app replaces its model loader with the merge, writes your prompt into its positive prompt node
@@ -233,6 +259,10 @@ to see whether a difference holds for other seeds).
   finishes and its image is dropped).
 - Each sweep is kept in the app's data folder with its images, the workflow it used and a `grid.json` with the recipe,
   values and starred cells. **Use this value** sets the Merge page to that column's value, keeping your output name.
+- **Model file** sweeps point the workflow's own Load Diffusion Model node at each file and use no merge; the Merge
+  page's settings are not used, and **Use this value** and **Save this mix** are not offered for them.
+- A two-column Model file sweep (Qwen-Image 2.1 Turbo bf16 and a 5.5 GB mix, RTX 5060 Ti, own server) took 77 s for
+  the first image with model loading and 16.5 s for the second.
 - **Speed** (RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps, three LoRA strengths): 60 s for the first image
   with model loading, about 40 s for each of the others.
 
@@ -240,7 +270,9 @@ to see whether a difference holds for other seeds).
 
 ## Results
 
-The **Results** page shows any finished sweep for a close look.
+The **Results** page shows any finished sweep or verification for a close look. A verification shows one row per seed
+with the original, the all-int8 reference and the quantized file side by side, SSIM and LPIPS under each, and the size,
+speed and VRAM table above.
 
 - **Full size:** click a cell (or press Enter on it). Arrow keys move along the row and the column, Esc closes.
 - **Compare two cells:** pick them with their **A/B** button (or Ctrl+click). **Flip** shows one at a time and swaps on
@@ -348,6 +380,6 @@ npm test
 - The Results and History pages have been tried with made-up data in the built window, not yet with real renders.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
-- Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring once on an RTX
-  5060 Ti with the same model. Checking a built mix by rendering it against the original (SSIM, LPIPS) and mixes
-  as columns on the Sweep page come in a later version.
+- Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a
+  model-file sweep once each on an RTX 5060 Ti with the same model. Measuring and building on rented vast.ai GPUs come
+  in a later version.

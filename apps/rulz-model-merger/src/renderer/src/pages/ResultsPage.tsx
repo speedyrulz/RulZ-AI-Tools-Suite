@@ -1,22 +1,56 @@
 import { FolderOpen, Image as ImageIcon, Loader2, Save, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, formatDate, missingImages, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, columnValueUnavailable, formatDate, missingImages, seedText } from '../lib/grid'
+import { viewableVerifications } from '../lib/quantVerify'
 import { defaultGridId, gridDimensions, pickerLabel, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
-import { Button, Card, Checkbox, Field, PageTitle, StatusChip } from '../components/ui'
+import { VerifyResults } from '../components/results/VerifyResults'
+import { Button, Card, Checkbox, Field, PageTitle, Segmented, StatusChip } from '../components/ui'
 import { useApp } from '../stores/app'
 import { useGrid } from '../stores/grid'
-import { usePendingStars, useResults } from '../stores/results'
+import { useVerify } from '../stores/quantVerify'
+import { usePendingStars, useResults, type ResultsKind } from '../stores/results'
 
 const SELECT_CLASS =
   'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
 
-/** Full viewer for a finished or stopped grid: labelled cells, stars, full size, A/B flip and synced side by side. */
+/** The Results page: sweep grids and quantization verifications, one list at a time. */
 export function ResultsPage() {
+  const grids = useGrid((s) => s.grids)
+  const verifications = useVerify((s) => s.jobs)
+  const kind = useResults((s) => s.kind)
+  const setKind = useResults((s) => s.setKind)
+  useEffect(() => {
+    void useGrid.getState().loadList()
+  }, [])
+  const haveGrids = viewableGrids(grids).length > 0
+  const haveVerify = viewableVerifications(verifications).length > 0
+  // The chosen list, or the other one when the chosen one is empty.
+  const shown: ResultsKind = kind === 'verifications' ? (haveVerify || !haveGrids ? 'verifications' : 'grids') : haveGrids || !haveVerify ? 'grids' : 'verifications'
+  return (
+    <div className="space-y-5">
+      {haveGrids && haveVerify && (
+        <Segmented
+          label="Results of"
+          value={shown}
+          options={[
+            { value: 'grids' as const, label: 'Sweeps' },
+            { value: 'verifications' as const, label: 'Verifications' }
+          ]}
+          onChange={setKind}
+        />
+      )}
+      {shown === 'verifications' ? <VerifyResults /> : <GridResults />}
+    </div>
+  )
+}
+
+/** Full viewer for a finished or stopped grid: labelled cells, stars, full size, A/B flip and synced side by side. */
+function GridResults() {
   const grids = useGrid((s) => s.grids)
   const selectedId = useGrid((s) => s.selectedId)
   const images = useGrid((s) => s.images)
@@ -70,6 +104,7 @@ export function ResultsPage() {
   const stars = starredCells(job, pendingStars[job.id] ?? job.favourites).length
   const done = cellsDone(job)
   const list = viewableGrids(grids)
+  const noMix = columnValueUnavailable(job)
 
   return (
     <div className="space-y-5">
@@ -102,8 +137,8 @@ export function ResultsPage() {
             <Button
               size="sm"
               variant="primary"
-              disabled={picks.length !== 1}
-              title={picks.length === 1 ? 'Send this cell’s merge to the Merge page' : 'Pick exactly one cell (A/B button or Ctrl+click)'}
+              disabled={picks.length !== 1 || noMix !== null}
+              title={noMix ?? (picks.length === 1 ? 'Send this cell’s merge to the Merge page' : 'Pick exactly one cell (A/B button or Ctrl+click)')}
               onClick={() => saveMix(job, picks[0])}
             >
               Save this mix
@@ -151,7 +186,9 @@ export function ResultsPage() {
         <CompareView job={job} a={picks[0]} b={picks[1]} />
       ) : (
         <p className="text-xs text-faint">
-          {picks.length === 1 ? 'One cell is picked. Pick a second one to compare, or use Save this mix.' : 'Pick two cells to compare them here.'}
+          {picks.length === 1
+            ? `One cell is picked. Pick a second one to compare${noMix ? '.' : ', or use Save this mix.'}`
+            : 'Pick two cells to compare them here.'}{noMix ? ` ${noMix}` : ''}
         </p>
       )}
 

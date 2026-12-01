@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, GRID_MIN_VALUES, GRID_PROMPT_MAX, type GridRowKind } from '@shared/grid'
 import {
   AXIS_RANGE,
-  axisOptions,
+  axisPickerOptions,
   cellCount,
   cellCountText,
   parseValues,
@@ -19,6 +19,7 @@ import {
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
+import { ModelFilesEditor } from './ModelFilesEditor'
 import { Badge, Button, Card, Field, IconButton, Input, NumberInput, Segmented } from '../ui'
 
 const SELECT_CLASS =
@@ -81,7 +82,18 @@ export function TemplateCard() {
 export function MergeCard() {
   const recipe = useMerge((s) => s.recipe)
   const template = useGrid((s) => s.template)
+  const axisKey = useGrid((s) => s.axisKey)
   const setPage = useApp((s) => s.setPage)
+  if (axisKey === 'modelFile') {
+    return (
+      <Card title="Merge" description="Not used for this sweep.">
+        <p className="text-[13px] text-muted">
+          A Model file sweep renders your workflow once per model file. The merge on the Merge page, its sources and its LoRAs are ignored. The
+          workflow&apos;s own LoRA loaders stay as they are.
+        </p>
+      </Card>
+    )
+  }
   const fit = templateFit(template, recipe)
   const ready = recipeReadiness(recipe)
   return (
@@ -129,20 +141,47 @@ export function ValuesCard() {
   const setRange = useGrid((s) => s.setRange)
   const setValuesText = useGrid((s) => s.setValuesText)
 
-  const options = axisOptions(recipe)
+  const options = axisPickerOptions(recipe)
   const opt = resolveAxisOption(recipe, axisKey)
+  const modelFile = opt?.axis.kind === 'modelFile'
+  const template = useGrid((s) => s.template)
+  const modelFit = modelFile ? templateFit(template, recipe, 'modelFile') : null
   // The chosen setting may no longer exist after the merge changed: move to the one that does, with its own range.
   const optKey = opt?.key ?? null
   useEffect(() => {
     if (optKey && optKey !== axisKey) setAxisKey(optKey)
   }, [optKey, axisKey, setAxisKey])
-  const err = opt ? valuesError(opt.axis.kind, valuesText) : null
+  const err = opt ? valuesError(opt.axis.kind, valuesText) : null // null for Model file
   const range = opt ? AXIS_RANGE[opt.axis.kind] : { min: -10, max: 10 }
 
   return (
     <Card title="Values" description="Each value is one column. Pick the setting to vary and the values to try.">
       {!opt ? (
-        <p className="text-[13px] text-muted">The merge has nothing to vary yet. Use the ratio, the multiplier or a LoRA on the Merge page.</p>
+        <div className="space-y-3">
+          <p className="text-[13px] text-muted">The merge has nothing to vary yet. Use the ratio, the multiplier or a LoRA on the Merge page, or compare model files.</p>
+          <Button size="sm" onClick={() => setAxisKey('modelFile')}>
+            Compare model files
+          </Button>
+        </div>
+      ) : modelFile ? (
+        <div className="space-y-4">
+          <Field label="Setting to vary">
+            <select aria-label="Setting to vary" className={SELECT_CLASS} value={opt.key} onChange={(e) => setAxisKey(e.target.value)}>
+              {options.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {modelFit && (
+            <p className="flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] text-danger-text">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              {modelFit}
+            </p>
+          )}
+          <ModelFilesEditor />
+        </div>
       ) : (
         <div className="space-y-4">
           <Field label="Setting to vary">

@@ -15,15 +15,21 @@ export const GRID_PROMPT_MAX = 2000
  * - multiplier: MergeRecipe.multiplier (addDifference only; values 0..2).
  * - loraStrength: MergeRecipe.loras[loraIndex].strength (any mode with LoRAs; values -10..10). For checkpoints the
  *   clip strength is left as it is in the recipe.
+ * - modelFile: one diffusion-model file per column, no merge (e.g. a model and its quantized copies). The template's
+ *   UNETLoader is pointed at each file; the recipe's merge, sources and LoRAs are ignored (the request still carries a
+ *   recipe for the shape). `values` are the column indexes 0..n-1.
  */
-export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength'
+export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile'
 
 export interface GridAxis {
   kind: GridAxisKind
   /** loraStrength only: index into recipe.loras. */
   loraIndex: number | null
-  /** GRID_MIN_VALUES..GRID_MAX_VALUES values, in column order (rounded to 4 decimals by the app). */
+  /** GRID_MIN_VALUES..GRID_MAX_VALUES values, in column order (rounded to 4 decimals by the app). modelFile: 0..n-1. */
   values: number[]
+  /** modelFile only: GRID_MIN_VALUES..GRID_MAX_VALUES distinct files relative to <models>/diffusion_models, in column
+   *  order (values[i] === i). */
+  models?: string[]
 }
 
 /** What the app found in a template workflow (API format, as saved by ComfyUI's "Export (API)"). */
@@ -147,6 +153,10 @@ export interface GridRecord {
 /** Label of an axis for column headers, e.g. "Ratio 0.25", "my_lora strength 0.8". */
 export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): string {
   const v = String(Math.round(value * 10000) / 10000)
+  if (axis.kind === 'modelFile') {
+    const m = axis.models?.[Math.round(value)] ?? ''
+    return (m.split('/').pop() ?? m).replace(/\.safetensors$/i, '') || `Model ${Math.round(value) + 1}`
+  }
   if (axis.kind === 'ratio') return `Ratio ${v}`
   if (axis.kind === 'multiplier') return `Multiplier ${v}`
   const l = axis.loraIndex !== null ? recipe.loras[axis.loraIndex] : undefined
@@ -156,6 +166,7 @@ export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): s
 
 /** The recipe of one column: the base recipe with the axis value applied. */
 export function recipeForValue(recipe: MergeRecipe, axis: GridAxis, value: number): MergeRecipe {
+  if (axis.kind === 'modelFile') return recipe // the column's model is axis.models[value]; no merge
   if (axis.kind === 'ratio') return { ...recipe, ratio: value }
   if (axis.kind === 'multiplier') return { ...recipe, multiplier: value }
   return {

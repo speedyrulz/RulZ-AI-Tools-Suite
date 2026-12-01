@@ -31,7 +31,8 @@ import type { HistoryEntry, HistoryImage } from '../comfy/client'
 import { blockNodeOptions } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
 import type { MergeClient, MergeConnection } from '../merge/runner'
-import { buildGridPrompt, checkTemplateForRecipe, inspectTemplate } from './template'
+import { sourcePath } from '../merge/wslFiles'
+import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
 
 /** The part of ComfyClient the grid uses: the runner's, plus reading an image. */
 export interface GridClient extends MergeClient {
@@ -57,7 +58,12 @@ export interface GridServiceDeps {
     inspectTemplate: typeof inspectTemplate
     checkTemplateForRecipe: typeof checkTemplateForRecipe
     buildGridPrompt: typeof buildGridPrompt
+    /** Model file sweeps (default: the real ones). */
+    buildModelFilePrompt?: typeof buildModelFilePrompt
+    checkTemplateForModelFile?: typeof checkTemplateForModelFile
   }
+  /** Lists <models>/diffusion_models/**.safetensors of the app's own server (relative names). Absent: no disk listing. */
+  listModelFiles?: () => Promise<string[]>
   /** Wait between looks at ComfyUI's history while a cell runs. Default 3000 ms. */
   pollMs?: number
   /** Wait between looks for the history entry after success (up to 8 looks). Default 250 ms. */
@@ -110,6 +116,41 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 function round4(n: number): number {
   return Math.round(n * 10000) / 10000
+}
+
+/** A model file name as ComfyUI lists it: trimmed, forward slashes. */
+function normalizeModelName(name: string): string {
+  return name.trim().replace(/\\/g, '/')
+}
+
+/** Problems with the files of a Model file sweep (empty when fine). */
+function modelFileProblems(models: unknown, values: number[]): string[] {
+  if (!Array.isArray(models) || models.length < GRID_MIN_VALUES || models.length > GRID_MAX_VALUES) {
+    return [`Choose ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} model files.`]
+  }
+  const problems: string[] = []
+  if (!models.every((m) => typeof m === 'string' && m.trim() !== '')) return ['Every model file needs a name.']
+  const names = (models as string[]).map(normalizeModelName)
+  for (const n of names) {
+    try {
+      sourcePath('/models', 'diffusion', n)
+    } catch {
+      problems.push(`"${n}" is not a file name inside the diffusion_models folder.`)
+      continue
+    }
+    if (!/\.safetensors$/i.test(n)) problems.push(`"${n}" is not a .safetensors file.`)
+  }
+  if (new Set(names).size !== names.length) problems.push('The model files must all be different.')
+  if (values.length !== names.length || !values.every((v, i) => v === i)) problems.push('The values of a model file sweep are the column numbers 0, 1, 2 and so on.')
+  return problems
+}
+
+/** The UNETLoader's file list from /object_info, or null when the server does not give one. */
+function unetNamesFromObjectInfo(info: Record<string, unknown>): string[] | null {
+  const required = recOf(recOf(recOf(info.UNETLoader).input).required)
+  const spec = required.unet_name
+  const list = Array.isArray(spec) ? spec[0] : null
+  return Array.isArray(list) && list.every((x) => typeof x === 'string') ? (list as string[]) : null
 }
 
 /** Cells that never finished become cancelled (a grid stopped by the user or by the app closing). */
@@ -197,6 +238,37 @@ export class GridService extends EventEmitter {
     }
   }
 
+  /** Diffusion-model files the Sweep page can offer (read from disk through WSL). */
+  async listModelFiles(): Promise<string[]> {
+    if (!this.d.listModelFiles) throw new Error('Listing model files is not available.')
+    return this.d.listModelFiles()
+  }
+
+  /**
+   * Own server: the files must be in the models folder on disk. Other servers: they must be in the UNETLoader list of
+   * /object_info. When neither source answers the check is skipped and ComfyUI rejects a missing file for that cell.
+   */
+  private async checkModelFilesExist(models: string[], own: boolean, objectInfo: Record<string, unknown>): Promise<void> {
+    let known: string[] | null = null
+    let from = ''
+    if (own && this.d.listModelFiles) {
+      try {
+        known = await this.d.listModelFiles()
+        from = 'in the diffusion_models folder'
+      } catch {
+        known = null
+      }
+    }
+    if (!known) {
+      known = unetNamesFromObjectInfo(objectInfo)
+      from = 'in the server\'s list of diffusion models'
+    }
+    if (!known) return
+    const have = new Set(known.map(normalizeModelName))
+    const missing = models.filter((m) => !have.has(m))
+    if (missing.length) throw new Error(`Not found ${from}: ${missing.join(', ')}.`)
+  }
+
   // ---------------------------------------------------------------- start
 
   private validateRequest(req: GridRequest): string[] {
@@ -205,6 +277,7 @@ export class GridService extends EventEmitter {
     const n = Array.isArray(axis?.values) ? axis.values.length : 0
     if (n < GRID_MIN_VALUES || n > GRID_MAX_VALUES) problems.push(`Use ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} values.`)
     else if (!axis.values.every((v) => typeof v === 'number' && Number.isFinite(v))) problems.push('Every value must be a number.')
+    else if (axis.kind === 'modelFile') problems.push(...modelFileProblems(axis.models, axis.values))
     else {
       const [lo, hi, what] =
         axis.kind === 'ratio'
@@ -266,6 +339,8 @@ export class GridService extends EventEmitter {
     const early = this.validateRequest(req)
     if (early.length) throw new Error(early.join(' '))
     req.axis.values = req.axis.values.map(round4)
+    const modelFile = req.axis.kind === 'modelFile'
+    if (modelFile) req.axis.models = (req.axis.models as string[]).map(normalizeModelName)
     if (typeof req.templatePath !== 'string' || req.templatePath === '') throw new Error('Choose a template workflow first.')
 
     const { json, text: templateText, error: readError } = await this.readTemplateFile(req.templatePath)
@@ -273,7 +348,7 @@ export class GridService extends EventEmitter {
     const t = this.tpl()
     const info = t.inspectTemplate(json, req.templatePath)
     if (info.error) throw new Error(info.error)
-    const fit = t.checkTemplateForRecipe(info, req.recipe)
+    const fit = modelFile ? (t.checkTemplateForModelFile ?? checkTemplateForModelFile)(info) : t.checkTemplateForRecipe(info, req.recipe)
     if (fit) throw new Error(fit)
 
     const conn = await this.d.getConnection()
@@ -284,9 +359,13 @@ export class GridService extends EventEmitter {
     const url = conn.url
     const client = this.d.client(url)
     const objectInfo = await this.objectInfo(url, client)
+    if (modelFile) await this.checkModelFilesExist(req.axis.models as string[], conn.own, objectInfo)
     const caps: ServerCapabilities = parseCapabilities(objectInfo)
+    // A Model file sweep builds no merge: the recipe is ignored.
     const blockInputs =
-      req.recipe.mode === 'blocks' && req.recipe.blockNode ? (blockNodeOptions(objectInfo, null).find((o) => o.node === req.recipe.blockNode)?.inputs ?? null) : null
+      !modelFile && req.recipe.mode === 'blocks' && req.recipe.blockNode
+        ? (blockNodeOptions(objectInfo, null).find((o) => o.node === req.recipe.blockNode)?.inputs ?? null)
+        : null
     // Block inputs without their own value take the ratio; when every one has a value the ratio axis changes nothing.
     if (req.axis.kind === 'ratio' && req.recipe.mode === 'blocks' && blockInputs && blockInputs.length > 0 && blockInputs.every((k) => k in (req.recipe.blocks ?? {}))) {
       throw new Error('Every block has its own value on the Merge page, so changing the ratio changes nothing. Clear some block values or sweep a LoRA strength.')
@@ -294,7 +373,9 @@ export class GridService extends EventEmitter {
     // A grid saves no model file, so the output name does not matter.
     const checked: MergeRecipe = { ...req.recipe, outputName: req.recipe.outputName?.trim() ? req.recipe.outputName : 'grid' }
     // Grids build no save node, so a missing ModelSave / CheckpointSave node is no problem.
-    const problems = validateRecipe(checked, caps, blockInputs).filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
+    const problems = modelFile
+      ? []
+      : validateRecipe(checked, caps, blockInputs).filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
     if (problems.length) throw new Error(problems.join(' '))
 
     const id = this.newId()
@@ -492,9 +573,21 @@ export class GridService extends EventEmitter {
     const axis = job.request.axis
     let prompt: Record<string, unknown>
     try {
-      let recipe = recipeForValue(job.request.recipe, axis, axis.values[cell.col])
-      if (recipe.mode === 'blocks' && ctx.blockInputs) recipe = completeBlocks(recipe, ctx.blockInputs)
-      prompt = this.tpl().buildGridPrompt(ctx.template, ctx.info, recipe, gridCellPrompt(job.request, cell.row), gridCellSeed(job.request, cell.row))
+      if (axis.kind === 'modelFile') {
+        const model = axis.models?.[Math.round(axis.values[cell.col])]
+        if (!model) throw new Error('This column has no model file.')
+        prompt = (this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(
+          ctx.template,
+          ctx.info,
+          model,
+          gridCellPrompt(job.request, cell.row),
+          gridCellSeed(job.request, cell.row)
+        )
+      } else {
+        let recipe = recipeForValue(job.request.recipe, axis, axis.values[cell.col])
+        if (recipe.mode === 'blocks' && ctx.blockInputs) recipe = completeBlocks(recipe, ctx.blockInputs)
+        prompt = this.tpl().buildGridPrompt(ctx.template, ctx.info, recipe, gridCellPrompt(job.request, cell.row), gridCellSeed(job.request, cell.row))
+      }
     } catch (e) {
       fail((e as Error).message)
       return

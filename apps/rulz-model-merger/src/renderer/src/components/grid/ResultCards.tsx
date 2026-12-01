@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { axisLabel, gridRowLabel, recipeForValue, type GridCell, type GridJob } from '@shared/grid'
 import { call, errText, invoke } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, cellListText, doneCellsMissing, cellFraction, cellsDone, formatDate, gridDims, gridImageName, imageKey, missingImages, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, columnValueUnavailable, cellListText, doneCellsMissing, cellFraction, cellsDone, formatDate, gridDims, gridImageName, imageKey, missingImages, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
@@ -102,6 +102,7 @@ export function GridResultCard() {
   const running = job.status === 'running'
   const total = job.cells.length
 
+  const noUse = columnValueUnavailable(job)
   const use = (value: number): void => {
     const current = useMerge.getState().recipe
     const next = { ...recipeForValue(job.request.recipe, job.request.axis, value), outputName: current.outputName }
@@ -173,9 +174,11 @@ export function GridResultCard() {
               {job.request.axis.values.map((v, c) => (
                 <th key={c} className="px-1 pb-1 text-left align-bottom font-medium">
                   <div className="tabular-nums">{axisLabel(job.request.axis, job.request.recipe, v)}</div>
-                  <Button size="sm" className="mt-1.5" onClick={() => use(v)}>
-                    Use this value
-                  </Button>
+                  {!noUse && (
+                    <Button size="sm" className="mt-1.5" onClick={() => use(v)}>
+                      Use this value
+                    </Button>
+                  )}
                 </th>
               ))}
             </tr>
@@ -196,7 +199,9 @@ export function GridResultCard() {
           </tbody>
         </table>
       </div>
-      <p className="mt-3 text-xs text-faint">Use this value sets the merge on the Merge page to that column. Nothing is saved until you merge there.</p>
+      <p className="mt-3 text-xs text-faint">
+        {noUse ?? 'Use this value sets the merge on the Merge page to that column. Nothing is saved until you merge there.'}
+      </p>
     </Card>
   )
 }

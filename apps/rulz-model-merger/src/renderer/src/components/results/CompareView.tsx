@@ -99,8 +99,15 @@ const MODES: { value: CompareMode; label: string; icon: ReactNode }[] = [
   { value: 'side', label: 'Side by side', icon: <Columns2 size={14} /> }
 ]
 
-/** Two picked cells compared: one at a time (flip with Space or a click) or next to each other. */
+/** Two picked grid cells compared: one at a time (flip with Space or a click) or next to each other. */
 export function CompareView({ job, a, b }: { job: GridJob; a: GridCellRef; b: GridCellRef }) {
+  const urlA = useCellUrl(job, a)
+  const urlB = useCellUrl(job, b)
+  return <CompareFrame urlA={urlA} urlB={urlB} titleA={cellTitle(job, a)} titleB={cellTitle(job, b)} />
+}
+
+/** Two pictures compared (any source): one at a time (flip with Space or a click) or next to each other. */
+export function CompareFrame({ urlA, urlB, titleA, titleB }: { urlA: string | undefined; urlB: string | undefined; titleA: string; titleB: string }) {
   const mode = useResults((s) => s.mode)
   const setMode = useResults((s) => s.setMode)
   const flipShows = useResults((s) => s.flipShows)
@@ -109,10 +116,6 @@ export function CompareView({ job, a, b }: { job: GridJob; a: GridCellRef; b: Gr
   const setView = useResults((s) => s.setView)
   const resetView = useResults((s) => s.resetView)
   const clearSelection = useResults((s) => s.clearSelection)
-  const urlA = useCellUrl(job, a)
-  const urlB = useCellUrl(job, b)
-  const titleA = cellTitle(job, a)
-  const titleB = cellTitle(job, b)
   const shown = flipShows === 'A' ? 'A' : 'B'
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>): void => {

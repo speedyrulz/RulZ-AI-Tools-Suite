@@ -26,6 +26,8 @@ import {
 import { useApp } from './app'
 import { useMeasure } from './quantMeasure'
 import { useQuant } from './quant'
+import { useVerify } from './quantVerify'
+import { verifyJobIsActive } from '../lib/quantVerify'
 
 export const SAVE_DELAY_MS = 600
 
@@ -368,11 +370,12 @@ export const useMix = create<MixStore>((set, get) => ({
 
   buildReason: (mixId) => {
     const q = useQuant.getState()
+    if (q.lpipsInstalling) return 'lpips is being installed.'
     return mixBuildReason({
       source: get().meta?.source ?? null,
       mixSaved: get().mixes.some((m) => m.id === mixId),
       dirty: get().loadedMixId === mixId && workingDirty(get()),
-      busy: q.jobs.some((j) => quantJobIsActive(j.status)) || useMeasure.getState().jobs.some((j) => measureJobIsActive(j.status)),
+      busy: q.jobs.some((j) => quantJobIsActive(j.status)) || useMeasure.getState().jobs.some((j) => measureJobIsActive(j.status)) || useVerify.getState().jobs.some((j) => verifyJobIsActive(j.status)),
       starting: get().building,
       outputName: get().outputNameFor(mixId),
       engine: engineBlockReason(q)

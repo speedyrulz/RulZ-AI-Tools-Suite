@@ -15,7 +15,7 @@ interface RowProps {
 function BrokenRow({ entry, onDeleteGrid }: RowProps) {
   const kind = entry?.kind
   const id = entry?.job?.id
-  const canAct = (kind === 'merge' || kind === 'loraMerge' || kind === 'quantize' || kind === 'quantMeasure' || kind === 'grid') && typeof id === 'string' && id !== ''
+  const canAct = (kind === 'merge' || kind === 'loraMerge' || kind === 'quantize' || kind === 'quantMeasure' || kind === 'quantVerify' || kind === 'grid') && typeof id === 'string' && id !== ''
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-border bg-danger-bg px-3 py-2.5">
       <p className="text-[13px] text-danger-text">This entry could not be read.</p>

@@ -164,7 +164,8 @@ export function NumberInput({
   max,
   step,
   disabled,
-  className
+  className,
+  ariaLabel
 }: {
   value: number
   onCommit: (v: number) => void
@@ -173,6 +174,7 @@ export function NumberInput({
   step?: number
   disabled?: boolean
   className?: string
+  ariaLabel?: string
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   // Read by the unmount cleanup, which only sees the first render's values.
@@ -192,6 +194,7 @@ export function NumberInput({
   return (
     <Input
       type="number"
+      aria-label={ariaLabel}
       className={cn('tabular-nums', className)}
       value={draft ?? value}
       min={min}

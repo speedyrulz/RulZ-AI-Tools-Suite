@@ -24,6 +24,10 @@ import type {
   QuantReport,
   QuantReportMeta,
   QuantSourceInfo,
+  QuantLpipsStatus,
+  QuantVerifyCheck,
+  QuantVerifyJob,
+  QuantVerifyRequest,
   QuickQuantRecipe
 } from './quant'
 import type { GridTemplateInfo as QuantWorkflowInfo } from './grid'
@@ -92,7 +96,7 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge' | 'quantize' | 'quantMeasure', jobId: string) => void
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
   /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
   'quant:probe': () => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
@@ -135,6 +139,28 @@ export interface IpcInvoke {
   'quant:exportRecipe': (reportId: string, mixId: string) => string | null
   /** Builds a saved mix into a model file (CPU), like a quick quantize; the job has kind 'mix'. */
   'quant:buildMix': (req: QuantMixBuildRequest) => QuantJob
+  /** Quantized files this app built that can be verified (relative to diffusion_models; they have a .recipe.json). */
+  'quant:verifiableFiles': () => string[]
+  /** Checks a verification before it starts (target sidecar, source present and matching, workflow, files, GPU). */
+  'quant:checkVerify': (req: QuantVerifyRequest) => QuantVerifyCheck
+  /** Starts a verification. Rejects on a block, an unconfirmed confirm code, or any other quantize run going. */
+  'quant:startVerify': (req: QuantVerifyRequest) => QuantVerifyJob
+  'quant:cancelVerify': (jobId: string) => QuantVerifyJob
+  /** Verifications of this session and earlier ones (read from <userData>/quant/verify/), newest first. */
+  'quant:verifications': () => QuantVerifyJob[]
+  /** One image of a finished verification as a data: URL. */
+  'quant:verifyImage': (jobId: string, file: string) => string
+  /** Deletes the all-int8 reference file a verification left in its run folder (results stay). */
+  'quant:deleteVerifyFiles': (jobId: string) => QuantVerifyJob
+  /** Removes a stored verification (its folder in the app's data); the quantized file stays. */
+  'quant:deleteVerification': (jobId: string) => void
+  /** Whether lpips is in the ComfyUI venv. */
+  'quant:lpipsStatus': () => QuantLpipsStatus
+  /** Runs `<python> -m pip install lpips` in the ComfyUI venv (only on this explicit request); log on quant:log with
+   *  jobId 'lpips-install'. Resolves with the new status; rejects with pip's last lines on failure. */
+  'quant:installLpips': () => QuantLpipsStatus
+  /** Diffusion-model files for the Sweep's "Model file" columns (relative to diffusion_models), from disk. */
+  'grid:listModelFiles': () => string[]
 }
 
 /** Push channels (main -> renderer). */
@@ -150,6 +176,7 @@ export interface IpcEvents {
   'quant:job': QuantJob
   'quant:log': QuantLogEvent
   'quant:measureJob': QuantMeasureJob
+  'quant:verifyJob': QuantVerifyJob
   /** The list of kept reports changed (a measurement finished, an import, a delete). */
   'quant:reportsChanged': null
 }
