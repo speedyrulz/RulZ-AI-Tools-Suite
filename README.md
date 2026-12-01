@@ -432,6 +432,20 @@ your vast.ai account (the rent dialog can add it). Nothing of this shows on an i
 - **Credit**: what is left, what bills now per hour (running instances and the disks of stopped ones apart) and when the
   credit runs out at that rate. A chip at the top right shows it on every tab while anything bills: amber under 6 hours,
   red under 1. Traffic is not included.
+- **Spend** (new in 4.20.0): what your rentals cost today, over the last 7 days and the last 30, per instance and per
+  run, with the idle time (an instance running with no run on it) and the disks of stopped instances apart, such as
+  "4.2 h idle this week cost $3.10". While the WebUI is open it notes your account once a minute in `ledger.jsonl` in
+  the vast folder (`~/.rulz_vast`, or `RULZ_VAST_HOME`; no extra call to vast.ai) and adds up the hourly price over the
+  time between notes: that is an **estimate**. The **Billed** column is vast.ai's own charges, read with one read-only
+  request at most every 15 minutes (`charges_cache.json`); it is used whenever vast.ai answers, and the card says which
+  one it shows. Traffic is only in the billed charges and in the credit-drop line (how far your credit fell this
+  week, a top-up left out); the estimate leaves it out. While the WebUI is closed nothing is noted: that time is a
+  gap, listed on the card and not guessed (the credit drop and the billed charges still cover it). A run's cost is what
+  its instance billed while the run was on it; two runs at once on one instance share it. Previous Runs shows it in
+  the Where column of a vast.ai run. Set a **Daily budget** and, if you like, a number of hours the credit must last:
+  Notifications sends `vast.ai spend passed your daily budget` once a day and `vast.ai credit is running low` once
+  each time the credit drops under that many hours (choose them in the channel's list). The budget compares today's
+  estimate.
 - **Your instances**: Start, Stop and Destroy, each after a question that says what it costs or what is lost.
 - **Search**: every filter of vast.ai's own search page (rental type, number and model of GPUs, region and countries,
   container size, reliability, duration, secure cloud, unverified / incompatible / unavailable offers, static IP, CUDA,
