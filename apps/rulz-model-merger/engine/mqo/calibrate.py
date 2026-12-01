@@ -206,22 +206,6 @@ def rejection_message(error, node_errors, custom_nodes_loaded: bool) -> str:
 
 
 # --- running a workflow in-process ---------------------------------------------------------------
-class _StubServer:
-    """Stands in for ComfyUI's PromptServer: swallows every message."""
-
-    client_id = None
-    last_node_id = None
-    last_prompt_id = None
-
-    def send_sync(self, *a, **k):
-        pass
-
-    def __getattr__(self, name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return lambda *a, **k: None
-
-
 class WorkflowRunner:
     """Runs API-format prompts with ComfyUI's own executor, without a server."""
 
@@ -237,7 +221,7 @@ class WorkflowRunner:
         folder_paths.set_temp_directory(str(self.work_dir / "temp"))
         self._execution = execution
         self.executor = execution.PromptExecutor(
-            _StubServer(), cache_type=execution.CacheType.CLASSIC,
+            comfy_env._server, cache_type=execution.CacheType.CLASSIC,
             cache_args={"lru": 0, "ram": 0, "ram_inactive": 0},
         )
 

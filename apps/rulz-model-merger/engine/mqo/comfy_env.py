@@ -24,6 +24,81 @@ DEFAULT_ROOT = "/home/jeff/ComfyUI"
 _STATE: dict = {"root": None, "device": None, "nodes": False, "custom_nodes": False}
 
 
+class _NoOp:
+    """Permissive placeholder for optional server components."""
+
+    def __call__(self, *args, **kwargs):
+        return None
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return self
+
+    def get_current_queue(self, *args, **kwargs):
+        return ([], [])
+
+    def get_tasks_remaining(self, *args, **kwargs):
+        return 0
+
+
+class _StubServer:
+    """Headless PromptServer shared by node packs and the executor."""
+
+    def __init__(self):
+        from aiohttp import web
+
+        self.routes = web.RouteTableDef()
+        try:
+            self.app = web.Application()
+        except Exception:
+            self.app = _NoOp()
+        self.prompt_queue = _NoOp()
+        self.client_id = None
+        self.last_node_id = None
+        self.last_prompt_id = None
+        self.number = 0
+        self.loop = None
+        self.supports = set()
+
+    def send_sync(self, *args, **kwargs):
+        pass
+
+    async def send(self, *args, **kwargs):
+        pass
+
+    async def send_json(self, *args, **kwargs):
+        pass
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return _NoOp()
+
+
+_server = None
+
+
+def _install_server():
+    """Install a server before node imports, preserving any existing instance."""
+    global _server
+    try:
+        import server
+    except Exception as exc:
+        print(f"[mqo] Could not import ComfyUI server: {exc}", file=sys.stderr)
+        if _server is None:
+            _server = _StubServer()
+        return _server
+    instance = getattr(server.PromptServer, "instance", None)
+    if instance is None:
+        if _server is None:
+            _server = _StubServer()
+        server.PromptServer.instance = _server
+    else:
+        _server = instance
+    return _server
+
+
 def default_root() -> Path:
     """The ComfyUI folder to use when a job names none: ``$MQO_COMFY_ROOT`` or the WSL install."""
     return Path(os.environ.get("MQO_COMFY_ROOT") or DEFAULT_ROOT)
@@ -87,6 +162,7 @@ def setup(comfy_root, device="cpu", *, init_nodes: bool = False, load_custom_nod
     if init_nodes and not _STATE["nodes"]:
         import nodes
 
+        _install_server()
         asyncio.run(nodes.init_extra_nodes(init_custom_nodes=load_custom_nodes, init_api_nodes=False))
         _STATE["nodes"] = True
         _STATE["custom_nodes"] = bool(load_custom_nodes)
