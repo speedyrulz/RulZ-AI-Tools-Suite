@@ -38,6 +38,9 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **PAN 2** (29B video model, IFM): experimental LoRAs trained on still images as one-frame videos and on video
   clips, for use in PAN 2 video generation; the LoRA loads in a ComfyUI build with PAN 2 support ([details](#pan-2),
   [video clips](#video-clip-training-pan-2-minimax-h3)).
+- **Wan 2.2 TI2V-5B** (5B video model, Wan-AI, Apache-2.0, not gated): experimental text-to-video LoRAs trained on
+  still images as one-frame videos and on video clips, saved in ComfyUI's format; not yet tested on the real model or
+  in ComfyUI ([details](#wan-22-ti2v-5b-text-to-video-loras-since-4230)).
 - **SDXL** (2.6B UNet, Stability AI; also Illustrious, Pony, NoobAI and other SDXL fine-tunes): LoRAs on the UNet from
   a Hugging Face folder or one all-in-one checkpoint, saved in kohya's format for ComfyUI; not yet run on the real
   model ([details](#sdxl)).
@@ -848,6 +851,7 @@ the file was there):
 | P-H3-Image | [PrunaAI/P-H3-Image-Comfy](https://huggingface.co/PrunaAI/P-H3-Image-Comfy) | int8_convrot 21.2 GB, bf16 40.5 GB (both pruned; the w4a8 file reads when you set it yourself) | Qwen3-VL-4B + text connector int8_convrot 5.1 GB, bf16 9.1 GB | `p-h3-image_vae_bf16` (5.6 GB) |
 | MiniMax-H3-Image | [Comfy-Org/MiniMax-H3-Image](https://huggingface.co/Comfy-Org/MiniMax-H3-Image) | int8_convrot 21.0 GB, bf16 40.2 GB, w4a8 12.5 GB (all pruned; w4a8 holds int8 weights once read) | MiniMax H3's Qwen3-VL-32B files, from Comfy-Org/MiniMax-H3 (the same bytes) | `minimax_h3_image_vae_fp16` (1.2 GB) |
 | PAN 2 | none published: make them once from [IFM/PAN2](https://huggingface.co/IFM/PAN2) with `scripts/pan2/convert_pan2.py` and set all three file fields | see [PAN 2](#pan-2) | Qwen3.5-9B (30 of its 32 layers), from the same converter | Wan 2.2 VAE, from the same converter |
+| Wan 2.2 TI2V-5B | [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) (Apache-2.0, not gated) | fp16 10.0 GB (`wan2.2_ti2v_5B_fp16`, quantized for your GPU on load) | UMT5-XXL fp16 11.4 GB (`umt5_xxl_fp16`), fp8_scaled 6.7 GB (`umt5_xxl_fp8_e4m3fn_scaled`), int8_convrot 5.7 GB (`umt5_xxl_int8_convrot`) | `wan2.2_vae` (1.4 GB; shared with PAN 2) |
 | SDXL (and fine-tunes) | none: nothing is downloaded from Comfy-Org. Set `transformer_file` to one all-in-one `.safetensors` checkpoint (for example `sd_xl_base_1.0.safetensors`), or use the Hugging Face source | the checkpoint's UNet (about 5 GB in bf16; `transformer_quant` int8 / int8_convrot quantizes its transformer blocks while loading, about 3 GB) | both CLIP text encoders (CLIP-L and OpenCLIP bigG, about 1.6 GB), read from the checkpoint unless `text_encoder_file` is set | the checkpoint's VAE, kept in fp32, unless `vae_file` is set |
 
 To use files you already have, set `transformer_file`, `text_encoder_file` and `vae_file` (the WebUI's optional file
@@ -4756,6 +4760,11 @@ took about 20 s on that card (from a warm disk cache); the folder's 58 GB are ne
   (`to_q` with `add_q_proj`, `ff` with `ff_context`, ...). In the last block the text stream's query, attention
   output and feed-forward layers reach no output, so they are left out. **Token refiner** adds the 4 text-refiner
   blocks.
+- **Keel's face gain and Hull's region gains (changed in 4.23.0).** Before 4.23.0 they did nothing on PAN 2: they
+  counted the picture in latent cells while each PAN 2 token holds 2 x 2 of them, so no layer matched. They now work
+  on the video stream's layers (a token is a face token when any of its cells is; its region gain is its cells'
+  mean) and skip the text stream. A PAN 2 run with `keel_face_gain` or Hull's region gains on trains differently
+  from before.
 - **fp32 islands.** The checkpoint keeps the time embedder, every block's norm projection (`norm1.linear`) and text
   modulation table, and the output norm in fp32, and the reference runs them so. They stay fp32 unless a file has
   them quantized (`PAN2_int8_convrot_full`, `PAN2_nvfp4`); quantizing on load covers the block norm projections too
@@ -4796,6 +4805,51 @@ subject's `display_name`.
 
 **Licence.** IFM releases the code under Apache-2.0; check the model page for the terms of the weights before
 sharing a LoRA or converted files.
+
+## Wan 2.2 TI2V-5B: text-to-video LoRAs (since 4.23.0)
+
+RulZ AI Trainer trains text-to-video LoRAs for [Wan-AI/Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B)
+(Apache-2.0, not gated), Wan-AI's 5B, 30-block video model. Pick the **Wan 2.2 TI2V-5B** preset (`wan22_5b`).
+Experimental.
+
+**Not yet tested on the real model or in ComfyUI.** Everything so far was checked on the CPU with tiny synthetic
+configs. Once you have a Wan 2.2 TI2V-5B config ready, queue the check run cases:
+
+```bash
+python -m rulztrainer.checkrun queue --config my_wan22.yaml --only wan22_5b_stills,wan22_5b_clips
+```
+
+- **Files and sizes.** Two sources work:
+  - **Hugging Face / diffusers** (`model_source: hf`):
+    [Wan-AI/Wan2.2-TI2V-5B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers).
+  - **Single files** (`model_source: files`, default): from
+    [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) `split_files/`:
+
+    | Component | File | Size |
+    | --- | --- | --- |
+    | Diffusion model | `diffusion_models/wan2.2_ti2v_5B_fp16.safetensors` | 10.0 GB |
+    | Text encoder (UMT5-XXL) | `text_encoders/umt5_xxl_fp16.safetensors` | 11.4 GB |
+    | Text encoder (UMT5-XXL, fp8) | `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` | 6.7 GB |
+    | Text encoder (UMT5-XXL, int8) | `text_encoders/umt5_xxl_int8_convrot.safetensors` | 5.7 GB |
+    | VAE (Wan 2.2 VAE) | `vae/wan2.2_vae.safetensors` | 1.4 GB |
+
+    The VAE is the same Wan 2.2 VAE that PAN 2 uses, and the latent cache is shared with PAN 2.
+- **Memory (estimates, not yet measured on hardware).** Transformer weights: bf16 ~10 GB, int8 ~5 GB, nvfp4 ~3 GB.
+  UMT5-XXL text encoder (runs only during caption caching): fp16 11.4 GB, fp8 6.7 GB, int8 5.7 GB. Wan 2.2 VAE: 1.4 GB.
+  `transformer_quant: auto` picks bf16 from 20 GB, int8 from 10 GB, else nvfp4 (estimates).
+- **Frames and fps.** Clips run at 24 frames per second with 4k + 1 frames (rounded down); frame widths and heights
+  are multiples of 32.
+- **Stills and clips.** Still images train as one-frame videos. Video clips train when **Frames per training clip**
+  (`train_frames`) is above 1, or via the **Training data** preset on the **Train** tab (the video preset uses 49
+  frames, about 2 seconds). Suggested starting points, not set automatically: training resolution 640 (about 480p's
+  area), samples 832 x 480 with 49 frames, LoRA rank 32 with alpha 32 and learning rate 1e-4 (ai-toolkit's values for
+  this model). They may change once tested on the real model.
+- **Text encoder.** UMT5-XXL, encoding up to 512 tokens.
+- **Samples.** Previews render with flow-match Euler at shift 5.0 (40 steps, CFG 5.0), rather than the UniPC sampler
+  Wan's own pipeline uses: fine for previews. There is no turbo LoRA.
+- **Using the LoRA in ComfyUI.** LoRAs are saved in ComfyUI's format and load on ComfyUI's Wan 2.2 5B model with the
+  standard **Load LoRA** node. Not yet tested in ComfyUI.
+- **Not supported in this version.** Image-to-video training and the 14B Wan 2.2 models are not supported.
 
 ## Video clip training (PAN 2, MiniMax H3)
 
