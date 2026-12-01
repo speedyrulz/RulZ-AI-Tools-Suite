@@ -279,7 +279,7 @@ def test_face_tap_and_hull_reach_the_image_layers_and_never_the_text(hw):
                    lambda p, ef, et: got.__setitem__(rev[p], (float(ef), float(et))))
     taps.begin([[]], attention=False)
     model(x, torch.tensor([300.0]), text).float().pow(2).mean().backward()
-    assert taps.layout["tokens"] == (h // 2, w // 2, 2, 2)
+    assert taps.layout["tokens"] == (h // 2, w // 2, 2, 2, h, w)  # + the cells before any padding
     taps.end()
     L.disarm_face_tap(injected)
     text_side = {n for n in injected if ".cross_attn.k" in n or ".cross_attn.v" in n or n.startswith("text_embedding")}
@@ -330,6 +330,48 @@ def test_cells_pool_onto_tokens():
     assert L.image_span(lay, 6) == (0, 6, grid) and L.image_span(lay, 5) is None
     assert L.image_span({"img": (0, 24)}, 24) == (0, 24, None)  # a 1x1-patch family: unchanged
     assert L.image_span({"img": (0, 24)}, 6) is None and L.image_span({"img": (2, 24)}, 30) == (2, 24, None)
+
+
+def test_odd_grid_masks_are_padded_as_the_model_pads_its_latents():
+    from rulztrainer import alignment as A
+    from rulztrainer import lora as L
+
+    # unit: a 5 x 7 cell map on the 3 x 4 token grid of its circularly padded 6 x 8 cells
+    cells = torch.zeros(5, 7, dtype=torch.bool)
+    cells[0, 0] = True  # wraps into the padded last row and column too
+    pooled = L.cells_to_tokens(cells.flatten(), (3, 4, 2, 2, 5, 7), "any").reshape(3, 4)
+    assert pooled[0, 0] and pooled[2, 3] and int(pooled.sum()) == 4  # row 0 + col 0 wrap into the last token row/col
+    assert L.cells_to_tokens(cells.flatten(), (3, 4, 2, 2), "any") is None  # without the cell size: not that grid
+    # end to end: Keel's face tap and Hull's gains reach the image layers on an odd grid (a probe or reward size)
+    arch = arch_by_name("wan22_5b")
+    model = tiny(5)
+    names = arch.lora_module_names(model, arch.default_targets, None, include_text_embedder=True)
+    injected = L.inject_lora(model, 2, 2, arch.default_targets, names=names)
+    model.train()
+    model._rz_taps = taps = A.Taps()
+    rev = {m.lora_up.weight: n for n, m in injected.items()}
+    h, w = 9, 11
+    face = torch.zeros(h, w, dtype=torch.bool)
+    face[:4, :5] = True
+    got = {}
+    x, text = torch.randn(1, 4, h, w), torch.randn(1, 512, 32)
+    L.arm_face_tap(injected, [face.flatten()], lambda: taps.layout,
+                   lambda p, ef, et: got.__setitem__(rev[p], (float(ef), float(et))))
+    taps.begin([[]], attention=False)
+    model(x, torch.tensor([300.0]), text).float().pow(2).mean().backward()
+    taps.end()
+    L.disarm_face_tap(injected)
+    # Hull on its own pass (an armed Hull layer takes Hull's backward, as in training)
+    arm = L.HullArm([torch.ones(h * w)], [face.flatten()], lambda: taps.layout, lambda *a: None)
+    L.arm_hull(injected, arm)
+    taps.begin([[]], attention=False)
+    model(x, torch.tensor([300.0]), text).float().pow(2).mean().backward()
+    taps.end()
+    L.arm_hull(injected, None)
+    text_side = {n for n in injected if ".cross_attn.k" in n or ".cross_attn.v" in n or n.startswith("text_embedding")}
+    assert set(got) == set(injected) - text_side  # not a silent no-op on the padded grid
+    gains, face_tokens = next(iter(arm.cache.values()))
+    assert gains.shape == (1, 5 * 6) and face_tokens is not None and int(face_tokens.sum()) > 0
 
 
 def test_odd_latent_grids_pad_and_crop_as_pan2_does():

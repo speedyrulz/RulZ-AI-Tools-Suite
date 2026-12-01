@@ -381,7 +381,7 @@ class PAN2Transformer(nn.Module):
             taps.set_layout(0, (0, height * width), (n_video, text_len), valid)
             # the LoRA layers' token taps (Keel's face gain, Hull's region gains) see a token per 2 x 2 cells, and the
             # text alone in the text stream's layers (lora.image_span)
-            taps.layout["tokens"] = (hp, wp, PATCH, PATCH)
+            taps.layout["tokens"] = (hp, wp, PATCH, PATCH, out_h, out_w)  # + the cells before any padding
             text_side = [self.context_embedder, *self.context_refiner]
             for blk in self.transformer_blocks:
                 text_side += [blk.attn.add_q_proj, blk.attn.add_k_proj, blk.attn.add_v_proj, blk.attn.to_add_out,
