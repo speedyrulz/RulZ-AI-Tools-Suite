@@ -523,7 +523,8 @@ export const DEFAULT_VAST: QuantVastOptions = {
   minRamGb: 48,
   diskGb: 100,
   excludeCountries: ['CN'],
-  sendTokens: true
+  // Off: tokens stay on this PC unless the user turns it on (or a build with an upload needs them).
+  sendTokens: false
 }
 
 /** One build on the rental (mqo job.build.targets): all-in-one-format, or a size-target mix made by mqo's optimize.py

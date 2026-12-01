@@ -261,7 +261,8 @@ const vreq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => (
   seeds: [1],
   device: { kind: 'gpu', index: 0 },
   target: 'vast',
-  vast: { ...DEFAULT_VAST },
+  // Most tests cover the tokens-sent path; the default (off) has its own test below.
+  vast: { ...DEFAULT_VAST, sendTokens: true },
   confirmedCapUsd: DEFAULT_VAST.maxTotalUsd,
   confirmed: ['vast-tokens-sent'],
   ...over
@@ -295,6 +296,13 @@ describe('checkMeasure on vast.ai', () => {
     expect(c.uploadBytes).toBe(3000002000)
     expect(f.spawned).toHaveLength(0)
     expect(f.runs.some((r) => r.script.includes('nvidia-smi') || r.script.includes('RULZ_CHK_SYSTEMD'))).toBe(false)
+  })
+
+  it('sends no tokens by default, so there is no token note to confirm', async () => {
+    expect(DEFAULT_VAST.sendTokens).toBe(false)
+    const f = setup()
+    const c = await f.svc.checkMeasure(vreq({ vast: { ...DEFAULT_VAST }, confirmed: [] }))
+    expect(codes(c)).toEqual(['info:upload-large'])
   })
 
   it('a remote model and a remote extra file need no local file', async () => {
