@@ -748,13 +748,16 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         not waited for. Returns fn's result, or None after an error."""
         try:
             return fn(*args)
+        except StopRequested:  # a STOP is not a remote failure (review fix)
+            raise
         except Exception:
             log.warning("Remote render: %s failed; every set renders here for the rest of the run:\n%s", what,
                         traceback.format_exc())
             remote.off_reason = remote.off_reason or f"{what} failed"
             try:
-                remote.abandon_all()
+                abandon_rounds()  # rounds already back are kept (review fix); the open ones are dropped
             except Exception:  # noqa: BLE001
+                log.warning("Remote render: the rounds still out were dropped:\n%s", traceback.format_exc())
                 remote.rounds.clear()
             return None
 
