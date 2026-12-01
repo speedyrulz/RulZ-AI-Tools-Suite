@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { GridTemplateInfo } from '@shared/grid'
-import { MEASURE_MAX_PROMPTS, type QuantMeasureCheck, type QuantMeasureJob, type QuantMeasureRequest } from '@shared/quant'
+import { MEASURE_MAX_PROMPTS, type QuantMeasureCheck, type QuantMeasureJob, type QuantMeasureRequest, type QuantRentalState, type QuantVastOffer } from '@shared/quant'
 import type { GpuInfo } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
 import { engineBlockReason, quantJobIsActive, sourceBlockReason } from '../lib/quant'
@@ -17,6 +17,8 @@ import {
   upsertMeasureJob,
   type MeasureForm
 } from '../lib/quantMeasure'
+import { confirmedCapAfterTick, currentOfferError, priceState, rentalEndNotice, vastGateReason } from '../lib/quantVast'
+import { useKeys } from './keys'
 import { useApp } from './app'
 import { useQuant } from './quant'
 import { useVerify } from './quantVerify'
@@ -40,6 +42,19 @@ interface MeasureStore {
   starting: boolean
   /** Job ids whose captures are being deleted. */
   deleting: string[]
+  /** The dry-run offer for `offerKey`. Stale when the request has changed since. */
+  offer: QuantVastOffer | null
+  offerKey: string | null
+  offerBusy: boolean
+  offerError: string | null
+  /** The request key offerError belongs to: a failure is shown only while that request is on screen. */
+  offerErrorKey: string | null
+  /** The spend cap the user ticked. Cleared when the cap or any rental option changes. */
+  confirmedCapUsd: number | null
+  confirmedFor: string | null
+  extraFiles: QuantMeasureCheck['extraFiles']
+  /** Job ids whose destroy is being checked again. */
+  checkingRental: string[]
   chooseWorkflow: () => Promise<void>
   /** Loads a workflow by path (History > Reopen). Resolves true when it loaded without error. */
   loadWorkflowPath: (path: string) => Promise<boolean>
@@ -57,8 +72,14 @@ interface MeasureStore {
   scheduleCheck: (delay?: number) => void
   runCheck: () => Promise<void>
   start: () => Promise<void>
+  /** Asks vast.ai what this request would cost. Rents nothing. */
+  checkPrice: () => Promise<void>
+  /** Ticks or clears the spend cap shown now. */
+  setCapTick: (on: boolean) => void
   cancel: (id: string) => Promise<void>
   deleteCaptures: (id: string) => Promise<void>
+  /** Asks vast.ai whether this job's machine is gone, and stores the answer on the job. */
+  checkRental: (id: string) => Promise<void>
   /** Fills the form from a saved request (History > Reopen); confirmations are not restored. */
   replaceRequest: (req: QuantMeasureRequest) => Promise<void>
   /** Reopen, check, and start when nothing blocks and nothing needs a tick; otherwise stops with the reason. */
@@ -68,8 +89,13 @@ interface MeasureStore {
 
 let workflowSeq = 0
 let checkSeq = 0
+let offerSeq = 0
 let checkTimer: number | undefined
 let checkedKey = ''
+
+function emptyRental(): QuantRentalState {
+  return { offer: null, instanceId: null, label: null, rate: null, rentedAt: null, spentUsd: null, destroyed: null, uploads: [] }
+}
 
 export const useMeasure = create<MeasureStore>((set, get) => ({
   workflow: null,
@@ -85,6 +111,15 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
   jobs: [],
   starting: false,
   deleting: [],
+  offer: null,
+  offerKey: null,
+  offerBusy: false,
+  offerError: null,
+  offerErrorKey: null,
+  confirmedCapUsd: null,
+  confirmedFor: null,
+  extraFiles: [],
+  checkingRental: [],
 
   chooseWorkflow: async () => {
     const seq = ++workflowSeq
@@ -130,7 +165,16 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
   },
 
   patchForm: (patch) => {
-    set({ form: { ...get().form, ...patch } })
+    const prev = get().form
+    const next = { ...prev, ...patch }
+    const source = useQuant.getState().source
+    const requestChanged = checkKey(buildMeasureRequest(source, prev)) !== checkKey(buildMeasureRequest(source, next))
+    set({
+      form: next,
+      ...(requestChanged ? { confirmedCapUsd: null, confirmedFor: null } : {}),
+      // A failure belonged to the previous request.
+      ...(requestChanged ? { offerError: null } : {})
+    })
     get().scheduleCheck()
   },
 
@@ -166,8 +210,9 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     const q = useQuant.getState()
     const m = get()
     if (q.lpipsInstalling) return 'lpips is being installed.'
-    return measureStartReason({
-      inputs: sourceBlockReason(q) ?? (m.loadingWorkflow ? 'The workflow is loading.' : m.inputsReason()),
+    const remoteModel = m.form.target === 'vast' && m.form.sourceMode === 'remote'
+    const base = measureStartReason({
+      inputs: (remoteModel ? null : sourceBlockReason(q)) ?? (m.loadingWorkflow ? 'The workflow is loading.' : m.inputsReason()),
       engine: engineBlockReason(q),
       busy: q.jobs.some((j) => quantJobIsActive(j.status)) || m.jobs.some((j) => measureJobIsActive(j.status)) || useVerify.getState().jobs.some((j) => verifyJobIsActive(j.status)),
       starting: m.starting,
@@ -175,6 +220,22 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
       checkError: m.checkError,
       check: m.check,
       confirmed: m.confirmed
+    })
+    if (base || m.form.target !== 'vast') return base
+    const keys = useKeys.getState()
+    const currentKey = checkKey(buildMeasureRequest(q.source, m.form))
+    return vastGateReason({
+      loadFailed: keys.error !== null && keys.status === null,
+      encryptionAvailable: keys.status ? keys.status.encryptionAvailable : null,
+      vastKey: keys.status?.set.VAST_API_KEY ?? false,
+      hfToken: keys.status?.set.HF_TOKEN ?? false,
+      civitaiToken: keys.status?.set.CIVITAI_TOKEN ?? false,
+      sshKey: keys.status?.sshKey.exists ?? false,
+      needsHf: m.form.buildOn,
+      needsCivitai: false,
+      price: priceState({ busy: m.offerBusy, error: currentOfferError(m.offerError, m.offerErrorKey, currentKey), offerKey: m.offerKey, currentKey, hasOffer: m.offer !== null }),
+      priceError: currentOfferError(m.offerError, m.offerErrorKey, currentKey),
+      capConfirmed: currentKey !== '' && m.confirmedFor === currentKey && m.confirmedCapUsd === m.form.vast.maxTotalUsd
     })
   },
 
@@ -214,7 +275,9 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
       if (checkKey(buildMeasureRequest(useQuant.getState().source, get().form)) !== key) return
       checkedKey = key
       const codes = confirmCodes(check)
-      set({ check, checking: false, confirmed: get().confirmed.filter((c) => codes.includes(c)) })
+      const extraFiles = check.extraFiles
+      const names = extraFiles.map((f) => `${f.comfyFolder}/${f.name}`)
+      set({ check, extraFiles, form: { ...get().form, extraFiles: names }, checking: false, confirmed: get().confirmed.filter((c) => codes.includes(c)) })
     } catch (e) {
       if (seq !== checkSeq) return
       checkedKey = ''
@@ -238,13 +301,51 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
         get().confirmed.filter((c) => codes.includes(c))
       )
       if (!req) return
-      const job = await invoke('quant:startMeasure', req)
+      const sent = get().form.target === 'vast' ? { ...req, confirmedCapUsd: get().confirmedCapUsd } : req
+      if (req.target === 'vast') {
+        offerSeq++
+        set({ confirmedCapUsd: null, confirmedFor: null, offer: null, offerKey: null, offerBusy: false, offerError: null })
+      }
+      const job = await invoke('quant:startMeasure', sent)
       set({ jobs: upsertMeasureJob(get().jobs, job) })
     } catch (e) {
       toast.error(errText(e))
     } finally {
       set({ starting: false })
     }
+  },
+
+  checkPrice: async () => {
+    const reason = get().inputsReason()
+    const req = buildMeasureRequest(useQuant.getState().source, get().form)
+    if (!req || reason) {
+      toast.error(reason ?? 'Finish the form first.')
+      return
+    }
+    const seq = ++offerSeq
+    const key = checkKey(req)
+    set({ offerBusy: true, offerError: null })
+    try {
+      const offer = await invoke('quant:vastDryRun', req)
+      if (seq !== offerSeq) return
+      if (checkKey(buildMeasureRequest(useQuant.getState().source, get().form)) !== key) {
+        set({ offerBusy: false })
+        return
+      }
+      set({ offer, offerKey: key, offerBusy: false, offerError: null })
+    } catch (e) {
+      if (seq !== offerSeq) return
+      if (checkKey(buildMeasureRequest(useQuant.getState().source, get().form)) !== key) {
+        set({ offerBusy: false })
+        return
+      }
+      set({ offer: null, offerKey: null, offerBusy: false, offerError: errText(e), offerErrorKey: key })
+    }
+  },
+
+  setCapTick: (on) => {
+    const key = checkKey(buildMeasureRequest(useQuant.getState().source, get().form))
+    set({ confirmedCapUsd: key ? confirmedCapAfterTick(on, get().form.vast.maxTotalUsd) : null, confirmedFor: on && key ? key : null })
   },
 
   cancel: async (id) => {
@@ -263,14 +364,33 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     }
   },
 
+  checkRental: async (id) => {
+    if (get().checkingRental.includes(id)) return
+    set({ checkingRental: [...get().checkingRental, id] })
+    try {
+      const res = await call('quant:checkRental', id)
+      if (!res || res.jobId !== id) return
+      set({
+        jobs: get().jobs.map((j) => {
+          if (j.id !== id) return j
+          const rental = j.rental ?? emptyRental()
+          return { ...j, rental: { ...rental, destroyed: res.destroyed, label: res.label ?? rental.label } }
+        })
+      })
+    } finally {
+      set({ checkingRental: get().checkingRental.filter((d) => d !== id) })
+    }
+  },
+
   replaceRequest: async (req) => {
-    // A check that is out belongs to the previous form.
+    // A check or a price lookup that is out belongs to the previous form.
     window.clearTimeout(checkTimer)
     checkSeq++
+    offerSeq++
     const q = useQuant.getState()
     q.setSection('measure')
     q.setSource(req.source)
-    set({ form: formFromRequest(req), confirmed: [], check: null, checkError: null })
+    set({ form: formFromRequest(req), extraFiles: [], confirmed: [], check: null, checkError: null, offer: null, offerKey: null, offerBusy: false, offerError: null, confirmedCapUsd: null, confirmedFor: null })
     checkedKey = ''
     useApp.getState().setPage('quantize')
     await get().loadWorkflowPath(req.workflowPath)
@@ -282,6 +402,11 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     await useQuant.getState().ensureReady()
     get().scheduleCheck(0)
     await waitForCheck()
+    // A rented run always needs a new price check and a new cap tick. Re-run never starts one by itself.
+    if ((req.target ?? 'local') === 'vast' || get().form.target === 'vast') {
+      toast.error('Re-run did not start a rental. Check the price and confirm the spend cap.')
+      return
+    }
     const reason = get().startReason()
     if (reason) {
       toast.error(`Re-run did not start: ${reason}`)
@@ -291,7 +416,19 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
   },
 
   init: () => {
-    const off = window.rulz.on('quant:measureJob', (job) => set({ jobs: upsertMeasureJob(get().jobs, job) }))
+    const warned = new Set<string>()
+    // Runs this window saw running: their own card shows the notice, so they never get the "earlier run" toast.
+    const own = new Set<string>()
+    const off = window.rulz.on('quant:measureJob', (job) => {
+      const active = get().jobs.find((j) => measureJobIsActive(j.status))
+      if (active) own.add(active.id)
+      if (measureJobIsActive(job.status)) own.add(job.id)
+      if (!get().starting && !own.has(job.id) && job.request?.target === 'vast' && rentalEndNotice(job.rental, true, job.error)?.tone === 'danger' && !warned.has(job.id)) {
+        warned.add(job.id)
+        toast.error('A vast.ai rental from an earlier run is not confirmed destroyed. Check the Quantize page.')
+      }
+      set({ jobs: upsertMeasureJob(get().jobs, job) })
+    })
     void (async () => {
       const jobs = await call('quant:measureJobs')
       if (!jobs) return
@@ -307,7 +444,8 @@ function applyWorkflow(info: GridTemplateInfo, prefill = true): void {
   const { form } = useMeasure.getState()
   const blank = form.prompts.every((p) => p.trim() === '')
   const prompts = prefill && blank && info.defaultPrompt ? [info.defaultPrompt] : form.prompts
-  useMeasure.setState({ workflow: info, form: { ...form, workflowPath: info.path, prompts } })
+  const changed = form.workflowPath !== info.path
+  useMeasure.setState({ workflow: info, ...(changed ? { extraFiles: [], confirmedCapUsd: null, confirmedFor: null } : {}), form: { ...form, workflowPath: info.path, prompts, ...(changed ? { extraFiles: [], extraMode: {}, extraRemote: {} } : {}) } })
   useMeasure.getState().scheduleCheck()
 }
 

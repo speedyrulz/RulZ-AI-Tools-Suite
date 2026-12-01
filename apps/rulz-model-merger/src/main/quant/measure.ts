@@ -11,6 +11,7 @@ import type { GpuInfo, OwnServerSettings } from '@shared/types'
 import { bashPath } from '../server/scripts'
 import { shellQuote } from '../server/wsl'
 import { pythonExpr, START_TIME_OF } from './scripts'
+import { validateVastRequest, vastJobBlocks } from './vast'
 
 /** Free VRAM below this asks for a confirmation before a measurement. */
 export const GPU_MIN_FREE_MIB = 4096
@@ -26,7 +27,10 @@ const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInt
 export function validateMeasureRequest(req: QuantMeasureRequest): string[] {
   const out: string[] = []
   if (!req || typeof req !== 'object') return ['No measurement was given.']
-  if (typeof req.source !== 'string' || req.source.trim() === '') out.push('Choose the model file to measure.')
+  if (req.target !== undefined && req.target !== 'local' && req.target !== 'vast') return ['Choose where the measurement runs.']
+  const vast = req.target === 'vast'
+  const remote = vast && req.remoteSource !== undefined && req.remoteSource !== null
+  if (!remote && (typeof req.source !== 'string' || req.source.trim() === '')) out.push('Choose the model file to measure.')
   if (typeof req.workflowPath !== 'string' || req.workflowPath.trim() === '') out.push('Choose a workflow file.')
   if (!Array.isArray(req.prompts) || req.prompts.length < 1 || req.prompts.length > MEASURE_MAX_PROMPTS) {
     out.push(`Give 1 to ${MEASURE_MAX_PROMPTS} prompts.`)
@@ -42,13 +46,16 @@ export function validateMeasureRequest(req: QuantMeasureRequest): string[] {
     out.push('Rows per layer must be a whole number from 16 to 4096.')
   }
   if (typeof req.benchmark !== 'boolean') out.push('Timing must be on or off.')
+  if (!Array.isArray(req.confirmed) || req.confirmed.some((c) => typeof c !== 'string')) out.push('The confirmations are not valid.')
+  // A rental has its own options; the local memory settings do not apply to it. The device object is still required:
+  // job.json reads it before the vast blocks replace the local block, and a missing one must be refused, not thrown.
   const d = req.device as { kind?: unknown; index?: unknown } | null
   if (!d || (d.kind !== 'cpu' && !(d.kind === 'gpu' && isInt(d.index) && (d.index as number) >= 0))) out.push('Choose a GPU or the CPU.')
+  if (vast) return [...out, ...validateVastRequest(req)]
   const gb = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 4096)
   if (!gb(req.maxRamGb)) out.push('The RAM limit must be a number of GB above 0.')
   if (!gb(req.minFreeRamGb)) out.push('The free RAM floor must be a number of GB above 0.')
   if (!gb(req.memCapGb)) out.push('The memory cap must be a number of GB above 0.')
-  if (!Array.isArray(req.confirmed) || req.confirmed.some((c) => typeof c !== 'string')) out.push('The confirmations are not valid.')
   return out
 }
 
@@ -177,16 +184,18 @@ export interface MeasureJobParts {
 /** The mqo/1 job file of a measurement (CONTRACTS.md "job.json"). Never holds a secret. */
 export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadCustomNodes: boolean): Record<string, unknown> {
   const local: Record<string, unknown> = { comfy_root: p.comfyRoot, load_custom_nodes: loadCustomNodes }
-  if (req.device.kind === 'gpu') local.cuda_device = req.device.index
+  if (req.device?.kind === 'gpu') local.cuda_device = req.device.index
   if (req.maxRamGb !== null) local.max_ram_gb = req.maxRamGb
   if (req.minFreeRamGb !== null) local.min_free_ram_gb = req.minFreeRamGb
+  const remote = req.target === 'vast'
   return {
     schema: 'mqo/1',
     kind: 'job',
     name: p.name,
-    target: 'local',
-    model: { source: p.modelPath },
+    target: remote ? 'vast' : 'local',
+    model: { source: remote && req.remoteSource ? req.remoteSource : p.modelPath },
     workflow: 'workflow.json',
+    // For a rental the caller has already put each file's remote source (from extraSources) in place of its path.
     extra_files: p.extraFiles,
     model_node: p.modelNode,
     calibration: {
@@ -199,7 +208,7 @@ export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadC
     measure: { formats: ['int8_convrot', 'nvfp4'], benchmark: req.benchmark, bench_iters: 20 },
     verify: { enabled: false },
     output: { dir: p.runDir },
-    local
+    ...(remote ? vastJobBlocks(req) : { local })
   }
 }
 

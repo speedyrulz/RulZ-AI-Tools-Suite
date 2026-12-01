@@ -1,15 +1,25 @@
 // Pure helpers for the Measure section of the Quantize page (no React, no IPC).
 import {
   DEFAULT_MEASURE,
+  DEFAULT_VAST,
   MEASURE_MAX_PROMPTS,
   MEASURE_MAX_SEEDS,
   type QuantDevice,
   type QuantMeasureCheck,
   type QuantMeasureJob,
   type QuantMeasureRequest,
-  type QuantMeasureStatus
+  type QuantMeasureStatus,
+  type QuantVastOptions
 } from '@shared/quant'
 import { sourceStem } from './quant'
+import {
+  extraSourcesFromForm,
+  parseCountries,
+  remoteBuildFromForm,
+  vastInputsReason,
+  type SourceMode,
+  type VastFormFields
+} from './quantVast'
 
 export const MEASURE_STEPS_MAX = 200
 export const MEASURE_TOKENS_MIN = 16
@@ -17,7 +27,7 @@ export const MEASURE_TOKENS_MAX = 4096
 export const MAX_SEED = Number.MAX_SAFE_INTEGER
 
 /** What the Measure form holds (the source comes from the Quantize page's source card). */
-export interface MeasureForm {
+export interface MeasureForm extends VastFormFields {
   workflowPath: string | null
   prompts: string[]
   /** Comma or space separated whole numbers. */
@@ -32,6 +42,10 @@ export interface MeasureForm {
   memCapGb: number | null
 }
 
+function freshVast(): QuantVastOptions {
+  return { ...DEFAULT_VAST, gpuNames: [...DEFAULT_VAST.gpuNames], excludeCountries: [...DEFAULT_VAST.excludeCountries] }
+}
+
 export function defaultMeasureForm(): MeasureForm {
   return {
     workflowPath: null,
@@ -44,7 +58,18 @@ export function defaultMeasureForm(): MeasureForm {
     device: null,
     maxRamGb: DEFAULT_MEASURE.maxRamGb,
     minFreeRamGb: DEFAULT_MEASURE.minFreeRamGb,
-    memCapGb: DEFAULT_MEASURE.memCapGb
+    memCapGb: DEFAULT_MEASURE.memCapGb,
+    target: 'local',
+    sourceMode: 'local',
+    remoteSource: '',
+    extraMode: {},
+    extraRemote: {},
+    extraFiles: [],
+    vast: freshVast(),
+    countriesText: DEFAULT_VAST.excludeCountries.join(', '),
+    buildOn: false,
+    buildTargets: [],
+    buildUpload: ''
   }
 }
 
@@ -95,7 +120,8 @@ export function measureInputsReason(args: {
   form: MeasureForm
 }): string | null {
   const { source, workflow, form } = args
-  if (!source) return 'Pick a source file.'
+  // A remote model is uploaded by the rental, so the local source file is not required.
+  if (!source && !(form.target === 'vast' && form.sourceMode === 'remote')) return 'Pick a source file.'
   if (!workflow) return 'Choose a workflow.'
   if (workflow.error) return 'Fix the workflow first.'
   if (!workflow.modelLoader) return 'The workflow has no model loader (UNETLoader or similar) to measure.'
@@ -106,6 +132,7 @@ export function measureInputsReason(args: {
   if (s) return s
   const n = numbersError(form)
   if (n) return n
+  if (form.target === 'vast') return vastInputsReason(form)
   if (!form.device) return 'Pick a device.'
   return null
 }
@@ -114,9 +141,14 @@ export function measureInputsReason(args: {
  *  current check asks for. */
 export function buildMeasureRequest(source: string | null, form: MeasureForm, confirmed: string[] = []): QuantMeasureRequest | null {
   const seeds = parseSeeds(form.seedsText)
-  if (!source || !form.workflowPath || !form.device || !seeds || promptsError(form.prompts) || numbersError(form)) return null
-  return {
-    source,
+  const vastMode = form.target === 'vast'
+  // The shared request always carries a device. A rental picks its own GPU, so an unpicked device is sent as CPU and
+  // the device card is hidden. Local runs still require a pick.
+  const device = form.device ?? (vastMode ? { kind: 'cpu' as const } : null)
+  if ((!source && !(vastMode && form.sourceMode === 'remote')) || !form.workflowPath || !device || !seeds || promptsError(form.prompts) || numbersError(form)) return null
+  if (vastMode && vastInputsReason(form)) return null
+  const base: QuantMeasureRequest = {
+    source: source ?? '',
     workflowPath: form.workflowPath,
     prompts: form.prompts.map((p) => p.trim()),
     seeds,
@@ -124,11 +156,21 @@ export function buildMeasureRequest(source: string | null, form: MeasureForm, co
     timestepSamples: form.timestepSamples,
     maxTokensPerLayer: form.maxTokensPerLayer,
     benchmark: form.benchmark,
-    device: form.device,
+    device,
     maxRamGb: form.maxRamGb,
     minFreeRamGb: form.minFreeRamGb,
     memCapGb: form.memCapGb,
     confirmed
+  }
+  if (!vastMode) return base
+  const countries = parseCountries(form.countriesText) ?? []
+  return {
+    ...base,
+    target: 'vast',
+    vast: { ...form.vast, gpuNames: form.vast.gpuNames.map((g) => g.trim()).filter(Boolean), excludeCountries: countries },
+    remoteSource: form.sourceMode === 'remote' ? form.remoteSource.trim() : null,
+    extraSources: extraSourcesFromForm(form),
+    build: remoteBuildFromForm(form)
   }
 }
 
@@ -138,8 +180,31 @@ export function checkKey(req: QuantMeasureRequest | null): string {
   return JSON.stringify({ ...req, confirmed: [] })
 }
 
-/** The form a saved request fills (History > Reopen); confirmations are never restored. */
+function copyVast(v: QuantVastOptions | null | undefined): QuantVastOptions {
+  const base = freshVast()
+  if (!v) return base
+  return {
+    ...base,
+    ...v,
+    gpuNames: Array.isArray(v.gpuNames) ? v.gpuNames.slice() : base.gpuNames,
+    excludeCountries: Array.isArray(v.excludeCountries) ? v.excludeCountries.slice() : base.excludeCountries
+  }
+}
+
+/** The form a saved request fills (History > Reopen). Confirmations, the price check and the cap tick are never restored. */
 export function formFromRequest(req: QuantMeasureRequest): MeasureForm {
+  const blank = defaultMeasureForm()
+  const vast = req.target === 'vast'
+  const extraSources = req.extraSources ?? {}
+  const extraMode: Record<string, SourceMode> = {}
+  const extraRemote: Record<string, string> = {}
+  for (const [key, value] of Object.entries(extraSources)) {
+    if (typeof value === 'string' && value.trim() && value.trim() !== 'local') {
+      extraMode[key] = 'remote'
+      extraRemote[key] = value
+    }
+  }
+  const saved = vast ? copyVast(req.vast) : blank.vast
   return {
     workflowPath: req.workflowPath,
     prompts: req.prompts.length > 0 ? req.prompts.slice(0, MEASURE_MAX_PROMPTS) : [''],
@@ -151,7 +216,18 @@ export function formFromRequest(req: QuantMeasureRequest): MeasureForm {
     device: req.device,
     maxRamGb: req.maxRamGb,
     minFreeRamGb: req.minFreeRamGb,
-    memCapGb: req.memCapGb
+    memCapGb: req.memCapGb,
+    target: vast ? 'vast' : 'local',
+    sourceMode: vast && req.remoteSource ? 'remote' : 'local',
+    remoteSource: vast && req.remoteSource ? req.remoteSource : '',
+    extraMode,
+    extraRemote,
+    extraFiles: Object.keys(extraSources),
+    vast: saved,
+    countriesText: saved.excludeCountries.join(', '),
+    buildOn: vast && !!req.build,
+    buildTargets: vast && req.build ? req.build.targets.map((t) => (t.kind === 'all' ? { kind: 'all', format: t.format } : { ...t })) : [],
+    buildUpload: vast && req.build ? req.build.upload : ''
   }
 }
 
@@ -209,10 +285,20 @@ export function measureStageText(job: Pick<QuantMeasureJob, 'stage' | 'progress'
       return 'Installing engine'
     case 'prepare':
       return 'Preparing'
+    case 'rent':
+      return 'Renting a GPU'
+    case 'upload':
+      return 'Uploading'
     case 'calibrate':
       return p ? `Calibrating run ${Math.min(p.total, p.done + 1)} of ${p.total}` : 'Calibrating'
     case 'measure':
       return p ? `Measuring layer ${Math.min(p.total, p.done + 1)} of ${p.total}` : 'Measuring'
+    case 'build':
+      return 'Building'
+    case 'fetch':
+      return 'Fetching results'
+    case 'destroy':
+      return 'Destroying the rented machine'
     default:
       return 'Working'
   }
@@ -243,6 +329,8 @@ export function upsertMeasureJob(jobs: QuantMeasureJob[], job: QuantMeasureJob):
 export function measureRequestSummary(r: QuantMeasureRequest | null | undefined): string {
   if (!r || typeof r.source !== 'string') return ''
   const runs = Math.max(r.prompts?.length ?? 0, r.seeds?.length ?? 0)
-  const where = r.device?.kind === 'gpu' ? `GPU ${r.device.index}` : 'CPU'
-  return `${sourceStem(r.source)}, ${runsText(runs)}, ${r.steps} steps, ${r.benchmark ? 'with speed' : 'error only'}, ${where}`
+  const names = r.target === 'vast' ? (r.vast?.gpuNames ?? []).map((n) => n.trim()).filter(Boolean).join(', ') : ''
+  const where = r.target === 'vast' ? (names ? `on vast.ai (${names})` : 'on vast.ai') : r.device?.kind === 'gpu' ? `GPU ${r.device.index}` : 'CPU'
+  const subject = r.source.trim() ? sourceStem(r.source) : r.remoteSource?.trim() || 'Remote model'
+  return `${subject}, ${runsText(runs)}, ${r.steps} steps, ${r.benchmark ? 'with speed' : 'error only'}, ${where}`
 }

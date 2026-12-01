@@ -173,10 +173,22 @@ export async function latestRelease(
   accept: (r: Release) => boolean = () => true
 ): Promise<Release | null> {
   const matches = (r: RawRelease): boolean => !r.draft && !r.prerelease && hasPrefix(r.tag_name, prefix) && accept(toRelease(r))
+  // GitHub's list is only roughly newest first: releases of one day come sorted by tag name as text, so
+  // "model-merger-v0.9.0" is listed before "model-merger-v0.11.1". Take the highest version, not the first hit, among
+  // the page with the first hit and the page after it (a day's releases can straddle the page boundary).
+  const newest = (list: RawRelease[]): RawRelease | null =>
+    list
+      .filter(matches)
+      .reduce<RawRelease | null>(
+        (best, r) => (!best || compareVersions(r.tag_name.slice(prefix.length), best.tag_name.slice(prefix.length)) > 0 ? r : best),
+        null
+      )
   for (let page = 1; page <= RELEASE_PAGES; page++) {
     const list = await releasePage(repo, page)
-    const hit = list.find(matches)
-    if (hit) return toRelease(hit)
+    if (list.some(matches)) {
+      const more = list.length < RELEASE_PAGE ? [] : await releasePage(repo, page + 1)
+      return toRelease(newest([...list, ...more]) as RawRelease)
+    }
     // A short page is the last one: every release has been seen.
     if (list.length < RELEASE_PAGE) return null
   }

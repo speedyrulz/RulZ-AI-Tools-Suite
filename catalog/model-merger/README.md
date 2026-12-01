@@ -4,8 +4,9 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**Version 0.10 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
-diffusion models to int8, nvfp4 or a measured mix of both and checks the result against the original, renders sweeps
+**Version 0.11 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
+diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and
+checks the result against the original, renders sweeps
 of a merge (or of several model files) with your own ComfyUI workflow, shows them on a Results page made for
 comparing, and keeps a history of everything you merged, quantized, verified or rendered.**
 
@@ -227,6 +228,42 @@ file, and compares each image with the original's.
 
 ![Results: a verification with the original, the all-int8 reference and a mix for three seeds](docs/screenshots/14-verify-results-dark.png)
 
+### Measuring on a rented GPU (vast.ai)
+
+**Where: Rented GPU (vast.ai)** in the Measure section runs the same measurement on a GPU rented on vast.ai, for a
+model too large for your own cards. The bundled engine rents the machine, uploads what it needs, measures, brings the
+report back and destroys the machine. Example: Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed, all three
+files from Hugging Face) on an RTX 5090 at $0.685 per hour took 10 minutes and cost $0.12, about 4 of them for
+setting up the machine and downloading.
+
+- **Before the first rental:** store the vast.ai API key under **Settings, Cloud keys**, then **Create** the app's own
+  SSH key there and **Add to my vast.ai account** (the app asks first; you can remove the key on vast.ai later).
+  Without that key on your account the price check refuses, because a rented machine could not be reached.
+- **Sources:** the model and the other files the workflow loads come either from this PC (uploaded, billed as
+  traffic) or from a **remote source**: `hf:owner/repo/file.safetensors` (optionally `@revision`) or a Civitai
+  version. The rented machine downloads remote sources itself.
+- **Rental options:** GPU names (RTX 5090 by default), max $ per hour, **Spend cap** (USD, $3 by default), **Time
+  cap** (hours), minimum VRAM and RAM, disk, excluded countries.
+- **Check price** asks vast.ai for the cheapest matching offer without renting anything and shows the GPU, its hourly
+  price and the estimated cost. A price is only shown for exactly the options and files on screen; any change asks for
+  a new check.
+- **The tick:** "Rent and spend up to $X, plus traffic." The rental starts only with this tick, given for exactly the
+  request being started, and it is used up when the run starts: every rental needs a new tick. The spend cap is what
+  stops the run; traffic is billed on top of it.
+- **Tokens:** **Send Hugging Face and Civitai tokens** is off by default; turn it on only for private or gated remote
+  sources. The tick then says that your tokens go to the rented machine.
+- **Build on the rental** (optional) builds mixes there (all-format or size targets) and can upload them to a Hugging
+  Face bucket. It needs the Hugging Face token.
+- **While it runs:** the stage (rent, upload, calibrate, measure, build, fetch, destroy), the spend so far and the
+  log. **Cancel** sends one interrupt; the engine then destroys the machine. It never kills the engine, because that
+  would skip the destroy. If the engine hangs, its own watchdog process destroys the machine at the time cap.
+- **Destroyed or not:** after every run the app asks vast.ai whether the machine is gone. It says "destroyed" only with
+  proof (the engine's own record, or vast.ai no longer listing the machine). Otherwise the run, its History entry and
+  a notice say **Not confirmed destroyed**, with a link to the vast.ai console and **Check again**. At every app start,
+  rentals of earlier sessions that were not confirmed gone are checked again.
+- **Keys** are stored encrypted with Windows' own data protection, reach WSL only as environment variables, and are
+  hidden in every log, error, report and History entry. The app never shows a stored key again.
+
 ## Sweeps
 
 The **Sweep** page renders the merge set up on the Merge page at 2 to 8 values of one setting (the columns) as a grid
@@ -304,6 +341,19 @@ The **History** page lists every merge, bake, LoRA merge and sweep, newest first
 - Windows 10 or 11 with WSL 2 and a distro that has ComfyUI installed. The defaults are `Ubuntu-24.04` and
   `~/ComfyUI` with its Python in `venv/bin/python`; change them on the Server page.
 - An NVIDIA driver on Windows (for `nvidia-smi`) if you want to run the server on a GPU.
+- For rented GPUs: `ssh`, `scp`, `ssh-agent` and `ssh-add` in WSL (`sudo apt install openssh-client`) and the
+  `requests` package in your ComfyUI Python; the check before a rental says what is missing.
+
+## Cloud keys
+
+**Settings, Cloud keys** holds the vast.ai API key, the Hugging Face token and the Civitai token, encrypted with
+Windows' own data protection in the app's data folder (`keys.json`). Paste a key and **Save**, or **Import from a
+.env file** (for example the Model Quantization Optimizer's own): it reads `VAST_API_KEY`, `HF_TOKEN` and
+`CIVITAI_TOKEN`. A stored key is never shown again; the card only says whether it is set, and **Replace the stored
+key** or an empty Save changes or clears it. Keys shorter than 16 characters are refused.
+
+**App SSH key:** **Create** makes the app's own key pair in WSL (`~/.rulz-model-merger/ssh`), used only for its
+rentals. **Copy** copies the public key; **Add to my vast.ai account** adds it there after you confirm.
 
 ## Settings of the own server
 
@@ -381,5 +431,12 @@ npm test
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
 - Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a
-  model-file sweep once each on an RTX 5060 Ti with the same model. Measuring and building on rented vast.ai GPUs come
-  in a later version.
+  model-file sweep once each on an RTX 5060 Ti with the same model.
+- Measuring on a rented vast.ai GPU has run against the real vast.ai service twice, with one model (Qwen-Image 2.1
+  Turbo on an RTX 5090): adding the SSH key, the price check, renting, Hugging Face sources, the measurement, the
+  report and the destroy check all worked, and quitting the app during a rental destroyed the machine and confirmed
+  it. Never tried yet: **Cancel** during a measurement, the case where vast.ai's answer to a rental is unclear, and
+  building and uploading on the rental. Check the vast.ai console after a rental that ends in an error.
+- If quitting the app closes WSL's process for a rental, the engine destroys the machine when its terminal closes,
+  and its watchdog at the time cap. A rental whose engine could write neither its own record nor its run file stays
+  "not confirmed" even after it is gone; check the console then.

@@ -24,9 +24,11 @@ import {
 import { useQuant } from '../../stores/quant'
 import { useMeasure } from '../../stores/quantMeasure'
 import { useMix } from '../../stores/quantMix'
+import { VAST_CANCEL_TEXT } from '../../lib/quantVast'
 import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
 import { DevicePicker } from '../server/DevicePicker'
 import { QuantLog, useNow } from './RunCard'
+import { VastRunDetails } from './VastCards'
 
 export const PROMPT_AREA =
   'min-h-16 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none'
@@ -415,6 +417,7 @@ function MeasureCurrent({ now }: { now: number }) {
   const frac = measureFraction(job)
   const summary = measureRequestSummary(job.request)
   const elapsed = (job.finishedAt ?? now) - job.createdAt
+  const vast = job.request?.target === 'vast' || !!job.rental
   return (
     <div>
       <div className="rounded-lg border border-border bg-panel-2 p-4">
@@ -425,10 +428,13 @@ function MeasureCurrent({ now }: { now: number }) {
             <span className="text-xs text-faint tabular-nums">{formatElapsed(elapsed)}</span>
           </div>
           {active && (
-            <Button size="sm" variant="danger" onClick={() => void cancel(job.id)}>
-              <Square size={12} />
-              Cancel
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="danger" onClick={() => void cancel(job.id)}>
+                <Square size={12} />
+                Cancel
+              </Button>
+              {vast && <span className="text-xs text-muted">{VAST_CANCEL_TEXT}</span>}
+            </div>
           )}
         </div>
         <p className="mt-1 truncate text-xs text-muted" title={summary}>
@@ -452,6 +458,7 @@ function MeasureCurrent({ now }: { now: number }) {
             </div>
           </div>
         )}
+        {vast && <VastRunDetails job={job} active={active} />}
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
         {job.status === 'done' && (
           <div className="mt-3 space-y-2">
@@ -539,6 +546,7 @@ export function MeasureRunCard() {
                     <span className="text-xs text-faint tabular-nums">{formatElapsed((j.finishedAt ?? now) - j.createdAt)}</span>
                   </div>
                   <p className="mt-1 truncate text-xs text-muted">{measureRequestSummary(j.request)}</p>
+                  {(j.request?.target === 'vast' || j.rental) && <VastRunDetails job={j} active={measureJobIsActive(j.status)} />}
                   {j.error && <p className="mt-2 text-[13px] break-words text-danger-text">{j.error}</p>}
                 </li>
               )
