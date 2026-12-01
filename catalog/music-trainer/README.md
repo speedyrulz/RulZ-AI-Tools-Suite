@@ -323,8 +323,13 @@ training:
   on.
 - The helper downloads the same model (family and variant) into this PC's Hugging Face cache the first time, then
   checks itself: it renders the step-0 probes with the untrained LoRA and compares them with the instance's own
-  step-0 scores. Only when they agree does the instance start sending sets. The same code version must run on both
-  sides: update the instance (Fleet tab) after updating this app.
+  step-0 scores. Only when they agree does the instance start sending sets (the typical song within a CLAP distance
+  of 0.02, the worst within 0.08; a different card renders slightly differently, a wrong model far more). The same
+  code version must run on both sides: update the instance (Fleet tab) after updating this app.
+- The instance only sends a kind of set when this PC renders one faster than such sets come due, so a slower PC card
+  helps only when sets are far apart. Measured: an RTX 5060 Ti needs about 3 minutes for an 8-song probe set with its
+  scores (an RTX 5090 about 45 s), so probe sets every 150 steps (about 2 minutes apart on a 5090) stay on the
+  instance; a set every 400 steps or more would go to this PC.
 - The instance always renders the first set (step 0) and the last one itself. If the helper is late, stops sending
   its heartbeat or returns something wrong, the instance takes the set back and renders it from the same weights;
   after two such misses it renders every set itself for the rest of the run. Nothing the helper does can stop or slow
@@ -390,9 +395,14 @@ Audio 3 (it downloads nothing until you set `license_accepted: true` after accep
   helper, bridge and trainer code; only its connection was local instead of over ssh): it loaded ACE-Step and the
   four scorers, its self-check matched the instance's step-0 scores, and the probe sets of steps 150, 300 and 450
   went to it and came back rendered and scored (about 44 s each) while training went on; steps 0 and 600 rendered on
-  the instance. From this PC, the bridge read a live run over ssh and the hashes of both sides matched. Not checked:
-  the helper on this PC's own GPUs (Windows, a different card, the 0.02 self-check tolerance across cards), several
-  GPUs at once, and the Fleet tab's switch with a real helper.
+  the instance. From this PC, the bridge read a live run over ssh and the hashes of both sides matched.
+- 0.10.1, on a Windows PC with an RTX 5060 Ti against a rented RTX 5090: the Fleet tab's switch, GPU picker and
+  status, starting and stopping the helper, the first-time model download and loading all worked. 0.10.0's
+  self-check refused every run (it judged the worst song against 0.02; the measured distances were 0.001 to 0.020);
+  0.10.1's passes (typical 0.002, worst 0.020). In that run the PC was too slow for its sets (see above), so no set
+  was handed over: real rounds rendered on a Windows PC are **not yet checked**, nor are several GPUs at once. Songs
+  rendered on the PC score slightly differently from the instance's own (style similarity up to 0.0075 apart in the
+  self-check), which can show in the style drift of the sets rendered there.
 
 ## Run the tests
 
