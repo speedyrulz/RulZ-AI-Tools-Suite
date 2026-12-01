@@ -983,6 +983,10 @@ class TrainConfig:
     #                                 (ostris; Qwen-Image 2.1, FLUX.3, MOSS, FIBO 2, Ideogram), fixed with a floor of
     #                                 2e-5 to 3e-5. A floor at or above learning_rate drops to a fifth of it
     automagic_max_lr: float = 1e-3  # automagic3/4: hard ceiling for the adapted lr (about 10x the start lr)
+    automagic_lr_reset: bool = False  # automagic3/4 and keel: drop the adapted lr back to automagic_lr_reset_to (or
+    #                                   learning_rate) each time a group reaches automagic_max_lr (a saw-tooth)
+    automagic_lr_reset_to: float = 0.0  # automagic3/4 and keel: rate to reset to when automagic_lr_reset is on;
+    #                                     0 = learning_rate (any non-negative value below automagic_max_lr is allowed)
     automagic_polarity_history: int = 8  # automagic3/4: sign-history window (2-64)
     automagic_clip_threshold: float = 1.0  # automagic3/4: update trust region
     automagic_groups: str = "single"  # automagic3/4: single (one adaptive lr) | by_type (text / attention / feed-forward
@@ -1901,6 +1905,14 @@ class TrainConfig:
             raise ValueError(f"automagic_groups must be single or by_type, got {self.automagic_groups!r}")
         if self.automagic_min_lr > self.automagic_max_lr:
             raise ValueError("automagic_min_lr must not be above automagic_max_lr")
+        if self.automagic_lr_reset and effective_optimizer(self)[0] in AUTOMAGIC:
+            if self.automagic_lr_reset_to < 0:
+                raise ValueError("automagic_lr_reset_to must be 0 (start lr) or above")
+            if self.learning_rate >= self.automagic_max_lr:
+                raise ValueError("automagic_lr_reset requires learning_rate to be below automagic_max_lr")
+            reset_lr = self.automagic_lr_reset_to if self.automagic_lr_reset_to > 0 else self.learning_rate
+            if reset_lr >= self.automagic_max_lr:
+                raise ValueError("automagic_lr_reset_to must be below automagic_max_lr")
         if not 2 <= self.automagic_polarity_history <= 64:
             raise ValueError("automagic_polarity_history must be between 2 and 64")
         if self.automagic_clip_threshold <= 0:

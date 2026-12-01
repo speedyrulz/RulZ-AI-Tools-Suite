@@ -1848,6 +1848,13 @@ learning has stalled. Set `automagic_min_lr: 1e-8` for the old behaviour (the Ke
 picked: ai-toolkit's author advised staying on Automagic 3 until a rework (8 November 2026), and a P-H3-Image run it
 ruined trained fine on Automagic 3. Both were ai-toolkit's v4; this port's changes below are untested against them.
 
+**Reset lr at Max lr** (`automagic_lr_reset`, off by default; `automagic_lr_reset_to: 0` = the start rate): opt-in for
+Automagic 3, Automagic 4 and every Keel variant (silently ignored with other optimizers). Each time a param group's
+adapted rate reaches `automagic_max_lr`, it drops back to `automagic_lr_reset_to` (or `learning_rate` when 0) and
+training continues, forming a saw-tooth. With `automagic_groups: by_type`, only the group that hit the ceiling resets.
+The reset value must be below `automagic_max_lr`; if it is below the floor (`automagic_min_lr`), the run warns once and
+the reset lands on the floor. Both keys can be raced; not measured yet.
+
 **With LoRA Isolation** (and its pull-back on, `dop_weight` above 0) an Automagic or Keel pick trains with AdamW instead (at the learning rate when it is between
 1e-6 and 1e-3, else 2e-4; after Fizgig 9.7.6): Isolation's pull-back step every `dop_every` steps flips each weight's
 update, and Automagic reads that as overshooting and lowers its rate to the floor (Fizgig measured 1e-8 from the second
