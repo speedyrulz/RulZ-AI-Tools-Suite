@@ -10,6 +10,7 @@ import math
 import os
 import pickle
 import random
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -863,8 +864,7 @@ def _weights_only_refused(exc: BaseException) -> bool:
 
 def load_train_state(path) -> dict:
     """Read train_state.pt. weights_only=True first (numpy scalars allowlisted). A folder with pulled.json that
-    still cannot be read that way is refused: it came from another machine and a full pickle can run code. A state
-    with no marker was written on this PC and falls back to a full pickle load, which is logged."""
+    still cannot be read that way is refused. Unmarked states require an explicit opt-in to unsafe pickle loading."""
     folder = state_folder(path)
     pt = folder / "train_state.pt"
     pulled = read_pulled_marker(folder)
@@ -874,16 +874,22 @@ def load_train_state(path) -> dict:
     except FileNotFoundError:
         raise
     except Exception as exc:
-        if not _weights_only_refused(exc):
-            raise
         if pulled is not None:
             inst = pulled.get("instance")
             shown = inst if inst not in (None, "") else "unknown"
             raise ValueError(
                 f"This training state came from vast.ai instance {shown} and could not be read safely; "
                 "it was not loaded.") from exc
-        log.warning("weights_only=True could not read %s (%s); loading the pickle because this state was "
-                    "written on this computer", pt, exc)
+        if not _weights_only_refused(exc):
+            raise
+        found = re.search(r"Unsupported global: GLOBAL (\S+)", str(exc))
+        reason = f"it holds {found.group(1)}" if found else type(exc).__name__
+        if os.environ.get("RULZ_ALLOW_UNSAFE_STATE") != "1":
+            raise ValueError(
+                f"This training state could not be read safely ({reason}). If you made it on this PC with an older "
+                "RulZ AI Trainer and trust it, set RULZ_ALLOW_UNSAFE_STATE=1 and start again.") from exc
+        log.warning("weights_only=True could not read %s (%s); loading the pickle because "
+                    "RULZ_ALLOW_UNSAFE_STATE=1", pt, reason)
         return torch.load(pt, map_location="cpu", weights_only=False)
 
 
@@ -1551,6 +1557,7 @@ class Trainer(RaceParallelMixin):
         if not cfg.lora_targets:
             cfg.lora_targets = list(self.arch.default_targets)
             log.info("LoRA targets: the %s default (%s)", self.arch.label, ", ".join(cfg.lora_targets))
+        self._check_resolved_resume(cfg)
         if cfg.race:  # the dataset is prepared for whatever any configuration of the race needs
             self.race_base = cfg
             cfg = self.cfg = self._race_prep_config(cfg)
@@ -3007,6 +3014,23 @@ class Trainer(RaceParallelMixin):
         self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
         saved = st.get("config") if isinstance(st, dict) else None
         refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg)
+        if refusals:
+            raise ValueError("This training state does not match this run: " + " ".join(refusals))
+        if warnings:
+            text = " ".join(warnings)
+            log.warning("Resume: %s", text)
+            self.status.update(resume_notice=text)
+
+    def _check_resolved_resume(self, cfg) -> None:
+        """Check the detected family and its resolved targets before loading or writing model files."""
+        cached = getattr(self, "_resume_state_cache", None)
+        if not cached:
+            return
+        from .runplan import resume_identity
+
+        state = cached[1]
+        saved = state.get("config") if isinstance(state, dict) else None
+        refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg, arch_only=True)
         if refusals:
             raise ValueError("This training state does not match this run: " + " ".join(refusals))
         if warnings:

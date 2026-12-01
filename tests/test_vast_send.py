@@ -134,6 +134,8 @@ class Machine:
                        "status": {"step": job["step"]}, "probes": [], "losses": []}, b""
         if command == "files":
             kinds = [args[i + 1] for i, a in enumerate(args) if a == "--what"]
+            if kinds == ["states"]:
+                return 0, {"base": "/out", "files": []}, b""
             if kinds == ["tree"]:
                 return 0, {"base": "/out", "files": [{"path": f"{args[1]}/{n}", "size": s}
                                                      for n, s in self.tree.get(args[1], [])]}, b""
@@ -1251,6 +1253,22 @@ def finish_states_pull(w, send):
     w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["run"])
     rec = w.fleet.runs()[0]
     w.fleet.update_run(rec["key"], lambda r: r.update(states_final=True))
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "race", "finetune"])
+def test_destroy_without_saved_states(tmp_path, kind):
+    w, send = rented_world(tmp_path)
+    w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["run"])
+    rec = w.fleet.runs()[0]
+    if kind != "ordinary":
+        w.fleet.update_run(rec["key"], lambda r: r.setdefault("config", {}).update({kind: True}))
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done" and w.market.of("destroy") == [("destroy", 500, True)]
+    assert "lost" not in done["result"].lower() and "undownloaded" not in done["result"].lower()
+    if kind == "ordinary":
+        rec = w.fleet.load_run(rec["key"])
+        assert rec["states_final"] and rec["state_pull_fails"] == 0
+        assert "saved no training state" in rec["state_pull_note"]
 
 
 def test_destroy_checks_the_tree_downloads_it_and_destroys_only_what_this_app_rented(tmp_path):

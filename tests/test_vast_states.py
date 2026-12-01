@@ -76,6 +76,20 @@ def test_state_default_rental_modes(tmp_path):
     assert fleet.states_mode(dict(rec, download={"states": "off"}), {"download": {"states": "during"}}) == "off"
 
 
+def test_empty_states_soft_retry_then_final_success(tmp_path):
+    world, key = state_world(tmp_path)
+    fleet = world.fleet
+    inst = fleet.read()["instances"]["1"]
+    machine = world.machines["1"]
+    answer = machine.answer
+    machine.answer = lambda args, config: (0, {"base": "/out", "files": []}, b"") if args[0] == "files" and "states" in args else answer(args, config)
+    assert "error" in fleet.pull_states(inst, key)
+    assert fleet.load_run(key).get("state_pull_fails", 0) == 0
+    assert "note" in fleet.pull_states(inst, key, final=True)
+    rec = fleet.load_run(key)
+    assert rec["states_final"] and rec["state_pull_fails"] == 0
+
+
 def test_states_success_marker_and_pruning(tmp_path):
     world, key = state_world(tmp_path)
     fleet = world.fleet
@@ -218,8 +232,9 @@ def test_continue_local_upload_and_conflict(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(rulz_files, "upload_file", lambda target, path, dest: calls.append(dest))
     entry = fleet.continue_run(key, 2, folder)[0]
-    assert len(calls) == 2 and all(__import__("re").fullmatch(
-        r"models/sent/[0-9a-f]{12}/state_000004/(lora.safetensors|train_state.pt)", p) for p in calls)
+    assert len(calls) == 3 and all(__import__("re").fullmatch(
+        r"models/sent/[0-9a-f]{12}/state_000004/(pulled.json|lora.safetensors|train_state.pt)", p) for p in calls)
+    assert [p.rsplit("/", 1)[-1] for p in calls] == ["pulled.json", "lora.safetensors", "train_state.pt"]
     assert entry["set"] == ["resume_state=" + calls[0].rsplit("/", 1)[0]]
 
 

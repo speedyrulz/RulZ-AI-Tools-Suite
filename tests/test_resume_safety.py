@@ -69,7 +69,8 @@ def test_numpy_scalar_is_allowlisted_and_a_safe_pulled_state_loads(tmp_path):
     assert float(loaded["score"]) == pytest.approx(1.5)
 
 
-def test_a_pulled_state_with_a_custom_class_is_refused(tmp_path):
+def test_a_pulled_state_with_a_custom_class_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("RULZ_ALLOW_UNSAFE_STATE", "1")
     folder = _write_state(tmp_path / "state_000001", {"step": 1, "probe": ResumeProbe(7)})
     (folder / "pulled.json").write_text(json.dumps({"v": 1, "instance": 42, "run": "k", "job": "j", "step": 1}),
                                         encoding="utf-8")
@@ -79,13 +80,21 @@ def test_a_pulled_state_with_a_custom_class_is_refused(tmp_path):
                                 "it was not loaded.")
 
 
-def test_a_local_custom_class_falls_back(tmp_path, caplog):
+def test_a_local_custom_class_falls_back(tmp_path, caplog, monkeypatch):
+    monkeypatch.setenv("RULZ_ALLOW_UNSAFE_STATE", "1")
     folder = _write_state(tmp_path / "state_000002", {"step": 2, "probe": ResumeProbe(7)})
     with caplog.at_level(logging.WARNING, logger="rulztrainer"):
         loaded = load_train_state(folder)
     assert loaded["probe"].n == 7
-    assert any("weights_only=True" in record.message and "this computer" in record.message
+    assert any("weights_only=True" in record.message and "RULZ_ALLOW_UNSAFE_STATE=1" in record.message
                for record in caplog.records)
+
+
+def test_a_local_custom_class_requires_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("RULZ_ALLOW_UNSAFE_STATE", raising=False)
+    folder = _write_state(tmp_path / "state_000002", {"probe": ResumeProbe(7)})
+    with pytest.raises(ValueError, match="could not be read safely.*RULZ_ALLOW_UNSAFE_STATE=1"):
+        load_train_state(folder)
 
 
 def test_a_missing_pulled_state_is_not_the_safe_refusal(tmp_path):
@@ -101,6 +110,29 @@ def _pair(**changes):
     saved = TrainConfig(**base)
     current = TrainConfig(**{**base, **changes})
     return saved.to_dict(), current
+
+
+@pytest.mark.parametrize("detected,force,refused", [("krea2", False, True), ("qwen_image21", False, False),
+                                                     ("krea2", True, False)])
+def test_detected_auto_arch_resume_check(monkeypatch, tmp_path, detected, force, refused):
+    from rulztrainer import trainer, archs
+    saved = TrainConfig(model_arch="qwen_image21", model_path="D:/m/renamed").to_dict()
+    monkeypatch.setattr(trainer, "load_train_state", lambda path: {"config": saved})
+    subject = trainer.Trainer.__new__(trainer.Trainer)
+    notices = []
+    subject.status = type("Status", (), {"update": lambda self, **kw: notices.append(kw)})()
+    cfg = TrainConfig(model_arch="auto", model_path="D:/m/renamed", resume_state="state_000001", resume_force=force)
+    subject._preflight_resume(cfg)
+    monkeypatch.setattr(trainer, "detect_arch", lambda c, d: archs.arch_by_name(detected))
+    arch = trainer.detect_arch(cfg, tmp_path)
+    cfg.model_arch, cfg.lora_targets = arch.name, list(arch.default_targets)
+    if refused:
+        with pytest.raises(ValueError, match="qwen_image21.*krea2"):
+            subject._check_resolved_resume(cfg)
+    else:
+        subject._check_resolved_resume(cfg)
+        if force:
+            assert any("krea2" in n.get("resume_notice", "") for n in notices)
 
 
 def test_rank_or_arch_differences_refuse():

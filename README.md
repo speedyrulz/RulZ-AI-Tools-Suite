@@ -536,10 +536,14 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   there from that downloaded state. *Continue on the same instance* is shown when the run was lost and its instance
   is known, and asks that instance to carry on from the state still on it. The fleet also continues a lost run on
   that same instance by itself, at most 3 times, and never after Stop, Kill or a finished run. A state downloaded
-  from an instance is read only with PyTorch's safe loader; if that cannot read it, it is not loaded. Resuming
+  from an instance is read only with PyTorch's safe loader, including when uploaded to another instance; if that
+  cannot read it, it is not loaded. An unmarked state that cannot be read safely is also refused unless you trust
+  an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
+  state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
   refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA or target groups,
   unless you turn on *Resume even when the model, rank or targets differ* (`resume_force`), which makes those
-  warnings. A different transformer file or quantization only warns, so a run trained int8 on an instance can
+  warnings. The model family and target groups are checked again after automatic model detection. A different
+  transformer file or quantization only warns, so a run trained int8 on an instance can
   continue here on nvfp4.
 - **Watches.** A watch raises an event when a number goes above or below a value: a run's (`step`, `progress`, `loss`,
   `avg_loss`, `lr`, `grad_norm`, `eta`, `elapsed`, `step_time`, `cost`), its last probe's (`face`, `body`, `combined`
