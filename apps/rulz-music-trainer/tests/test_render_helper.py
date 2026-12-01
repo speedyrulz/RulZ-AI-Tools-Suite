@@ -60,7 +60,7 @@ class FakeBridge:
         if self.closed:
             raise rh.Disconnected("closed")
 
-    def get(self, path, offset=None, length=None):
+    def get(self, path, offset=None, length=None, limit=None):
         self._alive()
         try:
             data = self._p(path).read_bytes()

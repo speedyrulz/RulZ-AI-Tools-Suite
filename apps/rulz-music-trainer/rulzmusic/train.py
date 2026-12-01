@@ -837,7 +837,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         log.warning("this stage cannot render samples; the samples section is ignored")
         samples = None
     # MT: the PC loads the model from family and variant only, so a run on its own model files keeps every set here
-    own_files = [k for k in ("dit_dir", "vae_dir", "text_encoder_dir") if (cfg.model or {}).get(k)]
+    own_files = [k for k in ("dit_dir", "vae_dir", "text_encoder_dir", "model_dir") if (cfg.model or {}).get(k)]
     if status is not None and remoterender.supported_host():
         if own_files and cfg.remote_render == "auto" and samples is not None:
             log.info("Remote render: off, this run uses its own model files (%s) that a PC would not have",

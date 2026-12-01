@@ -214,16 +214,17 @@ class Bridge:
             raise BridgeError(str(reply.get("error") or f"{op} failed"))
         return reply, data
 
-    def get(self, path: str, offset: int | None = None, length: int | None = None) -> bytes:
+    def get(self, path: str, offset: int | None = None, length: int | None = None, limit: int | None = None) -> bytes:
         fields = {} if offset is None and length is None else {"offset": offset, "length": length}
-        cap = length if isinstance(length, int) and length >= 0 else max(MAX_LORA_BYTES, MAX_REFS_BYTES)
+        cap = length if isinstance(length, int) and length >= 0 else (
+            limit if limit is not None else max(MAX_LORA_BYTES, MAX_REFS_BYTES))
         return self.call("get", path=path, _limit=cap, **fields)[1]
 
     def size(self, path: str) -> int:
         return self.call("size", path=path)[0]["size"]
 
     def get_json(self, path: str):
-        return json.loads(self.get(path).decode("utf-8"))
+        return json.loads(self.get(path, limit=MAX_REFS_JSON_BYTES).decode("utf-8"))  # MT: JSON is small
 
     def put(self, path: str, data: bytes) -> None:
         self.call("put", data, path=path)
@@ -1190,8 +1191,8 @@ class Helper:
                     raise NotReady(f"the run's reference file {name} is larger than this PC accepts", retry=False)
             refs = work / "refs"
             refs.mkdir(parents=True, exist_ok=True)
-            (refs / "refs.npz").write_bytes(w.get(f"{base}/prepare/{refs_name}"))  # the names Scorer.from_references reads
-            meta_bytes = w.get(f"{base}/prepare/{meta_name}")
+            (refs / "refs.npz").write_bytes(w.get(f"{base}/prepare/{refs_name}", limit=MAX_REFS_BYTES))  # the names Scorer.from_references reads
+            meta_bytes = w.get(f"{base}/prepare/{meta_name}", limit=MAX_REFS_JSON_BYTES)
             (refs / "refs.json").write_bytes(meta_bytes)
             local["refs_dir"] = str(refs)
             try:
