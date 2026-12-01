@@ -3,7 +3,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryEntry } from '../src/shared/history'
 import type { GridTemplateInfo } from '../src/shared/grid'
-import type { QuantJob, QuantMeasureCheck, QuantMeasureJob, QuantMix, QuantProbe, QuantReport, QuantReportMeta, QuantSourceInfo, QuantVerifyCheck, QuantVerifyJob } from '../src/shared/quant'
+import type { QuantJob, QuantKeysStatus, QuantMeasureCheck, QuantMeasureJob, QuantMix, QuantProbe, QuantReport, QuantReportMeta, QuantSourceInfo, QuantVastOffer, QuantVerifyCheck, QuantVerifyJob } from '../src/shared/quant'
+import { DEFAULT_VAST } from '../src/shared/quant'
 
 // Every test re-imports the renderer stores (vi.resetModules); the first import of the file transforms them all, which
 // takes longer than vitest's 5 s default when the whole suite runs in parallel (about 2 s alone).
@@ -56,8 +57,25 @@ const job = (id: string, status: QuantJob['status'], createdAt = 1, over: Partia
 type Handler = (payload: unknown) => void
 const handlers = new Map<string, Handler>()
 const invoke = vi.fn()
+// Timers a store set through window.setTimeout. A new store clears the old store's, so a delayed check from an
+// earlier test cannot call the shared invoke mock during a later one.
+const storeTimers = new Set<ReturnType<typeof setTimeout>>()
+const trackedSetTimeout = ((fn: () => void, ms?: number) => {
+  const id = setTimeout(() => {
+    storeTimers.delete(id)
+    fn()
+  }, ms)
+  storeTimers.add(id)
+  return id
+}) as unknown as typeof setTimeout
+const trackedClearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+  storeTimers.delete(id)
+  clearTimeout(id)
+}) as unknown as typeof clearTimeout
 
 async function freshStore() {
+  for (const id of storeTimers) clearTimeout(id)
+  storeTimers.clear()
   vi.resetModules()
   handlers.clear()
   invoke.mockReset()
@@ -69,18 +87,19 @@ async function freshStore() {
         return () => handlers.delete(ch)
       }
     },
-    setTimeout,
-    clearTimeout
+    setTimeout: trackedSetTimeout,
+    clearTimeout: trackedClearTimeout
   }
   const { useQuant } = await import('../src/renderer/src/stores/quant')
   const { useApp } = await import('../src/renderer/src/stores/app')
   const { useHistory } = await import('../src/renderer/src/stores/history')
   const { useMeasure } = await import('../src/renderer/src/stores/quantMeasure')
+  const { useKeys } = await import('../src/renderer/src/stores/keys')
   const { useMix } = await import('../src/renderer/src/stores/quantMix')
   const { useVerify } = await import('../src/renderer/src/stores/quantVerify')
   const { useResults } = await import('../src/renderer/src/stores/results')
   const { useGrid } = await import('../src/renderer/src/stores/grid')
-  return { useQuant, useApp, useHistory, useMeasure, useMix, useVerify, useResults, useGrid }
+  return { useQuant, useApp, useHistory, useMeasure, useMix, useVerify, useResults, useGrid, useKeys }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -467,6 +486,224 @@ describe('measure store', () => {
     await useHistory.getState().remove(entry)
     expect(invoke).toHaveBeenCalledWith('history:remove', 'quantMeasure', 'h')
     expect(useHistory.getState().entries).toHaveLength(0)
+  })
+
+  const keysReady = (): QuantKeysStatus => ({
+    encryptionAvailable: true,
+    set: { VAST_API_KEY: true, HF_TOKEN: true, CIVITAI_TOKEN: false },
+    sshKey: { exists: true, publicKey: 'ssh-ed25519 AAAA test', fingerprint: 'SHA256:test' }
+  })
+  const offer = (): QuantVastOffer => ({ offerId: '99', gpuName: 'RTX 5090', dph: 0.4, estimateHours: 1.5, estimateUsd: 0.6, capUsd: 3 })
+
+  it('a vast measurement stays off until the price is checked for these options and the cap is ticked', async () => {
+    const { useMeasure, useKeys } = await ready()
+    useMeasure.getState().patchForm({ target: 'vast' })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(useMeasure.getState().startReason()).toBe('Cloud keys have not been checked yet.')
+    useKeys.setState({ status: keysReady(), error: null })
+    expect(useMeasure.getState().startReason()).toBe('Check the price for these options.')
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:vastDryRun') return offer()
+      if (ch === 'quant:checkMeasure') return clean
+      if (ch === 'quant:startMeasure') return measureJob('mj2', 'running', 11)
+      return undefined
+    })
+    await useMeasure.getState().checkPrice()
+    expect(useMeasure.getState().offer?.gpuName).toBe('RTX 5090')
+    expect(useMeasure.getState().startReason()).toBe('Tick the box to confirm the spend cap.')
+    await useMeasure.getState().start()
+    expect(invoke).not.toHaveBeenCalledWith('quant:startMeasure', expect.anything())
+    useMeasure.getState().setCapTick(true)
+    expect(useMeasure.getState().confirmedCapUsd).toBe(DEFAULT_VAST.maxTotalUsd)
+    expect(useMeasure.getState().startReason()).toBeNull()
+    await useMeasure.getState().start()
+    expect(invoke).toHaveBeenCalledWith('quant:startMeasure', expect.objectContaining({ target: 'vast', confirmedCapUsd: DEFAULT_VAST.maxTotalUsd, vast: expect.objectContaining({ maxTotalUsd: DEFAULT_VAST.maxTotalUsd }) }))
+    expect(useMeasure.getState().confirmedCapUsd).toBeNull()
+    expect(useMeasure.getState().confirmedFor).toBeNull()
+    expect(useMeasure.getState().offer).toBeNull()
+  })
+
+  it('binds the cap tick to the local source and all request settings', async () => {
+    const { useMeasure, useQuant, useKeys } = await ready()
+    useKeys.setState({ status: keysReady(), error: null })
+    useMeasure.getState().patchForm({ target: 'vast' })
+    invoke.mockImplementation(async (ch: string) => ch === 'quant:vastDryRun' ? offer() : clean)
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    await useMeasure.getState().checkPrice()
+    useMeasure.getState().setCapTick(true)
+    const oldKey = useMeasure.getState().confirmedFor
+    useQuant.setState({ source: 'another.safetensors' })
+    expect(useMeasure.getState().request()).not.toBeNull()
+    expect(useMeasure.getState().startReason()).not.toBeNull()
+    expect(useMeasure.getState().confirmedFor).toBe(oldKey)
+    useMeasure.getState().patchForm({ steps: useMeasure.getState().form.steps + 1 })
+    expect(useMeasure.getState().confirmedFor).toBeNull()
+  })
+
+  it.each([false, true])('releases a stale price check, including rejection: %s', async (reject) => {
+    const { useMeasure } = await ready()
+    useMeasure.getState().patchForm({ target: 'vast' })
+    let finish!: (value: QuantVastOffer) => void
+    let fail!: (reason: Error) => void
+    invoke.mockImplementation((ch: string) => ch === 'quant:vastDryRun' ? new Promise((resolve, rejectFn) => { finish = resolve; fail = rejectFn }) : Promise.resolve(clean))
+    const pending = useMeasure.getState().checkPrice()
+    useMeasure.getState().patchForm({ steps: useMeasure.getState().form.steps + 1 })
+    if (reject) fail(new Error('old error'))
+    else finish(offer())
+    await pending
+    expect(useMeasure.getState().offerBusy).toBe(false)
+    expect(useMeasure.getState().offerError).toBeNull()
+    expect(useMeasure.getState().offer).toBeNull()
+  })
+
+  it('consumes the confirmation even when starting the rental fails', async () => {
+    const { useMeasure, useKeys } = await ready()
+    useKeys.setState({ status: keysReady(), error: null })
+    useMeasure.getState().patchForm({ target: 'vast' })
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:vastDryRun') return offer()
+      if (ch === 'quant:startMeasure') throw new Error('failed')
+      return clean
+    })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    await useMeasure.getState().checkPrice()
+    useMeasure.getState().setCapTick(true)
+    await useMeasure.getState().start()
+    expect(useMeasure.getState().confirmedFor).toBeNull()
+    expect(useMeasure.getState().offerKey).toBeNull()
+  })
+
+  it('warns only once for an earlier rental whose destruction is unconfirmed', async () => {
+    const { useMeasure } = await freshStore()
+    const { toast } = await import('sonner')
+    const warning = vi.spyOn(toast, 'error').mockImplementation(() => '')
+    invoke.mockResolvedValue([])
+    const off = useMeasure.getState().init()
+    const old = measureJob('old', 'done')
+    const event = { ...old, request: { ...old.request!, target: 'vast' as const }, rental: { offer: null, instanceId: 1, label: null, rate: null, rentedAt: null, spentUsd: null, destroyed: null, uploads: [] } }
+    handlers.get('quant:measureJob')?.(event)
+    handlers.get('quant:measureJob')?.(event)
+    expect(warning).toHaveBeenCalledTimes(1)
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('Quantize page'))
+    off()
+    warning.mockRestore()
+  })
+
+  it('a run this window saw running never gets the "earlier run" toast, also not on Check again', async () => {
+    const { useMeasure } = await freshStore()
+    const { toast } = await import('sonner')
+    const warning = vi.spyOn(toast, 'error').mockImplementation(() => '')
+    invoke.mockResolvedValue([])
+    const off = useMeasure.getState().init()
+    const base = measureJob('mine', 'running')
+    const rental = { offer: null, instanceId: 1, label: 'mqo-x', rate: null, rentedAt: null, spentUsd: null, destroyed: null, uploads: [] }
+    const running = { ...base, request: { ...base.request!, target: 'vast' as const }, rental }
+    handlers.get('quant:measureJob')?.(running)
+    handlers.get('quant:measureJob')?.({ ...running, status: 'done' as const, rental: { ...rental, destroyed: false } })
+    handlers.get('quant:measureJob')?.({ ...running, status: 'done' as const, rental: { ...rental, destroyed: false } })
+    expect(warning).not.toHaveBeenCalled()
+    off()
+    warning.mockRestore()
+  })
+
+  it('changing a rental option clears the cap tick and makes the price check stale', async () => {
+    const { useMeasure, useKeys } = await ready()
+    useKeys.setState({ status: keysReady(), error: null })
+    useMeasure.getState().patchForm({ target: 'vast' })
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    invoke.mockImplementation(async (ch: string) => (ch === 'quant:vastDryRun' ? offer() : ch === 'quant:checkMeasure' ? clean : undefined))
+    await useMeasure.getState().checkPrice()
+    useMeasure.getState().setCapTick(true)
+    expect(useMeasure.getState().confirmedCapUsd).toBe(3)
+    useMeasure.getState().patchForm({ vast: { ...useMeasure.getState().form.vast, gpuNames: ['RTX 4090'] } })
+    expect(useMeasure.getState().confirmedCapUsd).toBeNull()
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+    expect(useMeasure.getState().startReason()).toBe('Check the price for these options.')
+    useMeasure.getState().setCapTick(true)
+    useMeasure.getState().patchForm({ vast: { ...useMeasure.getState().form.vast, maxTotalUsd: 4 } })
+    expect(useMeasure.getState().confirmedCapUsd).toBeNull()
+    // patchForm arms a delayed check. Finish it here so it cannot land in the next test.
+    useMeasure.getState().scheduleCheck(0)
+    await flush()
+  })
+
+  it('Re-run of a vast measurement fills the form and does not start a rental', async () => {
+    const { useMeasure, useHistory, useQuant } = await freshStore()
+    invoke.mockImplementation(async (ch: string) => {
+      if (ch === 'quant:loadWorkflow') return workflow()
+      if (ch === 'quant:inspect') return info({ name: 'm/x.safetensors' })
+      if (ch === 'quant:probe') return probe()
+      if (ch === 'quant:checkMeasure') return clean
+      if (ch === 'quant:startMeasure') return measureJob('n', 'running', 9)
+      return undefined
+    })
+    useQuant.setState({ probe: probe() })
+    const request = {
+      ...measureJob('h', 'done', 1).request,
+      target: 'vast' as const,
+      vast: { ...DEFAULT_VAST },
+      remoteSource: 'hf:owner/repo/model.safetensors',
+      extraSources: {},
+      build: null,
+      confirmedCapUsd: 3
+    }
+    await useHistory.getState().rerun({ kind: 'quantMeasure', job: measureJob('h', 'done', 1, { request }) })
+    expect(useMeasure.getState().form.target).toBe('vast')
+    expect(useMeasure.getState().form.sourceMode).toBe('remote')
+    expect(useMeasure.getState().form.remoteSource).toBe('hf:owner/repo/model.safetensors')
+    expect(useMeasure.getState().confirmedCapUsd).toBeNull()
+    expect(useMeasure.getState().offer).toBeNull()
+    expect(invoke).not.toHaveBeenCalledWith('quant:startMeasure', expect.anything())
+    expect(invoke).not.toHaveBeenCalledWith('quant:vastDryRun', expect.anything())
+  })
+
+  it('Check again stores whether the rented machine is gone', async () => {
+    const { useMeasure } = await freshStore()
+    const rental = { offer: offer(), instanceId: 7, label: 'mqo-measure-1', rate: 0.4, rentedAt: 1, spentUsd: 0.2, destroyed: false, uploads: [] }
+    useMeasure.setState({ jobs: [measureJob('h', 'error', 1, { request: { ...measureJob('h', 'done').request, target: 'vast' }, rental })] })
+    invoke.mockImplementation(async (ch: string) => (ch === 'quant:checkRental' ? { jobId: 'h', label: 'mqo-measure-1', instances: [], destroyed: true, message: 'gone' } : undefined))
+    await useMeasure.getState().checkRental('h')
+    expect(invoke).toHaveBeenCalledWith('quant:checkRental', 'h')
+    expect(useMeasure.getState().jobs[0].rental?.destroyed).toBe(true)
+    expect(useMeasure.getState().checkingRental).toEqual([])
+  })
+})
+
+describe('keys store', () => {
+  it('stores whether a key is set and never keeps the value', async () => {
+    const { useKeys } = await freshStore()
+    const status = (set: boolean): QuantKeysStatus => ({
+      encryptionAvailable: true,
+      set: { VAST_API_KEY: set, HF_TOKEN: false, CIVITAI_TOKEN: false },
+      sshKey: { exists: false, publicKey: null, fingerprint: null }
+    })
+    invoke.mockImplementation(async (ch: string, name?: string, value?: string) => {
+      if (ch === 'keys:status') return status(false)
+      if (ch === 'keys:set') return status(value !== '')
+      if (ch === 'keys:importEnv') return status(true)
+      if (ch === 'keys:createSshKey') return { ...status(true), sshKey: { exists: true, publicKey: 'ssh-ed25519 AAAA test', fingerprint: 'SHA256:test' } }
+      void name
+      return undefined
+    })
+    await useKeys.getState().load()
+    expect(useKeys.getState().status?.encryptionAvailable).toBe(true)
+    expect(useKeys.getState().status?.set.VAST_API_KEY).toBe(false)
+    expect(await useKeys.getState().save('VAST_API_KEY', 'secret-value')).toBe(true)
+    expect(invoke).toHaveBeenCalledWith('keys:set', 'VAST_API_KEY', 'secret-value')
+    expect(useKeys.getState().status?.set.VAST_API_KEY).toBe(true)
+    expect(JSON.stringify(useKeys.getState())).not.toContain('secret-value')
+    expect(await useKeys.getState().save('VAST_API_KEY', '')).toBe(true)
+    expect(invoke).toHaveBeenCalledWith('keys:set', 'VAST_API_KEY', '')
+    await useKeys.getState().importEnv()
+    expect(invoke).toHaveBeenCalledWith('keys:importEnv')
+    await useKeys.getState().createSshKey()
+    expect(useKeys.getState().status?.sshKey.fingerprint).toBe('SHA256:test')
+    expect(useKeys.getState().status?.sshKey.publicKey).toBe('ssh-ed25519 AAAA test')
   })
 })
 

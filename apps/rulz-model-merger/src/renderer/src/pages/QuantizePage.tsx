@@ -1,8 +1,9 @@
-import { Ruler, Shrink, ShieldCheck } from 'lucide-react'
+import { Cloud, Ruler, Shrink, ShieldCheck } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { EngineCard } from '../components/quant/EngineCard'
 import { CalibrationCard, DeviceCard, MeasureCheckCard, MeasureRunCard, WorkflowCard, useMeasureSection } from '../components/quant/MeasureCards'
+import { RentalCard, WhereCard } from '../components/quant/VastCards'
 import { EstimateCard, Heatmap, LayersTable, MixesCard, OptimizerCard, ReportCard } from '../components/quant/MixCards'
 import { QuickCard } from '../components/quant/QuickCard'
 import { RunCard } from '../components/quant/RunCard'
@@ -13,6 +14,7 @@ import { quantBlockReason } from '../lib/quant'
 import { measureJobIsActive } from '../lib/quantMeasure'
 import { verifyJobIsActive } from '../lib/quantVerify'
 import { blockState, useQuant, type QuantSection } from '../stores/quant'
+import { useKeys } from '../stores/keys'
 import { useMeasure } from '../stores/quantMeasure'
 import { useMix } from '../stores/quantMix'
 import { useVerify } from '../stores/quantVerify'
@@ -77,6 +79,11 @@ function MeasureSection() {
   // Worked out again whenever any of its inputs change.
   const q = useQuant(useShallow((s) => ({ probe: s.probe, probing: s.probing, probeError: s.probeError, source: s.source, info: s.info, inspecting: s.inspecting, inspectError: s.inspectError, jobs: s.jobs })))
   void q
+  const keysStatus = useKeys((s) => s.status)
+  const keysError = useKeys((s) => s.error)
+  void keysStatus
+  void keysError
+  const where = useMeasure((s) => s.form.target)
   const reason = useMeasure((s) => {
     void s.loadingWorkflow
     void s.form
@@ -87,21 +94,28 @@ function MeasureSection() {
     void s.confirmed
     void s.jobs
     void s.starting
+    void s.offer
+    void s.offerKey
+    void s.offerBusy
+    void s.offerError
+    void s.confirmedCapUsd
     return s.startReason()
   })
   const start = useMeasure((s) => s.start)
+  const renting = where === 'vast'
   return (
     <>
       <EngineCard compact />
       <SourceCard />
       <WorkflowCard />
       <CalibrationCard />
-      <DeviceCard />
+      <WhereCard />
+      {renting ? <RentalCard /> : <DeviceCard />}
       <MeasureCheckCard />
       <Action reason={reason}>
         <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
-          <Ruler size={18} />
-          Measure
+          {renting ? <Cloud size={18} /> : <Ruler size={18} />}
+          {renting ? 'Rent and measure' : 'Measure'}
         </Button>
       </Action>
       <MeasureRunCard />

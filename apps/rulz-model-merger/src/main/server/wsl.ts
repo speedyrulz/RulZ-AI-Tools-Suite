@@ -14,9 +14,14 @@ export interface WslResult {
 
 export interface WslRunner {
   /** Runs a bash script and waits for it. `code` is null when it could not start or ran out of time. */
-  run(distro: string, script: string, opts?: { timeoutMs?: number }): Promise<WslResult>
-  /** Starts a long-running script (the server). The temp file is deleted when the process exits. */
-  spawn(distro: string, script: string): ChildProcess
+  run(distro: string, script: string, opts?: WslOptions & { timeoutMs?: number }): Promise<WslResult>
+  /** Starts a long-running script (the server, or a vast run). The temp file is deleted when the process exits. */
+  spawn(distro: string, script: string, opts?: WslOptions): ChildProcess
+}
+
+export interface WslOptions {
+  env?: NodeJS.ProcessEnv
+  wslenv?: string[]
 }
 
 /** C:\a b\c -> /mnt/c/a b/c. A \\wsl.localhost\<distro>\home\x path becomes /home/x. */
@@ -44,8 +49,9 @@ export function cleanWindowsPath(path: string): string {
     .join(';')
 }
 
-function wslEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, WSL_UTF8: '1' }
+export function wslEnv(opts?: WslOptions, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, ...opts?.env, WSL_UTF8: '1' }
+  if (opts?.wslenv?.length) env.WSLENV = [env.WSLENV, ...opts.wslenv].filter(Boolean).join(':')
   for (const k of Object.keys(env)) {
     if (k.toLowerCase() === 'path' && env[k]) env[k] = cleanWindowsPath(env[k] as string)
   }
@@ -117,7 +123,7 @@ export function createWslRunner(): WslRunner {
           removeFile(file)
           resolve({ code, stdout: stripNul(out), stderr: stripNul(err) })
         }
-        const child = spawn('wsl.exe', wslArgs(distro, file), { windowsHide: true, env: wslEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+        const child = spawn('wsl.exe', wslArgs(distro, file), { windowsHide: true, env: wslEnv(opts), stdio: ['ignore', 'pipe', 'pipe'] })
         const timer = setTimeout(() => {
           err += `\nTimed out after ${Math.round(timeoutMs / 1000)} s`
           child.kill()
@@ -132,9 +138,9 @@ export function createWslRunner(): WslRunner {
         child.on('close', (code) => finish(code))
       })
     },
-    spawn(distro, script) {
+    spawn(distro, script, opts) {
       const file = writeScript(script)
-      const child = spawn('wsl.exe', wslArgs(distro, file), { windowsHide: true, env: wslEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn('wsl.exe', wslArgs(distro, file), { windowsHide: true, env: wslEnv(opts), stdio: ['ignore', 'pipe', 'pipe'] })
       let removed = false
       const cleanup = (): void => {
         if (removed) return

@@ -178,6 +178,20 @@ export interface QuantMeasureRequest {
   memCapGb: number | null
   /** Issue codes from quant:checkMeasure the user confirmed (e.g. the own server uses the same GPU). */
   confirmed: string[]
+  /** Where it runs. Absent = "local". */
+  target?: "local" | "vast"
+  /** target "vast": the rental options (caps required). */
+  vast?: QuantVastOptions | null
+  /** target "vast": a remote source for the model instead of the local file (hf:, hf-bucket: or civitai:); null =
+   *  upload the local file. The report then gets source null (pick the local file later; its checksum is checked). */
+  remoteSource?: string | null
+  /** target "vast": per extra model file the workflow loads, "<comfyFolder>/<name>" -> "local" (upload) or an hf: /
+   *  hf-bucket: / civitai: source. Missing = "local". */
+  extraSources?: Record<string, string>
+  /** target "vast": builds on the rental, uploaded to an HF bucket. */
+  build?: QuantRemoteBuild | null
+  /** target "vast": the spend cap in USD the user confirmed for this start (must equal vast.maxTotalUsd). */
+  confirmedCapUsd?: number | null
 }
 
 export const DEFAULT_MEASURE: Omit<QuantMeasureRequest, 'source' | 'workflowPath' | 'device'> = {
@@ -209,9 +223,15 @@ export interface QuantMeasureCheck {
   workflowWarnings: string[]
   /** Calibration runs (max of prompts and seeds). */
   runs: number
+  /** target "vast": bytes of local files that would be uploaded to the rental (model and extra files with source
+   *  "local"), so the page can warn; null for local runs. */
+  uploadBytes?: number | null
 }
 
-export type QuantMeasureStage = 'install' | 'prepare' | 'calibrate' | 'measure'
+/** Local: install, prepare, calibrate, measure. vast.ai adds: rent (offer + create + boot), upload (inputs to the
+ *  instance), calibrate/measure (remote, same progress lines), build (remote builds + bucket uploads), fetch (results
+ *  copied back), destroy (until the destroy is confirmed). */
+export type QuantMeasureStage = 'install' | 'prepare' | 'rent' | 'upload' | 'calibrate' | 'measure' | 'build' | 'fetch' | 'destroy'
 export type QuantMeasureStatus = 'running' | 'done' | 'error' | 'cancelled'
 
 export interface QuantMeasureJob {
@@ -231,6 +251,8 @@ export interface QuantMeasureJob {
   captureBytes: number | null
   /** Set when done: the report stored in the app (see QuantReportMeta). */
   reportId: string | null
+  /** target "vast" only: the rental (offer, instance, spend, destroy, uploads); null/absent for local runs. */
+  rental?: QuantRentalState | null
 }
 
 /** One layer of an mqo report.json (schema mqo/1, kind report). */
@@ -452,4 +474,104 @@ export interface QuantVerifyJob {
 export interface QuantLpipsStatus {
   installed: boolean
   version: string | null
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Q5: measuring (and optionally building + uploading) on a rented vast.ai GPU, through mqo's own runner
+// (engine/mqo/remote/vast.py run_vast: offer search, rent, run, copy results back, ALWAYS destroy; detached local reaper
+// + on-instance watchdog as backups). Keys live encrypted in the app (Electron safeStorage) and reach WSL only as
+// environment variables of the run (WSLENV); never in a file, script, command line, job.json, log, error or history.
+// NOTE: HF_TOKEN and CIVITAI_TOKEN DO go to the rented host (mqo puts them in the instance env) unless
+// vast.sendTokens is false, which build.upload forbids. The UI says so.
+
+export type QuantKeyName = 'VAST_API_KEY' | 'HF_TOKEN' | 'CIVITAI_TOKEN'
+export const QUANT_KEY_NAMES: QuantKeyName[] = ['VAST_API_KEY', 'HF_TOKEN', 'CIVITAI_TOKEN']
+
+/** What the renderer may know about the keys: whether each is set, never a value. */
+export interface QuantKeysStatus {
+  /** Electron safeStorage can encrypt on this PC; when false nothing is stored (never plain text). */
+  encryptionAvailable: boolean
+  set: Record<QuantKeyName, boolean>
+  /** The app's own SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only). */
+  sshKey: { exists: boolean; publicKey: string | null; fingerprint: string | null }
+}
+
+export interface QuantVastOptions {
+  /** GPU names as vast.ai lists them, e.g. "RTX 5090". */
+  gpuNames: string[]
+  /** Highest $/hour of an offer (mqo vast.max_dph). */
+  maxDph: number
+  /** Spend cap in USD (required, > 0): mqo stops and destroys at this. Traffic is billed apart. */
+  maxTotalUsd: number
+  /** Time cap in hours (required, > 0). */
+  maxHours: number
+  minVramGb: number
+  minRamGb: number
+  diskGb: number
+  /** Countries not to rent in (ISO codes; default ["CN"], where Hugging Face is blocked). */
+  excludeCountries: string[]
+  /** Give HF_TOKEN / CIVITAI_TOKEN to the instance (needed for gated or private files and for build.upload). */
+  sendTokens: boolean
+}
+
+export const DEFAULT_VAST: QuantVastOptions = {
+  gpuNames: ['RTX 5090'],
+  maxDph: 0.9,
+  maxTotalUsd: 3,
+  maxHours: 2,
+  minVramGb: 32,
+  minRamGb: 48,
+  diskGb: 100,
+  excludeCountries: ['CN'],
+  sendTokens: true
+}
+
+/** One build on the rental (mqo job.build.targets): all-in-one-format, or a size-target mix made by mqo's optimize.py
+ *  (only these two kinds: no pins, no error budget). */
+export type QuantRemoteBuildTarget =
+  | { kind: 'all'; format: QuickQuantFormat }
+  | { kind: 'vram_target'; targetGb: number; speedWeight: number; tag: string }
+
+export interface QuantRemoteBuild {
+  /** 1..8 targets. */
+  targets: QuantRemoteBuildTarget[]
+  /** Required on vast: "hf-bucket:owner/bucket[/prefix]" (built files are uploaded there, not copied back). */
+  upload: string
+}
+
+/** The offer mqo would rent now (from `mqo run job.json --dry-run`). The real run searches again: the cap binds. */
+export interface QuantVastOffer {
+  offerId: string
+  gpuName: string
+  dph: number
+  estimateHours: number
+  estimateUsd: number
+  capUsd: number
+}
+
+export interface QuantRentalState {
+  offer: QuantVastOffer | null
+  instanceId: number | null
+  /** mqo's instance label (mqo-<name>-<run id>), shown for checking in the vast.ai console. */
+  label: string | null
+  /** $/hour of the rented instance. */
+  rate: number | null
+  /** When the instance was created (ms). */
+  rentedAt: number | null
+  /** Elapsed time x rate so far (USD; traffic not included). */
+  spentUsd: number | null
+  /** true = the destroy was confirmed (mqo's marker or the API); false = not confirmed (check the console); null = not
+   *  known yet / never rented. */
+  destroyed: boolean | null
+  /** From uploads.json when the job had a build block. */
+  uploads: Array<{ name: string; remotePath: string | null; bytes: number | null; status: 'built' | 'uploaded' | 'failed'; error: string | null }>
+}
+
+export interface QuantRentalCheck {
+  jobId: string
+  label: string | null
+  /** Instances still listed under the run's label (empty = none found); null = the API could not be asked. */
+  instances: number[] | null
+  destroyed: boolean | null
+  message: string
 }

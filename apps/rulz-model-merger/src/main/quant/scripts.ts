@@ -203,7 +203,8 @@ export function buildCleanupScript(runDir: string, stem: string, includeBuilt: b
 
 /**
  * Signals one process of a run, but only while its pid still has the recorded start time (field 22 of
- * /proc/<pid>/stat), so a reused pid is never hit. Prints RULZ_GONE otherwise.
+ * /proc/<pid>/stat), so a reused pid is never hit. Prints RULZ_SENT only after the kill succeeds, and RULZ_GONE when
+ * that process is already gone. A failed kill prints neither, so a caller can tell the signal was not delivered.
  */
 export function buildQuantStopScript(pid: number, signal: 'INT' | 'KILL', startTime: string): string {
   const n = Math.trunc(pid)
@@ -212,11 +213,10 @@ export function buildQuantStopScript(pid: number, signal: 'INT' | 'KILL', startT
   return [
     `ST=$(sed 's/.*) //' /proc/${n}/stat 2>/dev/null | cut -d' ' -f20)`,
     `if [ -n "$ST" ] && [ "$ST" = ${shellQuote(startTime)} ]; then`,
-    `  kill -s ${signal} ${n} || true`,
+    `  if kill -s ${signal} ${n}; then echo RULZ_SENT; fi`,
     'else',
     '  echo RULZ_GONE',
     'fi',
-    'true',
     ''
   ].join('\n')
 }
