@@ -2,6 +2,8 @@
 import { MAX_LORA_MERGE_INPUTS, type LoraMergeRecipe } from '@shared/loraMerge'
 import { QUANT_JOB_STATUS, quantFormatLabel, quantJobIsActive, quantRecipeSummary, validQuantName } from './quant'
 import { MEASURE_JOB_STATUS, measureJobIsActive, runsText } from './quantMeasure'
+import { rentalEndNotice } from './quantVast'
+import { formatUsd } from './quantVast'
 import { VERIFY_JOB_STATUS, verifyJobIsActive, verifyMeanSsim, seedsText } from './quantVerify'
 import type { HistoryEntry } from '@shared/history'
 import type { MergeRecipe } from '@shared/merge'
@@ -81,7 +83,10 @@ export function entryStatus(e: HistoryEntry): { label: string; tone: 'ok' | 'war
     if (e.kind === 'merge') return JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'loraMerge') return LORA_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'quantize') return QUANT_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
-    if (e.kind === 'quantMeasure') return MEASURE_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
+    if (e.kind === 'quantMeasure') {
+      const status = MEASURE_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
+      return e.job.request?.target === 'vast' && rentalEndNotice(e.job.rental, true, e.job.error)?.tone === 'danger' ? { ...status, tone: 'danger' } : status
+    }
     if (e.kind === 'quantVerify') return VERIFY_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     return GRID_STATUS[e.job.status] ?? UNKNOWN_STATUS
   }, UNKNOWN_STATUS)
@@ -192,7 +197,7 @@ export function entrySearchText(e: HistoryEntry): string {
     } else if (e.kind === 'quantize') {
       parts.push(e.job.recipe?.source ?? '', e.job.recipe?.outputName ?? '', e.job.output?.modelName ?? '', e.job.output?.wslPath ?? '', quantFormatLabel(e.job.recipe?.format ?? '', e.job.mix), e.job.mix?.mixName ?? '')
     } else if (e.kind === 'quantMeasure') {
-      parts.push(e.job.request?.source ?? '', e.job.request?.workflowPath ?? '')
+      parts.push(e.job.request?.source ?? '', e.job.request?.remoteSource ?? '', e.job.request?.workflowPath ?? '', e.job.rental?.offer?.gpuName ?? '', e.job.request?.target === 'vast' ? 'vast.ai' : '')
     } else if (e.kind === 'quantVerify') {
       parts.push(e.job.request?.target ?? '', e.job.source ?? '', e.job.targetLabel ?? '', e.job.request?.workflowPath ?? '')
     } else {
@@ -309,13 +314,21 @@ export function quantEntrySummary(job: Extract<HistoryEntry, { kind: 'quantize' 
   return out && typeof out.sizeBytes === 'number' ? `${base}, ${(out.sizeBytes / 1024 ** 3).toFixed(1)} GiB` : base
 }
 
-/** Summary line of a measurement entry: the source, its calibration runs and how it ended. */
+/** Summary line of a measurement entry: the source, its calibration runs and how it ended. A vast.ai run names the GPU and the final spend when that is known. */
 export function measureEntrySummary(job: Extract<HistoryEntry, { kind: 'quantMeasure' }>['job']): string {
   const r = job.request
   if (!r || typeof r.source !== 'string') return ''
   const runs = Math.max(asArr(r.prompts).length, asArr(r.seeds).length)
   const status = (MEASURE_JOB_STATUS[job.status] ?? UNKNOWN_STATUS).label.toLowerCase()
-  return `${stem(r.source)}, ${runsText(runs)}, ${status}`
+  const subject = r.source.trim() ? stem(r.source) : typeof r.remoteSource === 'string' && r.remoteSource.trim() ? r.remoteSource.trim() : 'Remote model'
+  if (r.target === 'vast') {
+    const gpu = job.rental?.offer?.gpuName
+    const where = typeof gpu === 'string' && gpu.trim() ? `on vast.ai (${gpu.trim()})` : 'on vast.ai'
+    const spent = job.rental && typeof job.rental.spentUsd === 'number' && Number.isFinite(job.rental.spentUsd) ? `, $${formatUsd(job.rental.spentUsd)}` : ''
+    const warning = rentalEndNotice(job.rental, true, job.error)?.tone === 'danger' ? ', rental not confirmed destroyed' : ''
+    return `${subject}, ${runsText(runs)}, ${where}, ${status}${spent}${warning}`
+  }
+  return `${subject}, ${runsText(runs)}, ${status}`
 }
 
 /** Summary line of a verification entry: the file and its label, seeds, how it ended and the mean SSIM when done. */

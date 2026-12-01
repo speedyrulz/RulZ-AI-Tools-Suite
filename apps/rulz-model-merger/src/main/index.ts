@@ -1,16 +1,18 @@
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, safeStorage, shell } from 'electron'
 import type { GridJob } from '@shared/grid'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
-import type { QuantJob, QuantLogEvent, QuantMeasureJob, QuantVerifyJob } from '@shared/quant'
+import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
 import { GridService } from './grid/service'
 import { HistoryStore } from './history/store'
 import { broadcast, handle } from './ipc'
+import { KeyStore } from './keys'
 import { LoraMergeService } from './loras/service'
 import loraWorkerPath from './loras/worker?modulePath'
 import { listComputeCaps, listGpus } from './server/gpus'
@@ -38,6 +40,8 @@ let loraMerge!: LoraMergeService
 let quant!: QuantService
 let grids!: GridService
 let history!: HistoryStore
+/** Cloud keys, encrypted with Electron safeStorage in <userData>/keys.json. Values never leave the main process. */
+let keyStore!: KeyStore
 /** history.json writes still in progress (awaited before the app quits). */
 const pendingHistoryWrites = new Set<Promise<void>>()
 /** Servers the app did not start whose queue the user agreed to share, this session only. */
@@ -127,6 +131,39 @@ async function startOwnServer(confirmed: string[]): Promise<ServerState> {
   return ownServer.start(report.port, ticket, checked)
 }
 
+async function setKey(name: QuantKeyName, value: string): Promise<QuantKeysStatus> {
+  if (!QUANT_KEY_NAMES.includes(name)) throw new Error('Unknown key name.')
+  if (typeof value !== 'string') throw new Error('The key must be text.')
+  keyStore.set(name, value.trim())
+  return quant.keysStatus()
+}
+
+/** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN lines from a .env file (a dialog when no path is given). The file's
+ *  text is never logged or returned. */
+async function importEnvKeys(path?: string): Promise<QuantKeysStatus> {
+  let file = path
+  if (file === undefined || file === null || file === '') {
+    const opts = { title: 'Choose a .env file with the keys', properties: ['openFile' as const, 'showHiddenFiles' as const] }
+    const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+    if (r.canceled || r.filePaths.length === 0) return quant.keysStatus()
+    file = r.filePaths[0]
+  }
+  if (typeof file !== 'string') throw new Error('Choose a .env file.')
+  let size: number
+  try {
+    const st = await stat(file)
+    if (!st.isFile()) throw new Error('not a file')
+    size = st.size
+  } catch {
+    throw new Error('That file could not be read.')
+  }
+  if (size > 64 * 1024) throw new Error('That file is larger than 64 KB, so it is not read as a .env file.')
+  const text = await readFile(file, 'utf8')
+  const { found } = keyStore.importEnv(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
+  if (!found.length) throw new Error('No VAST_API_KEY, HF_TOKEN or CIVITAI_TOKEN line with a value was found in that file.')
+  return quant.keysStatus()
+}
+
 function registerIpc(): void {
   handle('app:version', () => app.getVersion())
   handle('settings:get', () => settings.get())
@@ -194,6 +231,13 @@ function registerIpc(): void {
   handle('quant:deleteVerification', (id) => quant.deleteVerification(id))
   handle('quant:lpipsStatus', () => quant.lpipsStatus())
   handle('quant:installLpips', () => quant.installLpips())
+  handle('quant:vastDryRun', (req) => quant.vastDryRun(req))
+  handle('quant:checkRental', (id) => quant.checkRental(id))
+  handle('keys:status', () => quant.keysStatus())
+  handle('keys:set', (name, value) => setKey(name, value))
+  handle('keys:importEnv', (path) => importEnvKeys(path))
+  handle('keys:createSshKey', () => quant.createSshKey())
+  handle('keys:addSshKeyToVast', () => quant.addSshKeyToVast())
   handle('grid:loadTemplate', (path) => grids.loadTemplate(path))
   handle('grid:start', (req) => grids.start(req))
   handle('grid:cancel', (id) => grids.cancel(id))
@@ -354,8 +398,14 @@ async function main(): Promise<void> {
     recordFinal({ kind: 'loraMerge', job })
   })
 
+  keyStore = new KeyStore(app.getPath('userData'), safeStorage)
   quant = new QuantService({
     wsl,
+    keys: keyStore,
+    historyJob: async (id) => {
+      const entry = (await history.list()).find((e) => e.kind === 'quantMeasure' && e.job.id === id)
+      return entry ? (entry.job as QuantMeasureJob) : null
+    },
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
     engineDir: () => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine')),
@@ -422,6 +472,8 @@ async function main(): Promise<void> {
 
   registerIpc()
   createWindow()
+  // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
+  void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
 
   app.on('second-instance', () => {
     if (!mainWindow) return

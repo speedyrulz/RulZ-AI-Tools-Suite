@@ -1,0 +1,185 @@
+import { AlertTriangle, Copy, KeyRound, Loader2, Plus } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { QUANT_KEY_NAMES, type QuantKeyName } from '@shared/quant'
+import { keysInputDisabled, keysStorageReason } from '../../lib/quantVast'
+import { useKeys } from '../../stores/keys'
+import { copyText } from '../quant/RunCard'
+import { Button, Card, Dialog, Field, Input, StatusChip } from '../ui'
+
+const KEY_LABEL: Record<QuantKeyName, string> = {
+  VAST_API_KEY: 'Vast.ai API key',
+  HF_TOKEN: 'Hugging Face token',
+  CIVITAI_TOKEN: 'Civitai token'
+}
+
+function KeyRow({ name }: { name: QuantKeyName }) {
+  const status = useKeys((s) => s.status)
+  const loading = useKeys((s) => s.loading)
+  const busy = useKeys((s) => s.busy)
+  const save = useKeys((s) => s.save)
+  const [value, setValue] = useState('')
+  const [saving, setSaving] = useState(false)
+  const locked = keysInputDisabled(status, loading)
+  const set = status?.set[name] ?? false
+  const onSave = (): void => {
+    const next = value
+    if (!next.trim() || locked) return
+    setSaving(true)
+    void save(name, next).then((ok) => {
+      setSaving(false)
+      if (ok) setValue('')
+    })
+  }
+  return (
+    <Field label={KEY_LABEL[name]}>
+      <div className="mb-2">
+        <StatusChip tone={set ? 'ok' : 'idle'} label={set ? 'Set' : 'Not set'} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={KEY_LABEL[name]}
+          placeholder={set ? 'Replace the stored key' : 'Paste a key'}
+          value={value}
+          disabled={locked || busy}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') onSave()
+          }}
+          className="min-w-48 flex-1"
+        />
+        <Button size="sm" disabled={locked || busy || saving || value.trim() === ''} onClick={onSave}>
+          {saving ? <Loader2 size={14} className="animate-spin" /> : null}
+          Save
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={locked || busy || !set}
+          onClick={() => {
+            setValue('')
+            void save(name, '')
+          }}
+        >
+          Clear
+        </Button>
+      </div>
+    </Field>
+  )
+}
+
+/** Cloud keys and the app SSH key. Values are typed once and never shown again. */
+export function CloudKeysCard() {
+  const status = useKeys((s) => s.status)
+  const loading = useKeys((s) => s.loading)
+  const busy = useKeys((s) => s.busy)
+  const error = useKeys((s) => s.error)
+  const load = useKeys((s) => s.load)
+  const importEnv = useKeys((s) => s.importEnv)
+  const createSshKey = useKeys((s) => s.createSshKey)
+  const addSshKeyToVast = useKeys((s) => s.addSshKeyToVast)
+  const [confirmAdd, setConfirmAdd] = useState(false)
+  const locked = keysInputDisabled(status, loading)
+  const storage = keysStorageReason(status)
+  const ssh = status?.sshKey
+  const canAdd = !!status?.set.VAST_API_KEY && !!ssh?.exists && !busy
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  return (
+    <Card
+      title="Cloud keys"
+      description="Stored encrypted on this PC. A saved key is not shown again. A vast.ai rental needs the vast.ai key. Use a bucket-scoped Hugging Face token when you can: a build sends it to the rented machine."
+    >
+      <div className="space-y-5">
+        {loading && (
+          <p className="inline-flex items-center gap-2 text-[13px] text-muted">
+            <Loader2 size={14} className="animate-spin" />
+            Checking keys.
+          </p>
+        )}
+        {storage && (
+          <p className="flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] text-danger-text">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            {storage}
+          </p>
+        )}
+        {error && !status && !loading && <p className="text-[13px] break-words text-danger-text">{error}</p>}
+        {!status && !loading && (
+          <Button size="sm" onClick={() => void load()}>
+            Check again
+          </Button>
+        )}
+        {QUANT_KEY_NAMES.map((name) => (
+          <KeyRow key={name} name={name} />
+        ))}
+        <Button size="sm" disabled={locked || busy} onClick={() => void importEnv()}>
+          <KeyRound size={14} />
+          Import from a .env file
+        </Button>
+
+        <div className="space-y-3 border-t border-border pt-4">
+          <div className="text-[13px] font-medium">App SSH key</div>
+          <p className="text-xs text-faint">A key this app creates in WSL, used only to reach a machine it rents. It is not added to your vast.ai account until you ask.</p>
+          <StatusChip tone={ssh?.exists ? 'ok' : 'idle'} label={ssh?.exists ? 'Created' : 'Not created'} />
+          {!ssh?.exists && (
+            <div>
+              <Button size="sm" disabled={busy} onClick={() => void createSshKey()}>
+                <Plus size={14} />
+                Create
+              </Button>
+            </div>
+          )}
+          {ssh?.exists && (
+            <div className="space-y-2">
+              {ssh.fingerprint && (
+                <p className="text-xs break-all text-muted">
+                  Fingerprint <span className="font-mono text-text">{ssh.fingerprint}</span>
+                </p>
+              )}
+              {ssh.publicKey && (
+                <div className="flex items-start gap-2">
+                  <pre className="min-w-0 flex-1 font-mono text-xs break-all whitespace-pre-wrap text-body">{ssh.publicKey}</pre>
+                  <Button size="sm" variant="ghost" onClick={() => copyText(ssh.publicKey ?? '', 'Public key copied')}>
+                    <Copy size={14} />
+                    Copy
+                  </Button>
+                </div>
+              )}
+              <Button size="sm" disabled={!canAdd} onClick={() => setConfirmAdd(true)}>
+                Add to my vast.ai account
+              </Button>
+              {!status?.set.VAST_API_KEY && <p className="text-xs text-faint">Set the vast.ai API key first.</p>}
+            </div>
+          )}
+        </div>
+      </div>
+      <Dialog
+        open={confirmAdd}
+        onOpenChange={setConfirmAdd}
+        title="Add the key to vast.ai?"
+        footer={
+          <>
+            <Button onClick={() => setConfirmAdd(false)}>Do not add it</Button>
+            <Button
+              variant="primary"
+              disabled={!canAdd}
+              onClick={() => {
+                setConfirmAdd(false)
+                void addSshKeyToVast()
+              }}
+            >
+              Add the key
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-muted">This adds this public key to the vast.ai account. You can remove it there.</p>
+      </Dialog>
+    </Card>
+  )
+}

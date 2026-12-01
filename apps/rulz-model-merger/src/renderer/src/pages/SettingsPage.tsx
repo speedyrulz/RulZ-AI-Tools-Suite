@@ -1,5 +1,6 @@
 import { Moon, Sun } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { CloudKeysCard } from '../components/settings/CloudKeysCard'
 import { Card, PageTitle, Segmented } from '../components/ui'
 import { call } from '../lib/api'
 import { useApp } from '../stores/app'
@@ -28,6 +29,7 @@ export function SettingsPage() {
             ]}
           />
         </Card>
+        <CloudKeysCard />
         <Card title="About">
           <p className="text-[13px] text-body">
             RulZ Model Merger merges checkpoints and LoRAs through ComfyUI and compares the mixes side by side.

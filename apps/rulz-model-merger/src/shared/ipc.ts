@@ -28,6 +28,10 @@ import type {
   QuantVerifyCheck,
   QuantVerifyJob,
   QuantVerifyRequest,
+  QuantKeyName,
+  QuantKeysStatus,
+  QuantRentalCheck,
+  QuantVastOffer,
   QuickQuantRecipe
 } from './quant'
 import type { GridTemplateInfo as QuantWorkflowInfo } from './grid'
@@ -159,6 +163,20 @@ export interface IpcInvoke {
   /** Runs `<python> -m pip install lpips` in the ComfyUI venv (only on this explicit request); log on quant:log with
    *  jobId 'lpips-install'. Resolves with the new status; rejects with pip's last lines on failure. */
   'quant:installLpips': () => QuantLpipsStatus
+  /** Which cloud keys are stored (never their values) and the app SSH key. */
+  'keys:status': () => QuantKeysStatus
+  /** Stores one key encrypted (Electron safeStorage); refuses when encryption is not available. Empty value = clear. */
+  'keys:set': (name: QuantKeyName, value: string) => QuantKeysStatus
+  /** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN from a .env file (dialog when no path) and stores the ones found. */
+  'keys:importEnv': (path?: string) => QuantKeysStatus
+  /** Makes the app SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only) if it is missing. */
+  'keys:createSshKey': () => QuantKeysStatus
+  /** Adds the app SSH public key to the vast.ai account (POST /ssh/) on the user's explicit click; no-op if it is there. */
+  'keys:addSshKeyToVast': () => QuantKeysStatus
+  /** target "vast": the offer and cost mqo would rent now (`mqo run job.json --dry-run`); rents nothing. */
+  'quant:vastDryRun': (req: QuantMeasureRequest) => QuantVastOffer
+  /** Asks vast.ai whether a rental of this job (found by its label) is gone; also run for unfinished runs at app start. */
+  'quant:checkRental': (jobId: string) => QuantRentalCheck
   /** Diffusion-model files for the Sweep's "Model file" columns (relative to diffusion_models), from disk. */
   'grid:listModelFiles': () => string[]
 }

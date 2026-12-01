@@ -2,7 +2,7 @@ import { Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { HistoryRow } from '../components/history/HistoryRow'
 import { Button, Card, Dialog, Input, PageTitle, Segmented } from '../components/ui'
-import { HISTORY_FILTERS, entryId, filterEntries } from '../lib/history'
+import { HISTORY_FILTERS, entryId, entryStatus, filterEntries } from '../lib/history'
 import { useGrid } from '../stores/grid'
 import { useHistory } from '../stores/history'
 
@@ -39,11 +39,13 @@ export function HistoryPage() {
             {!loaded ? 'Loading history.' : entries.length === 0 ? 'Nothing here yet. Finished merges and grids show up in this list.' : 'Nothing matches.'}
           </p>
         ) : (
-          <ul className="space-y-2">
+          <div className="space-y-2">
             {shown.map((e, i) => (
-              <HistoryRow key={`${entryId(e)}#${i}`} entry={e} onDeleteGrid={setConfirm} />
+              <ul key={`${entryId(e)}#${i}`} className={e.kind === 'quantMeasure' && entryStatus(e).tone === 'danger' ? '[&>li>p:first-of-type]:text-danger-text' : undefined}>
+                <HistoryRow entry={e} onDeleteGrid={setConfirm} />
+              </ul>
             ))}
-          </ul>
+          </div>
         )}
       </Card>
       <Dialog
