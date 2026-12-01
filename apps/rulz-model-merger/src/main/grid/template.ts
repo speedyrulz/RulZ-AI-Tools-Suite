@@ -9,6 +9,8 @@ type Nodes = Record<string, Node>
 
 const LOADER_CLASSES = ['UNETLoader', 'CheckpointLoaderSimple']
 const IMAGE_OUTPUT_CLASSES = ['SaveImage', 'PreviewImage']
+/** Video outputs: used only when there is no image output; their decoded frames are previewed as images. */
+const VIDEO_OUTPUT_CLASSES = ['SaveVideo', 'SaveWEBM', 'SaveAnimatedWEBP', 'SaveAnimatedPNG', 'VHS_VideoCombine']
 const TEXT_KEYS = ['text', 'prompt', 'text_g', 't5xxl']
 /** Prompt inputs an encoder may carry side by side (SDXL: text_g + text_l, Flux: clip_l + t5xxl). */
 const SIBLING_KEYS = ['text', 'prompt', 'text_g', 'text_l', 'clip_l', 't5xxl']
@@ -53,6 +55,30 @@ function compareIds(a: string, b: string): number {
     if (!(Number.isFinite(nx) && Number.isFinite(ny)) && x !== y) return x < y ? -1 : 1
   }
   return 0
+}
+
+/**
+ * The IMAGE link a preview of output `id` reads: its own `images` input, or the `images` of the node feeding its
+ * `video` input (SaveVideo <- CreateVideo). null when there is none.
+ */
+function framesLink(nodes: Nodes, id: string): Link | null {
+  const n = nodes[id]
+  if (!n) return null
+  if (isLink(n.inputs.images)) return n.inputs.images
+  const v = n.inputs.video
+  if (isLink(v)) {
+    const src = nodes[v[0]]
+    if (src && isLink(src.inputs.images)) return src.inputs.images
+  }
+  return null
+}
+
+/** Turns output `id` into a PreviewImage of its frames (SaveImage, or a video output's decoded frames). */
+function toPreview(out: Nodes, id: string): void {
+  if (out[id].class_type === 'PreviewImage') return
+  const link = framesLink(out, id)
+  if (!link) throw new Error(`Output ${id} (${out[id].class_type}) has no image input; load the workflow again.`)
+  out[id] = { class_type: 'PreviewImage', inputs: { images: [...link] } }
 }
 
 function parseNodes(json: unknown): Nodes | null {
@@ -224,9 +250,13 @@ export function inspectTemplate(json: unknown, path: string): GridTemplateInfo {
   }
   const ids = Object.keys(nodes)
 
-  const allOutputs = ids.filter((id) => IMAGE_OUTPUT_CLASSES.includes(nodes[id].class_type))
+  let allOutputs = ids.filter((id) => IMAGE_OUTPUT_CLASSES.includes(nodes[id].class_type))
+  const video = allOutputs.length === 0
+  if (video) allOutputs = ids.filter((id) => VIDEO_OUTPUT_CLASSES.includes(nodes[id].class_type) && framesLink(nodes, id) !== null)
   if (allOutputs.length === 0) {
-    return fail('The workflow has no SaveImage or PreviewImage node, so there is nothing to show in the grid.')
+    return fail(
+      'The workflow has no image or video output (SaveImage, PreviewImage, SaveVideo, SaveWEBM, SaveAnimatedWEBP or VHS_VideoCombine), so there is nothing to show.'
+    )
   }
 
   // Model loader: the one whose MODEL output feeds a sampler. Other loaders (a side branch) are ignored.
@@ -267,7 +297,7 @@ export function inspectTemplate(json: unknown, path: string): GridTemplateInfo {
   const fed = downstreamOfModel(nodes, loaderId)
   const candidates = allOutputs.filter((id) => fed.has(id))
   if (candidates.length === 0) {
-    return fail('No SaveImage or PreviewImage node is fed by the model loader, so there is nothing to show in the grid.')
+    return fail('No image or video output is fed by the model loader, so there is nothing to show.')
   }
   candidates.sort((a, b) => {
     const sa = nodes[a].class_type === 'SaveImage' ? 0 : 1
@@ -278,6 +308,11 @@ export function inspectTemplate(json: unknown, path: string): GridTemplateInfo {
   info.imageOutputs = [primary]
   if (allOutputs.length > 1) {
     info.warnings.push(`Only ${primary} (${nodes[primary].class_type}) is rendered; other outputs are left out.`)
+  }
+  if (video) {
+    info.warnings.push(
+      `A video workflow: the frames of ${primary} (${nodes[primary].class_type}) are previewed as images (a grid cell shows the first frame). No video file or audio is made.`
+    )
   }
 
   // Positive prompt: the encoder reached backward from the first sampler that feeds the primary output.
@@ -415,9 +450,7 @@ function finishCellPrompt(out: Nodes, extra: Nodes, info: GridTemplateInfo, prom
 
   const primary = info.imageOutputs[0]
   if (!primary || !out[primary]) throw new Error('The template has no image output; load the template again.')
-  if (out[primary].class_type === 'SaveImage') {
-    out[primary] = { class_type: 'PreviewImage', inputs: { images: out[primary].inputs.images } }
-  }
+  toPreview(out, primary)
 
   const all: Nodes = { ...out, ...extra }
   const keep = upstream(all, [primary])
@@ -477,7 +510,7 @@ export function buildMeasureWorkflow(template: Record<string, unknown>, info: Gr
   for (const key of promptInputNames(p, info.promptInput.input)) p.inputs[key] = prompt
   const primary = info.imageOutputs[0]
   if (!primary || !out[primary]) throw new Error('The workflow has no image output; load the workflow again.')
-  if (out[primary].class_type === 'SaveImage') out[primary] = { class_type: 'PreviewImage', inputs: { images: out[primary].inputs.images } }
+  toPreview(out, primary)
   const keep = upstream(out, [primary])
   const result: Record<string, unknown> = {}
   for (const [id, n] of Object.entries(out)) if (keep.has(id)) result[id] = n

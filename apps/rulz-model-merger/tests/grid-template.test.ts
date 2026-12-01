@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RECIPE, type MergeRecipe } from '@shared/merge'
 import { buildMergeGraph, buildMergeModelSubgraph } from '../src/main/merge/graph'
-import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from '../src/main/grid/template'
+import { buildGridPrompt, buildMeasureWorkflow, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from '../src/main/grid/template'
 
 type Api = Record<string, { class_type: string; inputs: Record<string, unknown> }>
 
@@ -168,7 +168,7 @@ describe('inspectTemplate', () => {
   it('errors without an image output', () => {
     const t = diffusionTemplate()
     delete t['11']
-    expect(inspectTemplate(t, 'x.json').error).toMatch(/SaveImage or PreviewImage/)
+    expect(inspectTemplate(t, 'x.json').error).toMatch(/no image or video output/)
   })
 
   it('errors when the positive prompt is not found', () => {
@@ -671,5 +671,84 @@ describe('model file sweeps', () => {
     expect(checkTemplateForModelFile(info)).toMatch(/UNETLoader/)
     expect(() => buildModelFilePrompt(t, info, 'a.safetensors', 'x', 1)).toThrow(/checkpoint/)
     expect(checkTemplateForModelFile(inspectTemplate(diffusionTemplate(), 'd.json'))).toBeNull()
+  })
+})
+
+describe('video workflows', () => {
+  // The shape of a MiniMax H3 reference-to-video workflow: SaveVideo <- CreateVideo <- VAEDecode (+ an audio branch).
+  function videoTemplate(): Api {
+    return {
+      '127': { class_type: 'UNETLoader', inputs: { unet_name: 'h3.safetensors', weight_dtype: 'default' } },
+      '166': { class_type: 'LoraLoaderModelOnly', inputs: { model: ['127', 0], lora_name: 'l.safetensors', strength_model: 1 } },
+      '128': { class_type: 'CLIPLoader', inputs: { clip_name: 'te.safetensors', type: 'minimax' } },
+      '119': { class_type: 'VAELoader', inputs: { vae_name: 'v.safetensors' } },
+      '120': { class_type: 'VAELoader', inputs: { vae_name: 'a.safetensors' } },
+      '149': { class_type: 'LoadImage', inputs: { image: 'ref.png' } },
+      '136': {
+        class_type: 'MiniMaxH3ReferenceToVideo',
+        inputs: { prompt: 'a woman walks', width: 512, height: 512, length: 17, clip: ['128', 0], vae: ['119', 0], audio_vae: ['120', 0], 'ref_images.ref_image_0': ['149', 0] }
+      },
+      '126': { class_type: 'BasicGuider', inputs: { model: ['166', 0], conditioning: ['136', 0] } },
+      '129': { class_type: 'RandomNoise', inputs: { noise_seed: 27 } },
+      '123': { class_type: 'KSamplerSelect', inputs: { sampler_name: 'lcm' } },
+      '167': { class_type: 'WASPikaH3FlexSampling', inputs: { knots: '1000, 0' } },
+      '125': {
+        class_type: 'SamplerCustomAdvanced',
+        inputs: { noise: ['129', 0], guider: ['126', 0], sampler: ['167', 0], sigmas: ['167', 1], latent_image: ['136', 1] }
+      },
+      '122': { class_type: 'VAEDecode', inputs: { samples: ['125', 0], vae: ['119', 0] } },
+      '121': { class_type: 'VAEDecodeAudio', inputs: { samples: ['125', 0], vae: ['120', 0] } },
+      '152': { class_type: 'CreateVideo', inputs: { fps: 24, images: ['122', 0], audio: ['121', 0] } },
+      '92': { class_type: 'SaveVideo', inputs: { filename_prefix: 'video/x', format: 'auto', codec: 'auto', video: ['152', 0] } }
+    }
+  }
+
+  it('accepts a SaveVideo workflow and finds its loader, prompt and seed', () => {
+    const info = inspectTemplate(videoTemplate(), 'v.json')
+    expect(info.error).toBeNull()
+    expect(info.modelLoader).toEqual({ id: '127', classType: 'UNETLoader' })
+    expect(info.promptInput).toMatchObject({ id: '136', input: 'prompt' })
+    expect(info.seedInputs).toEqual([{ id: '129', input: 'noise_seed' }])
+    expect(info.imageOutputs).toEqual(['92'])
+    expect(info.warnings.some((w) => /video workflow/.test(w))).toBe(true)
+  })
+
+  it('measures with a PreviewImage of the decoded frames and drops the video and audio nodes', () => {
+    const t = videoTemplate()
+    const info = inspectTemplate(t, 'v.json')
+    const wf = buildMeasureWorkflow(t, info, 'a cat') as Api
+    expect(wf['92']).toEqual({ class_type: 'PreviewImage', inputs: { images: ['122', 0] } })
+    expect(wf['136'].inputs.prompt).toBe('a cat')
+    expect(wf['152']).toBeUndefined()
+    expect(wf['121']).toBeUndefined()
+    expect(wf['120']).toBeDefined() // the audio VAE still feeds the video node
+    expect(wf['125']).toBeDefined()
+    expect(t['92'].class_type).toBe('SaveVideo') // the template itself is untouched
+  })
+
+  it('turns a grid cell into a frame preview too', () => {
+    const t = videoTemplate()
+    const p = buildModelFilePrompt(t, inspectTemplate(t, 'v.json'), 'other.safetensors', 'a dog', 5) as Api
+    expect(p['92']).toEqual({ class_type: 'PreviewImage', inputs: { images: ['122', 0] } })
+    expect(p['129'].inputs.noise_seed).toBe(5)
+    expect(p['127'].inputs.unet_name).toBe('other.safetensors')
+  })
+
+  it('accepts outputs that take frames directly (VHS_VideoCombine)', () => {
+    const t = videoTemplate()
+    delete t['92']
+    delete t['152']
+    t['50'] = { class_type: 'VHS_VideoCombine', inputs: { images: ['122', 0], frame_rate: 24 } }
+    const info = inspectTemplate(t, 'v.json')
+    expect(info.error).toBeNull()
+    expect((buildMeasureWorkflow(t, info, 'x') as Api)['50']).toEqual({ class_type: 'PreviewImage', inputs: { images: ['122', 0] } })
+  })
+
+  it('prefers an image output over a video output', () => {
+    const t = videoTemplate()
+    t['60'] = { class_type: 'PreviewImage', inputs: { images: ['122', 0] } }
+    const info = inspectTemplate(t, 'v.json')
+    expect(info.imageOutputs).toEqual(['60'])
+    expect(info.warnings.some((w) => /video workflow/.test(w))).toBe(false)
   })
 })
