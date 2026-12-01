@@ -39,7 +39,7 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
-from rulztrainer import notify as rulz_notify, power as rulz_power
+from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
@@ -10533,6 +10533,7 @@ def history_rows(runs: list[dict]) -> list[dict]:
     from datetime import datetime
 
     last = lambda pts: "-" if not pts else f"{pts[-1][1]:.1f}%"  # noqa: E731
+    vast_costs = vast_run_costs() if any((r.get("source") or {}).get("kind") == "vast" for r in runs) else {}
     rows = []
     for r in runs:
         cfg, probes = r.get("config") or {}, r.get("probes") or {}
@@ -10543,6 +10544,8 @@ def history_rows(runs: list[dict]) -> list[dict]:
         comb = probes.get("combined") or []
         src = r.get("source") or {}
         where = ("vast.ai" + (f" · {src['gpu']}" if src.get("gpu") else "")) if src.get("kind") == "vast" else "This PC"
+        if src.get("kind") == "vast" and vast_costs.get(src.get("key")):
+            where += f" · {vast_costs[src['key']]}"
         rows.append({"id": r["id"], "run": history_label(r), "where": where,
                      "started": datetime.fromtimestamp(r.get("started") or 0).strftime("%Y-%m-%d %H:%M"),
                      "state": r.get("state", ""), "steps": f"{r.get('step', 0):,} / {r.get('total', 0):,}",
@@ -14161,6 +14164,43 @@ def fleet():
 if vastui is not None:  # the SendManager works with the Fleet this WebUI shows
     vastui.SERVICES.install(fleet=fleet)
 
+LEDGER = None  # rulz_ledger.Ledger of the vast home: the spend ledger (Rent GPUs tab, Spend)
+
+
+def spend_ledger():
+    global LEDGER
+    if LEDGER is None:
+        LEDGER = rulz_ledger.Ledger(settings_file=SETTINGS_FILE, notify=notify_post)
+    return LEDGER
+
+
+if vastui is not None and VAST_INSTANCE is None:  # every account read of the watch is sampled; the budget alerts go out
+    vastui.WATCH.ledger = spend_ledger()
+
+_RUN_COSTS = {"at": 0.0, "data": {}}
+
+
+def vast_run_costs() -> dict:
+    """{Fleet run key: "$3.20"} for the Previous Runs rows: what the ledger saw the run's instance bill while the run
+    was on it, else the Fleet's own elapsed x price (marked). Read again after a minute; {} when unreadable."""
+    now = time.time()
+    if now - _RUN_COSTS["at"] < 60.0:
+        return _RUN_COSTS["data"]
+    data: dict = {}
+    try:
+        runs = fleet().runs()
+        for r in runs:
+            if r.get("cost"):
+                data[r.get("key")] = f"${float(r['cost']):.2f} (estimate)"
+        led = spend_ledger()
+        costs = rulz_ledger.run_costs(led.rows(rulz_ledger.day_start(now) - 121 * rulz_ledger.DAY), runs, now)
+        for key, cost in costs.items():
+            data[key] = f"${cost:.2f}"
+    except Exception:  # noqa: BLE001  (no cost shown is better than a broken table)
+        pass
+    _RUN_COSTS.update(at=now, data=data)
+    return data
+
 
 _RENDER_HELPERS = None
 
@@ -14254,7 +14294,8 @@ async def open_notify_dialog(local: bool = False) -> None:
                     .classes("w-full")
                 hint(f"Saved: {rulz_notify.mask(ch['_saved'])}. The URL is a secret: keep it to yourself."
                      if ch.get("_saved") else "The URL is a secret: keep it to yourself.")
-                for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS)):
+                for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS),
+                                      ("Spend on vast.ai", rulz_notify.SPEND_KINDS)):
                     ui.label(title).classes("text-sm font-medium")
                     with ui.row().classes("w-full gap-x-4 gap-y-0"):
                         for key, label in labels.items():
@@ -21197,6 +21238,15 @@ page never asks for it. **Search** and Enter only look; a rent happens only when
 dialog, which shows the price. On-demand and interruptible offers can be rented (an interruptible run can be paused
 when someone bids more); reserved offers link to vast.ai. The chip at the top right shows the credit and the time
 left while anything bills (amber under 6 hours, red under 1); hover over it for the split. Traffic is not included.
+
+The **Spend** card on that tab (since 4.20.0) shows what your rentals cost today, over the last 7 days and the last 30,
+per instance and per run, with the idle time and the stopped disks apart ("4.2 h idle this week cost $3.10"). While
+this page is open it notes your account once a minute; that gives an estimate (price per hour times time). The
+**Billed** column is vast.ai's own charges (traffic included, up to 15 minutes old) and is used whenever vast.ai
+answers. Time while the page was closed is not in the estimate; the credit drop shown beside it covers it. Set a
+daily budget, or a number of hours the credit must last, and Notifications tells you once when it is passed
+(budget: once a day; credit: once each time it drops under). Previous Runs shows the cost of a vast.ai run in its
+Where column.
 
 **Run on** (beside the buttons on Train, Dataset and Monitor, and on the Wizard's last page) switches the red button
 to **Send to vast.ai**: pick a running instance, start a stopped one or rent a new one, then choose what goes up.
