@@ -403,8 +403,10 @@ class FiboArch(Arch):
     def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
         return self._loading.load_any_transformer(path, device, quant, models_dir)
 
-    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
-        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
+    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length, image=None):
+        if image is None:
+            return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
+        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length, image=image)
 
     def pad_embeds(self, rows):
         return self._loading.pad_embeds(rows)

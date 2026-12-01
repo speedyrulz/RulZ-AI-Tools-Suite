@@ -579,7 +579,7 @@ def is_stale(report: dict, folder, exclude_dirs: list[Path] | None = None) -> bo
     return any(saved.get(rel_of(folder, p)) != stamp_of(p) for p in files)
 
 
-def load_report(folder) -> dict | None:
+def load_report(folder, exclude_dirs=None) -> dict | None:
     """<folder>/.rulz_cache/check.json with "stale" set (files changed since it was made), or None."""
     path = Path(folder) / CACHE_DIR / REPORT_FILE
     try:
@@ -590,7 +590,7 @@ def load_report(folder) -> dict | None:
         return None
     if not _names_inside(data, folder):  # a report naming files outside this dataset (a copied or crafted folder)
         return None
-    data["stale"] = is_stale(data, folder)
+    data["stale"] = is_stale(data, folder, exclude_dirs=exclude_dirs)
     return data
 
 

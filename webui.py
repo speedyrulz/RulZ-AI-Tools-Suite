@@ -5405,7 +5405,8 @@ def resolve_control_dir(folder, control_dir: str = "") -> tuple[Path | None, str
     name = str(control_dir or "").strip()
     if name:
         p = (root / name).resolve()
-        return (p if p.is_dir() else None), name
+        inside = p != root.resolve() and p.is_relative_to(root.resolve())  # the trainer refuses one outside
+        return (p if inside and p.is_dir() else None), name
     default = root / "control"
     if default.is_dir():
         return default.resolve(), "control"

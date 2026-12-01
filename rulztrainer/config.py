@@ -2060,6 +2060,17 @@ class TrainConfig:
         for spec in self.dataset_specs():
             if not spec.path:
                 raise ValueError("No dataset: pick at least one (datasets), or set dataset_dir")
+            if spec.control_dir:
+                root = Path(spec.path).resolve()
+                control = (root / spec.control_dir).resolve()
+                if control == root or not control.is_relative_to(root):
+                    raise ValueError(f"The control folder must be a subfolder of the dataset folder {root}: "
+                                     f"{spec.control_dir!r} is not")
+                if self.model_arch and self.model_arch != "auto":
+                    from .archs import arch_by_name
+
+                    if not getattr(arch_by_name(self.model_arch), "supports_edit", False):
+                        raise ValueError("edit training is only supported for FIBO 2.0")
             if spec.repeats < 1:
                 raise ValueError(f"Dataset {spec.path}: repeats must be at least 1, got {spec.repeats}")
             if not spec.weight > 0:
