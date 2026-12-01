@@ -1,5 +1,6 @@
 // Pure logic of the measuring run (Q2): request checks, the model files a workflow loads, job.json for `mqo run`, the
 // run script, progress lines and the issue list of quant:checkMeasure. No I/O.
+import { createHash } from 'node:crypto'
 import type { GridTemplateInfo } from '@shared/grid'
 import {
   MEASURE_MAX_PROMPTS,
@@ -27,6 +28,7 @@ export interface NodePackInfo {
   files: number
   bytes: number
   classes: string[]
+  modified: string[]
   problem: string | null
 }
 
@@ -490,6 +492,10 @@ export function parseNodePacks(stdout: string): NodePacksResult {
     if (!Array.isArray(p.classes) || !p.classes.every((c) => typeof c === 'string')) {
       throw new Error(`mqo node-packs returned an invalid node list for ${p.name}.`)
     }
+    if (p.modified !== undefined && (!Array.isArray(p.modified) || !p.modified.every((m) => typeof m === 'string'))) {
+      throw new Error(`mqo node-packs returned an invalid modified file list for ${p.name}.`)
+    }
+    const modified = Array.isArray(p.modified) ? (p.modified as string[]) : []
     if (p.problem !== null && typeof p.problem !== 'string') {
       throw new Error(`mqo node-packs returned an invalid problem for ${p.name}.`)
     }
@@ -504,6 +510,7 @@ export function parseNodePacks(stdout: string): NodePacksResult {
       files: p.files,
       bytes: p.bytes,
       classes: p.classes as string[],
+      modified,
       problem
     })
   }
@@ -517,6 +524,39 @@ export function formatPackBytes(bytes: number): string {
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${Math.round(bytes)} B`
+}
+
+const NODE_PACK_MODIFIED_SHOWN = 5
+
+/** Plain-English confirmation text listing custom node packs, file counts, sizes and any locally modified files. */
+export function formatNodePacksConfirm(packs: NodePackInfo[]): string {
+  const list = packs
+    .map((p) => {
+      const files = `${p.files} ${p.files === 1 ? 'file' : 'files'}`
+      const size = formatPackBytes(p.bytes)
+      if (p.modified.length === 0) return `${p.name} (${files}, ${size})`
+      // quoted, so a path holding ", " or odd characters cannot pass for two files
+      const shown = p.modified.slice(0, NODE_PACK_MODIFIED_SHOWN).map((m) => JSON.stringify(m)).join(', ')
+      const rest = p.modified.length - NODE_PACK_MODIFIED_SHOWN
+      const paths = rest > 0 ? `${shown}, and ${rest} more` : shown
+      const changed = `${p.modified.length} ${p.modified.length === 1 ? 'file' : 'files'} changed since the last commit`
+      return `${p.name} (${files}, ${size}, ${changed}: ${paths})`
+    })
+    .join(', ')
+  const lead =
+    packs.length === 1
+      ? 'Send this node pack to the rented machine and install it there'
+      : 'Send these node packs to the rented machine and install them there'
+  return `${lead}: ${list}. Only each pack's own files are sent (git-tracked files or the pack's registry file list); files that look like keys or passwords are refused.`
+}
+
+/**
+ * The confirm code of a pack list: `node-packs-<fingerprint>` of the names, file counts, sizes and changed files the
+ * user saw. A different list at the start gets a different code, so an earlier tick never covers packs not shown.
+ */
+export function nodePacksConfirmCode(packs: NodePackInfo[]): string {
+  const seen = packs.map((p) => [p.name, p.path, p.files, p.bytes, p.modified])
+  return `node-packs-${createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, 12)}`
 }
 
 /** For every wanted file the first candidate that exists: `RULZ_XFILE|<index>|<absolute path>` (nothing when none exists). */

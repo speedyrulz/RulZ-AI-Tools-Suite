@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { QuantMeasureJob, QuantRentalState } from '../src/shared/quant'
 import { measureEntrySummary } from '../src/renderer/src/lib/history'
-import { defaultMeasureForm, measureStageText } from '../src/renderer/src/lib/quantMeasure'
+import { buildMeasureRequest, checkKey, defaultMeasureForm, measureInputsReason, measureStageText } from '../src/renderer/src/lib/quantMeasure'
 import {
   bucketUploadError,
   capConfirmLabel,
@@ -149,6 +149,70 @@ describe('vast start reasons', () => {
     expect(remoteSourceError('civitai:1234567890123')).not.toBeNull()
     expect(remoteSourceError('hf:bad owner/repo/file')).not.toBeNull()
     expect(bucketUploadError('hf-bucket:bad owner/bucket')).not.toBeNull()
+  })
+
+  it('relaxed vastInputsReason skips remote source checks while keeping GPU, price, cap and build rules', () => {
+    const base = {
+      ...vastForm(),
+      sourceMode: 'remote' as const,
+      remoteSource: '',
+      extraFiles: ['a/file', 'b/file'],
+      extraMode: { 'a/file': 'remote' as const, 'b/file': 'remote' as const },
+      extraRemote: { 'a/file': '', 'b/file': 'not a source' }
+    }
+    expect(vastInputsReason(base)).toContain('Give a remote source')
+    expect(vastInputsReason(base, { sources: false })).toBeNull()
+    expect(vastInputsReason({ ...base, remoteSource: 'bad' }, { sources: false })).toBeNull()
+    expect(vastInputsReason({ ...base, vast: { ...base.vast, gpuNames: [] } }, { sources: false })).toContain('GPU')
+    expect(vastInputsReason({ ...base, vast: { ...base.vast, maxDph: 0 } }, { sources: false })).toContain('price per hour')
+    expect(vastInputsReason({ ...base, vast: { ...base.vast, maxTotalUsd: 0 } }, { sources: false })).toContain('spend cap')
+    expect(vastInputsReason({ ...base, vast: { ...base.vast, maxHours: 0 } }, { sources: false })).toContain('time cap')
+    expect(vastInputsReason({ ...base, countriesText: 'bad' }, { sources: false })).toContain('two-letter')
+    expect(vastInputsReason({ ...base, buildOn: true, buildTargets: [], vast: { ...base.vast, sendTokens: true } }, { sources: false })).toContain('build target')
+  })
+
+  it('relaxed measureInputsReason and buildMeasureRequest omit empty or invalid remote sources while strict stays unchanged', () => {
+    const wf = { error: null, modelLoader: { id: '1' }, promptInput: { id: '2' } }
+    const base = {
+      ...vastForm(),
+      workflowPath: 'C:\\w\\flow.json',
+      prompts: ['a red fox'],
+      sourceMode: 'remote' as const,
+      remoteSource: '',
+      extraFiles: ['text_encoders/enc.safetensors', 'vae/v.safetensors', 'loras/l.safetensors'],
+      extraMode: {
+        'text_encoders/enc.safetensors': 'remote' as const,
+        'vae/v.safetensors': 'remote' as const,
+        'loras/l.safetensors': 'remote' as const
+      },
+      extraRemote: {
+        'text_encoders/enc.safetensors': '',
+        'vae/v.safetensors': 'bad source',
+        'loras/l.safetensors': 'hf:owner/repo/lora.safetensors'
+      }
+    }
+    // Strict still blocks and returns null.
+    expect(measureInputsReason({ source: null, workflow: wf, form: base })).toContain('Give a remote source')
+    expect(buildMeasureRequest(null, base)).toBeNull()
+    expect(measureInputsReason({ source: null, workflow: wf, form: { ...base, remoteSource: 'hf:owner/repo/model.safetensors' } })).toContain('text_encoders/enc.safetensors')
+    expect(buildMeasureRequest(null, { ...base, remoteSource: 'hf:owner/repo/model.safetensors' })).toBeNull()
+
+    // Relaxed allows the check request, omits empty/invalid main remoteSource, clears leftover local source, and drops invalid extra remote texts.
+    expect(measureInputsReason({ source: null, workflow: wf, form: base }, { sources: false })).toBeNull()
+    const relaxedEmpty = buildMeasureRequest('leftover.safetensors', base, [], { sources: false })
+    expect(relaxedEmpty).not.toBeNull()
+    expect(relaxedEmpty?.source).toBe('')
+    expect(relaxedEmpty?.remoteSource).toBeUndefined()
+    expect(relaxedEmpty?.extraSources).toEqual({ 'loras/l.safetensors': 'hf:owner/repo/lora.safetensors' })
+
+    const relaxedInvalid = buildMeasureRequest(null, { ...base, remoteSource: 'hf:bad' }, [], { sources: false })
+    expect(relaxedInvalid?.remoteSource).toBeUndefined()
+    expect(checkKey(relaxedInvalid)).toBe(checkKey(relaxedEmpty))
+
+    // Once the main remote source is valid, the relaxed request carries it and its checkKey changes.
+    const relaxedValid = buildMeasureRequest(null, { ...base, remoteSource: 'hf:owner/repo/model.safetensors' }, [], { sources: false })
+    expect(relaxedValid?.remoteSource).toBe('hf:owner/repo/model.safetensors')
+    expect(checkKey(relaxedValid)).not.toBe(checkKey(relaxedEmpty))
   })
 
   it('disables key inputs when encryption is missing or the status is unknown', () => {

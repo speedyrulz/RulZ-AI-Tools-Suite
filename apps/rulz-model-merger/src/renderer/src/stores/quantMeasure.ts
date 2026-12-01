@@ -67,6 +67,8 @@ interface MeasureStore {
   /** The request the form and the source card describe now (confirmations as ticked), or null while incomplete. */
   request: () => QuantMeasureRequest | null
   inputsReason: () => string | null
+  /** Relaxed input check for quant:checkMeasure (allows empty/invalid vast remote sources). */
+  checkInputsReason: () => string | null
   startReason: () => string | null
   /** Runs the check after a short pause (at once when delay is 0); clears it when the inputs are incomplete. */
   scheduleCheck: (delay?: number) => void
@@ -206,6 +208,8 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
 
   inputsReason: () => measureInputsReason({ source: useQuant.getState().source, workflow: get().workflow, form: get().form }),
 
+  checkInputsReason: () => measureInputsReason({ source: useQuant.getState().source, workflow: get().workflow, form: get().form }, { sources: false }),
+
   startReason: (): string | null => {
     const q = useQuant.getState()
     const m = get()
@@ -241,8 +245,8 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
 
   scheduleCheck: (delay = CHECK_DELAY_MS) => {
     window.clearTimeout(checkTimer)
-    const req = buildMeasureRequest(useQuant.getState().source, get().form)
-    if (!req || get().inputsReason()) {
+    const req = buildMeasureRequest(useQuant.getState().source, get().form, [], { sources: false })
+    if (!req || get().checkInputsReason()) {
       checkSeq++
       checkedKey = ''
       set({ check: null, checking: false, checkError: null, confirmed: [] })
@@ -259,8 +263,8 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
 
   runCheck: async () => {
     window.clearTimeout(checkTimer)
-    const req = buildMeasureRequest(useQuant.getState().source, get().form)
-    if (!req || get().inputsReason()) {
+    const req = buildMeasureRequest(useQuant.getState().source, get().form, [], { sources: false })
+    if (!req || get().checkInputsReason()) {
       checkSeq++
       set({ check: null, checking: false, checkError: null })
       return
@@ -272,7 +276,7 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
       const check = await invoke('quant:checkMeasure', { ...req, confirmed: [] })
       if (seq !== checkSeq) return
       // The inputs moved while the check was out: its answer describes another request.
-      if (checkKey(buildMeasureRequest(useQuant.getState().source, get().form)) !== key) return
+      if (checkKey(buildMeasureRequest(useQuant.getState().source, get().form, [], { sources: false })) !== key) return
       checkedKey = key
       const codes = confirmCodes(check)
       const extraFiles = check.extraFiles

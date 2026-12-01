@@ -84,6 +84,8 @@ import {
   deviceIssues,
   flattenLoaderNames,
   flattenInputNames,
+  formatNodePacksConfirm,
+  nodePacksConfirmCode,
   formatPackBytes,
   measureJobName,
   measureRuns,
@@ -912,17 +914,18 @@ export class QuantService extends EventEmitter {
   // ---- vast.ai (Q5) ----
   //
   // Issue codes of a vast check (quant:checkMeasure with target "vast"):
-  //   block  invalid-request, busy, source, workflow, file-name, name-clash, file-missing (as for a local run; extra files
-  //          with a remote source are not looked for), keys-unreadable (the key store cannot be read), keys-unavailable
-  //          (Windows cannot encrypt), vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (ssh,
-  //          scp, ssh-agent or ssh-add missing in WSL), python-requests (requests missing in the ComfyUI venv),
-  //          hf-hub-missing (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it),
-  //          node-missing (workflow uses a node not installed locally), pack-problem (a node pack cannot be sent),
-  //          packs-too-large (node packs exceed 800 MB), node-packs-failed (custom node pack check failed)
-  //   confirm  vast-tokens-sent (HF_TOKEN / CIVITAI_TOKEN go to the rented machine)
+  //   block  invalid-request, busy, model-source-missing (neither remoteSource nor local source given), source, workflow,
+  //          file-name, name-clash, file-missing (as for a local run; extra files with a remote source are not looked
+  //          for), keys-unreadable (the key store cannot be read), keys-unavailable (Windows cannot encrypt),
+  //          vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (ssh, scp, ssh-agent or
+  //          ssh-add missing in WSL), python-requests (requests missing in the ComfyUI venv), hf-hub-missing
+  //          (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it), node-missing
+  //          (workflow uses a node not installed locally), pack-problem (a node pack cannot be sent), packs-too-large
+  //          (node packs exceed 800 MB), node-packs-failed (custom node pack check failed)
+  //   confirm  vast-tokens-sent (HF_TOKEN / CIVITAI_TOKEN go to the rented machine), node-packs (custom node packs that
+  //          will be uploaded and installed on the rental)
   //   info   upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap), hf-hub-old (no
-  //          bucket support on this PC: mqo skips its bucket check before renting), hf-token-unset, civitai-token-unset,
-  //          node-packs (custom node packs that will be uploaded and installed on the rental)
+  //          bucket support on this PC: mqo skips its bucket check before renting), hf-token-unset, civitai-token-unset
 
   private keysApi(): QuantKeysApi {
     if (!this.d.keys) throw new Error('The key store is not available.')
@@ -992,7 +995,8 @@ export class QuantService extends EventEmitter {
     let modelsAbs: string | null = null
     let modelPath: string | null = null
     let modelBytes = 0
-    if (!remoteModel && typeof req.source === 'string' && req.source.trim() !== '') {
+    const localModel = typeof req.source === 'string' && req.source.trim() !== ''
+    if (!remoteModel && localModel) {
       try {
         const checked = await this.inspectFull(req.source, s)
         modelsAbs = checked.modelsAbs
@@ -1002,6 +1006,13 @@ export class QuantService extends EventEmitter {
         for (const m of checked.info.warnings) add('info', 'source-warning', m)
       } catch (e) {
         add('block', 'source', (e as Error).message)
+      }
+    } else if (!remoteModel && !localModel) {
+      // Replace the generic local-worded block from validateMeasureRequest with the vast message.
+      const idx = issues.findIndex((i) => i.level === 'block' && i.code === 'invalid-request' && i.message === 'Choose the model file to measure.')
+      if (idx >= 0) issues.splice(idx, 1)
+      if (!issues.some((i) => i.level === 'block' && i.code === 'invalid-request' && /model source/i.test(i.message))) {
+        add('block', 'model-source-missing', "Give the model's remote source, or pick This file.")
       }
     }
     if (!modelsAbs) {
@@ -1072,9 +1083,8 @@ export class QuantService extends EventEmitter {
         uploadBytes += totalPackBytes
         if (totalPackBytes > NODE_PACKS_MAX_BYTES) {
           add('block', 'packs-too-large', `The workflow's node packs add up to ${formatPackBytes(totalPackBytes)}, which is over the 800 MB limit for a rented machine.`)
-        } else if (foundPacks.packs.length > 0 && problemPacks.length === 0) {
-          const list = foundPacks.packs.map((p) => `${p.name} (${formatPackBytes(p.bytes)})`).join(', ')
-          add('info', 'node-packs', `Your node packs go to the rented machine and are installed there: ${list}.`)
+        } else if (foundPacks.missing.length === 0 && foundPacks.packs.length > 0 && problemPacks.length === 0) {
+          add('confirm', nodePacksConfirmCode(foundPacks.packs), formatNodePacksConfirm(foundPacks.packs))
           customNodePacks = foundPacks.packs.map((p) => ({ name: p.name, source: p.path }))
         }
       } catch (e) {

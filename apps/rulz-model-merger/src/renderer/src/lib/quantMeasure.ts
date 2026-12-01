@@ -16,6 +16,7 @@ import {
   extraSourcesFromForm,
   parseCountries,
   remoteBuildFromForm,
+  remoteSourceError,
   vastInputsReason,
   type SourceMode,
   type VastFormFields
@@ -114,11 +115,14 @@ export function numbersError(f: Pick<MeasureForm, 'steps' | 'timestepSamples' | 
 }
 
 /** Why a check cannot run (or a measurement start) for these inputs: the first missing or invalid input, or null. */
-export function measureInputsReason(args: {
-  source: string | null
-  workflow: { error: string | null; modelLoader: unknown; promptInput: unknown } | null
-  form: MeasureForm
-}): string | null {
+export function measureInputsReason(
+  args: {
+    source: string | null
+    workflow: { error: string | null; modelLoader: unknown; promptInput: unknown } | null
+    form: MeasureForm
+  },
+  opts?: { sources?: boolean }
+): string | null {
   const { source, workflow, form } = args
   // A remote model is uploaded by the rental, so the local source file is not required.
   if (!source && !(form.target === 'vast' && form.sourceMode === 'remote')) return 'Pick a source file.'
@@ -132,23 +136,32 @@ export function measureInputsReason(args: {
   if (s) return s
   const n = numbersError(form)
   if (n) return n
-  if (form.target === 'vast') return vastInputsReason(form)
+  if (form.target === 'vast') return vastInputsReason(form, opts)
   if (!form.device) return 'Pick a device.'
   return null
 }
 
 /** The request the main process takes; null while the inputs are not complete. `confirmed` is filtered to the codes the
- *  current check asks for. */
-export function buildMeasureRequest(source: string | null, form: MeasureForm, confirmed: string[] = []): QuantMeasureRequest | null {
+ *  current check asks for. With `{ sources: false }`, empty or invalid vast remote sources are omitted so the check
+ *  can still inspect the workflow and list its extra files. */
+export function buildMeasureRequest(
+  source: string | null,
+  form: MeasureForm,
+  confirmed: string[] = [],
+  opts?: { sources?: boolean }
+): QuantMeasureRequest | null {
   const seeds = parseSeeds(form.seedsText)
   const vastMode = form.target === 'vast'
   // The shared request always carries a device. A rental picks its own GPU, so an unpicked device is sent as CPU and
   // the device card is hidden. Local runs still require a pick.
   const device = form.device ?? (vastMode ? { kind: 'cpu' as const } : null)
   if ((!source && !(vastMode && form.sourceMode === 'remote')) || !form.workflowPath || !device || !seeds || promptsError(form.prompts) || numbersError(form)) return null
-  if (vastMode && vastInputsReason(form)) return null
+  if (vastMode && vastInputsReason(form, opts)) return null
+  const relaxed = opts?.sources === false
+  const remoteText = form.sourceMode === 'remote' ? form.remoteSource.trim() : ''
+  const remoteValid = form.sourceMode === 'remote' && (!relaxed || remoteSourceError(remoteText) === null)
   const base: QuantMeasureRequest = {
-    source: source ?? '',
+    source: vastMode && form.sourceMode === 'remote' && !remoteValid ? '' : (source ?? ''),
     workflowPath: form.workflowPath,
     prompts: form.prompts.map((p) => p.trim()),
     seeds,
@@ -168,8 +181,8 @@ export function buildMeasureRequest(source: string | null, form: MeasureForm, co
     ...base,
     target: 'vast',
     vast: { ...form.vast, gpuNames: form.vast.gpuNames.map((g) => g.trim()).filter(Boolean), excludeCountries: countries },
-    remoteSource: form.sourceMode === 'remote' ? form.remoteSource.trim() : null,
-    extraSources: extraSourcesFromForm(form),
+    ...(form.sourceMode === 'remote' ? (remoteValid ? { remoteSource: remoteText } : {}) : { remoteSource: null }),
+    extraSources: extraSourcesFromForm(form, { validOnly: relaxed }),
     build: remoteBuildFromForm(form)
   }
 }
