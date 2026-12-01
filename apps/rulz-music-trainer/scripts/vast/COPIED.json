@@ -61,5 +61,40 @@
     "source_version": "4.12.2",
     "status": "adapted",
     "source_sha256": "12851b555ce705a5eee5a011763113066da6a45e91a3f2970ddfe962c0ddc734"
+  },
+  {
+    "file": "scripts/vast/rulz_render_bridge.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_render_bridge.py",
+    "source_version": "4.18.0",
+    "status": "adapted",
+    "source_sha256": "cc1f65b996161dac75ec69d4c41dc9b2c3ed72e9e2faf611304312731d734516"
+  },
+  {
+    "file": "rulzmusic/remoterender.py",
+    "source": "apps/RulzTrainer/rulztrainer/remoterender.py",
+    "source_version": "4.18.0",
+    "status": "adapted",
+    "source_sha256": "467404d643af7e674581335bb57a965623a0118c7165b21511cac45148dffa0b"
+  },
+  {
+    "file": "rulzmusic/renderhelper.py",
+    "source": "apps/RulzTrainer/rulztrainer/renderhelper.py",
+    "source_version": "4.18.0",
+    "status": "adapted",
+    "source_sha256": "dc33254eaf228446ecd4db88592d3e288b5071b37ea220259c47df61ee227b68"
+  },
+  {
+    "file": "rulzmusic/renderhelper_ctl.py",
+    "source": "apps/RulzTrainer/rulztrainer/renderhelper_ctl.py",
+    "source_version": "4.18.0",
+    "status": "adapted",
+    "source_sha256": "1dee241d40cd1482ae916d474388ef2a98492a1c006d7c052334e3a95586dadc"
+  },
+  {
+    "file": "rulzmusic/renderpool.py",
+    "source": "apps/RulzTrainer/rulztrainer/renderpool.py",
+    "source_version": "4.18.0",
+    "status": "adapted",
+    "source_sha256": "d641157717f48bdf2a16ccfa544c9c81882f6df115ea7b4c0790efa0e3c17930"
   }
 ]

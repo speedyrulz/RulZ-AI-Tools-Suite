@@ -35,7 +35,9 @@ import io
 import json
 import logging
 import re
+import shutil
 import sys
+import time
 import traceback
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -43,10 +45,11 @@ from typing import Any, Callable
 import torch
 import yaml
 
+from . import remoterender
 from .core.cache import CacheManifest, atomic_write_bytes, is_valid, read_manifest, write_manifest
 from .core.config import LoopConfig
 from .core.loop import eval_mode, train
-from .status import StatusWriter, rel_path, stop_requested
+from .status import StatusWriter, by_step, rel_path, stop_requested
 
 log = logging.getLogger("rulzmusic")
 
@@ -171,6 +174,9 @@ class RunConfig:
     samples: dict | None = None  # None: no sample renders; a mapping (even empty): SampleSettings, defaults filled in
     rights: dict | None = None  # None: the dataset's .rulz_dataset.json, then "unknown"
     probes: dict | None = None  # None: 0.3.0's behaviour; a mapping (even empty): ProbeSettings, defaults filled in
+    # auto: on a Linux instance the sample and probe sets may go to a helper on the user's PC (rulzmusic.remoterender;
+    # nothing happens without one); off: they always render here
+    remote_render: str = "auto"
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunConfig":
@@ -181,6 +187,8 @@ class RunConfig:
         missing = [k for k in ("family", "dataset", "output_dir") if not d.get(k)]
         if missing:
             raise ValueError(f"missing config keys: {', '.join(missing)}")
+        if d.get("remote_render", "auto") not in ("auto", "off"):
+            raise ValueError(f"remote_render must be auto or off, not {d.get('remote_render')!r}")
         if d.get("samples") is not None:
             SampleSettings.from_dict(d["samples"])  # refuse a bad section now, not after the encoding
         if d.get("rights") is not None:
@@ -493,6 +501,25 @@ def _save_probe_state(out: Path, scorer, settings, checkpoint: str | Path | None
         log.warning("could not write %s: %s", path, e)
 
 
+def _sample_rate(stage, family_name: str) -> int | None:
+    """The rate the stage's renders are written at: its `sample_rate`, its module's SAMPLE_RATE, else the family's."""
+    rate = getattr(stage, "sample_rate", None) or getattr(sys.modules.get(type(stage).__module__), "SAMPLE_RATE", None)
+    return int(rate) if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > 0 \
+        else remoterender.FAMILY_RATES.get(family_name)
+
+
+def _remote_sections(cfg: RunConfig, family, samples: SampleSettings, probe_cfg, held_out: list[str]):
+    """prepare.json's `model`, `samples` and `probes` (without the prompts), which recipe_hash is computed over."""
+    model = dict(cfg.model or {})
+    variant = getattr(getattr(family, "settings", None), "variant", None)
+    if variant and not model.get("variant"):
+        model["variant"] = variant
+    sections = {"seconds": samples.seconds, "steps": samples.steps, "guidance": samples.guidance, "seed": samples.seed}
+    probes = None if probe_cfg is None else {"seeds": list(probe_cfg.seeds), "scores": list(probe_cfg.scores),
+                                             "neutral": probe_cfg.neutral, "held_out": list(held_out)}
+    return remoterender.recipe_model(model), sections, probes
+
+
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
          status: StatusWriter | None) -> dict:
     atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
@@ -584,31 +611,35 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             log.warning("scoring at step %d failed:\n%s", step, traceback.format_exc())
             records = []
         if records:
-            from .probes import summarize
-
-            mem = getattr(scorer, "_memorization", None)
-            score_rows.extend(records)
-            summary = summarize(step, records, scorer.baseline, getattr(mem, "LYRIC_THRESHOLD", 0.3))
-            checkpoint = out / "checkpoints" / f"checkpoint-{step:06d}"
-            summary["checkpoint"] = rel_path(job_root, checkpoint) if step and (checkpoint / "state.json").is_file() else None
-            summaries.append(summary)
-            if status is not None:
-                status.update(force=True, scores=list(score_rows), probe_summary=list(summaries))
+            add_rows(step, [{**r, "rendered_on": "instance"} for r in records])
             if step == 0:
                 _save_probe_state(out, scorer, probe_cfg)
 
-    def render_set(step: int, back_to: str) -> None:
-        """One sample set at `step` (the nets are already in eval mode under no_grad)."""
-        if step in rendered or stop_seen():
+    last_renderer = ["instance"]  # where the latest probe rows were rendered
+
+    def add_rows(step: int, records: list[dict]) -> None:
+        """A probe set's score rows (rendered here, or arriving later from the PC, in any order): the rows and the
+        per-step summaries stay sorted by step, and the step's summary is worked out again from all its rows."""
+        from .probes import summarize
+
+        if not records:
             return
-        rendered.add(step)
+        mem = getattr(scorer, "_memorization", None)
+        score_rows[:] = by_step([*score_rows, *records])
+        summary = summarize(step, [r for r in score_rows if r.get("step") == step], scorer.baseline,
+                            getattr(mem, "LYRIC_THRESHOLD", 0.3))
+        checkpoint = out / "checkpoints" / f"checkpoint-{step:06d}"
+        summary["checkpoint"] = rel_path(job_root, checkpoint) if step and (checkpoint / "state.json").is_file() else None
+        summaries[:] = by_step([*(s for s in summaries if s.get("step") != step), summary])
         if status is not None:
-            status.set_state("sampling")
-        if scorer is not None:
-            render_probe_set(step)
-            if status is not None:
-                status.set_state(back_to)
-            return
+            status.update(force=True, scores=list(score_rows), probe_summary=list(summaries))
+        label = records[0].get("rendered_on") or "instance"
+        if label != last_renderer[0]:
+            log.info("Remote render: probes now render on %s (they rendered on %s before)", label, last_renderer[0])
+            last_renderer[0] = label
+
+    def render_sample_set(step: int) -> None:
+        """One plain sample set (no probes) at `step`, on this machine."""
         prompts = samples.prompts or default_sample_prompts(cfg, stage)
         renders = None
         try:
@@ -626,6 +657,181 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             close = getattr(renders, "close", None)
             if callable(close):
                 close()  # a generator left half way runs its clean-up (devices, caches)
+
+    kind = "probe" if scorer is not None else "sample"
+    remote: remoterender.RemoteRenderer | None = None  # while sets may go to a helper on the user's PC (0.10.0)
+    sections: tuple = ()
+
+    def write_prepare() -> None:
+        """prepare/ after the first set this process rendered (amendment 4): from here on sets may be delegated."""
+        model_sec, samples_sec, probes_sec = sections
+        fields = {"model": model_sec, "license_accepted": bool((cfg.model or {}).get("license_accepted")),
+                  "samples": samples_sec,
+                  "probes": None if probes_sec is None else {**probes_sec,
+                                                             "prompts": [dict(p) for p in scorer.prompts]},
+                  "audio_source": _audio_source(cfg, stage, family),
+                  "supports_lyrics": bool(getattr(stage, "supports_lyrics", True))}
+        try:
+            remote.write_prepare(fields, scorer)
+        except Exception:  # remote render never fails the run
+            log.warning("Remote render: could not write prepare/, every set renders here:\n%s", traceback.format_exc())
+            remote.off_reason = "prepare/ could not be written"
+
+    def round_prompts() -> list[dict]:
+        """The set as a round's prompts; `name` is the file stem the stage writes (the same rule as an inline render)."""
+        if scorer is not None:
+            out_prompts = []
+            for seed in probe_cfg.seeds:
+                names = remoterender.stage_names([f"{p['name']}_s{seed}" for p in scorer.prompts])
+                out_prompts += [{"name": n, "caption": p["caption"], "lyrics": p["lyrics"], "probe": p["name"],
+                                 "id": p.get("id") or p["name"], "seed": int(seed), "own": p.get("own")}
+                                for n, p in zip(names, scorer.prompts)]
+            return out_prompts
+        prompts = samples.prompts or default_sample_prompts(cfg, stage)
+        names = remoterender.stage_names([p.get("name") for p in prompts])
+        return [{"name": n, "caption": p.get("caption", ""), "lyrics": p.get("lyrics", ""), "probe": None, "id": None,
+                 "seed": int(samples.seed), "own": None} for n, p in zip(names, prompts)]
+
+    def apply_taken(r, got, score: bool = True) -> None:
+        """A round's songs are in the run's samples folder: list them, and add its score rows (or score the songs here
+        when the PC could not)."""
+        for s in got.samples:
+            written_samples.append(s["path"])
+        if status is not None:
+            status.add_samples([{**s, "path": rel_path(job_root, s["path"])} for s in got.samples])
+        log.info("Remote render: the %s set of step %d came back from %s", r.kind, r.step, got.label)
+        if r.kind != "probe" or scorer is None:
+            return
+        rows = got.rows
+        if rows is None:
+            if not score:
+                return
+            collected = [{"probe": p["probe"], "id": p["id"], "seed": p["seed"], "path": s["path"],
+                          "path_out": rel_path(job_root, s["path"]), "caption": p["caption"], "lyrics": p["lyrics"],
+                          "own": p["own"]} for p, s in zip(r.prompts, got.samples)]
+            log.info("Remote render: scoring the songs of step %d here (the helper does not score)", r.step)
+            try:
+                with eval_mode(nets):
+                    rows = [{**x, "rendered_on": got.label} for x in scorer.score_set(r.step, collected)]
+            except Exception:  # scoring never fails the run
+                log.warning("scoring at step %d failed:\n%s", r.step, traceback.format_exc())
+                return
+        add_rows(r.step, rows)
+
+    def render_round_here(r) -> None:
+        """A round that did not come back usable: rendered (and scored) here from the adapter state it was sent with,
+        the live weights restored after (amendment 8)."""
+        log.info("Remote render: rendering the %s set of step %d here from the weights it was sent with", r.kind, r.step)
+        before = status.data["state"] if status is not None else None
+        if status is not None:
+            status.set_state("sampling")
+        try:
+            with remoterender.swapped_adapter(nets, r.state), eval_mode(nets):
+                if r.kind == "probe" and scorer is not None:
+                    render_probe_set(r.step)
+                else:
+                    render_sample_set(r.step)
+        finally:
+            if status is not None and before in ("training", "sampling", "scoring"):
+                status.set_state(before)
+
+    def finish(r, state: str) -> None:
+        got = remote.settle(r, state)
+        if got is not None:
+            apply_taken(r, got)
+        elif not stop_seen():
+            render_round_here(r)
+
+    def remote_guard(what: str, fn, *args):
+        """MT (review fix): remote render never ends the run. Any error in it (a full GPU in a fallback render, a full
+        disk, a reply nobody expected) turns delegation off for the rest of the run; the rounds still out are dropped,
+        not waited for. Returns fn's result, or None after an error."""
+        try:
+            return fn(*args)
+        except StopRequested:  # a STOP is not a remote failure (review fix)
+            raise
+        except Exception:
+            log.warning("Remote render: %s failed; every set renders here for the rest of the run:\n%s", what,
+                        traceback.format_exc())
+            remote.off_reason = remote.off_reason or f"{what} failed"
+            try:
+                abandon_rounds()  # rounds already back are kept (review fix); the open ones are dropped
+            except Exception:  # noqa: BLE001
+                log.warning("Remote render: the rounds still out were dropped:\n%s", traceback.format_exc())
+                remote.rounds.clear()
+            return None
+
+    def service_rounds(force: bool = True) -> None:
+        for r, state in remote.due(force):
+            finish(r, state)
+
+    def abandon_rounds() -> None:
+        for r, got in remote.abandon_all():
+            apply_taken(r, got, score=False)
+
+    def drain_rounds() -> None:
+        """Before the final set: wait for the rounds still out (while the helper is fresh, up to a cap), else take them
+        back and render them here. A STOP meanwhile abandons them."""
+        for r in list(remote.rounds):
+            if r not in remote.rounds:
+                continue
+            state = remote.wait_for(r, stop_seen)
+            if state == "stopped":
+                abandon_rounds()
+                return
+            finish(r, state)
+
+    def delegate(step: int) -> bool:
+        """Hand the set at `step` to the helper when that is allowed (a set due with two rounds out takes the oldest
+        back first, amendment 1). False: it renders here."""
+        if not remote.can_delegate(kind):
+            return False
+        if len(remote.rounds) >= remoterender.MAX_OUTSTANDING:
+            finish(*remote.take_back_oldest())
+            if not remote.can_delegate(kind):
+                return False
+        try:
+            remote.submit(kind, step, round_prompts(), remoterender.adapter_state(nets), seconds=samples.seconds,
+                          steps=samples.steps, guidance=samples.guidance, seed=samples.seed)
+        except (OSError, ValueError, remoterender.RemoteRenderError) as e:
+            log.info("Remote render: the set at step %d renders here (%s)", step, e)
+            return False
+        log.info("Remote render: the %s set of step %d went to the helper %s; training goes on", kind, step,
+                 remote.label)
+        return True
+
+    def hand_off(step: int) -> bool:
+        """The remote part of a set: rounds that came back are taken, the final set drains first; True when this set
+        went to the helper."""
+        remote.note_set(kind)
+        service_rounds()
+        if step >= loop_cfg.steps:
+            drain_rounds()
+            return False
+        return delegate(step)
+
+    def render_set(step: int, back_to: str) -> None:
+        """One sample (or probe) set at `step` (the nets are already in eval mode under no_grad): handed to the helper
+        when one is ready, else rendered here. The final set always renders here, after the drain."""
+        if step in rendered or stop_seen():
+            return
+        rendered.add(step)
+        if remote is not None:
+            if remote_guard("handing a set to the helper", hand_off, step):
+                return
+            if stop_seen():
+                return
+        if status is not None:
+            status.set_state("sampling")
+        t0 = time.perf_counter()  # MT: perf_counter, monotonic ticks in ~16 ms on Windows
+        if scorer is not None:
+            render_probe_set(step)
+        else:
+            render_sample_set(step)
+        if remote is not None and not stop_seen():
+            remote.note_own(kind, time.perf_counter() - t0)
+            if not remote.prepared and not remote.off_reason:
+                write_prepare()
         if status is not None:
             status.set_state(back_to)
 
@@ -633,6 +839,23 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     if samples is not None and not callable(getattr(stage, "render", None)):
         log.warning("this stage cannot render samples; the samples section is ignored")
         samples = None
+    # MT: the PC loads the model from family and variant only, so a run on its own model files keeps every set here
+    own_files = [k for k in ("dit_dir", "vae_dir", "text_encoder_dir", "model_dir") if (cfg.model or {}).get(k)]
+    if status is not None and remoterender.supported_host():
+        if own_files and cfg.remote_render == "auto" and samples is not None:
+            log.info("Remote render: off, this run uses its own model files (%s) that a PC would not have",
+                     ", ".join(own_files))
+        if cfg.remote_render == "auto" and samples is not None and not own_files:
+            try:
+                sections = _remote_sections(cfg, family, samples, probe_cfg, held_out)
+                remote = remoterender.RemoteRenderer(job_root, cfg.family, sample_rate=_sample_rate(stage, cfg.family))
+                remote.start_run(job_root.name, *sections)
+            except Exception:  # remote render never fails the run
+                log.warning("Remote render: could not publish the run, every set renders here:\n%s",
+                            traceback.format_exc())
+                remote = None
+        else:  # an earlier run's folder in this job folder must not invite a helper
+            shutil.rmtree(remoterender.remote_dir(job_root), ignore_errors=True)
     if samples is not None:
         if scorer is not None:
             # probes always get a step-0 baseline (whatever samples.at_start says); a resumed run reads its baseline
@@ -658,8 +881,12 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         log.info("step %d/%d  loss %.4f  lr %.3g", step, loop_cfg.steps, loss, lr)
         if status is not None:
             status.step(step, loss, lr)
+        if remote is not None and remote.rounds:  # a stat or two, at most once a second
+            remote_guard("taking the helper's rounds", service_rounds, False)
 
     if stop_seen():  # during the step-0 sample set, or while the model loaded
+        if remote is not None:
+            remote.close()
         raise StopRequested("stopped before training")
 
     def on_resume(step: int) -> None:
@@ -684,10 +911,19 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
                        should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
                        every_steps=every_steps, save_steps=save_steps, on_checkpoint=on_checkpoint, on_resume=on_resume)
         stopped = result.stopped
+        if remote is not None:
+            if stopped or stop_seen():
+                remote_guard("dropping the helper's rounds", abandon_rounds)  # never promised: not rendered
+            else:
+                remote_guard("waiting for the helper's last rounds", drain_rounds)
         if samples is not None and not stopped and result.step not in rendered:
             with eval_mode(nets):
                 render_set(result.step, "training")  # the state moves on to exporting just below
     finally:
+        if remote is not None:
+            if remote.stats["rounds"] or remote.stats["taken_back"]:
+                log.info("Remote render: %s", remote.summary())
+            remote.close()  # remote_render/ goes after the final drain (its lora.pt copies are large)
         if scorer is not None:
             scorer.close()  # frees the scorer models
     if stop_seen():  # a STOP on the last step, in the final sample set or before the export ends the run as stopped

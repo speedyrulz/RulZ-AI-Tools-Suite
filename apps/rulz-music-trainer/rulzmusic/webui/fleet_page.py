@@ -5,6 +5,7 @@ and Recycle Bin removal).
 from __future__ import annotations
 
 import asyncio
+import atexit
 import copy
 import ctypes
 import importlib
@@ -17,10 +18,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from nicegui import app as nicegui_app
 from nicegui import background_tasks, run, ui
 
 from . import app as app_mod
 from . import frame as frame_mod
+from .. import renderhelper_ctl
 from . import runconfig, settings, state, vastui
 from .frame import StatusBadge, frame, notify_error, notify_ok
 from .theme import PALETTE, button
@@ -73,6 +76,24 @@ RACE_PLAN: Any | None = None
 RUNREPORT: Any | None = None
 PREFILL: dict[str, Any] = {}
 _REPORT_BUSY: set[str] = set()
+RENDER_HELPERS: Any | None = None  # MT 0.10.0: the "Render on this PC" helpers of this WebUI (tests put a fake here)
+_RENDER_PREF: dict[str, list[str]] = {}  # instance id -> the GPU keys (UUIDs) picked for "Render on this PC"
+
+
+def render_helpers() -> Any:
+    """The "Render on this PC" helpers of this WebUI (renderhelper_ctl.py): one for the whole process. They end when
+    the WebUI shuts down and when the interpreter exits."""
+    global RENDER_HELPERS
+    if RENDER_HELPERS is None:
+        RENDER_HELPERS = renderhelper_ctl.RenderHelpers()
+        nicegui_app.on_shutdown(stop_render_helpers)
+        atexit.register(stop_render_helpers)
+    return RENDER_HELPERS
+
+
+def stop_render_helpers() -> None:
+    if RENDER_HELPERS is not None:
+        RENDER_HELPERS.stop_all()
 
 
 class _TakenSet(set):
@@ -854,6 +875,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         "runs": [],
         "runs_sig": None,
         "mgr_instances": {},
+        "render_wait": set(),
     }
 
     # GPU check 0.9.0: the instance cards and Past runs are redrawn every few seconds while a run trains. A click
@@ -1214,9 +1236,138 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
     ask_download = in_host(ask_download)
     remove_entry = in_host(remove_entry)
 
+    # ------------------------------------------- "Render on this PC" (the helper: rulzmusic.renderhelper)
+    # MT: GPUs are picked and saved by UUID (renderhelper_ctl.gpu_key); the pick is kept for this WebUI process.
+    def render_pref(iid) -> list[str]:
+        return _RENDER_PREF.setdefault(str(iid), [])
+
+    def render_options(gpus: list[dict]) -> dict[str, str]:
+        return {renderhelper_ctl.gpu_key(g): renderhelper_ctl.gpu_label(g) for g in gpus}
+
+    def set_gpu_options(gpus: list[dict]) -> None:
+        """Every MT card's GPU select shows the listing; the saved picks that are still on this PC stay picked."""
+        options = render_options(gpus)
+        for cw in page_state["cards"].values():
+            sel = cw.get("render_gpu")
+            if sel is None:
+                continue
+            cw["render_quiet"] = True  # the select's own change is not a new pick
+            try:
+                sel.set_options(options, value=[k for k in render_pref(cw["iid"]) if k in options])
+            finally:
+                cw["render_quiet"] = False
+
+    def on_gpu_pick(w: dict, iid: int, value: Any) -> None:
+        if not w.get("render_quiet"):
+            _RENDER_PREF[str(iid)] = list(value or [])
+
+    def make_render_controls(iid: int, w: dict) -> None:
+        helpers = render_helpers()
+        options = render_options(helpers.cached_gpus())  # only what an earlier listing found: a card runs nothing
+        with ui.column().classes("w-full gap-1"):
+            with ui.row().classes("w-full items-center gap-2"):
+                w["render"] = ui.switch("Render on this PC", value=bool(helpers.running(iid)),
+                                        on_change=lambda e, i=iid: toggle_render(i, bool(e.value))) \
+                    .mark(f"fleet-render-{iid}") \
+                    .tooltip("Renders this run's sample songs and likeness probes on this PC's GPUs, so the rented GPU "
+                             "keeps training. Turning it on lets the helper use the GPUs you picked until you turn it "
+                             "off or close this WebUI.")
+                w["render_gpu"] = ui.select(options, value=[k for k in render_pref(iid) if k in options],
+                                            multiple=True, label="GPUs",
+                                            on_change=lambda e, w=w, i=iid: on_gpu_pick(w, i, e.value)) \
+                    .props("dense outlined options-dense multiple use-chips").classes("w-72") \
+                    .mark(f"fleet-render-gpu-{iid}") \
+                    .tooltip("One or several GPUs. With several, the songs of each round are split between them, and "
+                             "a GPU that fails is left out while the others go on.")
+                w["render_refresh"] = ui.button(icon="refresh", color=None,
+                                                on_click=lambda _, i=iid: list_render_gpus(i)) \
+                    .props("flat dense round").mark(f"fleet-render-refresh-{iid}") \
+                    .tooltip("List this PC's GPUs again")
+            with ui.row().classes("w-full items-center gap-2 no-wrap text-sm"):
+                # the page's own status look (theme.py .rz-status + tone), as on the card's state line
+                with ui.row().classes("rz-status info items-center gap-1 no-wrap") as status_row:
+                    w["render_icon"] = ui.icon("stop_circle").classes("text-base")
+                    w["render_word"] = ui.label("Stopped").mark(f"fleet-render-word-{iid}")
+                w["render_status"] = status_row
+                w["render_text"] = ui.label("").classes("rz-hint min-w-0").mark(f"fleet-render-text-{iid}")
+
+    async def list_render_gpus(iid: int) -> None:
+        gpus, err = await run.io_bound(render_helpers().list_gpus, True)
+        set_gpu_options(gpus)
+        if err:
+            ui.notify(err, type="warning", multi_line=True)
+
+    async def toggle_render(iid: int, on: bool) -> None:
+        if iid in page_state["render_wait"]:
+            return
+        page_state["render_wait"].add(iid)  # refresh must not flip the switch back while this works
+        switch = (page_state["cards"].get(iid) or {}).get("render")
+        if switch is not None:  # review fix: no second click while this one works (it would be lost)
+            switch.disable()
+        try:
+            await switch_render(iid, on)
+        finally:
+            page_state["render_wait"].discard(iid)
+            switch = (page_state["cards"].get(iid) or {}).get("render")  # (the card may have been redrawn)
+            if switch is not None:
+                switch.enable()
+
+    async def switch_render(iid: int, on: bool) -> None:
+        helpers = render_helpers()
+        w = page_state["cards"].get(iid) or {}
+        if on == bool(helpers.running(iid)):
+            return
+        if not on:
+            await run.io_bound(helpers.stop, iid)
+            ui.notify(f"Instance {iid}: rendering on this PC is off.", type="info")
+            return
+        saved = list(render_pref(iid))
+        gpus, err = await run.io_bound(helpers.list_gpus)
+        set_gpu_options(gpus)
+        picked = [g for g in gpus if renderhelper_ctl.gpu_key(g) in saved]
+        if not picked:
+            if err:
+                text = err
+            elif saved:
+                text = "The GPU(s) you picked are no longer on this PC. Pick the GPU(s) to render on, then turn this on."
+            else:
+                text = "Pick the GPU(s) to render on first, then turn this on."
+            ui.notify(text, type="warning", multi_line=True)
+            if "render" in w:
+                w["render"].value = False
+            return
+        try:
+            await run.io_bound(helpers.start, iid, picked)
+        except renderhelper_ctl.Refused as e:
+            ui.notify(str(e), type="warning", multi_line=True)
+            if "render" in w:
+                w["render"].value = False
+            return
+        where = " and ".join(f"{g['name']} (GPU {g['index']})" for g in picked)
+        ui.notify(f"Instance {iid}: rendering on {where} while this WebUI runs.", type="positive", multi_line=True)
+
+    def fill_render(w: dict, iid: int) -> None:
+        if "render" not in w:
+            return
+        v = render_helpers().view(iid)
+        running = bool(v.get("running"))
+        if w["render"].value != running and iid not in page_state["render_wait"]:
+            w["render"].value = running
+        w["render_gpu"].set_enabled(not running)
+        tone = {"ok": "ok", "warn": "warn", "err": "danger"}.get(v.get("level") or "", "info")
+        w["render_icon"].props(f'name={v.get("icon") or "stop_circle"}')
+        w["render_status"].classes(replace=f"rz-status {tone} items-center gap-1 no-wrap")
+        w["render_word"].text = v.get("word") or "Stopped"
+        # the chosen GPU's name shows while the helper runs: turning the switch on was the consent to use it
+        parts = [p for p in (v.get("gpu_name") if running else "", v.get("text")) if p]
+        w["render_text"].text = " \u00b7 ".join(parts)
+
+    toggle_render = in_host(toggle_render)  # the cards are redrawn while a run trains (see in_host)
+    list_render_gpus = in_host(list_render_gpus)
+
     def make_instance_card(inst: dict, is_rt: bool) -> dict[str, Any]:
         iid = inst["id"]
-        w: dict[str, Any] = {"is_rt": is_rt}
+        w: dict[str, Any] = {"is_rt": is_rt, "iid": iid}
         with ui.card().props("flat").classes("rulz-card w-full gap-2 p-4").mark(f"fleet-card-{iid}"):
             with ui.row().classes("w-full items-center gap-2 no-wrap"):
                 ui.label(inst.get("label") or f"Instance {iid}").classes("rz-card-title")
@@ -1265,6 +1416,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                             fl.remove_instance, i, ok=f"Instance {i} removed; its runs stay on record"
                         ),
                     ).mark(f"fleet-remove-instance-{iid}")
+            if not is_rt:  # MT 0.10.0: RulZ AI Trainer's own WebUI has its own helper
+                make_render_controls(iid, w)
         return w
 
     def fill_instance_card(w: dict[str, Any], inst: dict) -> None:
@@ -1379,6 +1532,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         current_runs()
         for inst in instances:
             fill_instance_card(page_state["cards"][inst["id"]], inst)
+            fill_render(page_state["cards"][inst["id"]], inst["id"])
         no_instances.set_visibility(not instances)
 
     def draw_pulls() -> None:
@@ -2098,6 +2252,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 card_w = page_state["cards"].get(inst["id"])
                 if card_w:
                     card_w["machine"].set_text(fleet_machine_line(inst))
+                    fill_render(card_w, inst["id"])  # the helper's state changes without the instance changing
         if changed("queue", [q, [(i["id"], i.get("label"), i.get("gpu"), i.get("state")) for i in instances]]):
             draw_queue(view)
         if changed("settings", view.get("settings") or {}):
@@ -2145,6 +2300,8 @@ __all__ = [
     "is_rt_instance",
     "plan_for_queue",
     "prefill_add",
+    "render_helpers",
+    "stop_render_helpers",
     "queue_entry_description",
     "register_routes",
     "run_report_generate",
