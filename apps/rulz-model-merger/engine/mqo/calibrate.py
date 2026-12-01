@@ -172,6 +172,22 @@ def register_job_files(files: dict) -> None:
         comfy_env.register_folder(ef["comfy_folder"], Path(ef["path"]).parent)
 
 
+def rejection_message(error, node_errors, custom_nodes_loaded: bool) -> str:
+    """ComfyUI's reason for refusing a workflow; a missing node type says how to get it."""
+    if isinstance(error, dict) and error.get("type") == "missing_node_type":
+        extra = error.get("extra_info") or {}
+        cls = extra.get("class_type") or "?"
+        title = extra.get("node_title") or cls
+        nid = extra.get("node_id") or "?"
+        if not custom_nodes_loaded:
+            return (f"workflow rejected by ComfyUI: node {nid} ({title}, class {cls}) comes from a custom node pack, "
+                    "and custom nodes are not loaded. Turn on 'Load my custom nodes' on the Server page "
+                    "and measure again, or remove that node from the workflow.")
+        return (f"workflow rejected by ComfyUI: node {nid} ({title}, class {cls}) is not installed in this ComfyUI "
+                "(or its node pack failed to load). Install the node pack, or remove that node from the workflow.")
+    return f"workflow rejected by ComfyUI: {error} {node_errors}"
+
+
 # --- running a workflow in-process ---------------------------------------------------------------
 class _StubServer:
     """Stands in for ComfyUI's PromptServer: swallows every message."""
@@ -213,7 +229,7 @@ class WorkflowRunner:
         pid = str(uuid.uuid4())
         valid, error, outputs, node_errors = asyncio.run(self._execution.validate_prompt(pid, prompt, None))
         if not valid:
-            raise RuntimeError(f"workflow rejected by ComfyUI: {error} {node_errors}")
+            raise RuntimeError(rejection_message(error, node_errors, comfy_env.state().get("custom_nodes", False)))
         self._last_prompt = prompt
         self.executor.execute(prompt, pid, {}, outputs)
         if not self.executor.success:

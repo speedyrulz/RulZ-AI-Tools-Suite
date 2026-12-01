@@ -726,6 +726,22 @@ describe('video workflows', () => {
     expect(t['92'].class_type).toBe('SaveVideo') // the template itself is untouched
   })
 
+  it('bypasses device pickers when measuring (mqo picks the GPU)', () => {
+    const t = videoTemplate()
+    t['171'] = { class_type: 'SelectModelDevice', inputs: { device: 'gpu:1', model: ['166', 0] } }
+    t['173'] = { class_type: 'SelectVAEDevice', inputs: { device: 'gpu:1', vae: ['119', 0] } }
+    t['126'].inputs.model = ['171', 0]
+    t['122'].inputs.vae = ['173', 0]
+    t['136'].inputs.vae = ['173', 0]
+    const wf = buildMeasureWorkflow(t, inspectTemplate(t, 'v.json'), 'x') as Api
+    expect(wf['171']).toBeUndefined()
+    expect(wf['173']).toBeUndefined()
+    expect(wf['126'].inputs.model).toEqual(['166', 0])
+    expect(wf['122'].inputs.vae).toEqual(['119', 0])
+    expect(wf['136'].inputs.vae).toEqual(['119', 0])
+    expect(t['126'].inputs.model).toEqual(['171', 0])
+  })
+
   it('turns a grid cell into a frame preview too', () => {
     const t = videoTemplate()
     const p = buildModelFilePrompt(t, inspectTemplate(t, 'v.json'), 'other.safetensors', 'a dog', 5) as Api
