@@ -672,6 +672,11 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
                   "audio_source": _audio_source(cfg, stage, family),
                   "supports_lyrics": bool(getattr(stage, "supports_lyrics", True))}
         try:
+            fields["env"] = {"gpu": torch.cuda.get_device_name(torch.cuda.current_device()) if torch.cuda.is_available() else "",
+                             "torch": str(torch.__version__)}
+        except Exception:  # environment diagnostics must never prevent preparation
+            pass
+        try:
             remote.write_prepare(fields, scorer)
         except Exception:  # remote render never fails the run
             log.warning("Remote render: could not write prepare/, every set renders here:\n%s", traceback.format_exc())
