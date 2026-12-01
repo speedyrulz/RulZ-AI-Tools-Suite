@@ -213,6 +213,9 @@ def test_prepare_is_written_after_the_first_set_with_the_references(songs, fake_
     assert {"refs.npz", "refs.json", "prepare.json"} <= set(seen["refs"])
     assert p["protocol"] == rr.PROTOCOL and p["run_token"] == seen["run"]["run_token"]
     assert p["recipe_hash"] == seen["run"]["recipe_hash"] == rr.recipe_hash(p["model"], p["samples"], p["probes"])
+    assert p["env"] == {"gpu": "", "torch": str(torch.__version__)}
+    without_env = {k: v for k, v in p.items() if k != "env"}
+    assert rr.recipe_hash(without_env["model"], without_env["samples"], without_env["probes"]) == p["recipe_hash"]
     assert p["render_hash"] == rr.render_hash("fake") and p["sample_rate"] == RATE
     assert p["model"]["variant"] == "v1" and "files" not in p
     assert p["samples"] == {"seconds": 1.0, "steps": 50, "guidance": 7.0, "seed": 42}

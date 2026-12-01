@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rulzmusic"
-version = "0.10.0"
+version = "0.10.1"
 description = "RulZ Music Trainer: LoRA trainer for music and audio models."
 requires-python = ">=3.10"
 dependencies = [

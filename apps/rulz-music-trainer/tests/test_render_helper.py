@@ -360,9 +360,73 @@ def test_self_check_mismatch_is_not_ready_and_frees_the_model(world):
 
 def test_self_check_inside_the_tolerance_passes(world):
     w = world
-    w.renderer.from_start = 1.0 - rh.SELFCHECK_TOLERANCE / 2
+    w.renderer.from_start = 1.0 - rh.SELFCHECK_MEDIAN / 2
     ready_state(w)
     assert read_json(w.base / "prepare/ready.json")["selfcheck"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("values,passes", [
+    ([0.0010, 0.0012, 0.0014, 0.0016, 0.0018, 0.002, 0.01, 0.0203], True),
+    ([0.031] * 8, False),
+    ([0.001] * 7 + [0.081], False),
+])
+def test_self_check_distribution_and_diagnostics(world, values, passes):
+    w = world
+    w.prep["probes"]["seeds"] = [1, 2, 3, 4]
+    w.prep["env"] = {"gpu": "instance GPU", "torch": "instance torch"}
+    baseline = {p["id"]: {str(seed): {"style_train": 0.2, "wer": 0.4} for seed in [1, 2, 3, 4]}
+                for p in PROBES}
+    (w.base / "prepare/refs.json").write_text(json.dumps({"baseline": baseline}), encoding="utf-8")
+    score = w.renderer.score
+
+    def scores(rnd, renders):
+        rows = score(rnd, renders)
+        for row, distance in zip(rows, values):
+            row.update(from_start=1.0 - distance, wer=0.3)
+        return rows
+
+    w.renderer.score = scores
+    w.write_prepare()
+    h = w.make()
+    path = w.base / ("prepare/ready.json" if passes else "prepare/not_ready.json")
+    drive(h, path.exists)
+    data = read_json(path)
+    check = data["selfcheck"]
+    assert check["status"] == ("ok" if passes else "failed")
+    assert check["songs"] == 8 and check["limits"] == {"median": 0.02, "max": 0.08}
+    assert [d["distance"] for d in check["distances"]] == values
+    assert check["median_distance"] == pytest.approx((sorted(values)[3] + sorted(values)[4]) / 2, abs=0.00005)
+    assert check["max_distance"] == max(values)
+    assert check["offsets"][0] == {"probe": "in_style", "seed": 1, "style_train": 0.3, "wer": -0.1}
+    assert check["pc"] == {"gpu": "Fake 4090", "torch": str(torch.__version__)}
+    assert check["instance"] == w.prep["env"]
+    if not passes:
+        assert "median" in data["reason"] and "worst" in data["reason"]
+        assert "0.02 and 0.08" in data["reason"] and h.next_prepare == float("inf")
+
+
+def test_self_check_counts_identical_renders_once(world):
+    w = world
+    original = w.prep["probes"]["prompts"][0]
+    duplicate = {**original, "name": "duplicate", "id": "duplicate"}
+    w.prep["probes"]["prompts"] = [original, duplicate, PROBES[1]]
+    w.prep["probes"]["seeds"] = [42]
+    score = w.renderer.score
+
+    def scores(rnd, renders):
+        rows = score(rnd, renders)
+        for row, distance in zip(rows, [0.01, 0.01, 0.04]):
+            row["from_start"] = 1.0 - distance
+        return rows
+
+    w.renderer.score = scores
+    w.write_prepare()
+    h = w.make()
+    path = w.base / "prepare/not_ready.json"
+    drive(h, path.exists)
+    check = read_json(path)["selfcheck"]
+    assert check["songs"] == 2 and check["median_distance"] == 0.025
+    assert [d["probe"] for d in check["distances"]] == ["in_style", "neutral"]
 
 
 def test_self_check_without_a_clap_score_is_skipped_and_says_so(world):
