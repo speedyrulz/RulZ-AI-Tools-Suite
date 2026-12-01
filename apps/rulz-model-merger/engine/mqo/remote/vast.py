@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -275,8 +276,8 @@ def _plan_inputs(job_path, job):
             local = local.resolve()
             if not local.is_file():
                 raise FileNotFoundError("Input file not found: " + local.name)
-        ext = local.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", local.suffix) else ""
-        remote_path = f"{REMOTE}/inputs/{index}{ext}"
+        filename = _segment(item["name"] if item.get("name") is not None else local.name, "input name")
+        remote_path = f"{REMOTE}/inputs/{index}/{filename}"
         item["source"] = remote_path
         uploads.append((local, remote_path))
     specs = sources.input_file_specs(job)
@@ -657,6 +658,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         copy_file(Path(__file__).resolve().parents[1], f"root@{host}:{REMOTE}/", recursive=True)
                         copy_file(workflow, f"root@{host}:{REMOTE}/workflow.json")
                         for local, remote_path in uploads:
+                            remote("mkdir -p " + shlex.quote(remote_path.rsplit("/", 1)[0]))
                             copy_file(local, f"root@{host}:{remote_path}")
                         from mqo import packs
                         total = 0

@@ -3,6 +3,7 @@ import hashlib
 import os
 import re
 import shutil
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -241,6 +242,20 @@ def resolve_job_files(job, models_root):
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             raise
+    for index, (item, path) in enumerate(zip(extras, paths[1:]), 1):
+        name = item.get("name")
+        if name and path.name != name and item["source"] not in ("local",) and not item["source"].startswith(("hf:", "hf-bucket:", "civitai:", "http://", "https://")):
+            if not isinstance(name, str) or name in (".", "..") or Path(name).name != name or "\\" in name:
+                raise ValueError("Invalid destination filename")
+            link = Path(tempfile.mkdtemp(prefix="mqo-file-")) / name
+            try:
+                link.symlink_to(path.resolve())
+            except (OSError, NotImplementedError):
+                try:
+                    os.link(path, link)
+                except (OSError, NotImplementedError):
+                    shutil.copy2(path, link)
+            paths[index] = link
     return {"model": paths[0], "extra_files": [
         {"comfy_folder": item["comfy_folder"], "name": item.get("name") or path.name, "path": path}
         for item, path in zip(extras, paths[1:])]}

@@ -145,9 +145,11 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
           })
         }
       }
-    } else if (/loader/i.test(n.class_type)) {
-      for (const [k, v] of Object.entries(n.inputs)) {
-        if (/_name\d*$/.test(k) && typeof v === 'string' && MODEL_EXT.test(v)) unknown.add(n.class_type)
+    } else {
+      // Any other node that names a model file (a loader of a node pack, or a patch with its own file such as a
+      // preview VAE): the file is neither checked nor sent, so say so.
+      for (const v of Object.values(n.inputs)) {
+        if (typeof v === 'string' && !/[\r\n]/.test(v) && MODEL_EXT.test(v.trim())) unknown.add(n.class_type)
       }
     }
   }

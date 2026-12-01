@@ -742,6 +742,15 @@ describe('video workflows', () => {
     expect(t['126'].inputs.model).toEqual(['171', 0])
   })
 
+  it('bypasses the preview-only KJ model patch, which names a preview VAE a rental does not have', () => {
+    const t = videoTemplate()
+    t['160'] = { class_type: 'ModelPreviewOverrideKJ', inputs: { tiny_vae: 'taeh3.safetensors', preview_fps: 12, model: ['166', 0] } }
+    t['126'].inputs.model = ['160', 0]
+    const wf = buildMeasureWorkflow(t, inspectTemplate(t, 'v.json'), 'x') as Api
+    expect(wf['160']).toBeUndefined()
+    expect(wf['126'].inputs.model).toEqual(['166', 0])
+  })
+
   it('turns a grid cell into a frame preview too', () => {
     const t = videoTemplate()
     const p = buildModelFilePrompt(t, inspectTemplate(t, 'v.json'), 'other.safetensors', 'a dog', 5) as Api

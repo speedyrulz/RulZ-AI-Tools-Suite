@@ -185,6 +185,23 @@ def rejection_message(error, node_errors, custom_nodes_loaded: bool) -> str:
                     "and measure again, or remove that node from the workflow.")
         return (f"workflow rejected by ComfyUI: node {nid} ({title}, class {cls}) is not installed in this ComfyUI "
                 "(or its node pack failed to load). Install the node pack, or remove that node from the workflow.")
+    if isinstance(error, dict) and error.get("type") == "prompt_outputs_failed_validation" and isinstance(node_errors, dict):
+        messages = []
+        file_inputs = {"lora_name", "unet_name", "vae_name", "clip_name", "ckpt_name", "tiny_vae", "model_name", "image"}
+        for nid in sorted(node_errors, key=str):
+            node = node_errors[nid]
+            if not isinstance(node, dict):
+                continue
+            for problem in node.get("errors", []):
+                extra = problem.get("extra_info") or {}
+                name = extra.get("input_name") or "?"
+                prefix = f"node {nid} ({node.get('class_type') or '?'}): "
+                if problem.get("type") == "value_not_in_list" and (name.endswith("_name") or name in file_inputs):
+                    messages.append(prefix + f"{name} '{extra.get('received_value')}' is not on this machine")
+                else:
+                    messages.append(prefix + f"{name}: {problem.get('details') or problem.get('message') or ''}")
+        if messages:
+            return "workflow rejected by ComfyUI: " + "; ".join(messages)
     return f"workflow rejected by ComfyUI: {error} {node_errors}"
 
 
