@@ -24,7 +24,7 @@ def sdxl(**kw) -> TrainConfig:
 
 
 def test_every_table_key_is_a_train_config_field():
-    for family in ("sdxl", "moss_image", "pan2"):
+    for family in ("sdxl", "moss_image", "pan2", "wan22_5b"):
         for key, rule in caps.rules_for(family).items():
             assert key in FIELDS and rule.key == key
             assert rule.reason and rule.default is not None or rule.default in (0, False, 0.0, "")
@@ -35,7 +35,7 @@ def test_every_table_key_is_a_train_config_field():
 
 
 def test_video_families_are_the_one_list():
-    assert tuple(VIDEO_ARCHS) == caps.VIDEO_FAMILIES == ("pan2", "minimax_h3")
+    assert tuple(VIDEO_ARCHS) == caps.VIDEO_FAMILIES == ("pan2", "minimax_h3", "wan22_5b")
     assert not set(caps.FRAME_KEYS) & set(caps.rules_for("pan2"))
     assert set(caps.FRAME_KEYS) <= set(caps.rules_for("moss_image"))
 

@@ -46,7 +46,10 @@ RENDER_SOURCES = ["probeworker.py", "remoterender.py", "trainer.py", "archs.py",
 FAMILY_DIRS = {"moss_image": "moss", "fibo2": "fibo", "krea2": "krea2", "qwen_image21": "qwen21",
                "flux3_klein": "flux3", "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4",
                "minimax_h3": "h3", "p_h3_image": "ph3", "minimax_h3_image": "h3image", "pan2": "pan2",
-               "sdxl": "sdxl", "zimage": "zimage"}
+               "sdxl": "sdxl", "zimage": "zimage", "wan22_5b": "wan22"}
+# other families' folders whose code a family's renders run as well: Wan 2.2 re-exports PAN 2's VAE (pan2/loading.py,
+# its wan22_vae_config.json) and imports pan2/model.py's timestep embedding
+FAMILY_EXTRA_DIRS = {"wan22_5b": ("pan2",)}
 # the config fields that change a render's pictures (the rest of the config is training, not rendering)
 RECIPE_FIELDS = ("model_arch", "model_source", "model_path", "model_file_quant", "transformer_quant",
                  "sample_model_path", "sample_model_quant", "turbo_lora", "turbo_lora_strength", "sample_lora",
@@ -73,11 +76,15 @@ def family_dir(family: str) -> str:
 
 
 def render_sources(family: str) -> list[Path]:
-    """The files render_hash covers: RENDER_SOURCES that exist, then the family's folder (every .py in it), sorted."""
+    """The files render_hash covers: RENDER_SOURCES that exist, then the family's folder (every .py in it), sorted,
+    then the folders it borrows code from (FAMILY_EXTRA_DIRS: every .py and .json in them), sorted."""
     files = [PACKAGE / name for name in RENDER_SOURCES if (PACKAGE / name).is_file()]
     folder = PACKAGE / family_dir(family)
     if folder.is_dir():
         files += sorted(folder.rglob("*.py"), key=lambda p: p.relative_to(PACKAGE).as_posix())
+    for extra in FAMILY_EXTRA_DIRS.get(family, ()):
+        borrowed = [p for p in (PACKAGE / extra).rglob("*") if p.suffix in (".py", ".json") and p not in files]
+        files += sorted(borrowed, key=lambda p: p.relative_to(PACKAGE).as_posix())
     return files
 
 

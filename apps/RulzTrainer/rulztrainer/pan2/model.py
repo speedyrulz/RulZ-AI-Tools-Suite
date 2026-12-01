@@ -369,6 +369,9 @@ class PAN2Transformer(nn.Module):
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses), on the latent cells
         if clip:
+            if taps is not None:  # a still before it left its grid on the attention: no tap runs on a clip
+                for blk in self.transformer_blocks:
+                    blk.attn.rz_grid = None
             taps = None
         if taps is not None:
             for blk in self.transformer_blocks:

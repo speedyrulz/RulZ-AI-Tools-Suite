@@ -92,6 +92,7 @@ N_BLOCKS["minimax_h3_image"] = 50  # MiniMax-H3-Image: H3's transformer without 
 EXTRA_TARGETS["token_refiner"] = (("minimax_h3", "p_h3_image", "minimax_h3_image"),
                                   EXTRA_TARGETS["token_refiner"][1])
 N_BLOCKS["pan2"] = 44  # PAN 2: 44 joint blocks; its 4 text-refiner blocks are a LoRA target of their own
+N_BLOCKS["wan22_5b"] = 30  # Wan 2.2 TI2V-5B: 30 transformer blocks
 EXTRA_TARGETS["token_refiner"] = (EXTRA_TARGETS["token_refiner"][0] + ("pan2",),
                                   "the token-refiner blocks over the text (MiniMax H3: 2, which musubi-tuner leaves "
                                   "out and the training adapters train; PAN 2: 4)")
@@ -7572,6 +7573,9 @@ MODEL_GB["minimax_h3_image"] = {"bf16": 40.2, "int8": 21.0, "nvfp4": 12.5}
 # PAN 2: the diffusers folder's transformer is 67.6 GB (bf16 with fp32 norm projections); the converted files with
 # those layers quantized too are 29.4 GB (PAN2_int8_convrot_full) and 16.6 GB (PAN2_nvfp4)
 MODEL_GB["pan2"] = {"bf16": 67.6, "int8": 29.4, "nvfp4": 16.6}
+# Wan 2.2 TI2V-5B (5B weights, 30 blocks): estimates, not yet measured on hardware. Transformer bf16 ~10 GB, int8
+# ~5 GB, nvfp4 ~3 GB (Comfy-Org fp16 file 10.0 GB; UMT5-XXL fp16 11.4 / fp8 6.7 / int8 5.7 GB; Wan 2.2 VAE 1.4 GB)
+MODEL_GB["wan22_5b"] = {"bf16": 10.0, "int8": 5.0, "nvfp4": 3.0}
 STEP_HEADROOM_GB = 4.5  # set for the default run's adapter; a bigger one adds runplan.adapter_extra_gb on top
 H3_PLAN_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")  # planned by h3_recommendations (21 GB, 50 blocks)
 # Adapter keys of the wizard's picks that change what the adapter holds (runplan.adapter_gb reads them)
@@ -7621,7 +7625,7 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
     if fam == "sdxl":
         return "int8" if quant in ("int8", "int8_convrot") else "bf16"
     if quant == "auto":
-        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage"):  # their float files are quantized for the memory
+        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b"):  # their float files are quantized for the memory
             quant = "bf16" if model_file_quant == "bf16" else "int8"
             quant = "nvfp4" if model_file_quant == "nvfp4_mixed" else quant  # Ideogram 4's 5.5 GB file
         elif vram is None:
@@ -7635,6 +7639,7 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      # Fizgig's measured peaks (rank 16, 1 MP, checkpointing, preview included): bf16 17.2, int8 12.3,
                      # nf4 10.1 GB -> bf16 from 22 GB, int8 from 10 GB, else nvfp4 (zimage/loading.py's auto)
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
+                     "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
                      "ideogram4": "bf16" if vram >= 30 else "int8" if vram >= 15 else "nvfp4"}.get(fam, "bf16")
     return {"int8_convrot": "int8", "none": "bf16"}.get(quant, quant)
 
@@ -7652,7 +7657,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "sdxl", "zimage")
+                      "sdxl", "zimage", "wan22_5b")
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -7663,7 +7668,7 @@ def measured_quant(fam: str, model_source: str, model_file_quant: str, vram: flo
     it must not be taken for the same model. Unknown: auto on a repo of a family with no rule by card size, and
     auto on a bf16 file of a family that quantizes it for the card."""
     if quant == "auto":
-        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage")
+        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b")
         if from_file and model_file_quant == "bf16" and fam in QUANTIZED_FROM_BF16:
             return None
         if not from_file and fam not in AUTO_QUANT_BY_CARD:
@@ -7890,6 +7895,14 @@ MODEL_NOTES["SDXL-Base-1.0"] = (
                     "about 7 GB to download; captions read 77 tokens. To train a fine-tune of it, keep this pick and set its "
                     "all-in-one .safetensors checkpoint under Single files (nothing is downloaded from Comfy-Org for "
                     "SDXL). LoRAs are saved in kohya's format and load in ComfyUI. Not yet run on the real model.")
+MODEL_NOTES["Wan 2.2 TI2V-5B"] = (
+    "Experimental", "Wan-AI's Wan 2.2 TI2V-5B (5B, 30 blocks): text-to-video LoRAs trained on still images as "
+                    "one-frame videos and on video clips (4k + 1 frames at 24 fps, sizes multiples of 32; "
+                    "image-to-video is not supported in this version). Apache-2.0, not gated. Comfy-Org's single "
+                    "files: transformer fp16 (10.0 GB; estimates: ~10 GB bf16, ~5 GB int8), UMT5-XXL text encoder "
+                    "(fp16 11.4 GB, fp8 6.7 GB, or int8 5.7 GB; 512 tokens), and the Wan 2.2 VAE (1.4 GB, shared "
+                    "with PAN 2). LoRAs are saved in ComfyUI's format. Not yet tested on the real model or in "
+                    "ComfyUI.")
 
 
 def zimage_variant_of(variant: str, model_path: str) -> str:
@@ -7946,6 +7959,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     ideo = cfg.arch_name() == "ideogram4"
     sdxl = cfg.arch_name() == "sdxl"
     zimage = cfg.arch_name() == "zimage"
+    wan22 = cfg.arch_name() == "wan22_5b"
     zi_turbo = zimage and zimage_variant_of(getattr(cfg, "zimage_variant", "auto"),
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
@@ -8017,6 +8031,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                           "(a 1 MP LoRA step peaked at 17.2 GB), int8 (6.2 GB; peak 12.3 GB) from 11 GB "
                                           "with block swap on a 12 GB card, else nvfp4" + zi_note)
         r["text_encoder_quant"] = ("auto", "Qwen3-4B (bf16 8 GB) runs as it is from 12 GB, else int8 ConvRot (half)")
+    elif wan22:
+        r["transformer_quant"] = ("auto", "Wan 2.2 TI2V-5B (estimates: bf16 ~10 GB, int8 ~5 GB, nvfp4 ~3 GB) picks "
+                                          "for the memory it runs in: bf16 from 20 GB, int8 from 10 GB, else nvfp4")
+        r["text_encoder_quant"] = ("auto", "UMT5-XXL (fp16 11.4 GB, fp8 6.7 GB, int8 5.7 GB; estimates) runs in bf16 "
+                                           "from 20 GB, else int8 ConvRot")
     elif klein2:
         r["transformer_quant"] = ("auto", "FLUX.2 Klein (bf16 17 GB) picks for the memory it runs in: bf16 from 30 GB, "
                                           "int8 (9.6 GB) from 18 GB, else nvfp4 (5.6 GB)")
@@ -8249,6 +8268,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                                "ai-toolkit and Tongyi use shift 3 too)")
         r["timestep_shift"] = (1.0, "leave it at 1: the reference timesteps already carry Z-Image's shift of 3, and "
                                     "this setting would be applied on top of it")
+    elif wan22:
+        r["timestep_sampling"] = ("reference", "logit-normal draws with Wan 2.2's shift of 5 built in")
+        r["timestep_shift"] = (1.0, "leave it at 1: the reference timesteps already carry Wan 2.2's shift of 5")
     elif moss and character:  # over the identity recipe's logit_normal (the wizard applies it: MODEL_WIZARD_AUTO)
         r["timestep_sampling"] = ("reference", "MOSS-Image's own high-noise training curve (sigma = 1 - sigmoid(Z), Z "
                                                "~ N(-1.09, 0.95), median sigma about 0.75). Community: the best posted "
@@ -8330,6 +8352,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_steps"] = (25, "ComfyUI's Z-Image template and Fizgig's Base samples: 25 steps (Tongyi's own run "
                                  "28-50)")
         r["sample_cfg"] = (4.0, "the Z-Image template's CFG 4 for Base, with a negative prompt")
+    elif wan22:
+        r["sample_steps"] = (40, "Wan 2.2 TI2V-5B flow-match Euler preview (shift 5.0; Wan's own pipeline uses UniPC)")
+        r["sample_cfg"] = (5.0, "Wan 2.2 TI2V-5B guidance scale (5.0)")
     elif klein2_4b and cfg.turbo_lora in ("auto", ""):  # no turbo LoRA exists for Klein 4B
         r["sample_steps"] = (50, "the diffusers Klein pipeline's 50 steps for Klein 4B Base (the distilled Klein 4B as "
                                  "the sampling model takes 4)")
@@ -8817,6 +8842,11 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         out.append(("info", "FLUX.2 Klein 4B is Apache 2.0 and not gated (the 9B is non-commercial and gated): no "
                             "Hugging Face login is needed for its repos or for Comfy-Org/Flux-2-Klein-4B. This trains "
                             "text-to-image LoRAs, not edit LoRAs."))
+    elif cfg.arch_name() == "wan22_5b":
+        out.append(("info", "Wan 2.2 TI2V-5B is Apache-2.0 and not gated: no Hugging Face login is needed for "
+                            "Wan-AI's diffusers repo or Comfy-Org's single files. Trains text-to-video LoRAs only "
+                            "(image-to-video is not supported). Not yet tested on the real model or in ComfyUI: "
+                            "check the first samples."))
     if cfg.multi_gpu != "off" and n_gpus < 2:
         out.append(("error", "Multi-GPU is on, but only one GPU was found."))
     no_likeness = goal in NO_LIKENESS_GOALS  # a style or an object: nothing scores the look, so no probes
@@ -10021,14 +10051,16 @@ class Wizard:
                                                            "Qwen3-VL-8B for Qwen-Image 2.1 and "
                                                            "Ideogram 4, Qwen3-VL-32B (cut to 50 layers) for MiniMax "
                                                            "H3 and MiniMax-H3-Image (the same file), P-H3-Image's "
-                                                           "Qwen3-VL-4B with its text connector for P-H3-Image. "
+                                                           "Qwen3-VL-4B with its text connector for P-H3-Image, "
+                                                           "UMT5-XXL for Wan 2.2 TI2V-5B. "
                                                            "SDXL: leave it empty and both CLIP text encoders are "
                                                            "read from the checkpoint above.",
                  "file"),
                 ("vae_file", "VAE file", "The Flux2 VAE for MOSS-Image, FIBO 2.0, both Kleins and Ideogram 4, the "
                                          "Qwen-Image VAE for Krea 2, its own for Qwen-Image 2.1, the video VAE for "
                                          "MiniMax H3 (its audio VAE is found next to it or downloaded), its own "
-                                         "single-frame VAE for P-H3-Image, its own image VAE for MiniMax-H3-Image. "
+                                         "single-frame VAE for P-H3-Image, its own image VAE for MiniMax-H3-Image, "
+                                         "the Wan 2.2 VAE for PAN 2 and Wan 2.2 TI2V-5B. "
                                          "SDXL: leave it empty and the VAE in the checkpoint is used.",
                  "file"),
                 ("tokenizer_path", "Tokenizer folder", "Left empty, the tokenizer is downloaded once (a few MB).",
@@ -17518,7 +17550,7 @@ def build_page(local: bool = True):
                             files_status = hint("")
                             hint("A file left empty is downloaded on the first run, from Comfy-Org's ComfyUI repackages "
                                  "(MOSS-Image, Krea 2, FIBO 2.0, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and "
-                                 "H3-Image, Z-Image, FLUX.2 Klein 4B). Exceptions: FLUX 3 Klein comes from "
+                                 "H3-Image, Z-Image, FLUX.2 Klein 4B, Wan 2.2 TI2V-5B). Exceptions: FLUX 3 Klein comes from "
                                  "black-forest-labs/flux-3-image-klein-comfy (gated); FLUX.2 Klein 9B's diffusion "
                                  "file from BFL (gated), its text encoder and VAE from Comfy-Org; P-H3-Image from "
                                  "PrunaAI; SDXL is one stabilityai checkpoint; PAN 2 has none (make them with "
@@ -17532,13 +17564,14 @@ def build_page(local: bool = True):
                                                             "Krea 2, FIBO 2.0, FLUX 3 Klein, P-H3-Image. Qwen3-VL-8B: "
                                                             "Qwen-Image 2.1, Ideogram 4. Qwen3-8B: FLUX.2 Klein 9B. "
                                                             "Qwen3-4B: Klein 4B, Z-Image. Qwen3-VL-32B: MiniMax H3 and "
-                                                            "H3-Image. SDXL: the checkpoint's own.")
+                                                            "H3-Image. UMT5-XXL: Wan 2.2 TI2V-5B. SDXL: the "
+                                                            "checkpoint's own.")
                             path_input(f, "vae_file", "VAE file (optional)", "file", "", "w-[40rem]") \
                                 .tooltip("Empty: downloaded. Flux2 VAE: FIBO 2.0, FLUX 3 Klein, both FLUX.2 Kleins, "
                                          "Ideogram 4 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2. "
-                                         "FLUX.1 VAE (ae.safetensors): Z-Image. Qwen-Image 2.1, MiniMax H3, H3-Image "
-                                         "and P-H3-Image: their own. SDXL: the checkpoint's own (nothing is "
-                                         "downloaded).")
+                                         "FLUX.1 VAE (ae.safetensors): Z-Image. Wan 2.2 VAE: PAN 2, Wan 2.2 TI2V-5B. "
+                                         "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL: the "
+                                         "checkpoint's own (nothing is downloaded).")
                             path_input(f, "tokenizer_path", "Tokenizer folder (optional)", "dir", "", "w-[40rem]") \
                                 .tooltip("Empty: downloaded with the model.")
                         with fields().bind_visibility_from(
@@ -17884,8 +17917,8 @@ def build_page(local: bool = True):
                                          "(.mp4, .mov, .webm, .mkv, .avi, .m4v) out. More trains every video file of "
                                          "the dataset as a clip of that many frames at 24 frames per second, with "
                                          "its caption file beside it, as for a picture; pictures in the same "
-                                         "dataset still train as stills. PAN 2 rounds down to 4k + 1 (49 is 2 "
-                                         "seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region "
+                                         "dataset still train as stills. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 "
+                                         "(49 is 2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region "
                                          "weights and the identity loss work on pictures only.")
                             w["train_video_mode"] = ui.select(
                                 {"fps": "Real time from the start", "spread": "Spread over the whole video"},
@@ -17898,8 +17931,9 @@ def build_page(local: bool = True):
                                                               value=d.video_resolution, min=0, step=64,
                                                               precision=0).classes("w-64") \
                                 .tooltip("A clip's square-equivalent side (its aspect ratio kept). A clip costs "
-                                         "about a picture per latent frame (PAN 2: one per 4 frames, MiniMax H3: 5 "
-                                         "per 17), so 512 keeps a 2 second clip near a 4 MP picture's memory.")
+                                         "about a picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 "
+                                         "frames, MiniMax H3: 5 per 17), so 512 keeps a 2 second clip near a 4 MP "
+                                         "picture's memory.")
                         video_row.bind_visibility_from(w["model_preset"], "value",
                                                        lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS)
                         with advanced("Captions and cache"):
@@ -18852,6 +18886,11 @@ def build_page(local: bool = True):
                              "published: make them with scripts/pan2/convert_pan2.py and set all three."
                              ).bind_visibility_from(w["model_preset"], "value",
                                                     lambda p: preset_arch(p, w["model_path"].value) == "pan2")
+                        hint("Wan 2.2 TI2V-5B: samples use flow-match Euler with shift 5.0 (40 steps at CFG 5.0; "
+                             "Wan's own pipeline uses UniPC, fine for previews). Shift is ignored and there is no "
+                             "turbo LoRA. Clips are 4k + 1 frames at 24 fps; sizes are multiples of 32."
+                             ).bind_visibility_from(w["model_preset"], "value",
+                                                    lambda p: preset_arch(p, w["model_path"].value) == "wan22_5b")
                         hint("SDXL: samples use a DDIM-equivalent sampler, 30 steps at CFG 6, and no sampling LoRA "
                              "or turbo LoRA applies. An empty negative prompt is the encoded empty text, which is "
                              "what the model was trained against. Prompts are cut at 77 tokens; Shift is ignored."
@@ -18914,11 +18953,11 @@ def build_page(local: bool = True):
                                                                         value=d.sample_before_training)
                                 w["sample_frames"] = ui.number("Frames per sample", value=d.sample_frames, min=1,
                                                                max=481, precision=0).classes("w-40") \
-                                    .tooltip("PAN 2 and MiniMax H3 only. 1 renders a still. More renders a clip at "
-                                             "24 frames per second, saved as an animated WebP beside its middle "
-                                             "frame. PAN 2 rounds down to 4k + 1 (49 is 2 seconds), MiniMax H3 up to "
-                                             "17n + 5 (39, 56, ...). A clip takes many times a still's time and "
-                                             "memory: use a small size, about 0.35 MP.") \
+                                    .tooltip("PAN 2, Wan 2.2 TI2V-5B and MiniMax H3 only. 1 renders a still. More "
+                                             "renders a clip at 24 frames per second, saved as an animated WebP beside "
+                                             "its middle frame. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is "
+                                             "2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). A clip takes many "
+                                             "times a still's time and memory: use a small size, about 0.35 MP.") \
                                     .bind_visibility_from(w["model_preset"], "value",
                                                           lambda p: preset_arch(p, w["model_path"].value)
                                                           in VIDEO_ARCHS)
@@ -19895,10 +19934,10 @@ def build_page(local: bool = True):
                             with fields():
                                 w["probe_frames"] = ui.number("Frames per probe", value=d.probe_frames, min=1,
                                                               max=481, precision=0).classes("w-40") \
-                                    .tooltip("PAN 2 and MiniMax H3 only. 1 scores a still. More renders each probe "
-                                             "as a clip (24 frames per second; PAN 2 4k + 1 frames, MiniMax H3 "
-                                             "17n + 5) and scores its middle frame, so the score tells how the "
-                                             "likeness holds in motion. Much slower.") \
+                                    .tooltip("PAN 2, Wan 2.2 TI2V-5B and MiniMax H3 only. 1 scores a still. More "
+                                             "renders each probe as a clip (24 frames per second; PAN 2 and Wan 2.2 "
+                                             "TI2V-5B 4k + 1 frames, MiniMax H3 17n + 5) and scores its middle frame, "
+                                             "so the score tells how the likeness holds in motion. Much slower.") \
                                     .bind_visibility_from(w["model_preset"], "value",
                                                           lambda p: preset_arch(p, w["model_path"].value)
                                                           in VIDEO_ARCHS)
@@ -22589,6 +22628,22 @@ MiniMax-H3-Image is under the MiniMax-H3-Image Community License Agreement: it e
 Korea unless MiniMax authorizes it (platform.minimax.io/license), which is also required above 1 million USD of
 annual revenue or to offer the model as a hosted service. A LoRA is a Model Derivative: share it with a copy of the
 agreement and its NOTICE file.
+
+## Wan 2.2 TI2V-5B
+
+Wan 2.2 TI2V-5B (Wan-AI/Wan2.2-TI2V-5B, Apache-2.0, not gated) is a 5B, 30-block video model. Pick
+**Wan 2.2 TI2V-5B**: it trains text-to-video LoRAs on still images (as one-frame videos) and on video clips (4k + 1
+frames at 24 fps, sizes multiples of 32). Image-to-video and the 14B Wan 2.2 models are not supported in this version.
+
+Two sources work: the diffusers repo (`Wan-AI/Wan2.2-TI2V-5B-Diffusers`) or Comfy-Org's single files from
+`Comfy-Org/Wan_2.2_ComfyUI_Repackaged`: the fp16 transformer (`wan2.2_ti2v_5B_fp16.safetensors`, 10.0 GB), the
+UMT5-XXL text encoder (512 tokens; fp16 11.4 GB, fp8 6.7 GB, or int8 5.7 GB), and the Wan 2.2 VAE
+(`wan2.2_vae.safetensors`, 1.4 GB — the same VAE PAN 2 uses, sharing the latent cache). Memory estimates (not yet
+measured): transformer bf16 ~10 GB, int8 ~5 GB, nvfp4 ~3 GB.
+
+Samples render with flow-match Euler at shift 5.0 (40 steps, CFG 5.0), rather than the UniPC sampler Wan's own
+pipeline uses: fine for previews. LoRAs are saved in ComfyUI's format and load in ComfyUI's Wan 2.2 5B model with
+**Load LoRA**. Not yet tested on the real model or in ComfyUI.
 """
 
 

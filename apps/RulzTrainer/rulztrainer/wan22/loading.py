@@ -49,7 +49,8 @@ TRANSFORMER_CLASSES = ("WanTransformer3DModel",)
 QUANT_FILTER = lambda name: name.startswith("blocks.")  # noqa: E731
 # Estimates (not yet measured on hardware): Wan 2.2 TI2V-5B DiT is ~10 GB in bf16, ~5 GB in int8_convrot, ~3 GB in nvfp4.
 AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB = 20, 10
-# Estimate: UMT5-XXL encoder is ~11.4 GB in bf16 (~2.1 GB embedding + ~9.3 GB 24 blocks), ~6.4 GB in int8_convrot.
+# Estimate: UMT5-XXL encoder is ~11.4 GB in bf16 (~2.1 GB embedding + ~9.3 GB 24 blocks), ~5.7 GB in int8_convrot,
+# ~6.7 GB in fp8_scaled (config.WAN22_5B_MEMORY_GB).
 AUTO_TEXT_FULL_FROM_GB = 20
 MAX_TEXT_TOKENS = 512
 UMT5_MIN_VOCAB = 250_000  # UMT5-XXL has 256,384 tokens (T5 has 32k; Qwen3 has 152k / 248k)
