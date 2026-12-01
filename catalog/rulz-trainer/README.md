@@ -11,8 +11,8 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 
 - **MOSS-Image** (5B single-stream DiT by OpenMOSS), both the **Base** and **SFT** checkpoints. Output LoRAs load
   directly in ComfyUI with the standard *Load LoRA* node.
-- **Bria FIBO 2.0** (8B): train on dev, use on Edit Turbo; the LoRAs load in diffusers, not ComfyUI
-  ([details](#fibo-20-bria-training-on-dev-using-the-lora-on-edit-turbo)).
+- **Bria FIBO 2.0** (8B): train on dev, use on Edit Turbo; edit training since 4.22.0; the LoRAs load in diffusers, not
+  ComfyUI ([details](#fibo-20-bria-training-on-dev-using-the-lora-on-edit-turbo)).
 - **Krea 2** (12B): train on Raw, use on Turbo ([details](#krea-2-training-on-raw-using-the-lora-on-turbo)).
 - **Qwen-Image 2.1** (7B): text-to-image LoRAs on one 16 GB card, with Fizgig's training adapter
   ([details](#qwen-image-21)).
@@ -3753,7 +3753,7 @@ detected from the model; `model_arch: auto`). The repo is gated: accept its term
   edited = pipe(prompt=vgl(scene), image=source, num_inference_steps=4, guidance_scale=1.0).images[0]
   ```
 
-- **Not yet:** edit-pair training (source + target + instruction) and the `text_render` text images. Single files
+- **Not yet:** the `text_render` text images. Single files
   and the turbo LoRA for previews come from Comfy-Org (see [Model sources](#model-sources-and-quantization) and
   [Turbo LoRA for samples](#turbo-lora-for-samples)).
 
@@ -3774,8 +3774,32 @@ above. On a 16 GB card the bf16 transformer needs offloading (`pipe.enable_seque
 The LoRA file loads into diffusers' transformer without warnings, and with the same LoRA the diffusers model and
 RulZ AI Trainer's produce bit-identical outputs. Note what an edit does, though: Edit Turbo conditions on the source
 image, so a text-to-image LoRA shifts an edit toward the trained identity only partly; it does not replace the face
-in a photo of someone else. Replacing identities in edits needs edit-pair training (not supported yet). Generation
+in a photo of someone else. Replacing identities in edits needs edit-pair training (see
+[Edit training (since 4.22.0)](#edit-training-since-4220) below). Generation
 with the LoRA (dev, or Turbo given no source image) carries the full identity.
+
+### Edit training (since 4.22.0)
+
+FIBO 2.0 can train edit LoRAs from before / after picture pairs:
+
+- **Folder layout.** Put each target picture (the result after the edit) in the dataset folder (`dataset/photo.png`),
+  its matching control picture (the picture before the edit) in a control subfolder with the same relative path and file
+  stem (`dataset/control/photo.png`, any supported image extension), and the edit instruction in `dataset/photo.txt` (a
+  `.json` caption with `edit_instruction` also works).
+- **Enabling it.** On the Train tab, set **Control folder (edit pairs)** on the dataset row (usually `control`, or an
+  absolute path; config key `control_dir` in the dataset entry). Leave it empty for normal text-to-image training.
+- **Pairing and aspect ratio.** Each training picture pairs with exactly one control picture by relative path and file
+  stem; missing or duplicate matches stop the run before training starts. The control picture is center-cropped to the
+  training picture's bucket size, so pairs should share the same aspect ratio.
+- **Conditioning.** The edit instruction is encoded together with the control picture, as ComfyUI's **TextEncodeFibo2**
+  does with one image.
+- **Samples and probes.** Likeness probes are off during edit training. Sample previews also render the first 3 edit
+  pairs using their control pictures and instructions.
+- **Refused in this version.** Edit runs refuse races, full fine-tune, identity loss, region-weighted loss and sweeps,
+  training maps, LoRA Isolation, video, and rendering samples on a second GPU or another PC.
+- **Status.** Not yet tested on the real model; a check run exists: `python -m rulztrainer.checkrun`.
+- **Using the LoRA.** Load the trained LoRA on `Fibo-2.0-dev` or `Fibo-2.0-edit-turbo` and pass the control picture as
+  the edit image (`image=source`).
 
 ## Krea 2: training on Raw, using the LoRA on Turbo
 

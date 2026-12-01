@@ -60,7 +60,9 @@ def test_every_line_is_a_text_job(tmp_path):
     cfg = _cfg(tmp_path, caption_lines=True)
     items = D.scan_dataset(cfg)
     jobs, total = D.text_jobs(items, cfg)
-    assert set(jobs.values()) >= {items[0].caption, *items[0].alt_captions}
+    # a job is (text, reference): None for a plain picture (4.22.0 edit pairs carry their control picture)
+    assert {text for text, ref in jobs.values()} >= {items[0].caption, *items[0].alt_captions}
+    assert all(ref is None for _, ref in jobs.values())
     assert total == 3 + 1  # three lines and the dropout prompt
 
 
