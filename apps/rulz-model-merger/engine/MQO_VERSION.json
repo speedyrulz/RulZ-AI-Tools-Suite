@@ -1,6 +1,6 @@
 {
   "source": "Model Quantization Optimizer",
-  "commit": "2c7e57f49d154dc1591d139d0e3dd3d07cbda486",
+  "commit": "ece04a6ed3353daf5700988eb3e72c994dafcb51",
   "version": "0.1.0",
   "files": {
     "mqo/__init__.py": "2ae3005a230c23c141f42a5cf6a7835d9a41c293cf6570ded098f589278e790b",
@@ -22,7 +22,7 @@
     "mqo/remote/bootstrap.sh": "586e1994303d007bac2510ac54342f04982e1e0d48eb9559dc5dd5a542a89305",
     "mqo/remote/install_packs.py": "2f177d2fd5cee07bc25bc2bb8ed339d627a3048636cb89359496e66bfd2e91a3",
     "mqo/remote/reaper.py": "ce5fae919cce37cb79299285d76e08eacc5160ac57cebd5757fa2ccbfdf91cc1",
-    "mqo/remote/vast.py": "01ee51400a9cf6d0d98144a5376339d220dceba8a4e5a2523fce5f43a42a6d38",
+    "mqo/remote/vast.py": "5fa434f13aa84530314554ddc830beae0a74f66cb6eb6d6e992cb30e8d47ea8e",
     "mqo/sources.py": "2fe451d305c0534641ffcaccfb91c0f29b5027119e6c4200a4a77c03954cff0a",
     "mqo/upload.py": "0717b3d846174f48f558fb22a10d7dd60b412efffa014b2151d555b4829d0906",
     "mqo/verify.py": "0684ebf3a62cdd797e7d7033d2169b4b1fb78f92e60e9d99d1a5dadfefee62bb"
