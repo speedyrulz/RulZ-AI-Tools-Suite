@@ -217,6 +217,24 @@ def _start_ram_guard(args) -> None:
     ramguard.start(local)
 
 
+def end_stdout() -> None:
+    """Point stdout (the Python object and fd 1) at stderr once a command has printed its result.
+
+    Node packs can leave background threads that keep printing after a command returns (ComfyUI-Manager fetches its
+    node list and logs while the interpreter shuts down). Callers read some results, such as ``node-packs``, as the
+    last thing on stdout, so nothing may follow them there. Only the process entry point calls this.
+    """
+    try:
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+    try:
+        os.dup2(2, 1)
+    except OSError:
+        pass
+    sys.stdout = sys.stderr
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
