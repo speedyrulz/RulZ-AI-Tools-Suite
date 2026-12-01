@@ -4760,6 +4760,11 @@ took about 20 s on that card (from a warm disk cache); the folder's 58 GB are ne
   (`to_q` with `add_q_proj`, `ff` with `ff_context`, ...). In the last block the text stream's query, attention
   output and feed-forward layers reach no output, so they are left out. **Token refiner** adds the 4 text-refiner
   blocks.
+- **Keel's face gain and Hull's region gains (changed in 4.23.0).** Before 4.23.0 they did nothing on PAN 2: they
+  counted the picture in latent cells while each PAN 2 token holds 2 x 2 of them, so no layer matched. They now work
+  on the video stream's layers (a token is a face token when any of its cells is; its region gain is its cells'
+  mean) and skip the text stream. A PAN 2 run with `keel_face_gain` or Hull's region gains on trains differently
+  from before.
 - **fp32 islands.** The checkpoint keeps the time embedder, every block's norm projection (`norm1.linear`) and text
   modulation table, and the output norm in fp32, and the reference runs them so. They stay fp32 unless a file has
   them quantized (`PAN2_int8_convrot_full`, `PAN2_nvfp4`); quantizing on load covers the block norm projections too
