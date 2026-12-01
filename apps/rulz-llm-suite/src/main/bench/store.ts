@@ -28,13 +28,18 @@ function cleanResult(raw: unknown): BenchResult | null {
         : []
     )
   }
+  if (Array.isArray(raw.baselineFree)) r.baselineFree = raw.baselineFree.flatMap((g) => isObj(g) && num(g.index) !== undefined && num(g.freeMiB) !== undefined ? [{ index: g.index as number, freeMiB: g.freeMiB as number }] : [])
+  if (isObj(raw.offloadedLayers) && num(raw.offloadedLayers.offloaded) !== undefined && num(raw.offloadedLayers.total) !== undefined) r.offloadedLayers = { offloaded: raw.offloadedLayers.offloaded as number, total: raw.offloadedLayers.total as number }
   const e = raw.estimate
   if (isObj(e) && num(e.gpuBytes) !== undefined && num(e.totalBytes) !== undefined && typeof e.verdict === 'string' && VERDICTS.includes(e.verdict)) {
     r.estimate = {
       gpuBytes: e.gpuBytes as number,
       totalBytes: e.totalBytes as number,
       verdict: e.verdict as MemoryEstimate['verdict'],
-      cpuExpertBytes: num(e.cpuExpertBytes) ?? 0
+      cpuExpertBytes: num(e.cpuExpertBytes) ?? 0,
+      ...(Array.isArray(e.perGpu) ? { perGpu: e.perGpu.flatMap((g) => isObj(g) && num(g.index) !== undefined && num(g.bytes) !== undefined ? [{ index: g.index as number, bytes: g.bytes as number }] : []) } : {}),
+      ...(e.kvBytes === null || num(e.kvBytes) !== undefined ? { kvBytes: e.kvBytes as number | null } : {}),
+      ...(e.contextLength === null || num(e.contextLength) !== undefined ? { contextLength: e.contextLength as number | null } : {})
     }
   }
   return r
@@ -67,6 +72,7 @@ export function cleanBenchRun(raw: unknown): BenchmarkRun | null {
     skipLikelyOom: raw.skipLikelyOom === true,
     results
   }
+  if (num(raw.modelSize) !== undefined) run.modelSize = raw.modelSize as number
   const finishedAt = num(raw.finishedAt)
   if (finishedAt !== undefined) run.finishedAt = finishedAt
   if (typeof raw.error === 'string') run.error = raw.error.slice(0, 2000)
@@ -88,6 +94,7 @@ export class BenchStore {
   private runs: BenchmarkRun[] | null = null
   /** Reads, saves and deletes run one after another, so two saves cannot write each other's list away. */
   private queue: Promise<unknown> = Promise.resolve()
+  onChange?: (runs: BenchmarkRun[]) => void
 
   constructor(
     private readonly path: string,
@@ -129,6 +136,7 @@ export class BenchStore {
       runs.sort((a, b) => b.startedAt - a.startedAt)
       this.runs = runs.slice(0, this.maxRuns)
       await writeJsonAtomic(this.path, this.runs)
+      this.onChange?.([...this.runs])
     })
   }
 
@@ -140,6 +148,7 @@ export class BenchStore {
       if (run.status === 'running') throw new Error('Stop the benchmark before deleting it.')
       this.runs = runs.filter((r) => r.id !== id)
       await writeJsonAtomic(this.path, this.runs)
+      this.onChange?.([...this.runs])
     })
   }
 }

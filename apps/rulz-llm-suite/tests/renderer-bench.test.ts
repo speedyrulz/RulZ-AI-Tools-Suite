@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { BenchResult, BenchmarkRun } from '../src/shared/benchmark'
 import type { LoadConfig } from '../src/shared/types'
 import {
+  calibrationNote,
   availableAxes,
   axisValues,
   baseSummary,
@@ -221,5 +222,15 @@ describe('late replies', () => {
   it('does not let the start reply replace a run an event already brought', () => {
     expect(insertRunIfAbsent([over], old)[0]).toBe(over)
     expect(insertRunIfAbsent([], old)).toEqual([old])
+  })
+})
+
+
+describe('calibration note', () => {
+  it('describes measured and corrected results', () => {
+    const calibration = { kind: 'measured' as const, rawGpuBytes: 20, samples: 1, newest: Date.UTC(2026, 10, 28, 12), promptTokens: 2048, otherBuild: true, offsetBytes: -7 }
+    const estimate = { gpuBytes: 13, calibration } as import('../src/shared/types').MemoryEstimate
+    expect(calibrationNote(estimate, String)).toContain('with a 2K prompt: 13 (estimate 20)')
+    expect(calibrationNote({ ...estimate, calibration: { ...calibration, kind: 'corrected', samples: 5 } }, String)).toBe('Corrected from 5 benchmark results with a 2K prompt: -7 (plain estimate 20)')
   })
 })

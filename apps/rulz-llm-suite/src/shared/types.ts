@@ -685,6 +685,7 @@ export interface ModelEntry {
 }
 
 export interface MemoryEstimate {
+  calibration?: { kind: 'measured' | 'corrected'; rawGpuBytes: number; samples: number; newest: number; promptTokens: number; otherBuild: boolean; offsetBytes: number }
   weightsBytes: number
   kvBytes: number | null
   overheadBytes: number

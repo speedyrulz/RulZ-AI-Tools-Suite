@@ -4,6 +4,7 @@ import type { GpuEstimate, LoadConfig, MemoryEstimate } from '@shared/types'
 import { invoke } from '../../lib/api'
 import { isCloudId } from '../../lib/cloud'
 import { cn, formatBytes } from '../../lib/format'
+import { calibrationNote } from '../../lib/bench'
 import { useModels } from '../../stores/models'
 import { Badge } from '../ui'
 
@@ -59,6 +60,12 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
           sub={estimate.contextLength ? `${estimate.contextLength.toLocaleString()} tokens` : 'sized by llama.cpp'}
         />
       </div>
+      {estimate.calibration && (
+        <p className="mt-2 text-xs text-faint tabular-nums">
+          {calibrationNote(estimate, formatBytes)}
+          {estimate.calibration.otherBuild && <span className="text-warn"> from an older llama.cpp build</span>}
+        </p>
+      )}
       {estimate.adapterBytes > 0 && (
         <div className="mt-2 flex items-baseline justify-between text-xs">
           <span className="text-faint">Adapters</span>
@@ -72,7 +79,7 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
           ))}
         </div>
       )}
-      {estimate.scratch && estimate.scratch.overflowGpu !== null && (
+      {!estimate.calibration && estimate.scratch && estimate.scratch.overflowGpu !== null && (
         <p className="mt-2 text-xs text-danger">
           Prompt scratch buffer {formatBytes(estimate.scratch.bytes)} on GPU{estimate.scratch.overflowGpu} won't fit.
           {estimate.scratch.suggestedUbatch !== null

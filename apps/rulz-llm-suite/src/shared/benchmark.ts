@@ -110,7 +110,9 @@ export interface BenchResult {
   peakVramMiB?: number | null
   perGpu?: BenchGpuPeak[]
   /** The memory estimate for this combination's config, made just before loading it. */
-  estimate?: Pick<MemoryEstimate, 'gpuBytes' | 'totalBytes' | 'verdict' | 'cpuExpertBytes'>
+  estimate?: Pick<MemoryEstimate, 'gpuBytes' | 'totalBytes' | 'verdict' | 'cpuExpertBytes'> & { perGpu?: { index: number; bytes: number }[]; kvBytes?: number | null; contextLength?: number | null }
+  baselineFree?: { index: number; freeMiB: number }[]
+  offloadedLayers?: { offloaded: number; total: number }
 }
 
 export type BenchRunStatus = 'running' | 'done' | 'stopped' | 'failed'
@@ -119,6 +121,7 @@ export interface BenchmarkRun {
   id: string
   modelId: string
   modelName: string
+  modelSize?: number
   label: string
   startedAt: number
   finishedAt?: number

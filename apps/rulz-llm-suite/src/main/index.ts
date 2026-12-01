@@ -20,6 +20,7 @@ import { McpManager } from './mcp/manager'
 import { InstanceManager, resolveAdapters } from './engine/instances'
 import { broadcast, handle } from './ipc'
 import { estimateMemory, type FreeMemory } from './models/estimate'
+import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
 import { createModelCatalog } from './models/catalog'
 import { ModelLibrary } from './models/library'
@@ -203,8 +204,15 @@ async function main(): Promise<void> {
   // Adapter files the load would pass to llama-server (same filter as the load itself), for the estimate.
   const adapterBytes = (cfg: LoadConfig): number =>
     resolveAdapters(cfg.adapters ?? [], (id) => library.getAdapter(id)).loaded.reduce((sum, a) => sum + (library.getAdapter(a.id)?.sizeBytes ?? 0), 0)
-  const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
+  let sampleIndex = new Map<string, VramSample[]>()
+  let calibrationBuild: string | undefined
+  const rawEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
     estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept), adapterBytes(cfg))
+  const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) => {
+    const free = freeMemory(cfg, kept)
+    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg))
+    return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
+  }
 
   // The model's default load settings, or the ones of a mode that has its own.
   const getDefaults = (id: string, mode?: AppMode): LoadConfig => settings.loadFor(id, mode)
@@ -339,14 +347,17 @@ async function main(): Promise<void> {
   const batches = new BatchStore(join(userData, 're-batches.json'))
   const apiRe = (id: string): string => API_RE_PREFIX + id
   const benchStore = new BenchStore(join(userData, 'benchmarks.json'))
+  benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
+  void benchStore.list().then((runs) => { sampleIndex = samplesFromRuns(runs) }).catch(() => undefined)
   const writingBenchStore = new WritingBenchStore(userData)
   const bench = new BenchmarkRunner({
     instances,
     getModel: (id) => catalog.get(id),
     estimate,
+    rawEstimate,
     draftFor,
     sampleGpus: async () => (await hardware.refresh()).gpus,
-    engineVersion: async () => (await engine.getInfo()).version,
+    engineVersion: async () => (calibrationBuild = (await engine.getInfo()).version),
     onChange: (run) => broadcast('bench:changed', run),
     store: benchStore
   })
@@ -475,7 +486,7 @@ async function main(): Promise<void> {
     const next = settingsForRenderer(saved)
     if (saved.phonePort !== before.phonePort) void phone.access.start()
     if (next.modelsDir !== before.modelsDir) void library.scan()
-    if (next.enginePath !== before.enginePath) void engine.getInfo(true)
+    if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }) }
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
     if (!next.minimizeToTray && !next.closeToTray && tray) showMainWindow()
     // The key, CORS and model settings are read per request; the address needs a new listener, or
@@ -506,7 +517,7 @@ async function main(): Promise<void> {
     await shell.openPath(path)
   })
 
-  handle('engine:info', (refresh) => engine.getInfo(refresh))
+  handle('engine:info', async (refresh) => { const info = await engine.getInfo(refresh); calibrationBuild = info.version; return info })
 
   handle('models:list', () => catalog.list())
   handle('models:rescan', async () => {
@@ -1104,7 +1115,7 @@ async function main(): Promise<void> {
   // The OpenRouter models are known once its files are read, maybe after the window asked for the list.
   void cloud.load().then(() => broadcast('models:changed', catalog.list())).catch((err) => console.error('Could not read the OpenRouter state:', cloud.scrub(err)))
   void library.scan()
-  void engine.getInfo()
+  void engine.getInfo().then((info) => { calibrationBuild = info.version })
   if (settings.get().apiServer.autoStart) apiServer.start().catch(() => undefined)
 
   app.on('second-instance', showMainWindow)

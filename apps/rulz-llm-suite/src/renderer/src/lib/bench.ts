@@ -318,3 +318,16 @@ export function mergeRun(runs: BenchmarkRun[], run: BenchmarkRun): BenchmarkRun[
 export function insertRunIfAbsent(runs: BenchmarkRun[], run: BenchmarkRun): BenchmarkRun[] {
   return runs.some((r) => r.id === run.id) ? runs : upsertRun(runs, run)
 }
+
+
+/** Text explaining where a calibrated GPU figure came from. */
+export function calibrationNote(estimate: import('@shared/types').MemoryEstimate, format: (n: number) => string): string {
+  const c = estimate.calibration
+  if (!c) return ''
+  const prompt = c.promptTokens >= 1024 ? `${c.promptTokens / 1024}K` : c.promptTokens
+  if (c.kind === 'measured') {
+    const day = new Date(c.newest).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    return `Measured in a benchmark on ${day} with a ${prompt} prompt: ${format(estimate.gpuBytes)} (estimate ${format(c.rawGpuBytes)})`
+  }
+  return `Corrected from ${c.samples} benchmark results with a ${prompt} prompt: ${c.offsetBytes < 0 ? '-' : '+'}${format(Math.abs(c.offsetBytes))} (plain estimate ${format(c.rawGpuBytes)})`
+}

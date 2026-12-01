@@ -58,6 +58,11 @@ Discover/downloads, RAG and a CLI are planned.
   estimate calls likely out of memory can be skipped. The fastest row is marked, and **Save as defaults** stores a
   row's settings as the model's defaults. A run unloads every loaded model first and leaves nothing loaded; runs are
   kept in `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100).
+
+  Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the
+  number was measured or corrected from benchmark results. The verdict follows the measurement in both directions.
+  A measurement may read low for prompts longer than the benchmark's prompt. Removing a benchmark run removes its
+  measurements from the estimate.
 - **Chat** — streaming replies, collapsible reasoning ("thinking") blocks, Markdown with tables, LaTeX and
   highlighted code, image, PDF and text-file attachments (drag-drop / paste), copy, edit, regenerate, continue, branch,
   delete (with undo); per-chat adapter strengths (on/off and 0–2 in the side panel, applied per request without
