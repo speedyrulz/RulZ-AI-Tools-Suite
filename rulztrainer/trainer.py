@@ -96,10 +96,39 @@ class RenderJob:
     kind: str = "sample"  # sample | face | body
     frames: int = 1  # above 1: a clip (a video model), saved beside out_path, which is its middle frame
     shown: str = ""  # the prompt as the user wrote it, for the log (a clip's prompt is wrapped with its length)
+    # an edit sample (a dataset with control_dir): its cached text features (the edit caption read with the control
+    # picture) and the control picture's cached latent, passed to the model as context_latents
+    text_path: Path | None = None
+    context_path: Path | None = None
 
     @property
     def shape_key(self):
-        return (self.width, self.height, self.cfg_scale != 1.0, self.frames)
+        return (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
+
+
+EDIT_SAMPLES = 3  # edit runs: the first N pairs rendered at each sample point
+
+
+def edit_sample_pairs(items, n: int = EDIT_SAMPLES) -> list:
+    """The edit pairs an edit run samples: one item per training picture (its largest training size), plain pictures
+    only (no crops, LoRA Isolation pairs or regularisation pictures), sorted by picture path, the first n."""
+    best: dict[str, object] = {}
+    for it in items:
+        if it.ref is None or it.ref_latent_path is None or getattr(it, "reg", False) or it.category != "image" \
+                or it.pair_side or it.frames > 1:
+            continue
+        key = str(it.image)
+        have = best.get(key)
+        if have is None or (it.width * it.height, it.width) > (have.width * have.height, have.width):
+            best[key] = it
+    return [best[k] for k in sorted(best)][:max(0, int(n))]
+
+
+def edit_sample_name(prefix: str, step: int, index: int, image) -> str:
+    """An edit sample's file name: edit_<stem> before the step, so the Monitor's step<NNNNNN>_<i>.png pattern still
+    reads its step and number."""
+    stem = re.sub(r"[^A-Za-z0-9-]+", "-", Path(str(image)).stem).strip("-")[:40] or "picture"
+    return f"{prefix}edit_{stem}_step{step:06d}_{index}.png"
 
 
 class _Board:
@@ -967,6 +996,7 @@ class Trainer(RaceParallelMixin):
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
         self.curriculum_w: dict[str, float] | None = None
         self.all_items: list = []
+        self.edit_pairs: list = []  # an edit run: the pairs every sample round also renders (edit_sample_pairs)
         self.reg_items: list = []  # the regularisation dataset's pictures: in the caches and the image queue only
         self.sides: list[int] = []
         self.res_stage = 0
@@ -1301,7 +1331,7 @@ class Trainer(RaceParallelMixin):
     def prepare_cache(self, items):
         cfg = self.cfg
         prompts = [render_prompt(self, p, "sample") for p in cfg.sample_prompts] \
-            + ([render_negative(self, "sample")] if cfg.sample_prompts else [])
+            + ([render_negative(self, "sample")] if self._samples_on() else [])
         if cfg.probe_every > 0 or self._reward_probes():
             from . import promptcheck
 
@@ -1315,7 +1345,8 @@ class Trainer(RaceParallelMixin):
             prompts += list(cfg.selftrain_prompts) + [self.negative_prompt()]
         prompts += self._trigger_off_prompts(cfg, items)
         need_latents = cfg.recache or any(
-            not it.latent_path.exists() or (it.latent_flip_path and not it.latent_flip_path.exists()) for it in items)
+            not it.latent_path.exists() or (it.ref_latent_path and not it.ref_latent_path.exists())
+            or (it.latent_flip_path and not it.latent_flip_path.exists()) for it in items)
         need_text = cfg.recache or not dropout_text_path(cfg).exists() or any(
             not it.text_path.exists() or (it.dop_text_path is not None and not it.dop_text_path.exists())
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
@@ -1506,8 +1537,18 @@ class Trainer(RaceParallelMixin):
             self._close_probe_worker()
             self._close_remote()
 
+    def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True):
+        if self.cfg.has_edit_data() and edit_batch and refs is None:
+            raise RuntimeError("edit batch is missing reference latents")
+        return model(noisy, t, embeds, mask, **self.arch.model_kwargs(refs))
+
     def _run(self):
         cfg = self.cfg
+        from .runplan import check_edit_settings, edit_run_settings
+
+        for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
+            log.info("%s", note)
+        check_edit_settings(cfg)
         cfg.validate()
         from .runplan import check_state_paths
 
@@ -1587,6 +1628,10 @@ class Trainer(RaceParallelMixin):
         if cfg.isolation:
             items = self._isolation_prepare(cfg, items)
         items = items + clips
+        self.edit_pairs = edit_sample_pairs(items) if cfg.has_edit_data() else []
+        if self.edit_pairs:
+            log.info("Edit samples: %d pair(s) rendered at every sample point beside the sample prompts (%s)",
+                     len(self.edit_pairs), ", ".join(Path(str(it.image)).name for it in self.edit_pairs))
         # (the held-out photos need latents and texts for their sweeps)
         self.prepare_cache(items + self.reg_items + self.holdout_items)
 
@@ -1756,7 +1801,7 @@ class Trainer(RaceParallelMixin):
             for m, _, _ in self.replicas:
                 self._attach_sampling_loras(m)
         self._check_sample_settings()
-        if cfg.sample_prompts or cfg.probe_every > 0 or cfg.id_loss_weight > 0 or cfg.reward_steps > 0 \
+        if self._samples_on() or cfg.probe_every > 0 or cfg.id_loss_weight > 0 or cfg.reward_steps > 0 \
                 or cfg.selftrain or cfg.soup_files or cfg.noise_files:
             self.vae = self.arch.get_vae(cfg, self.model_dir)
             self.face_scorer = self._make_face_scorer()
@@ -1891,7 +1936,7 @@ class Trainer(RaceParallelMixin):
         self._setup_block_audit(cfg, model, injected, step)
         if self.sweep is not None and self.sweep.due(step):  # the first sweep: what every later one is measured from
             self._side_job(f"Region sweep at step {step}", lambda: self._run_sweep(model, injected, step))
-        if cfg.sample_prompts and cfg.sample_before_training and step == 0:
+        if self._samples_on() and cfg.sample_before_training and step == 0:
             self.sample_images(model, step)
         at_start = self.controller is not None and step == 0 and self._probe_at_start()
         if at_start and self.remote is not None:  # the first probe interval (a delegated probe's deadline) starts here
@@ -1929,7 +1974,7 @@ class Trainer(RaceParallelMixin):
                 return work_batch(job)
 
         def work_batch(job):
-            (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, dop = job
+            (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, dop, refs = job
             observe = getattr(optimizer, "observe", None)
             if observe is not None:  # Keel: this micro-batch's noise level (the CPU tensor: no sync); a replica's
                 observe(sigma, hook=rmodel is model)  # gradient reaches take_replica, not the hook
@@ -1939,6 +1984,7 @@ class Trainer(RaceParallelMixin):
             noisy = (1 - s) * latents + s * noise
             target = noise - latents
             noisy_in = noisy.to(torch.bfloat16)
+            refs = refs.to(rdev, noisy_in.dtype) if refs is not None else None
             taps = getattr(rmodel, "_rz_taps", None)
             use_attn = bool(cfg.attn_localize and taps is not None and regions is not None)
             use_align = bool((cfg.id_align or cfg.body_align) and taps is not None and regions is not None
@@ -1960,7 +2006,8 @@ class Trainer(RaceParallelMixin):
                                       if use_face and use_body else None)
             if use_hull:
                 lora_mod.arm_hull(rinj, hull_arm)
-            pred = rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
+            pred = self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
+                                 edit_batch=any(it.ref is not None for it in batch)).float()
             aux = None
             if use_attn or use_align:
                 taps.stop()  # later forwards (the prior pass, the backward's recompute) record nothing
@@ -1994,7 +2041,8 @@ class Trainer(RaceParallelMixin):
                 lora_mod.set_multiplier(rinj, 0.0)
                 try:
                     with torch.no_grad():
-                        return rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
+                        return self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
+                                             edit_batch=any(it.ref is not None for it in batch)).float()
                 finally:  # an out-of-memory retry must not train with the LoRA switched off
                     lora_mod.set_multiplier(rinj, 1.0)
 
@@ -2156,7 +2204,9 @@ class Trainer(RaceParallelMixin):
                 for r in job_order(counts):  # every batch and its noise drawn in the main thread (shared RNG), in
                     batch = next(self.batch_iter)  # lockstep order: copy 0, copy 1, copy 0, ...
                     step_images += len(batch)
-                    latents, embeds, mask, regions = load_batch(batch, cfg, rng)
+                    loaded = load_batch(batch, cfg, rng)
+                    latents, embeds, mask, regions = loaded
+                    refs = loaded.ref_latents
                     tok = latents.shape[-2] * latents.shape[-1]  # one frame's cells (the shifts are per picture)
                     shift = self.ts_logit_shift + self._clean_offset(
                         cfg, step, tok, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
@@ -2165,7 +2215,7 @@ class Trainer(RaceParallelMixin):
                     noise = torch.randn(latents.shape, generator=gen)
                     dop = self._dop_job(cfg, batch, latents, step + 1, gen, shift, tok, step_sigma)  # LoRA Isolation
                     per_rep[r].append((self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1,
-                                       n_total, dop))
+                                       n_total, dop, refs))
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -2414,7 +2464,7 @@ class Trainer(RaceParallelMixin):
                     self.save(injected, step)
             elif self.ft is not None and self.ft_pending_save and self._finetune_cycle_done(step) and step < cfg.steps:
                 self.save(injected, step)
-            if cfg.sample_prompts and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
+            if self._samples_on() and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
                 self._side_job(f"Sampling at step {step}", lambda: self._sample_round(model, step))
                 model.train()
             if self.sample_worker is not None:  # sample_async: finish a sample round the second GPU has rendered
@@ -2512,7 +2562,7 @@ class Trainer(RaceParallelMixin):
             log.warning("%d step(s) of this run were left out for non-finite gradients", self.skipped_steps)
         if cfg.save_state and self.race is None and self.ft is None:
             self.save_state(step, injected, optimizer, scheduler, gen, rng)
-        if cfg.sample_prompts:
+        if self._samples_on():
             self._side_job("The final samples", lambda: self.sample_images(model, step))
         if self.race is not None:
             self._race_decide()
@@ -3243,14 +3293,15 @@ class Trainer(RaceParallelMixin):
         kept per GPU, and keep as many of the last trained blocks as the free memory allows."""
         cfg = self.cfg
         rng, gen = random.Random(0), torch.Generator("cpu").manual_seed(0)  # the run's own streams stay untouched
-        big = max(items, key=lambda it: it.tokens)  # (a video clip counts every latent frame)
+        big = max(items, key=lambda it: it.model_tokens)  # (a video clip counts every latent frame)
         # the worst case: the most image tokens with the longest caption (the blocks see text and image tokens)
         big = dataclasses.replace(big, text_path=_longest_text_path(items, self.arch.pad_embeds))
-        latents, embeds, mask, _ = load_batch([big] * cfg.batch_size, dataclasses.replace(cfg, caption_dropout=0.0),
-                                              rng)
+        loaded = load_batch([big] * cfg.batch_size, dataclasses.replace(cfg, caption_dropout=0.0), rng)
+        latents, embeds, mask, _ = loaded
+        refs = loaded.ref_latents
         noise = torch.randn(latents.shape, generator=gen)
         sigma = torch.full((latents.shape[0],), 0.5)
-        tokens = big.tokens + mask.shape[1]
+        tokens = big.model_tokens + mask.shape[1]
         figures: dict = {}  # per GPU, for status.json (checkpoint_memory)
 
         for m, inj, dev in self.replicas:
@@ -3261,7 +3312,9 @@ class Trainer(RaceParallelMixin):
 
             def step_once() -> None:
                 noisy = ((1 - 0.5) * latents + 0.5 * noise).to(dev, torch.bfloat16)
-                pred = m(noisy, sigma.to(dev) * 1000.0, embeds.to(dev), mask.to(dev)).float()
+                pred = self._forward(m, noisy, sigma.to(dev) * 1000.0, embeds.to(dev), mask.to(dev),
+                                     refs.to(dev, noisy.dtype) if refs is not None else None,
+                                     edit_batch=big.ref is not None).float()
                 pred.pow(2).mean().backward()
                 del pred
 
@@ -4028,7 +4081,8 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         distilled = bool(cfg.turbo_lora) or cfg.samples_on_distilled_model()
         steps0, cfg0 = self.arch.default_sample_steps, self.arch.default_sample_cfg
-        for what, steps, guidance, on in (("Samples", cfg.sample_steps, cfg.sample_cfg, bool(cfg.sample_prompts)),
+        for what, steps, guidance, on in (("Samples", cfg.sample_steps, cfg.sample_cfg,
+                                           bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))),
                                           ("Probes", cfg.probe_steps, cfg.probe_cfg, cfg.probe_every > 0)):
             if not on:
                 continue
@@ -4121,7 +4175,13 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
 
         def render(slot, job):
-            emb = load_text_embeds(cfg, job.prompt)
+            from safetensors.torch import load_file
+
+            # an edit sample: its own cached features (read with the control picture) and the control's latent
+            emb = load_file(str(job.text_path))["embeds"] if job.text_path is not None \
+                else load_text_embeds(cfg, job.prompt)
+            edit = {} if job.context_path is None else {
+                "context_latents": [load_file(str(job.context_path))["latent"][None].float()]}
             pos_e, pos_m = self.arch.pad_embeds([emb])
             log.info("%s on %s (seed %d, %d steps, %dx%d): %s", job.label[:1].upper() + job.label[1:], slot.device,
                      job.seed, job.steps, job.width, job.height, (job.shown or job.prompt)[:80])
@@ -4133,7 +4193,8 @@ class Trainer(RaceParallelMixin):
             clip = {"frames": job.frames} if job.frames > 1 else {}
             lat = self.arch.sample(slot.model, pos_e, pos_m, neg_e, neg_m, width=job.width, height=job.height,
                                    steps=job.steps, cfg=job.cfg_scale, shift=cfg.sample_shift, seed=job.seed,
-                                   skip_layer=cfg.sample_skip_layer, device=slot.device, progress=on_progress, **clip)
+                                   skip_layer=cfg.sample_skip_layer, device=slot.device, progress=on_progress, **clip,
+                                   **edit)
             if clip:  # the clip beside its middle frame, which is the picture everything else reads
                 from . import clips
 
@@ -4168,6 +4229,10 @@ class Trainer(RaceParallelMixin):
             for p in m.parameters():
                 p.grad = None
         free_cuda()
+
+    def _samples_on(self) -> bool:
+        """Sample rounds render something: sample prompts, or an edit run's pairs (edit_sample_pairs)."""
+        return bool(self.cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))
 
     def sample_images(self, model, step):
         self._free_for_rendering()
@@ -4914,6 +4979,8 @@ class Trainer(RaceParallelMixin):
 
     def _make_controller(self, items):
         cfg = self.cfg
+        if cfg.has_edit_data():  # (edit_run_settings turned the probes off and said so at the start)
+            return None
         if cfg.probe_every <= 0 and not self._reward_probes():
             return None
         if self.face_scorer is None and self.body_scorer is None:
@@ -7291,12 +7358,20 @@ class Trainer(RaceParallelMixin):
         out_dir = self.job_dir / "samples"
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
-        return [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
+        jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
                           cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed + (i if cfg.sample_walk_seed else 0),
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt)
                 for i, prompt in enumerate(cfg.sample_prompts)]
+        pairs = getattr(self, "edit_pairs", None) or []
+        for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture
+            i = n_prompts + k  # (numbered after the prompts: the Monitor reads step<NNNNNN>_<i>.png)
+            jobs.append(RenderJob(it.caption, it.width, it.height, cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed,
+                                  out_dir / edit_sample_name(self._image_prefix(), step, i, it.image),
+                                  f"edit sample {k + 1}/{len(pairs)} at step {step}", shown=f"edit: {it.caption}",
+                                  text_path=it.text_path, context_path=it.ref_latent_path))
+        return jobs
 
     def _sample_finish(self, paths: list, step: int) -> None:
         """What follows a sample round's pictures, wherever they were rendered (on the trainer thread: the scorers are

@@ -7,6 +7,8 @@
 
 Text features: the pipeline's _get_qwen_prompt_embeds, text only. Each prompt gives [6, S, 7680]: the Perceiver's
 bundle and one per injection block, each three Qwen3-VL hidden layers scaled to unit RMS per token and concatenated.
+An edit prompt is the same bundles with one control picture in the JSON, encoded the way ComfyUI's FIBO 2 tokenizer
+and Qwen3-VL do it at inference (rulztrainer.fibo.prompts.edit_prompt).
 """
 from __future__ import annotations
 
@@ -84,15 +86,29 @@ def load_transformer(model_dir: Path, device, quant: str = "auto", dtype=torch.b
     return model
 
 
-def load_text_encoder(model_dir: Path, device: str = "auto", quant: str = "auto"):
+def load_text_encoder(model_dir: Path, device: str = "auto", quant: str = "auto", vision: bool = False):
     """Qwen3-VL's language model + its processor: text only, from the folder's Qwen3VLForConditionalGeneration weights
     without the vision tower and the LM head (0.8 GB that prompts never use, and the LM head computed [S, 151936]
     logits per prompt that were thrown away). quant int8/int8_convrot/nvfp4 quantizes its Linear layers (run
-    weight-only) so the 8.9 GB encoder takes about half the memory."""
+    weight-only) so the 8.9 GB encoder takes about half the memory.
+
+    vision=True keeps the vision tower (edit training) and still drops the LM head. The tower stays bf16; only the
+    language model's Linear layers take `quant`. A folder with no vision weights raises."""
     from transformers import Qwen3VLProcessor
 
     from ..krea2.single_file import load_hf_text_model
 
+    if vision:
+        from .single_file import load_hf_vision_text_model
+
+        processor = Qwen3VLProcessor.from_pretrained(str(model_dir / "processor"))
+        fmt = "none" if quant == "auto" else quant
+        model = load_hf_vision_text_model(model_dir / "text_encoder", fmt, device)
+        if fmt != "none":
+            n = sum(1 for m in model.modules() if isinstance(m, Q.QuantLinear))
+            log.info("Text encoder: %d language Linear layers quantized to %s; vision tower kept in bf16", n, fmt)
+        model = place_text_encoder(model, device)
+        return model, processor
     processor = Qwen3VLProcessor.from_pretrained(str(model_dir / "processor"))
     fmt = "none" if quant == "auto" else quant
     model = load_hf_text_model(model_dir / "text_encoder", fmt, device)
@@ -132,10 +148,179 @@ def _input_device(model: nn.Module) -> torch.device:
     return next(model.parameters()).device
 
 
+# Qwen3-VL's copy of a control picture, as ComfyUI's FIBO 2 tokenizer sizes it before the processor (do_resize=False)
+VLM_MAX_SIDE = 768
+VLM_FACTOR = 32  # patch_size 16 * merge_size 2
+VLM_MIN_PIXELS = 3136
+VLM_MAX_PIXELS = 1605632
+
+
+def smart_resize(height: int, width: int, factor: int = VLM_FACTOR, min_pixels: int = VLM_MIN_PIXELS,
+                 max_pixels: int = VLM_MAX_PIXELS) -> tuple[int, int]:
+    """Qwen2-VL's target size: both sides multiples of `factor`, the pixel count inside [min_pixels, max_pixels].
+
+    ComfyUI's comfy/text_encoders/qwen_vl.py (the same arithmetic as the Hugging Face processor)."""
+    import math
+
+    h_bar = round(height / factor) * factor
+    w_bar = round(width / factor) * factor
+    if h_bar * w_bar > max_pixels:
+        beta = math.sqrt((height * width) / max_pixels)
+        h_bar = max(factor, math.floor(height / beta / factor) * factor)
+        w_bar = max(factor, math.floor(width / beta / factor) * factor)
+    elif h_bar * w_bar < min_pixels:
+        beta = math.sqrt(min_pixels / (height * width))
+        h_bar = math.ceil(height * beta / factor) * factor
+        w_bar = math.ceil(width * beta / factor) * factor
+    return h_bar, w_bar
+
+
+def _resize_8bit(image: torch.Tensor, height: int, width: int) -> torch.Tensor:
+    """Antialiased bicubic of a float image in 0..1, then rounded to 8 bit. image is [1, H, W, 3]."""
+    image = torch.nn.functional.interpolate(image.movedim(-1, 1), size=(height, width), mode="bicubic", antialias=True)
+    return image.mul(255.0).round().clamp(0, 255).div(255.0).movedim(1, -1)
+
+
+def thumbnail(image: torch.Tensor, size: int = VLM_MAX_SIDE) -> torch.Tensor:
+    """Shrink so the long side is at most `size`. image is [1, H, W, 3] in 0..1, ComfyUI's layout."""
+    scale = size / max(image.shape[1], image.shape[2])
+    if scale >= 1:
+        return image
+    return _resize_8bit(image, max(1, round(image.shape[1] * scale)), max(1, round(image.shape[2] * scale)))
+
+
+def to_qwen_grid(image: torch.Tensor) -> torch.Tensor:
+    """The processor's 32 pixel grid (min 3136, max 1605632 pixels), so its own resize is not asked to run."""
+    return _resize_8bit(image, *smart_resize(image.shape[1], image.shape[2], VLM_FACTOR, VLM_MIN_PIXELS, VLM_MAX_PIXELS))
+
+
+def _pil_float(image) -> torch.Tensor:
+    """RGB PIL -> [1, H, W, 3] float in 0..1."""
+    import numpy as np
+
+    image = image.convert("RGB")
+    return torch.tensor(np.asarray(image), dtype=torch.float32).div_(255.0).unsqueeze(0)
+
+
+def prepare_vlm_image(image):
+    """The control picture Qwen3-VL sees: thumbnailed to 768, then on the 32px grid, as an 8-bit RGB PIL image."""
+    from PIL import Image
+
+    tensor = to_qwen_grid(thumbnail(_pil_float(image)))
+    arr = tensor[0].mul(255.0).round().clamp(0, 255).to(torch.uint8).cpu().numpy()
+    return Image.fromarray(arr, mode="RGB")
+
+
+def _bundle_rows(hidden, rows: list[torch.Tensor]) -> list[torch.Tensor]:
+    """hidden_states -> one [6, S_i, 7680] bf16 CPU row per token row (the same RMS bundles as the text-only path)."""
+    dtype = torch.bfloat16
+    normalized = {}
+    for layer in sorted({layer for layers in TEXT_ENCODER_OUT_LAYERS for layer in layers}):
+        states = hidden[layer].float()
+        normalized[layer] = (states * torch.rsqrt(states.pow(2).mean(dim=-1, keepdim=True) + 1e-6)).to(dtype)
+    bundles = [torch.cat([normalized[layer] for layer in layers], dim=-1) for layers in TEXT_ENCODER_OUT_LAYERS]
+    feats = torch.stack(bundles, dim=1).cpu()  # [B, 6, S, 7680]
+    return [feats[i, :, : r.numel()].clone() for i, r in enumerate(rows)]
+
+
+def _image_token_id(text_encoder, processor) -> int:
+    cfg = getattr(text_encoder, "config", None)
+    token_id = getattr(cfg, "image_token_id", None)
+    if token_id is None:
+        token_id = getattr(processor, "image_token_id", None)
+    return 151655 if token_id is None else int(token_id)
+
+
+def _vision_dtype(text_encoder) -> torch.dtype:
+    visual = getattr(text_encoder, "visual", None)
+    params = visual.parameters() if visual is not None else text_encoder.parameters()
+    try:
+        return next(params).dtype
+    except StopIteration:
+        return torch.bfloat16
+
+
+def _encode_one_edit(text_encoder, processor, prompt: str, image, max_length: int) -> torch.Tensor:
+    """One prompt and its control picture: the edit JSON, pads expanded, one Qwen3-VL forward, the six bundles.
+
+    The picture is already on the processor's 32px grid, so the processor is called with do_resize=False (ai-toolkit).
+    <|image_pad|> is repeated to the image's token count and the text is tokenized without truncation, so that run
+    stays whole. max_length is only the text-only fallback (an empty prompt never reaches the image forward)."""
+    from .prompts import IMAGE_PAD, NULL_CAPTION, edit_prompt
+
+    image_processor = getattr(processor, "image_processor", None)
+    if image_processor is None:
+        raise ValueError("edit encoding needs the Qwen3-VL processor from get_processor "
+                         "(this tokenizer has no image processor)")
+    text, use_image = edit_prompt(prompt)
+    if not use_image:  # empty prompt: the null caption, and the picture is not encoded
+        return encode_prompts(text_encoder, processor, [NULL_CAPTION], max_length)[0]
+    prepared = prepare_vlm_image(image)
+    pixels = image_processor(images=[prepared], do_resize=False, return_tensors="pt")
+    grid = pixels["image_grid_thw"]
+    if not isinstance(grid, torch.Tensor):
+        grid = torch.tensor(grid, dtype=torch.long)
+    grid = grid.reshape(-1, 3).to(dtype=torch.long)
+    merge = int(getattr(image_processor, "merge_size", 2)) ** 2
+    counts = (grid.prod(-1) // merge).tolist()
+    parts = text.split(IMAGE_PAD)
+    if len(parts) - 1 != len(counts):
+        raise ValueError(f"edit text has {len(parts) - 1} image markers but the processor returned {len(counts)} images")
+    text = parts[0] + "".join(IMAGE_PAD * int(n) + part for n, part in zip(counts, parts[1:]))
+    tok = getattr(processor, "tokenizer", processor)
+    input_ids = tok(text, return_tensors="pt", truncation=False)["input_ids"]
+    token_id = _image_token_id(text_encoder, processor)
+    mm_token_type_ids = (input_ids == token_id).int()
+    if int(mm_token_type_ids.sum()) != sum(int(n) for n in counts):
+        raise ValueError("image placeholder count does not match the image grids")
+    device = _input_device(text_encoder)
+    hidden = text_encoder(
+        input_ids=input_ids.to(device),
+        pixel_values=pixels["pixel_values"].to(device=device, dtype=_vision_dtype(text_encoder)),
+        image_grid_thw=grid.to(device),
+        mm_token_type_ids=mm_token_type_ids.to(device),
+        output_hidden_states=True,
+        use_cache=False,
+    ).hidden_states
+    return _bundle_rows(hidden, [input_ids[0]])[0]
+
+
+def _encode_edit_batch(text_encoder, processor, prompts: list[str], max_length: int,
+                       images: list) -> list[torch.Tensor]:
+    """Prompts with control pictures. A prompt with no picture, and an empty prompt, take the text-only path
+    (the empty one as the null caption, picture dropped). Each real picture is its own forward. Order is kept."""
+    from .prompts import NULL_CAPTION
+
+    out: list = [None] * len(prompts)
+    plain = [i for i, image in enumerate(images) if image is None]
+    if plain:
+        rows = encode_prompts(text_encoder, processor, [prompts[i] for i in plain], max_length)
+        for i, row in zip(plain, rows):
+            out[i] = row
+    empties = [i for i, (prompt, image) in enumerate(zip(prompts, images))
+               if image is not None and prompt.strip() == ""]
+    if empties:
+        rows = encode_prompts(text_encoder, processor, [NULL_CAPTION] * len(empties), max_length)
+        for i, row in zip(empties, rows):
+            out[i] = row
+    for i, (prompt, image) in enumerate(zip(prompts, images)):
+        if out[i] is None:
+            out[i] = _encode_one_edit(text_encoder, processor, prompt, image, max_length)
+    return out
+
+
 @torch.no_grad()
-def encode_prompts(text_encoder, processor, prompts: list[str], max_length: int = 4096) -> list[torch.Tensor]:
-    """Text features for each prompt: [6, S_i, 7680] bf16 on the CPU (the six bundles, see the module docstring), in
-    one forward."""
+def encode_prompts(text_encoder, processor, prompts: list[str], max_length: int = 4096,
+                   images: list | None = None) -> list[torch.Tensor]:
+    """Text features for each prompt: [6, S_i, 7680] bf16 on the CPU (the six bundles, see the module docstring).
+
+    images: None, or one entry per prompt (None or an RGB PIL image, already fitted to the training size). A prompt
+    with no image takes the text-only path below, unchanged. An empty prompt is the null caption and ignores its
+    image. A prompt with an image is one Qwen3-VL forward, the picture already on the processor's grid."""
+    if images is not None and len(images) != len(prompts):
+        raise ValueError(f"images ({len(images)}) and prompts ({len(prompts)}) must be the same length")
+    if images is not None and any(image is not None for image in images):
+        return _encode_edit_batch(text_encoder, processor, prompts, max_length, images)
     extra = {"images": None} if hasattr(processor, "image_processor") else {}  # the processor, or a plain tokenizer
     rows = []
     for prompt in prompts:  # tokenized one by one (no padding), as a single prompt always was
@@ -156,9 +341,11 @@ def encode_prompts(text_encoder, processor, prompts: list[str], max_length: int 
     return [feats[i, :, : r.numel()].clone() for i, r in enumerate(rows)]
 
 
-def encode_prompt(text_encoder, processor, prompt: str, max_length: int = 4096) -> torch.Tensor:
-    """Text features for one prompt: [6, S, 7680] bf16 on the CPU (the six bundles, see the module docstring)."""
-    return encode_prompts(text_encoder, processor, [prompt], max_length)[0]
+def encode_prompt(text_encoder, processor, prompt: str, max_length: int = 4096, image=None) -> torch.Tensor:
+    """Text features for one prompt: [6, S, 7680] bf16 on the CPU (the six bundles, see the module docstring).
+
+    image: the control picture (RGB PIL, already fitted to the training size), or None for the text-only path."""
+    return encode_prompts(text_encoder, processor, [prompt], max_length, None if image is None else [image])[0]
 
 
 def get_tokenizer(cfg: TrainConfig, model_dir: Path | None):
@@ -169,6 +356,42 @@ def get_tokenizer(cfg: TrainConfig, model_dir: Path | None):
 
         return AutoTokenizer.from_pretrained(str(ksf.resolve_tokenizer(cfg.tokenizer_path, cfg.models_dir)))
     return AutoTokenizer.from_pretrained(str(Path(model_dir) / "processor"))
+
+
+def _edit_image_processor():
+    """Qwen3-VL's image processor: mean and std 0.5, patch 16, merge 2 (the 32px grid). Encode calls it with
+    do_resize=False; the picture was already thumbnailed and snapped to that grid."""
+    from transformers import Qwen2VLImageProcessor
+
+    return Qwen2VLImageProcessor(
+        do_rescale=True, do_normalize=True, image_mean=[0.5, 0.5, 0.5], image_std=[0.5, 0.5, 0.5],
+        patch_size=16, temporal_patch_size=2, merge_size=2, min_pixels=VLM_MIN_PIXELS, max_pixels=VLM_MAX_PIXELS,
+        size={"shortest_edge": VLM_MIN_PIXELS, "longest_edge": VLM_MAX_PIXELS},
+    )
+
+
+def processor_from_tokenizer(tokenizer):
+    """A Qwen3-VL processor around an existing tokenizer. The video processor is unused (edit training is one still)."""
+    from transformers import Qwen3VLProcessor, Qwen3VLVideoProcessor
+
+    return Qwen3VLProcessor(image_processor=_edit_image_processor(), tokenizer=tokenizer,
+                            video_processor=Qwen3VLVideoProcessor())
+
+
+def get_processor(cfg: TrainConfig, model_dir: Path | None):
+    """The Qwen3-VL processor (tokenizer + image processor) that edit encoding tokenizes with.
+
+    get_tokenizer stays a tokenizer: prompt_tokens and the trigger map only need token offsets. What
+    encode_prompts receives has to process a picture, so get_text_encoder(..., vision=True) returns this processor
+    in that slot. A model dir with processor/preprocessor_config.json is loaded as saved; otherwise the image
+    processor is Qwen3-VL's (mean and std 0.5, patch 16) wrapped around get_tokenizer."""
+    from transformers import Qwen3VLProcessor
+
+    if model_dir is not None:
+        folder = Path(model_dir) / "processor"
+        if (folder / "preprocessor_config.json").is_file():
+            return Qwen3VLProcessor.from_pretrained(str(folder))
+    return processor_from_tokenizer(get_tokenizer(cfg, model_dir))
 
 
 def prompt_tokens(tokenizer, prompt: str, max_length: int = 4096) -> tuple[str, list, int, int]:
@@ -228,7 +451,18 @@ def get_vae(cfg: TrainConfig, model_dir: Path | None):
     return moss_loading.load_vae(model_dir, cfg.device)
 
 
-def get_text_encoder(cfg: TrainConfig, model_dir: Path | None):
+def get_text_encoder(cfg: TrainConfig, model_dir: Path | None, vision: bool = False):
+    """Text encoder, and the object encode_prompts tokenizes with.
+
+    vision=False is the text-only encoder: an HF folder still returns its Qwen3VLProcessor, a single file still
+    returns the tokenizer (Krea 2's loader, which drops the tower). vision=True keeps the tower in bf16 and returns
+    get_processor, so that object can take a control picture."""
+    if vision and moss_loading._use_file(cfg, "text_encoder_file"):
+        from .single_file import load_vision_text_encoder_file
+
+        moss_loading._check_files(cfg, "text_encoder_file")
+        model = load_vision_text_encoder_file(cfg.text_encoder_file, cfg.text_encoder_device, cfg.text_encoder_quant)
+        return model, get_processor(cfg, model_dir)
     if moss_loading._use_file(cfg, "text_encoder_file"):  # Comfy-Org's Qwen3-VL-4B file, the same one Krea 2 uses
         from transformers import AutoTokenizer
 
@@ -238,7 +472,7 @@ def get_text_encoder(cfg: TrainConfig, model_dir: Path | None):
         tokenizer = AutoTokenizer.from_pretrained(str(ksf.resolve_tokenizer(cfg.tokenizer_path, cfg.models_dir)))
         model = ksf.load_text_encoder_file(cfg.text_encoder_file, cfg.text_encoder_device, cfg.text_encoder_quant)
         return model, tokenizer
-    return load_text_encoder(model_dir, cfg.text_encoder_device, cfg.text_encoder_quant)
+    return load_text_encoder(model_dir, cfg.text_encoder_device, cfg.text_encoder_quant, vision=vision)
 
 
 def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str = "models") -> FiboTransformer:

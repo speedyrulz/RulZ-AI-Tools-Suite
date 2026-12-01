@@ -15,7 +15,14 @@ from dataclasses import dataclass
 # families that train on video clips (train_frames) and render samples and probes as clips (sample_frames,
 # probe_frames). MiniMax H3 is the video + audio model, not MiniMax-H3-Image or P-H3-Image (stills only).
 VIDEO_FAMILIES = ("pan2", "minimax_h3")
+# families that train edit LoRAs from control + target picture pairs (DatasetSpec.control_dir)
+EDIT_FAMILIES = ("fibo2",)
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
+
+
+def edit_training(family: str) -> bool:
+    """True when the model family can train edit LoRAs from control + target picture pairs."""
+    return family in EDIT_FAMILIES
 
 _NAMES = {"sdxl": "SDXL"}
 

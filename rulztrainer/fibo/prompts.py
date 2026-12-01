@@ -82,3 +82,70 @@ def add_trigger(caption_text: str, trigger: str) -> str:
     desc = caption.get("short_description") or ""
     caption["short_description"] = f"{trigger}, {desc}" if desc else trigger
     return compact(caption)
+
+
+# One reference picture inside an edit prompt, where ComfyUI's FIBO 2 tokenizer puts it (inside the JSON, not before it)
+VISION_MARKER = "<|vision_start|><|image_pad|><|vision_end|>"
+IMAGE_PAD = "<|image_pad|>"
+
+
+def _empty_value(value) -> bool:
+    if isinstance(value, float):
+        return math.isnan(value)
+    return value is None or (isinstance(value, (str, dict, list)) and not value)
+
+
+def _clean_value(value):
+    if isinstance(value, dict):
+        value = {k: _clean_value(v) for k, v in value.items()}
+        return {k: v for k, v in value.items() if not _empty_value(v)}
+    if isinstance(value, list):
+        return [v for v in map(_clean_value, value) if not _empty_value(v)]
+    return value
+
+
+def parse_prompt(prompt: str):
+    """(caption, edit instruction) the way ComfyUI's FIBO 2 tokenizer parses a prompt.
+
+    A JSON object gives up its edit_instruction. structured_caption, when present, is the caption and the keys around
+    it are dropped. The caption is then cleaned (empty values and aesthetic_score / preference_score dropped); exactly
+    {short_description, text_render} keeps both, the list even when empty. Anything that is not a JSON object comes
+    back as (prompt, None)."""
+    try:
+        caption = json.loads(prompt)
+    except json.JSONDecodeError:
+        return prompt, None
+    if not isinstance(caption, dict):
+        return prompt, None
+    instruction = caption.pop("edit_instruction", None)
+    if "structured_caption" in caption:
+        caption = caption.pop("structured_caption")
+        if not isinstance(caption, dict):
+            return caption or None, instruction
+    keys = set(caption)
+    caption = _clean_value({key: ({k: v for k, v in value.items() if k not in SCORE_KEYS} if isinstance(value, dict)
+                                   else value)
+                            for key, value in caption.items() if key not in SCORE_KEYS})
+    # exactly a short_description and a text_render list keeps both, the list even when empty: the image has no text
+    if keys == {"short_description", "text_render"}:
+        caption = {"short_description": caption.get("short_description") or "",
+                   "text_render": caption.get("text_render") or []}
+    return caption or None, instruction
+
+
+def edit_prompt(prompt: str) -> tuple[str, bool]:
+    """(chat text, whether the control picture is encoded) for one reference, as ComfyUI tokenizes an edit.
+
+    Key order is image, structured_caption, edit_instruction. An empty prompt is the null caption and the picture is
+    not encoded, even when one was given. A prompt with no edit_instruction (plain text, or a JSON object that has
+    none) is the instruction itself and carries no structured caption."""
+    if prompt.strip() == "":
+        return PROMPT_TEMPLATE.format(NULL_CAPTION), False
+    caption, instruction = parse_prompt(prompt)
+    if instruction is None:
+        caption, instruction = None, prompt
+    edit = {"image": VISION_MARKER}
+    if caption:
+        edit["structured_caption"] = caption
+    edit["edit_instruction"] = instruction
+    return PROMPT_TEMPLATE.format(compact(edit)), True
