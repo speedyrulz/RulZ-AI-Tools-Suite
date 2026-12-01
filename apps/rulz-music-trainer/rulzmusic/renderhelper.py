@@ -1382,7 +1382,9 @@ class Helper:
             work.mkdir(parents=True, exist_ok=True)
             rnd["out_dir"], rnd["name"] = str(work / "out"), name
             render_start = time.monotonic()
-            renders, records, seconds, _ = self._engine_round(rnd, state, claim=started)
+            # MT (review fix): the round's stall cap runs from the start of rendering, not from the claim: a slow link
+            # fetching lora.pt must not fail a live round (the instance's stale-heartbeat rule judges a slow PC)
+            renders, records, seconds, _ = self._engine_round(rnd, state, claim=render_start)
             render_time = time.monotonic() - render_start
             names = [p["name"] for p in rnd["prompts"]]
             for r, n in zip(renders, names):
