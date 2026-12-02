@@ -1053,6 +1053,9 @@ class TrainConfig:
     nvfp4_matmul: bool = True  # nvfp4 layers on Blackwell GPUs (RTX 50): activations to NVFP4, FP4 tensor-core matmul
     #                            (W4A4, backward exact in bf16); off, or on older GPUs: weight dequantized to bf16
     nvfp4_backward: str = "bf16"  # native nvfp4 layers' grad_x: bf16 (exact) | fp4 (FP4 tensor cores, faster, approx.)
+    nvfp4_backward_cache: bool = False  # fp4 backward: keep each layer's requantized W^T on the GPU instead of making it
+    #                                     every backward (about half a byte more per nvfp4 weight; not with finetune or
+    #                                     block_swap; untested on a GPU)
     # SDXL: what the UNet predicts: auto (the model's scheduler_config.json, or a single file's v_pred key, else epsilon) |
     # epsilon | v_prediction; and whether its schedule has zero terminal SNR (a single file's ztsnr key turns it on)
     sdxl_prediction: str = "auto"
@@ -1995,6 +1998,17 @@ class TrainConfig:
             raise ValueError(f"int8_backward must be bf16 or int8, got {self.int8_backward!r}")
         if self.nvfp4_backward not in ("bf16", "fp4"):
             raise ValueError(f"nvfp4_backward must be bf16 or fp4, got {self.nvfp4_backward!r}")
+        if self.nvfp4_backward_cache:
+            if self.nvfp4_backward != "fp4" and not (self.race and any(
+                    str(r.get("nvfp4_backward", "")) == "fp4" for r in self.race_configs if isinstance(r, dict))):
+                raise ValueError("nvfp4_backward_cache keeps the weights the fp4 backward uses: set nvfp4_backward to "
+                                 "fp4 (or a race row with nvfp4_backward=fp4)")
+            if self.finetune:
+                raise ValueError("nvfp4_backward_cache keeps a copy of the base weights; a fine-tune trains them: turn "
+                                 "one off")
+            if self.block_swap:
+                raise ValueError("nvfp4_backward_cache keeps every layer's copy on the GPU, which block_swap moves to "
+                                 "RAM: turn one off")
         for mp in self.resolutions:
             if not (0.0 < float(mp) <= 16.0):
                 raise ValueError(f"resolutions must be megapixel values in (0, 16], got {mp!r}")

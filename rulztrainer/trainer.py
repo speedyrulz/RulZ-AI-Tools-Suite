@@ -1840,7 +1840,7 @@ class Trainer(RaceParallelMixin):
         if hasattr(self.arch, "bind_model"):  # SDXL: what the loaded model predicts (sigma bounds, loss weight)
             self.arch.bind_model(cfg, model)
         n_quant = Q.configure_int8(model, cfg.int8_matmul, cfg.int8_backward)
-        n_fp4 = Q.configure_nvfp4(model, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        n_fp4 = Q.configure_nvfp4(model, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
         if n_quant - n_fp4:
             log.info("%d quantized Linear layers: int8 matmul %s (backward %s)", n_quant - n_fp4,
                      "on" if cfg.int8_matmul else "off", cfg.int8_backward)
@@ -1922,7 +1922,7 @@ class Trainer(RaceParallelMixin):
                 m = self.arch.get_transformer(cfg, self.model_dir, device=dev)
                 m.gradient_checkpointing = cfg.gradient_checkpointing
                 Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
-                Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+                Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
                 inj = lora_mod.inject_lora(m, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                            include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                            blocks=blocks, names=self._lora_names(m, blocks),
@@ -3864,9 +3864,45 @@ class Trainer(RaceParallelMixin):
 
     # ------------------------------------------------------------ selective checkpointing
 
+    def _nvfp4_cache_on(self) -> bool:
+        """nvfp4_backward_cache, unless the model moves its weights off the GPU between uses (a Wan 2.2 expert pair
+        parks one expert in RAM; the kept copies would stay on the GPU). block_swap is refused in the config."""
+        if not self.cfg.nvfp4_backward_cache:
+            return False
+        if getattr(self, "pair", None) is not None:
+            log.warning("nvfp4_backward_cache is off for this run: a Wan 2.2 expert pair moves its experts' weights "
+                        "between RAM and the GPU, and the kept copies would stay on the GPU")
+            return False
+        return True
+
+    def _build_nvfp4_backward_caches(self) -> None:
+        """nvfp4_backward_cache: every layer's requantized W^T, built now so the memory measured next (kept blocks,
+        verification) already holds it instead of the run growing by it in its first backward."""
+        if not any(getattr(m, "nvfp4_backward_cache", False) for r in self.replicas for m in r[0].modules()):
+            return
+        layers = total = 0
+        try:
+            for m, _, _ in self.replicas:
+                n, b = Q.build_nvfp4_backward_caches(m)
+                layers, total = layers + n, total + b
+        except torch.OutOfMemoryError:
+            for m, _, _ in self.replicas:
+                Q.drop_nvfp4_backward_caches(m)
+            free_cuda()
+            log.warning("nvfp4_backward_cache: no room on the GPU for the kept W^T copies; the run goes on without "
+                        "them (W^T is requantized every backward)")
+            return
+        if layers:
+            log.info("nvfp4_backward_cache: kept W^T of %d nvfp4 layers for the fp4 backward (%.2f GB of GPU memory)",
+                     layers, total / 2 ** 30)
+        else:
+            log.info("nvfp4_backward_cache: no layer takes the fp4 backward here (it needs FP4 tensor cores and "
+                     "triton); nothing kept")
+
     def _setup_checkpointing(self, items, blocks) -> None:
         """Pick the blocks that keep their activations (see rulztrainer.checkpointing)."""
         cfg = self.cfg
+        self._build_nvfp4_backward_caches()  # first: the memory measured below must already hold them
         if getattr(self, "pair", None) is not None:  # an expert pair: every block checkpointed (no layers to measure)
             self.kept = {}
             return
