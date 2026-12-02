@@ -1782,6 +1782,59 @@ def _probe_points(probes: list[dict], key: str, fallback: str | None = None) -> 
 
 
 PROBE_DEFAULT_SERIES = ["face", "body", "combined", "face (probe)", "body (probe)"]
+PEOPLE_RUN_LINE = "Run (weakest)"
+
+
+def probe_people(probes: list[dict], st: dict | None = None) -> list[str]:
+    """The people a per-person run checks: every key any probe row's `people` map ever held, then those of the
+    status's likeness people, in first-seen order (a round can lack a person that had no usable score; they stay
+    listed). [] for an old or single-person run: its rows carry no `people`."""
+    keys: dict[str, None] = {}
+    for pr in probes or []:
+        people = pr.get("people")
+        if isinstance(people, dict):
+            keys.update((str(k), None) for k in people)
+    if keys:
+        keys.update((str(k), None) for k in (((st or {}).get("likeness") or {}).get("people") or {}))
+    return list(keys)
+
+
+def bleed_rows(rec: dict | None) -> list[dict]:
+    """The Monitor's bleed table for one probe: A's face renders scored against B's face references, as "A > B", the
+    raw percent and its change since step 0 in points ("-" when step 0 has no value). Shown only, it decides nothing."""
+    rows = []
+    for pair, v in ((rec or {}).get("bleed") or {}).items():
+        v = v if isinstance(v, dict) else {"raw": v}
+        raw, step0 = v.get("raw"), v.get("step0")
+        a, _, b = str(pair).partition(">")
+        rows.append({"pair": f"{a} > {b}", "raw": "n/a" if raw is None else f"{raw:.1f}%",
+                     "change": "-" if raw is None or step0 is None else f"{raw - step0:+.1f} points"})
+    return rows
+
+
+def people_rows(st: dict | None, probes: list[dict], job: str = "") -> list[dict]:
+    """The Monitor's per-person table: each person's best smoothed combined score, its step and file, and the latest
+    smoothed scores (the run's weakest person marked). Empty for a run without per-person checks."""
+    keys = probe_people(probes, st)
+    if not keys:
+        return []
+    last = next((pr for pr in reversed(probes) if isinstance(pr.get("people"), dict) and pr["people"]), {})
+    states = ((st or {}).get("likeness") or {}).get("people") or {}
+    weakest = last.get("weakest") or ((st or {}).get("likeness") or {}).get("weakest")
+    f1 = lambda x: "n/a" if x is None else f"{x:.1f}%"  # noqa: E731
+    now = lambda x: "-" if x is None else f"{x:.1f}%"  # noqa: E731  (no score from the latest probe: unavailable)
+    rows = []
+    for key in keys:
+        rec, state = (last.get("people") or {}).get(key) or {}, states.get(key) or {}
+        best, step = state.get("best"), state.get("best_step")
+        normed = rec.get("face_norm_ema") is not None or rec.get("body_norm_ema") is not None
+        rows.append({"name": key + (" (weakest)" if key == weakest else ""),
+                     "best": f1(best), "best_step": "-" if best is None or step is None else f"{int(step):,}",
+                     "file": f"{job}_best_{key}.safetensors" if best is not None and job else "-",
+                     "combined": now(rec.get("combined_ema")),
+                     "face": now(rec.get("face_norm_ema") if normed else rec.get("face_ema")),
+                     "body": now(rec.get("body_norm_ema") if normed else rec.get("body_ema"))})
+    return rows
 
 
 def probe_chart_series(probes: list[dict], names: list[str], shown=("combined", "face", "body"),
@@ -1800,6 +1853,19 @@ def probe_chart_series(probes: list[dict], names: list[str], shown=("combined", 
             leave_no_clock(left, src, group, label)
         return moved
 
+    if not names and probe_people(probes):
+        # per-person likeness (LoRA Isolation, two or more people): one smoothed combined line per person, and the
+        # run's own line, which is the weakest person's
+        series = [_line(PEOPLE_RUN_LINE, "#F59E0B", lineStyle={"width": 3},
+                        data=at(_probe_points(probes, "combined_ema"), None, "this run"))]
+        legend = [PEOPLE_RUN_LINE]
+        colors = [c for c in CHART_COLORS if c != "#F59E0B"]
+        for i, key in enumerate(probe_people(probes)):
+            pts = [[pr["step"], round(v, 1)] for pr in probes
+                   if (v := ((pr.get("people") or {}).get(key) or {}).get("combined_ema")) is not None]
+            series.append(_line(key, colors[i % len(colors)], data=at(pts, None, "this run")))
+            legend.append(key)
+        return series, legend
     if not names:
         series = [_line("face", "#FF3B30", data=at(_probe_points(probes, "face_norm_ema", "face_ema"), None, "this run")),
                   _line("body", "#F4F4F5", data=at(_probe_points(probes, "body_norm_ema", "body_ema"), None, "this run")),
@@ -2005,15 +2071,18 @@ def probe_score_line(rec: dict | None) -> str:
 _PROBE_IMAGE = re.compile(r"_(face|body)_(\d+)\.png$")
 _CHECK_IMAGE = re.compile(r"_check-([A-Za-z0-9_.+-]+)_(\d+)\.png$")  # an extra prompt of the prompt check
 _SAMPLE_IMAGE = re.compile(r"step(\d{6})_(\d+)\.png$")
+_PERSON_IMAGE = re.compile(r"step\d{6}_([A-Za-z0-9]+)_(?:face|body|check-)")  # the person in a per-person probe image
 
 
 def probe_image_title(path) -> str:
     """"Face probe 2" for ..._face_1.png; "Prompt check full_walking 1" for ..._check-full_walking_0.png."""
+    who = _PERSON_IMAGE.search(Path(path).name)  # a per-person run: step000100_<person>_face_0.png
+    suffix = f" ({who.group(1)})" if who else ""
     m = _PROBE_IMAGE.search(Path(path).name)
     if m:
-        return f"{m.group(1).capitalize()} probe {int(m.group(2)) + 1}"
+        return f"{m.group(1).capitalize()} probe {int(m.group(2)) + 1}{suffix}"
     m = _CHECK_IMAGE.search(Path(path).name)
-    return f"Prompt check {m.group(1)} {int(m.group(2)) + 1}" if m else Path(path).name
+    return f"Prompt check {m.group(1)} {int(m.group(2)) + 1}{suffix}" if m else Path(path).name
 
 
 def probe_steps(probes: list[dict], names: list[str]) -> dict[int, tuple[str, list]]:
@@ -2032,6 +2101,10 @@ def probe_steps(probes: list[dict], names: list[str]) -> dict[int, tuple[str, li
             _, items = out.setdefault(rec["step"], ("", []))
             items += [(probe_image_title(p), p, who, line) for p in images]
         else:
+            if isinstance(rec.get("people"), dict) and rec["people"]:  # per person; the flat line is the weakest's
+                lines = [f"{k}: {probe_score_line(r).replace(' | ', ' · ').replace('overall', 'combined')}"
+                         for k, r in rec["people"].items() if isinstance(r, dict) and probe_score_line(r)]
+                line = "; ".join(lines)
             out[rec["step"]] = (f"This probe: {line}" if line else "",
                                 [("", p, probe_image_title(p), "") for p in images])
     if names:  # each group's configurations in race order
@@ -2244,6 +2317,11 @@ class RaceRows:
             self.on_change()
 
 
+class _NoBox:
+    """Stands in for a row field a picker row does not have: an empty value."""
+    value = ""
+
+
 class DatasetPicker:
     """The datasets a run trains on: a row per known dataset with a tick, its own resolutions (none picked: the run's
     training resolutions) and its repeats (how many times each of its images comes up per epoch). .value is the
@@ -2256,6 +2334,7 @@ class DatasetPicker:
         self.listeners: list = []  # called when rows are added or removed (the wizard's dataset choices)
         self.tick_listeners: list = []  # called when a row is ticked or unticked or its settings change
         self._show_edit: bool = False
+        self._show_probe: bool = False  # the per-person probe prompts: shown while LoRA Isolation is on
         self.box = ui.column().classes("w-full gap-1")
         with self.box:
             self.empty = ui.label("No datasets yet: create one on the Dataset tab, or add a folder you already have.") \
@@ -2265,6 +2344,11 @@ class DatasetPicker:
         self._show_edit = bool(visible)
         for r in self.rows.values():
             r["ctrl"].visible = self._show_edit
+
+    def set_probe_visible(self, visible: bool) -> None:
+        self._show_probe = bool(visible)
+        for r in self.rows.values():
+            r["pface"].visible = r["pbody"].visible = self._show_probe
 
     def control_dir_for(self, path: str) -> str:
         r = self.rows.get(self.key(path))
@@ -2289,7 +2373,8 @@ class DatasetPicker:
                 continue
             d = {"path": r["path"], "resolutions": sorted(float(x) for x in (r["res"].value or [])),
                  "repeats": max(1, int(r["rep"].value or 1))}
-            for key, el in (("trigger", r["trig"]), ("class", r["cls"]), ("control_dir", r["ctrl"])):
+            for key, el in (("trigger", r["trig"]), ("class", r["cls"]), ("control_dir", r["ctrl"]),
+                            ("probe_face_prompt", r.get("pface") or _NoBox), ("probe_body_prompt", r.get("pbody") or _NoBox)):
                 if str(el.value or "").strip():
                     d[key] = str(el.value).strip()
             if r["kind"].value and r["kind"].value != "auto":
@@ -2320,6 +2405,9 @@ class DatasetPicker:
             r["wt"].value = 1.0 if d.get("weight") is None else float(d.get("weight"))
             r["smp"].value = int(d.get("samples") or 0)
             r["ctrl"].value = str(d.get("control_dir") or "")
+            for rk, dk in (("pface", "probe_face_prompt"), ("pbody", "probe_body_prompt")):
+                if rk in r:
+                    r[rk].value = str(d.get(dk) or "")
             r["use"].value = True
         self.changed()
 
@@ -2372,12 +2460,24 @@ class DatasetPicker:
                     .tooltip("For FIBO 2.0 edit training: a folder (usually `control`) holding the picture before "
                              "the edit, with the same name as each training picture. Empty for normal training.")
                 ctrl.visible = self._show_edit
-        for el in (res, rep, wt, smp, trig, cls, kind, ctrl):
+                pface = ui.input("Face probe prompt", placeholder="empty: the run's probe prompt, this person's trigger") \
+                    .props("dense").classes("w-80 max-w-full") \
+                    .tooltip("LoRA Isolation with two or more people: this person's own headshot probe prompt "
+                             "(empty = the run's probe prompt with this person's trigger swapped in). Datasets of "
+                             "one person share it.")
+                pbody = ui.input("Body probe prompt", placeholder="empty: the run's probe prompt, this person's trigger") \
+                    .props("dense").classes("w-80 max-w-full") \
+                    .tooltip("LoRA Isolation with two or more people: this person's own full-body probe prompt "
+                             "(empty = the run's probe prompt with this person's trigger swapped in). Datasets of "
+                             "one person share it.")
+                pface.visible = pbody.visible = self._show_probe
+        for el in (res, rep, wt, smp, trig, cls, kind, ctrl, pface, pbody):
             el.bind_enabled_from(use, "value")
-        for el in (use, res, rep, wt, smp, trig, cls, kind, ctrl):
+        for el in (use, res, rep, wt, smp, trig, cls, kind, ctrl, pface, pbody):
             el.on_value_change(lambda _: self.changed())
         self.rows[key] = {"path": path, "row": row, "use": use, "info": info, "res": res, "rep": rep, "trig": trig,
-                          "cls": cls, "kind": kind, "wt": wt, "smp": smp, "ctrl": ctrl}
+                          "cls": cls, "kind": kind, "wt": wt, "smp": smp, "ctrl": ctrl, "pface": pface,
+                          "pbody": pbody}
         self.empty.visible = False
         for fn in self.listeners:
             fn()
@@ -2934,6 +3034,8 @@ class Form:
             likeness_framing=bool(v("likeness_framing")),
             face_gold=v("face_gold") or "auto", face_gold_select=bool(v("face_gold_select")),
             likeness_normalize=bool(v("likeness_normalize")),
+            likeness_per_person=((v("likeness_per_person") if "likeness_per_person" in self.w else None)
+                                 or getattr(getattr(self, "_base", None), "likeness_per_person", "auto") or "auto"),
             face_scale_span=float(v("face_scale_span")), face_scale_curve=float(v("face_scale_curve")),
             body_scale_span=float(v("body_scale_span")), body_scale_curve=float(v("body_scale_curve")),
             likeness_patience=int(v("likeness_patience")), likeness_lr_control=bool(v("likeness_lr_control")),
@@ -3049,7 +3151,9 @@ class Form:
                                "trigger": sp.trigger, "class": sp.subject_class, "kind": sp.subject_kind,
                                **({"weight": sp.weight} if sp.weight != 1.0 else {}),
                                **({"samples": sp.samples} if sp.samples else {}),
-                               **({"control_dir": sp.control_dir} if sp.control_dir else {})}
+                               **({"control_dir": sp.control_dir} if sp.control_dir else {}),
+                               **({"probe_face_prompt": sp.probe_face_prompt} if sp.probe_face_prompt else {}),
+                               **({"probe_body_prompt": sp.probe_body_prompt} if sp.probe_body_prompt else {})}
                               for sp in cfg.dataset_specs() if sp.path]  # a single-folder config: that folder
         values["sample_aspect"], values["sample_mp"] = size_aspect(cfg.sample_width, cfg.sample_height)
         if is_wan22_14b_arch(shown) and (cfg.soup_files or cfg.noise_files):
@@ -20363,6 +20467,10 @@ def build_page(local: bool = True):
                                 .tooltip("Smaller subject datasets repeat so each trains about as often as the "
                                          "largest.")
                         iso_fields.bind_visibility_from(w["isolation"], "value")
+                        if isinstance(w.get("datasets"), DatasetPicker):  # the per-person probe prompts need isolation
+                            w["datasets"].set_probe_visible(bool(w["isolation"].value))
+                            w["isolation"].on_value_change(
+                                lambda e: w["datasets"].set_probe_visible(bool(e.value)))
                         for key in ("isolation", "dop_weight"):  # (isolation trains Automagic / Keel with AdamW)
                             w[key].on_value_change(show_alpha_note)
                             w[key].on_value_change(show_schedule_why)
@@ -20686,6 +20794,13 @@ def build_page(local: bool = True):
                                          "the combined score that keeps the best checkpoint, stops early and ranks a "
                                          "race. The lr control and the face/body curriculum keep ArcFace. Off: it is "
                                          "only logged and drawn next to ArcFace.")
+                        with fields():
+                            w["likeness_per_person"] = ui.select(
+                                {"auto": "auto (one check per person)", "off": "off (one mixed check)"},
+                                value=d.likeness_per_person, label="Likeness per person").classes("w-64") \
+                                .tooltip("LoRA Isolation with two or more people: auto scores each person against "
+                                         "their own references, prompts and scale, and the run follows the weakest "
+                                         "person. off keeps one check over every reference together.")
                         with fields():
                             w["likeness_lr_control"] = ui.switch("LR multiplier from probe trend",
                                                                  value=d.likeness_lr_control)
@@ -21519,6 +21634,26 @@ def build_page(local: bool = True):
                         _axis("step", min="dataMin"), _axis("likeness % (normalized)", min=0, max=100),
                         *probe_chart_series([], []))).classes("w-full h-60")
                     charts.append(probe_chart)
+                    with ui.column().classes("w-full gap-2") as people_box:  # per-person runs only
+                        hint("Per person: each person is scored against their own references and scale. The run "
+                             "follows the weakest person.")
+                        people_table = ui.table(columns=[
+                            {"name": "name", "label": "Person", "field": "name", "align": "left"},
+                            {"name": "combined", "label": "Combined now", "field": "combined"},
+                            {"name": "face", "label": "Face now", "field": "face"},
+                            {"name": "body", "label": "Body now", "field": "body"},
+                            {"name": "best", "label": "Best", "field": "best"},
+                            {"name": "best_step", "label": "Best at step", "field": "best_step"},
+                            {"name": "file", "label": "Best file", "field": "file", "align": "left"}],
+                            rows=[], row_key="name").classes("w-full rz-vast-table")
+                        hint("Bleed: one person's face renders scored against another person's face references. "
+                             "Shown only, it decides nothing.")
+                        bleed_table = ui.table(columns=[
+                            {"name": "pair", "label": "Renders of > references of", "field": "pair", "align": "left"},
+                            {"name": "raw", "label": "Face match now", "field": "raw"},
+                            {"name": "change", "label": "Change since step 0", "field": "change"}],
+                            rows=[], row_key="pair").classes("w-full rz-vast-table")
+                    people_box.visible = False
                 probe_exp.visible = False
                 with section("Probe images", "What the likeness probes rendered at each probe step, with their scores; "
                              "click an image to see it full size", "face_retouching_natural") as probe_img_exp:
@@ -22291,13 +22426,23 @@ def build_page(local: bool = True):
                     be = last.get("body_norm_ema") if normed else last.get("body_ema")
                     ge = last.get("gold_norm_ema") if normed else last.get("gold_ema")
                     since = lk.get("since_improve", 0)
-                    chips = [("Step", f"{last['step']:,}", False), ("Combined", f2(last.get("combined_ema")), False),
-                             ("Face", f2(fe), False)]
+                    prows = people_rows(st, probes, Path(_job_dir).name if _job_dir is not None else "")
+                    people_box.visible = bool(prows) and not probe_view["names"]
+                    if people_box.visible:
+                        people_table.rows = prows
+                        people_table.update()
+                        bleed = bleed_rows(next((p for p in reversed(probes) if p.get("bleed")), None))
+                        bleed_table.rows = bleed
+                        bleed_table.update()
+                        bleed_table.visible = bool(bleed)
+                    chips = [("Step", f"{last['step']:,}", False),
+                             ("Combined (weakest)" if prows else "Combined", f2(last.get("combined_ema")), False),
+                             ("Face (weakest)" if prows else "Face", f2(fe), False)]
                     if ge is not None:
                         chips.append((f"{_gold_name(last)} face" + (" (in charge)" if last.get("gold_select")
                                                                       else ""), f2(ge),
                                       False))
-                    chips += [("Body", f2(be), False),
+                    chips += [("Body (weakest)" if prows else "Body", f2(be), False),
                               ("Best", f"{f2(lk.get('best'))} at step {lk.get('best_step') or 0:,}"
                                if lk.get("best") is not None else "n/a", False),
                               ("Since best", f"{since} probe{'s' if since != 1 else ''}", False),

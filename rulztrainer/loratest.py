@@ -444,6 +444,26 @@ def resolve_refs(plan: Plan) -> tuple[list[str], list[str]]:
     return paths(scoring.get("face_refs"), "face_refs"), paths(scoring.get("body_refs"), "body_refs")
 
 
+def _per_person_run(job_dir) -> bool | None:
+    """Does the run's likeness.jsonl hold per-person rows (a `people` map)? A line that is not JSON is skipped. None
+    when the type cannot be told (no readable file, or no line that parses). Never raises."""
+    seen = False
+    try:
+        with open(Path(job_dir) / "likeness.jsonl", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    seen = True
+                    if rec.get("people"):
+                        return True
+    except (OSError, ValueError):  # ValueError: undecodable bytes
+        return None
+    return False if seen else None
+
+
 def recorded_scale_problems(plan: Plan, first: dict) -> list[str]:
     """Why from_contestant's likeness.jsonl cannot be this test's scale (empty: it can). Never raises: a scale that
     cannot be read only means the references' own scale, never a failed test after the rendering."""
@@ -453,6 +473,13 @@ def recorded_scale_problems(plan: Plan, first: dict) -> list[str]:
         return [f"{first['id']}'s run has no usable likeness.jsonl ({str(e).splitlines()[0][:120] if str(e) else type(e).__name__})"]
     out = []
     cfg = first["cfg"]
+    per_person = _per_person_run(first["config_path"].parent)
+    if per_person:
+        # the flat scale of a per-person row is the weakest person's at that probe, and the config's references mix
+        # every person's: no single scale of the run fits a picture of one person scored against all of them
+        out.append(f"{first['id']}'s run scored each person on their own scale (per-person likeness)")
+    elif per_person is None:  # cannot tell: the references' own scale is the conservative one
+        out.append(f"{first['id']}'s likeness.jsonl cannot tell whether the run scored each person on their own scale")
     if str(job.get("face_model") or "buffalo_l") != str(_cfg_get(cfg, "face_model") or "buffalo_l"):
         out.append(f"the run recorded face_model {job.get('face_model')}, its config says {_cfg_get(cfg, 'face_model')}")
     if job.get("body_score") and str(job["body_score"]) != str(_cfg_get(cfg, "body_score") or "appearance"):
