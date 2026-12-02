@@ -1846,7 +1846,7 @@ class Trainer(RaceParallelMixin):
         if hasattr(self.arch, "bind_model"):  # SDXL: what the loaded model predicts (sigma bounds, loss weight)
             self.arch.bind_model(cfg, model)
         n_quant = Q.configure_int8(model, cfg.int8_matmul, cfg.int8_backward)
-        n_fp4 = Q.configure_nvfp4(model, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        n_fp4 = Q.configure_nvfp4(model, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
         if n_quant - n_fp4:
             log.info("%d quantized Linear layers: int8 matmul %s (backward %s)", n_quant - n_fp4,
                      "on" if cfg.int8_matmul else "off", cfg.int8_backward)
@@ -1928,7 +1928,7 @@ class Trainer(RaceParallelMixin):
                 m = self.arch.get_transformer(cfg, self.model_dir, device=dev)
                 m.gradient_checkpointing = cfg.gradient_checkpointing
                 Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
-                Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+                Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
                 inj = lora_mod.inject_lora(m, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                            include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                            blocks=blocks, names=self._lora_names(m, blocks),
@@ -2516,7 +2516,8 @@ class Trainer(RaceParallelMixin):
                     prof.stop(None)
                 if snap is not None:
                     snap.stop("_oom")
-                if not self._shrink_kept_blocks():
+                # the fp4 backward's kept W^T copies go first, then the blocks keeping their activations
+                if not (self._drop_nvfp4_backward_caches(f"at step {step + 1}") or self._shrink_kept_blocks()):
                     raise
                 retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
                 if id_loss_snapshot is not None:
@@ -3878,9 +3879,70 @@ class Trainer(RaceParallelMixin):
 
     # ------------------------------------------------------------ selective checkpointing
 
+    def _nvfp4_cache_on(self) -> bool:
+        """nvfp4_backward_cache, unless the model moves its weights off the GPU between uses (a Wan 2.2 expert pair
+        parks one expert in RAM; the kept copies would stay on the GPU). block_swap is refused in the config."""
+        cfg = self.cfg
+        if not cfg.nvfp4_backward_cache:
+            return False
+        rows = cfg.race_configs if cfg.race else []
+        if cfg.nvfp4_backward != "fp4" and not any(isinstance(r, dict) and str(r.get("nvfp4_backward")) == "fp4"
+                                                   for r in rows):
+            log.info("nvfp4_backward_cache is set but nothing trains with nvfp4_backward fp4: nothing kept")
+            return False
+        if getattr(self, "pair", None) is not None:
+            log.warning("nvfp4_backward_cache is off for this run: a Wan 2.2 expert pair moves its experts' weights "
+                        "between RAM and the GPU, and the kept copies would stay on the GPU")
+            return False
+        return True
+
+    def _build_nvfp4_backward_caches(self, blocks) -> None:
+        """nvfp4_backward_cache: every layer's requantized W^T, built now so the memory measured next (kept blocks,
+        verification) already holds it instead of the run growing by it in its first backward. Only layers in blocks a
+        backward runs through (blocks: the trained blocks, as _setup_checkpointing gets them). status.json's
+        nvfp4_backward_cache says whether copies were really kept, so the run's measured memory holds them (the memory
+        record reads it): False when the option is on but nothing was built."""
+        if self.cfg.nvfp4_backward_cache:
+            self.status.update(nvfp4_backward_cache=False)
+        if not any(getattr(m, "nvfp4_backward_cache", False) for r in self.replicas for m in r[0].modules()):
+            return
+        layers = total = 0
+        try:
+            for m, _, _ in self.replicas:
+                layers_of = getattr(m, "layers", None)
+                trained = ckpt.trained_block_indices(len(layers_of), blocks) if layers_of is not None else None
+                n, b = Q.build_nvfp4_backward_caches(m, trained)
+                layers, total = layers + n, total + b
+        except torch.OutOfMemoryError:
+            self._drop_nvfp4_backward_caches("building them")
+            return
+        if layers:
+            self.status.update(nvfp4_backward_cache=True)
+            log.info("nvfp4_backward_cache: kept W^T of %d nvfp4 layers for the fp4 backward (%.2f GB of GPU memory)",
+                     layers, total / 2 ** 30)
+        else:
+            for m, _, _ in self.replicas:
+                Q.drop_nvfp4_backward_caches(m)  # no lazy copies later either: they would not be in the measurement
+            log.info("nvfp4_backward_cache: no layer takes the fp4 backward here (it needs FP4 tensor cores and "
+                     "triton); nothing kept")
+
+    def _drop_nvfp4_backward_caches(self, when: str) -> bool:
+        """Out of GPU memory: let the kept W^T copies go (nvfp4_backward_cache off for the rest of the run). False when
+        none were kept."""
+        if not any(getattr(m, "nvfp4_backward_cache", False) for r in self.replicas for m in r[0].modules()):
+            return False
+        for m, _, _ in self.replicas:
+            Q.drop_nvfp4_backward_caches(m)
+        # (status.json's nvfp4_backward_cache stays as it was: the memory measured so far held the copies)
+        free_cuda()
+        log.warning("nvfp4_backward_cache: out of GPU memory %s; the kept W^T copies are let go and the run goes on "
+                    "without them (W^T is requantized every backward)", when)
+        return True
+
     def _setup_checkpointing(self, items, blocks) -> None:
         """Pick the blocks that keep their activations (see rulztrainer.checkpointing)."""
         cfg = self.cfg
+        self._build_nvfp4_backward_caches(blocks)  # first: the memory measured below must already hold them
         if getattr(self, "pair", None) is not None:  # an expert pair: every block checkpointed (no layers to measure)
             self.kept = {}
             return
@@ -3915,6 +3977,8 @@ class Trainer(RaceParallelMixin):
             for m, _, _ in self.replicas:
                 ckpt.set_kept_blocks(m, [])
             self.kept = {}
+            if isinstance(e, torch.OutOfMemoryError):  # the kept W^T copies go too: the step did not fit with them
+                self._drop_nvfp4_backward_caches("while measuring the kept blocks")
         finally:
             for _, inj, _ in self.replicas:
                 for p in lora_mod.lora_parameters(inj):
