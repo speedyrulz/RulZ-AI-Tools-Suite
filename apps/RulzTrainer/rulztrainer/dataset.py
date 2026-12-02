@@ -104,6 +104,7 @@ class RegionBatch:
     prior: torch.Tensor  # [B, 1, h, w] bool
     meta: list  # per-sample RegionMap (face cells, kps, has_person)
     text_paths: list = field(default_factory=list)  # per sample: the cached text it trained on (caption dropout too)
+    batch_index: int = -1  # Element boost: batches trained before this one (-1: not set)
 
 
 def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tuple[int, int]:
@@ -1195,6 +1196,13 @@ class BucketBatcher:
             mine = self.reg_buckets.get(key)
             if mine is not None and {id(it) for it in mine} == {id(it) for it in old.reg_buckets.get(key, [])}:
                 self._reg_decks[key] = list(deck)
+
+    def batches_per_epoch(self) -> int:
+        """Batches one epoch emits (a size bucket's last batch may be partial, so not pictures / batch size): each
+        bucket's pictures (repeats and caps counted, with its regularisation share) in batches of batch_size."""
+        keys = set(self.bucket_sizes) | {k for k, q in self.reg_quota.items() if q}
+        return max(1, sum(-(-(self.bucket_sizes.get(k, 0) + self.reg_quota.get(k, 0)) // self.batch_size)
+                          for k in keys))
 
     def epoch_images(self) -> int:
         """Pictures in one epoch: the subject's (repeats counted) and the epoch's share of regularisation pictures."""

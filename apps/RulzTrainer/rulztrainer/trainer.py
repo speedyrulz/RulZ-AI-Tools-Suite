@@ -1139,7 +1139,7 @@ class Trainer(RaceParallelMixin):
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
         self.boost_per_step = 1  # batches in one optimizer step (accumulation x copies): Fizgig counts batches
-        self.boost_spe = 1  # steps in an epoch, for Element boost's schedule (set each step in the loop)
+        self.boost_bpe: dict = {}  # configuration -> batches in an epoch, fixed once for Element boost's schedule
         self.boost_phase: dict = {}  # configuration -> its Element boost phase last logged
         self.curriculum_w: dict[str, float] | None = None
         self.all_items: list = []
@@ -2263,7 +2263,9 @@ class Trainer(RaceParallelMixin):
             elif class_w is not None:
                 sq = sq * class_w
             if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
-                sq = elementboost.apply(sq, batch, regions, cfg, cur_step - 1, self.boost_spe, self.boost_per_step)
+                at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
+                    else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)
+                sq = elementboost.apply(sq, batch, regions, cfg, at, self.boost_bpe.get(id(cfg), 1))
             per = sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
@@ -2440,11 +2442,13 @@ class Trainer(RaceParallelMixin):
             else:
                 per_rep: list[list] = [[] for _ in self.replicas]
                 step_sigma = None  # keel_pair_sigma: the step's one sigma once drawn
-                for r in job_order(counts):  # every batch and its noise drawn in the main thread (shared RNG), in
+                for bk, r in enumerate(job_order(counts)):  # every batch and its noise drawn in the main thread (shared RNG), in
                     batch = next(self.batch_iter)  # lockstep order: copy 0, copy 1, copy 0, ...
                     step_images += len(batch)
                     loaded = load_batch(batch, cfg, rng)
                     latents, embeds, mask, regions = loaded
+                    if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
+                        regions.batch_index = step * self.boost_per_step + bk
                     refs = loaded.ref_latents
                     if getattr(loaded, "condition", None) is not None:
                         # an image-to-video family (Wan 2.2 I2V-A14B; no edit data): the first-frame condition rides
@@ -5335,27 +5339,52 @@ class Trainer(RaceParallelMixin):
                  self._shown_files(path))
         self._note_saved(path)
 
+    def _boost_epoch_batches(self, cfg) -> int:
+        """Batches in an epoch for Element boost's schedule, fixed for the whole run as Fizgig's len(loader) is: the
+        first resolution stage's batcher, built the same way on a resume (nothing is stored; the dataset and the
+        settings give it again). A resume into a later step-up stage builds the first stage's batcher aside."""
+        if cfg.resolution_step_up and self.res_stage != 0 and self.sides:
+            items = items_for_side(self.all_items, self.sides[0])
+            reg = items_for_side(list(getattr(self, "reg_items", None) or []), self.sides[0])
+            lg = logging.getLogger(BucketBatcher.__module__)  # (the batcher says its buckets: not twice)
+            level = lg.level
+            lg.setLevel(logging.WARNING)
+            try:
+                first = BucketBatcher(items + reg, cfg.batch_size, cfg.seed, reg_per_epoch=cfg.reg_per_epoch,
+                                      dataset_samples={str(Path(sp.path)): sp.samples for sp in cfg.dataset_specs()
+                                                       if sp.samples > 0})
+            finally:
+                lg.setLevel(level)
+            n = first.batches_per_epoch()
+        else:
+            n = self.batcher.batches_per_epoch() if self.batcher is not None else 1
+        log.info("Element boost: an epoch is %d batches (counted once, at the start of the run)", n)
+        return n
+
     def _note_element_boost(self, cfg, step: int) -> None:
-        """Element boost, once per step in the main loop: the steps in an epoch for the schedule (work_batch reads
+        """Element boost, once per step in the main loop: the batches in an epoch for the schedule (work_batch reads
         it), and one log line when the boost turns on or off, ends, or (the first step, a resume too) where it stands."""
         if self.region_watch_off:
             return
-        self.boost_spe = spe = self._maps_epoch_steps()[0]
         self.boost_per_step = per = max(1, cfg.gradient_accumulation * len(self.replicas))
-        ph = elementboost.phase(step, spe, cfg, per)
+        bpe = self.boost_bpe.get(id(cfg))
+        if bpe is None:
+            bpe = self.boost_bpe[id(cfg)] = self._boost_epoch_batches(cfg)
+        batch = step * per
+        ph = elementboost.phase(batch, bpe, cfg)
         key = id(cfg)
         if self.boost_phase.get(key) == ph:
             return
         first = key not in self.boost_phase
         self.boost_phase[key] = ph
-        where = f"step {step + 1} (epoch {step // spe + 1}, batch {step * per + 1})"
+        where = f"step {step + 1} (batch {batch + 1}, epoch {batch // bpe + 1})"
         if ph == "on":
             log.info("Element boost: on at %s, %s x%g, %d batches%s", where, "+".join(elementboost.parse_areas(
-                cfg.element_boost_areas)), cfg.element_boost_weight, elementboost.stretch_steps(spe, cfg, per),
+                cfg.element_boost_areas)), cfg.element_boost_weight, elementboost.stretch_batches(bpe, cfg),
                 " (a resumed run carries on its schedule)" if first and step else "")
         elif ph == "normal":
             log.info("Element boost: off at %s for %d batches (a normal stretch)", where,
-                     elementboost.stretch_steps(spe, cfg, per))
+                     elementboost.stretch_batches(bpe, cfg))
         else:
             log.info("Element boost: ended at %s, the rest of the run trains without it", where)
 
