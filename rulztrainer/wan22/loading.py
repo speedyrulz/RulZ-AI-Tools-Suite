@@ -11,6 +11,12 @@ Comfy-Org single files (Comfy-Org/Wan_2.2_ComfyUI_Repackaged split_files/, model
     text_encoders/umt5_xxl_{fp16,fp8_e4m3fn_scaled,int8_convrot}.safetensors  transformers UMT5EncoderModel key layout
     vae/wan2.2_vae.safetensors                             original Wan 2.2 VAE key layout (converted on load)
 
+Wan 2.2 A14B (Wan-AI/Wan2.2-T2V-A14B-Diffusers, Wan2.2-I2V-A14B-Diffusers; wan22_14b / wan22_14b_i2v) adds a second
+expert and the Wan 2.1 VAE (16 channels, 8x spatial): transformer/ is the HIGH-noise expert, transformer_2/ the LOW-noise
+one (model_index.json boundary_ratio 0.875 / 0.9), vae/ the Wan 2.1 AutoencoderKLWan; the Comfy-Org files are
+wan2.2_{t2v,i2v}_{high,low}_noise_14B_{fp16,fp8_scaled}.safetensors (transformer_file = high, transformer_file_2 = low)
+and vae/wan_2.1_vae.safetensors. The text encoder is the 5B's UMT5-XXL. get_experts builds both on the CPU.
+
 Prompt encoding follows diffusers' WanPipeline._get_t5_prompt_embeds: prompt_clean (ftfy + html.unescape + whitespace
 collapse), tokenize to max_length 512 with padding/truncation/attention mask, run UMT5EncoderModel in bf16 (UMT5LayerNorm
 accumulates variance in fp32 internally), keep each prompt's real tokens ([S_real, 4096] bf16 CPU), and zero-pad to 512
@@ -26,6 +32,7 @@ from pathlib import Path
 
 import torch
 from safetensors import safe_open
+from safetensors.torch import load_file
 from torch import nn
 
 from .. import quant as Q
@@ -59,6 +66,16 @@ DIT_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 TE_PREFIXES = ("umt5xxl.transformer.", "text_encoders.umt5xxl.transformer.", "text_encoder.")
 HF_PATTERNS = ["*.json", "transformer/*", "text_encoder/*", "tokenizer/*", "vae/*", "LICENSE*"]
 SAMPLE_PATTERNS = ["*.json", "transformer/*"]
+
+# Wan 2.2 A14B: the two diffusers repos (not gated, Apache-2.0) and what of them a run reads (never the scheduler or
+# anything else; the folder is about 57 GB of experts in bf16 plus 11 GB of UMT5)
+REPO_14B = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+REPO_14B_I2V = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+A14B_REPOS = {"wan22_14b": REPO_14B, "wan22_14b_i2v": REPO_14B_I2V}
+HF_PATTERNS_14B = ["*.json", "transformer/*", "transformer_2/*", "text_encoder/*", "tokenizer/*", "vae/*", "LICENSE*"]
+# an expert is 14.3 B parameters: bf16 about 28.6 GB, int8 14.3, nvfp4 8 (estimates, per expert on the GPU); "auto"
+# keeps bf16 from 40 GB, int8 from 20 GB, else nvfp4
+AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B = 40, 20
 
 # Verified against ComfyUI comfy/text_encoders/umt5_config_xxl.json and google/umt5-xxl (UMT5EncoderModel).
 UMT5_XXL_CONFIG: dict = dict(
@@ -97,8 +114,9 @@ grad_vae = pan2_loading.grad_vae
 # ---------------------------------------------------------------- quantization selection
 
 
-def resolve_quant(quant: str, devices) -> str:
-    """`auto`: bf16 from 20 GB+, int8_convrot from 10 GB, else nvfp4 (estimates), counting all split GPUs."""
+def resolve_quant(quant: str, devices, bf16_from: float = AUTO_BF16_FROM_GB, int8_from: float = AUTO_INT8_FROM_GB) -> str:
+    """`auto`: bf16 from 20 GB+, int8_convrot from 10 GB, else nvfp4 (estimates), counting all split GPUs (the A14B
+    experts pass their own thresholds)."""
     if quant != "auto" or not torch.cuda.is_available():
         return "none" if quant == "auto" else quant
     from ..flux3.loading import _gpu_gb
@@ -110,7 +128,7 @@ def resolve_quant(quant: str, devices) -> str:
     else:
         total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
         where = "the smallest GPU"
-    fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8_convrot" if total >= AUTO_INT8_FROM_GB else "nvfp4"
+    fmt = "none" if total >= bf16_from else "int8_convrot" if total >= int8_from else "nvfp4"
     if fmt != "none":
         log.info("Wan 2.2 transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
     return fmt
@@ -209,21 +227,28 @@ def _is_diffusers_dit(state: dict) -> bool:
     return "condition_embedder.time_embedder.linear_1.weight" in state or "blocks.0.attn1.to_q.weight" in state
 
 
-def _check_wan_family(state: dict, source: str) -> None:
-    problem = wsf.wan_family_problem(state)
+def _check_wan_family(state: dict, source: str, family: str | None = None) -> None:
+    problem = wsf.wan_family_problem(state) if family is None else wsf.wan_family_problem(state, family, source)
     if problem is not None:
         raise ValueError(f"{source}: {problem}")
 
 
 def build_transformer(state: dict, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None,
-                      config: dict | None = None, name: str = ""):
-    """Build a frozen Wan22Transformer from a ComfyUI- or diffusers-named state dict (consumed)."""
+                      config: dict | None = None, name: str = "", family: str | None = None, auto_gb=None):
+    """Build a frozen Wan22Transformer from a ComfyUI- or diffusers-named state dict (consumed). `family`: the A14B
+    family (wan22_14b / wan22_14b_i2v) whose expert this is, None for the TI2V-5B; `auto_gb`: quant "auto"'s (bf16,
+    int8) thresholds, the 5B's by default."""
     if WanTransformer is None:
         raise ImportError("rulztrainer.wan22.model does not define Wan22Transformer / WanTransformer")
     source = name or "state"
-    _check_wan_family(state, source)
+    _check_wan_family(state, source, family)
     if _is_diffusers_dit(state):
-        state = wsf.diffusers_to_comfy(state)
+        renamed = {}
+        while state:  # renamed in place: each tensor moves to its new name and the caller's dict empties, no copy kept
+            k, v = state.popitem()
+            renamed[wsf._convert(k)] = v
+        state.update(renamed)
+        del renamed
     defaults, config = _default_transformer_config(), config or {}
     cfg_dict = {**defaults, **config, **wsf.config_from_state(state)}
     # the head split is not in the weights (config_from_state guesses 128-wide heads): a config.json's wins (the
@@ -243,7 +268,7 @@ def build_transformer(state: dict, device, quant: str = "auto", dtype=torch.bflo
     with torch.device("meta"):
         model = WanTransformer.from_config(cfg_dict)
     if quant == "auto" and not any(isinstance(v, Q.QuantWeight) for v in state.values()):
-        quant = resolve_quant("auto", quant_devices or device)
+        quant = resolve_quant("auto", quant_devices or device, *(auto_gb or (AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB)))
     # the fp32 islands (time embedding and projection, modulation tables, norm3) stay fp32, as diffusers keeps them
     # and the port computes them; install_state would rebuild their Linears in `dtype`. A file holding one quantized
     # keeps it so, run in the compute dtype (as PAN 2). QUANT_FILTER never quantizes them (blocks.* Linears only: the
@@ -255,29 +280,60 @@ def build_transformer(state: dict, device, quant: str = "auto", dtype=torch.bflo
     _, unexpected = model.load_state_dict(islands, strict=False, assign=True)
     if unexpected:
         raise ValueError(f"{source}: unexpected {unexpected[:5]}")
+    state.clear()  # (every tensor is the model's now: the caller's dict holds nothing a second time)
     model = model.to(device).eval().requires_grad_(False)
     log.info("Loaded Wan 2.2 transformer from %s: %d blocks, dim %d, quant=%s", source,
              len(model.blocks), model.hidden_size, quant)
     return model
 
 
-def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None):
-    """Comfy-Org's wan2.2_ti2v_5B_fp16.safetensors (or fp8_scaled / int8_convrot / nvfp4 / diffusers-named file)."""
-    name = Path(path).name
+def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None,
+                          family: str | None = None, auto_gb=None):
+    """Comfy-Org's wan2.2_ti2v_5B_fp16.safetensors (or fp8_scaled / int8_convrot / nvfp4 / diffusers-named file); with
+    `family` an A14B expert file (wan2.2_t2v_high_noise_14B_fp16.safetensors ...)."""
+    path = Path(path)
+    # (an A14B expert file is named with its folder: Wan2.2-Fun-A14B-InP/high_noise_model.safetensors says what it is)
+    name = f"{path.parent.name}/{path.name}" if family and path.parent.name else path.name
     state = sf.strip_prefix(_read_dit_state(path, dtype), DIT_PREFIXES)
-    return build_transformer(state, device, quant, dtype, quant_devices, name=name)
+    return build_transformer(state, device, quant, dtype, quant_devices, name=name, family=family, auto_gb=auto_gb)
 
 
-def load_transformer_dir(tdir: Path, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None):
-    """Diffusers transformer/ directory (sharded diffusion_pytorch_model*.safetensors, diffusers key names)."""
+def _read_diffusers_state(tdir: Path, dtype) -> dict:
+    """A diffusers transformer folder's tensors under the port's names, one shard at a time: each tensor leaves its shard
+    as it is converted (to `dtype`, the fp32 islands unrounded in fp32), so a 57 GB fp32 expert never exists twice."""
+    stem = "diffusion_pytorch_model"
+    index = tdir / f"{stem}.safetensors.index.json"
+    if index.exists():
+        mapping = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
+        files = [moss_loading.shard_path(tdir, f) for f in sorted(set(mapping.values()))]
+    else:
+        files = [tdir / f"{stem}.safetensors"]
+    state = {}
+    for path in files:
+        shard = load_file(str(path))
+        while shard:
+            k, v = shard.popitem()
+            name = wsf._convert(k)
+            if v.is_floating_point():
+                v = v.to(torch.float32 if wsf.is_fp32_key(name) else dtype)
+            state[name] = v
+        del shard
+    return state
+
+
+def load_transformer_dir(tdir: Path, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None,
+                         family: str | None = None, auto_gb=None):
+    """Diffusers transformer/ directory (sharded diffusion_pytorch_model*.safetensors, diffusers key names); with
+    `family` an A14B expert folder (transformer/ or transformer_2/)."""
     tdir = Path(tdir)
     config = json.loads((tdir / "config.json").read_text(encoding="utf-8"))
     if config.get("_class_name") not in (*TRANSFORMER_CLASSES, None):
         raise ValueError(f"Not a Wan transformer: {config.get('_class_name')!r}")
-    state = moss_loading._read_sharded(tdir, "diffusion_pytorch_model")
-    state = {k: (v.to(torch.float32 if wsf.is_fp32_key(wsf._convert(k)) else dtype) if v.is_floating_point() else v)
-             for k, v in state.items()}  # (the fp32 islands unrounded)
-    return build_transformer(state, device, quant, dtype, quant_devices, config=config, name=str(tdir))
+    state = _read_diffusers_state(tdir, dtype)
+    # (an A14B expert folder is named with its parent: transformer/ alone says nothing of Fun / Wan 2.1 folders)
+    name = f"{tdir.parent.name}/{tdir.name}" if family else str(tdir)
+    return build_transformer(state, device, quant, dtype, quant_devices, config=config, name=name,
+                             family=family, auto_gb=auto_gb)
 
 
 def load_transformer(model_dir: Path, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None):
@@ -313,6 +369,107 @@ def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str
     if p.is_dir():
         return load_transformer(p, device, quant)
     return load_transformer(resolve_model_dir(path, models_dir, SAMPLE_PATTERNS), device, quant)
+
+
+# ---------------------------------------------------------------- Wan 2.2 A14B: locating and the two experts
+
+
+def a14b_family(cfg: TrainConfig, family: str | None = None) -> str:
+    """The A14B family a config trains (the Arch passes its own name)."""
+    if family is None:
+        from ..archs import guess_arch_name
+
+        family = guess_arch_name(cfg)
+    if family not in A14B_REPOS:
+        raise ValueError(f"{family}: not a Wan 2.2 A14B family (wan22_14b or wan22_14b_i2v)")
+    return family
+
+
+def resolve_model_dir_14b(model_path: str, models_dir: str = "models", family: str = "wan22_14b") -> Path:
+    """Return a local diffusers folder for a Wan 2.2 A14B repo id or path, downloading only transformer/,
+    transformer_2/, text_encoder/, tokenizer/ and vae/ (and the small json files) when they are absent."""
+    model_path = str(model_path or A14B_REPOS[family])
+    p = Path(model_path).expanduser()
+    if p.is_dir():
+        return p.resolve()
+    local = Path(models_dir) / model_path.replace("/", "__")
+    if all(component_ready(local / c) for c in ("transformer", "transformer_2", "text_encoder", "vae")):
+        return local.resolve()
+    from huggingface_hub import snapshot_download
+
+    log.info("Downloading %s to %s (both experts, text encoder and VAE)...", model_path, local)
+    snapshot_download(model_path, local_dir=str(local), allow_patterns=HF_PATTERNS_14B)
+    return local.resolve()
+
+
+def resolve_for_config_14b(cfg: TrainConfig, family: str = "wan22_14b") -> Path | None:
+    """The diffusers folder, when any component comes from it (None when both expert files, the text encoder and the
+    VAE are all single files)."""
+    if cfg.model_source == "files" and all(getattr(cfg, f) for f in (
+            "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file")):
+        return None
+    return resolve_model_dir_14b(cfg.model_path or A14B_REPOS[family], cfg.models_dir, family)
+
+
+def _check_expert_names(cfg: TrainConfig) -> None:
+    """A low-noise file in transformer_file (or a high-noise one in transformer_file_2) is a swapped pair: refuse it
+    where the file names say so, since the shapes cannot tell the experts apart."""
+    def kind(path):
+        name = Path(path).name.lower()
+        high, low = re.search(r"high[-_ .]?noise", name), re.search(r"low[-_ .]?noise", name)
+        return "high" if high and not low else "low" if low and not high else None
+
+    if Path(cfg.transformer_file).resolve() == Path(cfg.transformer_file_2).resolve():
+        raise ValueError(f"transformer_file and transformer_file_2 are the same file ({cfg.transformer_file}): the "
+                         "high-noise and the low-noise experts are two files")
+    if kind(cfg.transformer_file) == "low" or kind(cfg.transformer_file_2) == "high":
+        raise ValueError(f"transformer_file ({Path(cfg.transformer_file).name}) must be the HIGH-noise expert and "
+                         f"transformer_file_2 ({Path(cfg.transformer_file_2).name}) the LOW-noise one: swap them")
+
+
+def get_experts(cfg: TrainConfig, model_dir: Path | None, device: str | None = None, family: str | None = None):
+    """(high, low): both Wan 2.2 A14B experts, built on the CPU (frozen, quantized per transformer_quant; the pair puts
+    the active one on the GPU), from the Comfy single files (transformer_file = high-noise, transformer_file_2 =
+    low-noise) or the diffusers folder (transformer/ = high, transformer_2/ = low). `device`: the GPU a quantization
+    stages on (cfg.device when None), never where the experts end up."""
+    fam = a14b_family(cfg, family)
+    use_file = moss_loading._use_file(cfg, "transformer_file")
+    if cfg.model_source == "files" and bool(cfg.transformer_file) != bool(cfg.transformer_file_2):
+        missing = "transformer_file_2" if cfg.transformer_file else "transformer_file"
+        raise ValueError(f"{missing} is not set: Wan 2.2 A14B needs both experts (the one that is not trained still "
+                         "renders its half of every sample), the high-noise one in transformer_file and the "
+                         "low-noise one in transformer_file_2; leave both empty to download them")
+    if use_file:
+        moss_loading._check_files(cfg, "transformer_file", "transformer_file_2")
+        _check_expert_names(cfg)
+    else:
+        model_dir = _need_dir(model_dir, "diffusion model")
+    gpu = device if device is not None and torch.device(device).type == "cuda" else sf.staging_gpu(cfg, "cpu")
+    quant = cfg.transformer_quant
+    # the experts are built on the CPU, where "auto" would read the smallest GPU of the machine: the GPU that trains
+    # is the one that holds an expert, so it decides for a float file; a file that is already int8 / nvfp4 keeps its own
+    # format (build_transformer's rule, as the 5B's)
+    where = [gpu] if gpu is not None else None
+    with sf.quantize_staged_on(gpu):
+        if use_file:
+            high = load_transformer_file(cfg.transformer_file, "cpu", quant, quant_devices=where, family=fam,
+                                         auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+            low = load_transformer_file(cfg.transformer_file_2, "cpu", quant, quant_devices=where, family=fam,
+                                        auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+        else:
+            model_dir = Path(model_dir)
+            if not (model_dir / "transformer_2").is_dir():
+                raise FileNotFoundError(f"{model_dir} has no transformer_2/ (the low-noise expert): it is not a "
+                                        "Wan 2.2 A14B diffusers folder")
+            high = load_transformer_dir(model_dir / "transformer", "cpu", quant, quant_devices=where, family=fam,
+                                        auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+            low = load_transformer_dir(model_dir / "transformer_2", "cpu", quant, quant_devices=where, family=fam,
+                                       auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+    for key in ("in_channels", "out_channels", "num_layers", "num_attention_heads", "ffn_dim"):
+        if high.config[key] != low.config[key]:
+            raise ValueError(f"the two experts differ in {key} ({high.config[key]} and {low.config[key]}): they are "
+                             "not a pair of one Wan 2.2 A14B model")
+    return high, low
 
 
 # ---------------------------------------------------------------- VAE (Wan 2.2; thin wrapper over pan2)
@@ -388,6 +545,87 @@ def get_vae(cfg: TrainConfig, model_dir: Path | None):
         moss_loading._check_files(cfg, "vae_file")
         return load_vae_file(cfg.vae_file, cfg.device)
     return pan2_loading.load_vae(_need_dir(model_dir, "VAE"), cfg.device)
+
+
+# ---------------------------------------------------------------- Wan 2.1 VAE (A14B: 16 channels, 8x spatial, 4x temporal)
+
+
+def _wan21_vae_defaults() -> dict:
+    """AutoencoderKLWan's own defaults, which are the Wan 2.1 VAE (z_dim 16, base_dim 96, latents_mean / latents_std)."""
+    import inspect
+
+    from diffusers import AutoencoderKLWan
+
+    return {k: v.default for k, v in inspect.signature(AutoencoderKLWan.__init__).parameters.items()
+            if v.default is not inspect.Parameter.empty}
+
+
+def wan21_latents_mean_std() -> tuple[list[float], list[float]]:
+    """(latents_mean, latents_std), the 16 numbers the Wan 2.1 / Wan 2.2 A14B VAE normalizes its latents with."""
+    config = _wan21_vae_defaults()
+    return list(config["latents_mean"]), list(config["latents_std"])
+
+
+def wan21_vae_original_to_diffusers(state: dict) -> dict:
+    """Comfy-Org's wan_2.1_vae.safetensors (the original Wan 2.1 key layout: encoder.downsamples.N.residual.0.gamma,
+    decoder.upsamples.N..., conv1 / conv2 for the quant convolutions) -> AutoencoderKLWan's names, by diffusers' own
+    converter (loaders.single_file_utils.convert_wan_vae_to_diffusers)."""
+    from diffusers.loaders.single_file_utils import convert_wan_vae_to_diffusers
+
+    return convert_wan_vae_to_diffusers(dict(state))
+
+
+def wan21_vae_from_state(state: dict, config: dict | None, device, name: str):
+    """A frozen fp32 AutoencoderKLWan with 16 latent channels from a diffusers-named state dict; `config`: the
+    folder's vae/config.json (None: the Wan 2.1 defaults)."""
+    import inspect
+
+    from diffusers import AutoencoderKLWan
+
+    accepted = set(inspect.signature(AutoencoderKLWan.__init__).parameters)
+    cfg = {k: v for k, v in (config or {}).items() if k in accepted}  # (diffusers versions differ in accepted keys)
+    if cfg.get("z_dim", 16) != 16:
+        raise ValueError(f"{name} has {cfg['z_dim']} latent channels: Wan 2.2 A14B reads the Wan 2.1 VAE (16)")
+    vae = sf.assign_on_meta(lambda: AutoencoderKLWan(**cfg), {k: v.to(torch.float32) for k, v in state.items()}, name)
+    return vae.to(device, torch.float32).eval().requires_grad_(False)
+
+
+def load_wan21_vae_file(path: str | Path, device):
+    """wan_2.1_vae.safetensors (the original layout, converted on load) or a diffusers-layout Wan 2.1 VAE file."""
+    with safe_open(str(path), "pt") as f:
+        raw_config = (f.metadata() or {}).get("config")  # (a converted file may carry its config, as PAN 2's do)
+        state = {k: f.get_tensor(k) for k in f.keys() if k != "__metadata__"}
+    state = sf.strip_prefix(state, ("vae.", "first_stage_model."))
+    name = Path(path).name
+    config = json.loads(raw_config) if raw_config else None
+    if "decoder.middle.0.residual.0.gamma" in state:  # the original layout
+        z = state.get("decoder.conv1.weight")
+        if z is None or z.shape[1] != 16:
+            raise ValueError(f"{name} is not the Wan 2.1 VAE (expected 16 latent channels)")
+        state = wan21_vae_original_to_diffusers(state)
+    elif "decoder.conv_in.weight" in state:  # diffusers' layout
+        if state["decoder.conv_in.weight"].shape[1] != 16:
+            raise ValueError(f"{name} is not the Wan 2.1 VAE (expected 16 latent channels; a Wan 2.2 TI2V-5B VAE has "
+                             "48: that one is the 5B's)")
+    else:
+        raise ValueError(f"{name} is not a Wan VAE file")
+    return wan21_vae_from_state(state, config, device, name)
+
+
+def load_wan21_vae_dir(model_dir: Path, device):
+    """The diffusers folder's vae/ (AutoencoderKLWan, config.json + diffusion_pytorch_model.safetensors)."""
+    from safetensors.torch import load_file
+
+    vdir = Path(model_dir) / "vae"
+    config = json.loads((vdir / "config.json").read_text(encoding="utf-8"))
+    return wan21_vae_from_state(load_file(str(vdir / "diffusion_pytorch_model.safetensors")), config, device, str(vdir))
+
+
+def get_wan21_vae(cfg: TrainConfig, model_dir: Path | None):
+    if moss_loading._use_file(cfg, "vae_file"):
+        moss_loading._check_files(cfg, "vae_file")
+        return load_wan21_vae_file(cfg.vae_file, cfg.device)
+    return load_wan21_vae_dir(_need_dir(model_dir, "VAE"), cfg.device)
 
 
 # ---------------------------------------------------------------- text encoder (UMT5-XXL) & tokenizer
