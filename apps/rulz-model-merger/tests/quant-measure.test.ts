@@ -11,6 +11,8 @@ import {
   buildJobJson,
   buildMeasureScript,
   buildNodePacksScript,
+  buildSourceCheckScript,
+  parseSourceCheck,
   deviceIssues,
   flattenLoaderNames,
   flattenInputNames,
@@ -232,6 +234,49 @@ describe('job.json', () => {
     expect(buildJobJson(vastReq, { ...parts, customNodePacks: packs }, false).custom_node_packs).toEqual(packs)
     // Local measures never carry custom_node_packs.
     expect(buildJobJson(req(), { ...parts, customNodePacks: packs }, false)).not.toHaveProperty('custom_node_packs')
+  })
+})
+
+describe('source check', () => {
+  const installDir = "/home/u/dir with space/mqo's"
+  it('buildSourceCheckScript quotes every source, adds --tokens only when asked and holds no token text', () => {
+    const sources = ["hf:o/r/it's.safetensors", 'civitai:123;rm -rf x']
+    const off = buildSourceCheckScript(s, { installDir, sources, tokens: false })
+    expect(off).toContain(`export PYTHONPATH='/home/u/dir with space/mqo'\\''s'`)
+    expect(off).toContain('export PYTHONUNBUFFERED=1')
+    expect(off).toContain(`"$RULZ_COMFY"/'venv/bin/python' -m mqo check-sources 'hf:o/r/it'\\''s.safetensors' 'civitai:123;rm -rf x'`)
+    expect(off).not.toContain('--tokens')
+    expect(off).toContain('RULZ_SOURCE_CHECK_START')
+    expect(off).toContain('RULZ_SOURCE_CHECK_END')
+    expect(off).toContain('exit "$RULZ_RC"')
+    expect(off).not.toMatch(/HF_TOKEN|CIVITAI_TOKEN|VAST_API_KEY/)
+    expect(off).not.toContain('\r')
+    const on = buildSourceCheckScript(s, { installDir, sources, tokens: true })
+    expect(on).toContain(' -m mqo check-sources --tokens ')
+    expect(on).not.toMatch(/HF_TOKEN|CIVITAI_TOKEN|VAST_API_KEY/)
+  })
+
+  const entry = (source: string, status = 'ok', detail = '') => ({ source, status, detail })
+  const payload = (sources: unknown[], over: Record<string, unknown> = {}) => JSON.stringify({ schema: 'mqo/1', kind: 'source-check', sources, ...over })
+
+  it('parseSourceCheck reads the JSON between the markers among log noise', () => {
+    const out = `warning: something\n{"not": "it"}\nRULZ_SOURCE_CHECK_START\nchecking...\n${payload([entry('hf:a/b/c.safetensors', 'not-found', 'HTTP 404'), entry('civitai:5', 'skipped')])}\n\nRULZ_SOURCE_CHECK_END\n`
+    expect(parseSourceCheck(out)).toEqual([
+      { source: 'hf:a/b/c.safetensors', status: 'not-found', detail: 'HTTP 404' },
+      { source: 'civitai:5', status: 'skipped', detail: '' }
+    ])
+    expect(parseSourceCheck(`${payload([entry('hf:a/b/c.safetensors')])}\n`)).toHaveLength(1)
+  })
+
+  it('parseSourceCheck rejects no JSON, a wrong kind or schema and bad entries', () => {
+    expect(() => parseSourceCheck('RULZ_SOURCE_CHECK_START\nTraceback\nRULZ_SOURCE_CHECK_END\n')).toThrow(/no valid JSON/)
+    expect(() => parseSourceCheck(payload([], { kind: 'node-packs' }))).toThrow(/unexpected result/)
+    expect(() => parseSourceCheck(payload([], { schema: 'mqo/2' }))).toThrow(/unexpected result/)
+    expect(() => parseSourceCheck(payload([entry('x')], { sources: 'nope' }))).toThrow(/unexpected result/)
+    expect(() => parseSourceCheck(payload(['text']))).toThrow(/invalid entry/)
+    expect(() => parseSourceCheck(payload([{ status: 'ok', detail: '' }]))).toThrow(/without a source/)
+    expect(() => parseSourceCheck(payload([entry('hf:a/b/c', 'fine')]))).toThrow(/unknown status/)
+    expect(() => parseSourceCheck(payload([{ source: 'hf:a/b/c', status: 'ok' }]))).toThrow(/without a detail/)
   })
 })
 

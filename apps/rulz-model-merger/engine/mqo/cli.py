@@ -1,6 +1,6 @@
 """Command line: ``python -m mqo <command> ...``.
 
-Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``.
+Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``check-sources``.
 Paths inside a job.json are relative to the job file.
 """
 
@@ -43,6 +43,14 @@ def cmd_node_packs(args) -> int:
     if args.check and result["missing"]:
         print("missing node types: " + ", ".join(result["missing"]), file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_check_sources(args) -> int:
+    from . import sources  # nothing heavy: this command must start fast
+
+    results = sources.probe_sources(args.sources, use_tokens=args.tokens)
+    _print_json({"schema": "mqo/1", "kind": "source-check", "sources": results})
     return 0
 
 
@@ -155,6 +163,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--workflow", required=True)
     s.add_argument("--check", action="store_true")
     s.set_defaults(fn=cmd_node_packs)
+
+    s = sub.add_parser("check-sources", help="check that hf:/civitai: sources exist and can be fetched (no download)")
+    s.add_argument("--tokens", action="store_true", help="send HF_TOKEN / CIVITAI_TOKEN with the checks (as a rental with send_tokens would)")
+    s.add_argument("sources", nargs="+", metavar="SOURCE")
+    s.set_defaults(fn=cmd_check_sources)
 
     s = sub.add_parser("inspect", help="list the quantizable layers of a safetensors model")
     s.add_argument("model")
