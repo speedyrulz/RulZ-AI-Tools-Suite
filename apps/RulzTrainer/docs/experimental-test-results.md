@@ -287,3 +287,7 @@ Not settled: the thresholds (34% and 24% of the picture's height) were set on th
 above is a fit, not a test; other models, sets and prompts may sit elsewhere. Three seeds on one set do not say how
 often a seed drifts. `race_drop_drift` and `likeness_best_min_kept` are unit-tested and have not decided a real run.
 The extra prompts (`probe_checks`) have not been rendered in a real run.
+
+## Element boost (after Fizgig)
+
+Not run yet. It is described in the README ("Element boost"): the schedule, the map and the refusals are unit tested, nothing has trained with it. Fizgig's own pick (x9 on face and hair, 3 boosted stretches then 1 normal, 12 epochs or 600 steps) comes from its 10 Nov 2026 pixie runs.
