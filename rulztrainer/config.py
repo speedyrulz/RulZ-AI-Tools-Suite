@@ -870,7 +870,8 @@ def side_to_mp(side: int) -> float:
     return round(side * side / (1024 * 1024), 2)
 
 
-DATASET_KEYS = ("path", "resolutions", "repeats", "trigger", "class", "kind", "weight", "samples", "control_dir")
+DATASET_KEYS = ("path", "resolutions", "repeats", "trigger", "class", "kind", "weight", "samples", "control_dir",
+                "probe_face_prompt", "probe_body_prompt")
 # the values the trainer acts on (trainer.build_scheduler, sample_sigmas, loss_weight): anything else is refused at
 # start, not taken as constant / failing at step 1 after the caching
 LR_SCHEDULERS = ("constant", "cosine", "linear", "rex", "cosine_restarts")
@@ -896,6 +897,10 @@ class DatasetSpec:
     weight: float = 1.0  # loss weight of every picture of this dataset (above 0; 1 = as is)
     samples: int = 0  # 0 = every image x repeats per epoch; N = at most N items of this dataset per epoch (a fresh draw)
     control_dir: str = ""
+    # per-person likeness (LoRA Isolation, two or more people): this person's own probe prompts (empty: the run's,
+    # with the person it names swapped for this one)
+    probe_face_prompt: str = ""
+    probe_body_prompt: str = ""
 
 
 def soup_strength_list(text: str) -> list[float]:
@@ -1454,6 +1459,10 @@ class TrainConfig:
     # body, so the last few of them, or a score left over from when some did, can set a best checkpoint (the
     # behaviour before 3.4.0; it happened in 8 of 9 test runs)
     likeness_framing: bool = True
+    # LoRA Isolation with two or more people (personlikeness.py): auto = each person gets its own likeness check (its
+    # own references, probe prompts, 0-100 scale and <job>_best_<person> file) and the run's decisions follow the
+    # weakest person; off = one check over everyone's references mixed (as before 4.27)
+    likeness_per_person: str = "auto"
     # when the training ends, write a report of it into the job folder's report/: a summary picture (settings, scores,
     # probe renders through the run with the best checkpoint marked, dataset examples, training maps) and a longer
     # PDF (runreport.py; needs matplotlib). Any earlier run: python -m rulztrainer.runreport output/<job>, or the
@@ -1524,7 +1533,9 @@ class TrainConfig:
                                    str(d.get("class") or "").strip(), str(d.get("kind") or "auto").strip() or "auto",
                                    1.0 if d.get("weight") is None else float(d.get("weight")),
                                    0 if d.get("samples") is None else int(d.get("samples")),
-                                   str(d.get("control_dir") or "").strip()))
+                                   str(d.get("control_dir") or "").strip(),
+                                   " ".join(str(d.get("probe_face_prompt") or "").split()),
+                                   " ".join(str(d.get("probe_body_prompt") or "").split())))
         return out
 
     def has_edit_data(self) -> bool:
@@ -1615,7 +1626,7 @@ class TrainConfig:
     def __post_init__(self) -> None:
         # YAML 1.1 and race rows read a bare on / off as true / false: the switches with an "off" mode take it back
         # (dp_balance: off read as false failed validate; multi_gpu: on is refused there instead of read as true)
-        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu"):
+        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person"):
             if isinstance(getattr(self, name), bool):
                 setattr(self, name, "on" if getattr(self, name) else "off")
 
@@ -1760,10 +1771,22 @@ class TrainConfig:
                              "probe_every > 0 and face_refs and/or body_refs")
         acting = [k for k, on in (("likeness_best_min_kept", self.likeness_best_min_kept > 0),
                                   ("race_drop_drift", self.race and self.race_drop_drift > 0)) if on]
-        if acting and not (probing and _promptcheck.wanted(self)):
+        if acting and not (probing and (_promptcheck.wanted(self) or self._dataset_prompts_checked())):
             raise ValueError(f"{' and '.join(acting)} read the prompt check, which has nothing to check here: it "
                              f"needs likeness probes (probe_every, face_refs and/or body_refs) and a probe prompt "
                              f"whose frame is known (set probe_face_expect / probe_body_expect, or add probe_checks)")
+
+    def _dataset_prompts_checked(self) -> bool:
+        """LoRA Isolation's per-person probe prompts (a dataset's probe_face_prompt / probe_body_prompt): one whose
+        frame is known gives the prompt check something to check too."""
+        if not self.isolation:
+            return False
+        for spec in self.dataset_specs():
+            for kind in ("face", "body"):
+                prompt = getattr(spec, f"probe_{kind}_prompt", "")
+                if prompt and _promptcheck.resolve_expect(getattr(self, f"probe_{kind}_expect", ""), prompt):
+                    return True
+        return False
 
     def validate_block_audit(self) -> None:
         """The block audit's settings (blockaudit.py): it reads the likeness probes, needs an adapter to switch off and
@@ -2004,6 +2027,9 @@ class TrainConfig:
                 kind = spec.subject_kind if self.datasets else self.isolation_kind
                 if (kind or "auto") not in ("auto", "person", "thing", "style"):
                     raise ValueError(f"{spec.path}: subject kind must be auto, person, thing or style")
+        self.likeness_per_person = str(self.likeness_per_person or "auto").strip().lower()
+        if self.likeness_per_person not in ("auto", "off"):
+            raise ValueError(f"likeness_per_person must be auto or off, got {self.likeness_per_person!r}")
         if self.id_loss_backend not in ("arcface", "facenet"):
             raise ValueError(f"id_loss_backend must be arcface or facenet, got {self.id_loss_backend!r}")
         if self.id_loss_every < 1:

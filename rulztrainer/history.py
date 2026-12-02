@@ -135,7 +135,8 @@ def probe_series(probes: list[dict], names=()) -> dict:
     return out
 
 
-_PROBE_IMAGE = re.compile(r"step(?P<step>\d{6})_(?P<kind>face|body)_(?P<seed>\d+)\.png$")
+# (per-person likeness: step<N>_<person>_<kind>_<K>.png, the person's key letters and digits only)
+_PROBE_IMAGE = re.compile(r"step(?P<step>\d{6})_(?:(?P<person>[A-Za-z0-9]+)_)?(?P<kind>face|body)_(?P<seed>\d+)\.png$")
 PROBE_THUMB_PX = 768  # the copies' longest side (probes render at probe_size, 512 by default)
 
 
@@ -165,7 +166,9 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
             m = _PROBE_IMAGE.search(Path(img).name)
             if not m:
                 continue
-            name = f"{racer + '_' if racer else ''}step{int(m['step']):06d}_{m['kind']}_{m['seed']}.jpg"
+            person = m["person"] or ""
+            name = (f"{racer + '_' if racer else ''}step{int(m['step']):06d}_{person + '_' if person else ''}"
+                    f"{m['kind']}_{m['seed']}.jpg")
             dest = root / run_id / name
             if not dest.is_file():
                 src = _source(img, base)
@@ -182,8 +185,15 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
                         im.save(dest, quality=90)
                 except OSError:
                     continue
-            out.append({"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
-                        "racer": racer, "file": f"{run_id}/{name}", **scores})
+            entry = {"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
+                     "racer": racer, "file": f"{run_id}/{name}", **scores}
+            if person:  # per-person likeness: the render is that person's, with that person's scores
+                own = (rec.get("people") or {}).get(person) or {}
+                own_norm = own.get("face_norm") is not None or own.get("body_norm") is not None
+                entry.update(person=person, face=own.get("face_norm") if own_norm else own.get("face"),
+                             body=own.get("body_norm") if own_norm else own.get("body"),
+                             combined=own.get("combined"))
+            out.append(entry)
     return out
 
 
