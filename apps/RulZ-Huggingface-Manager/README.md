@@ -145,6 +145,14 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
   in a terminal. **Open terminal** opens a real ssh window on your computer logged in to the instance (vast.ai keeps
   that session in tmux); **Copy ssh command** copies the line to paste into your own terminal.
 
+**Model cards from RulZ AI Trainer**: when you upload from this computer and pick a trainer `card` folder (or a
+LoRA `.safetensors` file next to its `card` folder, or any file inside it), the app offers to upload it as a model
+card: exactly the files `card.json` lists (`README.md`, the LoRA, the sample images), from the card folder to the
+**repo root**, whichever folder you have open. `card.json` and `civitai.txt` are never uploaded. The card's
+`README.md` replaces the repo's README, and the upload dialog says so and warns when the repo is public. Untick
+**Upload as model card** to upload the files you picked as usual. A card whose `card.json` is damaged or lists
+files that are missing is refused with the reason.
+
 **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
 job with its result, errors in plain language, and an **Open folder** button for downloads.
 

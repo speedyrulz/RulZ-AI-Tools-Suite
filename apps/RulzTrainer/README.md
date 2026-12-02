@@ -1510,6 +1510,30 @@ log's warnings and errors.
 A part whose files are missing is left out, so a run without probes or maps still gets a report. The pictures in it
 are the run's own (dataset photos and probe renders); it is written next to the run and sent nowhere. Needs
 matplotlib, which `requirements.txt` installs; an install from before 3.5.0 gets it with `pip install matplotlib`.
+
+## Model card (publishing a LoRA)
+
+On the **Previous Runs** tab, tick one run and press **Model card**. Pick one of the run's LoRA files, check the title,
+repo file name, trigger word, description and licence, tick the sample images you want to publish (none are ticked:
+they show the trained subject), and press **Write card**. It writes `output/<job>/card/`:
+
+- `README.md`: a Hugging Face model card with its header (base model when it is a Hugging Face repo, licence, tags,
+  trigger word, sample images) and the training settings; the likeness scores of that file's own step when you switch
+  them on.
+- `civitai.txt`: the fields Civitai's upload form asks for, to paste in.
+- A copy of the LoRA under the repo file name, with its header cleaned: no job name, folders, prompts or other private
+  settings. The tensors are unchanged.
+- `images/sample_01.png` ...: the ticked renders, re-saved without the prompts and other text a PNG can carry.
+
+Before writing and again before uploading, the card is checked for local paths, your user name, dataset folder names,
+e-mail addresses and tokens; it is not written or uploaded while one is found. The job name is flagged too, and is
+allowed only when you tick that you want it in the card. When no licence is chosen the card says the LoRA follows the
+base model's licence; LTX LoRAs carry the LTX licence name, link and notice.
+
+**Upload to Hugging Face** sends the card, the cleaned LoRA and the images to a repo you name (`user/name`), in one
+commit, after a confirm that lists every file and shows whether the repo exists and is public. A new repo is private
+unless you switch that off. It uses the token Hugging Face already has on this PC (`hf auth login`), or one you paste,
+which is kept only while the dialog is open. Huggingface Manager can upload the same `card` folder too.
 In a race the summary shows the winner's renders and the PDF every configuration's.
 
 ## Region watch (`region_watch`)
