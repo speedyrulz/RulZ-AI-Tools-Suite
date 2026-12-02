@@ -4,14 +4,16 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from nicegui import ui
+from nicegui import run, ui
 
+from .. import extract_finetune
 from . import dataset, settings, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
 from .license_dialog import ensure_sa3_license, license_info, open_license_dialog
 from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, FAMILY_LABELS,
-                        PROBE_DEVICES, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
+                        FINETUNE_EXPLAIN, FINETUNE_OPTIMIZER_LABELS, PROBE_DEVICES, apply_finetune_switch,
+                        form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, run_config_fields, sa3_adapters,
                         sa3_max_seconds, sa3_variants, to_config, to_yaml, validate)
 from .theme import button
@@ -58,6 +60,9 @@ def build() -> None:
                        ("probes_neutral", DEFAULT_NEUTRAL_CAPTION), ("probes_scores", list(PROBE_SCORES)),
                        ("probes_device", "auto"), ("race_setting", default_race_setting), ("race_values", "")):
         form.setdefault(key, value)
+    for key, value in form_defaults().items():  # the full fine-tune fields, for a form made before they existed
+        if key.startswith("ft_"):
+            form.setdefault(key, value)
     if form.get("race_setting") not in race_settings:
         form["race_setting"] = default_race_setting
     syncing = {"busy": False}
@@ -119,6 +124,17 @@ def build() -> None:
                     alpha_num.set_value(form.get("alpha"))
                 if crop_num.value != form.get("max_seconds"):
                     crop_num.set_value(form.get("max_seconds"))
+                if lr_num.value != form.get("lr"):
+                    lr_num.set_value(form.get("lr"))
+                if ft_switch.value != bool(form.get("ft_enabled")):
+                    ft_switch.set_value(bool(form.get("ft_enabled")))
+                deltas = {"": "Start fresh (no delta)", **list_deltas(form.get("output_root"))}
+                if form.get("ft_resume") and form["ft_resume"] not in deltas:
+                    deltas[form["ft_resume"]] = form["ft_resume"]
+                if ft_resume_sel.options != deltas:
+                    ft_resume_sel.set_options(deltas, value=form.get("ft_resume") or "")
+                elif ft_resume_sel.value != (form.get("ft_resume") or ""):
+                    ft_resume_sel.set_value(form.get("ft_resume") or "")
             finally:
                 syncing["busy"] = False
             is_lokr = not is_sa3 and str(form.get("adapter") or "lora") == "lokr"
@@ -149,6 +165,11 @@ def build() -> None:
                 crop_num.max = None
                 set_hint(crop_num, "30 s crops are twice as fast per step; whole songs need 240")
                 set_hint(variant_sel, "base is the one to train")
+            ft_on = bool(form.get("ft_enabled"))
+            for lora_only in (adapter_sel, dora_chk, rank_num, alpha_num, lokr_factor_num):
+                lora_only.set_enabled(not ft_on)  # a full fine-tune trains the weights: no adapter to set up
+            ft_box.set_visibility(ft_on)
+            race_group.set_visibility(not ft_on)
             errors, cfg = validate(form, st.settings.hf_cache_dir)
             show_banner_errors(errors)
             busy = st.jobs.is_running() or st.prep.is_running() or is_race_running()
@@ -160,7 +181,7 @@ def build() -> None:
             if fleet_btn is not None:
                 fleet_btn.set_visibility(remote)
                 fleet_btn.set_enabled(not errors)
-            start_race_btn.set_enabled(probes_on and not errors and not busy)
+            start_race_btn.set_enabled(probes_on and not errors and not busy and not ft_on)
             race_probes_hint.set_visibility(not probes_on)
             cur_setting = str(form.get("race_setting") or default_race_setting)
             setting_info = race_settings.get(cur_setting)
@@ -291,7 +312,7 @@ def build() -> None:
             with card("Optimisation", "tune"):
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Steps", "steps", minimum=1, integer=True)
-                    number("Learning rate", "lr", minimum=0, fmt="%g")
+                    lr_num = number("Learning rate", "lr", minimum=0, fmt="%g")
                 lr_lokr_hint = ui.label("LoKr: start around 1e-3. Measured on ACE-Step 2B: 1e-4 barely changed the output, 1e-2 drifted away from the training songs") \
                     .classes("rz-hint rz-faint").mark("lr-lokr-hint")
                 lr_lokr_hint.set_visibility(str(form.get("adapter") or "lora") == "lokr")
@@ -304,6 +325,78 @@ def build() -> None:
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Seed", "seed", integer=True)
                     number("Save every (steps)", "save_every", minimum=0, integer=True, hint="0 saves only at the end")
+
+        with card("Full fine-tune", "tune", FINETUNE_EXPLAIN):
+            ft_switch = ui.switch("Full fine-tune (train the model's weights, not a LoRA)",
+                                  value=bool(form.get("ft_enabled"))).mark("ft-switch")
+            ft_switch.on_value_change(lambda e: None if syncing["busy"] else (
+                apply_finetune_switch(form, bool(e.value)), refresh()))
+            with ui.column().classes("w-full gap-3") as ft_box:
+                ft_box.mark("ft-box")
+                ui.label("Turning it on sets the learning rate to 1e-5 and the optimizer to Adafactor; both can be "
+                         "changed. LoRA rank, alpha, adapter kind, DoRA and races do not apply and are switched off.") \
+                    .classes("rz-hint")
+                with ui.row().classes("w-full no-wrap gap-3 items-start"):
+                    number("Window size (GB, 0 = Auto)", "ft_window_gb", minimum=0,
+                           hint="Auto: the GPU memory free after the model loads, less the reserve").mark("ft-window-gb")
+                    number("Reserve (GB, 0 = measured)", "ft_reserve_gb", minimum=0,
+                           hint="Memory kept for activations and sample renders").mark("ft-reserve-gb")
+                    number("Steps per window", "ft_window_steps", minimum=25, integer=True,
+                           hint="Only with two or more windows; each switch starts a fresh optimizer").mark("ft-window-steps")
+                with ui.row().classes("w-full no-wrap gap-3 items-start"):
+                    text("Extract LoRA ranks", "ft_extract_ranks", "One or more, like 64 or 32, 64").mark("ft-ranks")
+                    number("Anchor", "ft_anchor", minimum=0, fmt="%g",
+                           hint="Pull toward the original weights each step; 0 turns it off").mark("ft-anchor")
+                    select("Optimizer", "ft_optimizer", dict(FINETUNE_OPTIMIZER_LABELS)).mark("ft-optimizer")
+                switch("Keep the delta file (finetune-delta.safetensors)", "ft_save_delta").mark("ft-save-delta")
+                ft_resume_sel = select("Continue from a delta", "ft_resume", {"": "Start fresh (no delta)"},
+                                       "A delta of the same model and variant; it starts a new schedule and a fresh "
+                                       "optimizer, not an exact resume")
+                ft_resume_sel.mark("ft-resume")
+
+        with card("Extract a LoRA from a delta", "unarchive",
+                  "Turns a saved fine-tune delta into LoRA files at the ranks you give, without loading the model. "
+                  "The LoRA is an approximation of the fine-tune."):
+            with ui.row().classes("w-full no-wrap gap-3 items-start"):
+                extract_path = ui.input("Delta file").props("outlined dense").classes("flex-1 rulz-mono min-w-0") \
+                    .mark("extract-delta")
+                extract_pick = ui.select({}, label="Deltas in the output folder").props("outlined dense clearable") \
+                    .classes("w-72").mark("extract-pick")
+                extract_pick.on_value_change(lambda e: extract_path.set_value(e.value) if e.value else None)
+                extract_ranks = ui.input("Ranks", value="32, 64").props("outlined dense").classes("w-40") \
+                    .mark("extract-ranks")
+            with ui.row().classes("w-full items-center gap-3"):
+                extract_btn = button("Extract LoRA", icon="unarchive", kind="secondary").mark("extract-run")
+            extract_results = ui.column().classes("w-full gap-1")
+
+            def refresh_extract_choices() -> None:
+                options = list_deltas(form.get("output_root"))
+                if extract_pick.options != options:
+                    extract_pick.set_options(options)
+
+            async def run_extract() -> None:
+                path = str(extract_path.value or "").strip()
+                if not path:
+                    notify_error("Choose a delta file first.")
+                    return
+                try:
+                    ranks = ranks_of({"ft_extract_ranks": extract_ranks.value})
+                    extract_btn.disable()
+                    paths = await run.io_bound(extract_finetune.extract, path, ranks)
+                except Exception as e:  # FineTuneError is a ValueError; a model that cannot be found or a licence not accepted too
+                    extract_btn.enable()
+                    notify_error(str(e) or type(e).__name__)
+                    return
+                extract_btn.enable()
+                extract_results.clear()
+                with extract_results:
+                    ui.label(f"Wrote {len(paths)} file(s):").classes("text-sm")
+                    for p in paths:
+                        ui.label(str(p)).classes("rulz-mono text-sm")
+
+            extract_btn.on_click(run_extract)
+            refresh_extract_choices()
+            ui.timer(10.0, refresh_extract_choices)
 
         with card("Samples", "music_note", "Short renders during training, to hear what the LoRA learns."):
             with ui.row().classes("w-full gap-3 items-start"):
@@ -461,6 +554,11 @@ def build() -> None:
             ui.navigate.to("/monitor")
 
         def start_race() -> None:
+            if bool(form.get("ft_enabled")):
+                msg = race_refusal({"finetune": {"enabled": True}})
+                show_banner_errors([msg])
+                notify_error(msg)
+                return
             if not bool(form.get("probes_enabled", True)):
                 msg = "A race compares runs by their probe scores: turn Probes and scores on."
                 show_banner_errors([msg])
@@ -547,6 +645,9 @@ def build() -> None:
                 return
             race_spec = None
             race = race_in_form()
+            if race is not None and bool(form.get("ft_enabled")):
+                notify_error(race_refusal({"finetune": {"enabled": True}}))
+                return
             if race is not None:  # MT 0.9.0: the Race group is filled: the whole race goes to the one instance
                 try:
                     race_spec = build_race_spec(cfg, race)

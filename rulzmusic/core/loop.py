@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import math
+import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,16 +20,19 @@ import torch
 from safetensors.torch import load_file, save_file
 
 from .cache import atomic_write_bytes
-from .config import LoopConfig
+from .config import FinetuneConfig, LoopConfig, no_resume
 from .losses import masked_ce, masked_mse
 from .stage import Stage
 from .timesteps import sample_timesteps
 from .window import pick_window
 
+log = logging.getLogger(__name__)
+
 OptimizerFactory = Callable[[list[torch.nn.Parameter], float], torch.optim.Optimizer]
 StepCallback = Callable[[int, float, float], None]
 
 CHECKPOINT_FORMAT = 1
+DELTA_FILE = "finetune-delta.safetensors"  # fine-tune mode: the deltas, replaced at each save (as RulZ AI Trainer's)
 
 
 @dataclass
@@ -36,6 +41,49 @@ class TrainResult:
     losses: list[float] = field(default_factory=list)  # one per step run in this call
     checkpoints: list[Path] = field(default_factory=list)
     stopped: bool = False  # True when `should_stop` ended the run (also when it was asked after the last step)
+    finetune_saves: list["FineTuneSave"] = field(default_factory=list)  # fine-tune mode: every save point, in order
+
+
+@dataclass
+class FineTuneSave:
+    """One fine-tune save point, handed to FineTuneRun.on_save (with the nets in eval mode under no_grad and the
+    random number generators restored afterwards, as for a render). The controller is at a coherent step boundary:
+    the caller may extract (controller.extract(ranks)) and export, or save the delta elsewhere."""
+    step: int  # optimizer steps done
+    final: bool  # the run's last save (the end, a stop request, or stop_after)
+    stopped: bool  # should_stop ended the run here
+    requested_step: int | None  # the save_every / save_steps step this save answers (deferred to a cycle's end)
+    partial: bool  # the slots have not all trained the same number of steps (an incomplete cycle)
+    progress: dict  # controller.progress() at this point
+    delta_path: Path | None  # the delta file the loop wrote (output_dir set and save_delta), else None
+
+
+@dataclass
+class FineTuneRun:
+    """Fine-tune mode for `train`: the controller (common.finetune.FineTuneController, built on the same modules as
+    `nets`, windows planned, none active, any `finetune.resume` delta already loaded) and how the loop drives it.
+
+    `window_steps`: optimizer steps per window before the next comes up (only with two or more windows; one window
+    never rotates). `optimizer`: FinetuneConfig.optimizer_settings(). `on_save(FineTuneSave)`: the save point (see
+    there). `on_window(step, window_index, optimizer)`: a window came up (step 0 for the first), for status.
+    `delta_metadata`: extra string metadata for every delta file the loop writes (keys other than the format's)."""
+    controller: Any
+    window_steps: int = 100
+    optimizer: dict = field(default_factory=lambda: FinetuneConfig().optimizer_settings())
+    save_delta: bool = True
+    on_save: Callable[[FineTuneSave], None] | None = None
+    on_window: Callable[[int, int, torch.optim.Optimizer], None] | None = None
+    delta_metadata: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_config(cls, controller: Any, ft: FinetuneConfig, **kwargs: Any) -> "FineTuneRun":
+        if not ft.enabled:
+            raise ValueError("finetune.enabled is off")
+        if float(getattr(controller, "anchor", -1.0)) != ft.anchor:
+            raise ValueError(f"the controller's anchor {getattr(controller, 'anchor', None)} is not finetune.anchor "
+                             f"{ft.anchor}: build it with anchor=ft.anchor")
+        return cls(controller, window_steps=ft.window_steps, optimizer=ft.optimizer_settings(),
+                   save_delta=ft.save_delta, **kwargs)
 
 
 @contextmanager
@@ -61,6 +109,23 @@ def eval_mode(nets: dict[str, torch.nn.Module]):
 
 def default_optimizer(params: list[torch.nn.Parameter], lr: float) -> torch.optim.Optimizer:
     return torch.optim.AdamW(params, lr=lr)
+
+
+def finetune_optimizer(params: list[torch.nn.Parameter], lr: float, settings: dict) -> torch.optim.Optimizer:
+    """The fine-tune's optimizer from FinetuneConfig.optimizer_settings(): transformers' Adafactor with a fixed
+    external lr, or AdamW; weight decay must be 0 (and is passed as 0: AdamW's own default is 0.01)."""
+    kwargs = dict(settings)
+    name = kwargs.pop("name", None)
+    if float(kwargs.get("weight_decay", 0.0)) != 0.0:
+        raise ValueError("a fine-tune's optimizer must not have weight decay (finetune.anchor pulls toward the base)")
+    kwargs["weight_decay"] = 0.0
+    if name == "adafactor":
+        from transformers.optimization import Adafactor
+
+        return Adafactor(params, lr=lr, **kwargs)
+    if name == "adamw":
+        return torch.optim.AdamW(params, lr=lr, **kwargs)
+    raise ValueError(f"unknown fine-tune optimizer {name!r}")
 
 
 def lr_at(cfg: LoopConfig, step: int) -> float:
@@ -170,54 +235,10 @@ def load_checkpoint(path: Path, params: dict[str, torch.nn.Parameter], optimizer
     return int(meta["step"])
 
 
-def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str, torch.nn.Module] | None = None,
-          optimizer_factory: OptimizerFactory | None = None, on_step: StepCallback | None = None,
-          resume_from: str | Path | None = None, stop_after: int | None = None,
-          should_stop: Callable[[], bool] | None = None,
-          every_steps: Sequence[tuple[int, Callable[[int], None]]] = (),
-          save_steps: Iterable[int] = (),
-          on_checkpoint: Callable[[Path], None] | None = None,
-          on_resume: Callable[[int], None] | None = None) -> TrainResult:
-    """Train the stage's trainable roots on cached `items` for `cfg.steps` optimizer steps.
-
-    `nets` defaults to `stage.load_trainable(cfg)`. `on_step(step, loss, lr)` is called after each step
-    (step is 1-based). `stop_after` ends the run early at that step; the LR schedule still spans
-    `cfg.steps`, and a checkpoint is written there when `output_dir` is set. With `resume_from` the run continues from that checkpoint folder up to `cfg.steps`.
-
-    `should_stop()` is asked after each optimizer step, the last one too (after the callbacks below); when it returns
-    True the run ends there (`result.stopped` is True even on the last step), a final checkpoint is saved (when `output_dir` is set and none was just written) and
-    `result.stopped` is True. `every_steps` is a list of `(n, fn)`: `fn(step)` runs after every n-th step
-    (including the last one), with the nets in eval mode under no_grad (see `eval_mode`); training then goes on in
-    train mode. `on_checkpoint(path)` is called after each checkpoint is written. `on_resume(step)` is called once
-    with the restored step when `resume_from` is given, before the first new step.
-    """
-    save_steps = set(save_steps)
-    if stage.objective not in ("flow", "tokens"):
-        raise ValueError(f"unknown objective {stage.objective!r}")
-    if not items:
-        raise ValueError("no items to train on")
-    if nets is None:
-        torch.manual_seed(cfg.seed)  # seeds the adapter initialisation the stage draws while loading
-        nets = stage.load_trainable(cfg)
-    for net in nets.values():
-        net.train()
-    params = trainable_parameters(nets)
-    if not params:
-        raise ValueError("no trainable parameters (nothing has requires_grad)")
-    make_optimizer = optimizer_factory or getattr(stage, "make_optimizer", None) or default_optimizer
-    optimizer = make_optimizer(list(params.values()), cfg.lr)
-    device = next(iter(params.values())).device
-
-    gen = torch.Generator().manual_seed(cfg.seed)  # noise and timesteps
-    data_rng = np.random.default_rng(cfg.seed)  # item choice, windows, caption dropout
-    start = 0
-    if resume_from is not None:
-        start = load_checkpoint(Path(resume_from), params, optimizer, gen, data_rng)
-        if on_resume is not None:
-            on_resume(start)
-
-    out_dir = Path(cfg.output_dir) if cfg.output_dir else None
-    result = TrainResult(step=start)
+def _micro_batch_fn(stage: Stage, items: Sequence[Any], cfg: LoopConfig, nets: dict[str, torch.nn.Module],
+                    device: torch.device, gen: torch.Generator,
+                    data_rng: np.random.Generator) -> Callable[[], torch.Tensor]:
+    """The loss of one micro-batch, drawn from `items` with the loop's generators (both training paths use it)."""
     policy = stage.window_policy()
 
     def micro_batch() -> torch.Tensor:
@@ -246,6 +267,67 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
             return masked_mse(pred, noise - x0, batch["frame_mask"])
         logits, targets, mask = stage.logits_and_targets(nets, batch)
         return masked_ce(logits, targets, mask)
+
+    return micro_batch
+
+
+def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str, torch.nn.Module] | None = None,
+          optimizer_factory: OptimizerFactory | None = None, on_step: StepCallback | None = None,
+          resume_from: str | Path | None = None, stop_after: int | None = None,
+          should_stop: Callable[[], bool] | None = None,
+          every_steps: Sequence[tuple[int, Callable[[int], None]]] = (),
+          save_steps: Iterable[int] = (),
+          on_checkpoint: Callable[[Path], None] | None = None,
+          on_resume: Callable[[int], None] | None = None,
+          finetune: FineTuneRun | None = None) -> TrainResult:
+    """Train the stage's trainable roots on cached `items` for `cfg.steps` optimizer steps.
+
+    `nets` defaults to `stage.load_trainable(cfg)`. `on_step(step, loss, lr)` is called after each step
+    (step is 1-based). `stop_after` ends the run early at that step; the LR schedule still spans
+    `cfg.steps`, and a checkpoint is written there when `output_dir` is set. With `resume_from` the run continues from that checkpoint folder up to `cfg.steps`.
+
+    `should_stop()` is asked after each optimizer step, the last one too (after the callbacks below); when it returns
+    True the run ends there (`result.stopped` is True even on the last step), a final checkpoint is saved (when `output_dir` is set and none was just written) and
+    `result.stopped` is True. `every_steps` is a list of `(n, fn)`: `fn(step)` runs after every n-th step
+    (including the last one), with the nets in eval mode under no_grad (see `eval_mode`); training then goes on in
+    train mode. `on_checkpoint(path)` is called after each checkpoint is written. `on_resume(step)` is called once
+    with the restored step when `resume_from` is given, before the first new step.
+
+    `finetune` (a FineTuneRun) switches to the full fine-tune path (see _train_finetune); without it the loop is
+    exactly the LoRA loop (tests/test_loop_identity.py).
+    """
+    save_steps = set(save_steps)
+    if stage.objective not in ("flow", "tokens"):
+        raise ValueError(f"unknown objective {stage.objective!r}")
+    if not items:
+        raise ValueError("no items to train on")
+    if finetune is not None:
+        return _train_finetune(stage, items, cfg, finetune, nets=nets, optimizer_factory=optimizer_factory,
+                               on_step=on_step, resume_from=resume_from, stop_after=stop_after,
+                               should_stop=should_stop, every_steps=every_steps, save_steps=save_steps)
+    if nets is None:
+        torch.manual_seed(cfg.seed)  # seeds the adapter initialisation the stage draws while loading
+        nets = stage.load_trainable(cfg)
+    for net in nets.values():
+        net.train()
+    params = trainable_parameters(nets)
+    if not params:
+        raise ValueError("no trainable parameters (nothing has requires_grad)")
+    make_optimizer = optimizer_factory or getattr(stage, "make_optimizer", None) or default_optimizer
+    optimizer = make_optimizer(list(params.values()), cfg.lr)
+    device = next(iter(params.values())).device
+
+    gen = torch.Generator().manual_seed(cfg.seed)  # noise and timesteps
+    data_rng = np.random.default_rng(cfg.seed)  # item choice, windows, caption dropout
+    start = 0
+    if resume_from is not None:
+        start = load_checkpoint(Path(resume_from), params, optimizer, gen, data_rng)
+        if on_resume is not None:
+            on_resume(start)
+
+    out_dir = Path(cfg.output_dir) if cfg.output_dir else None
+    result = TrainResult(step=start)
+    micro_batch = _micro_batch_fn(stage, items, cfg, nets, device, gen, data_rng)
 
     end = cfg.steps if stop_after is None else min(cfg.steps, stop_after)
     for step in range(start, end):
@@ -286,3 +368,197 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
             result.stopped = True
             break
     return result
+
+
+# ---------------------------------------------------------------- full fine-tune (M10)
+def _finetune_params(nets: dict[str, torch.nn.Module], controller: Any) -> dict[str, torch.nn.Parameter]:
+    """The trainable map of the active window, checked: exactly the controller's live weights require grad."""
+    params = trainable_parameters(nets)
+    live = [s.live.weight for s in controller.slots.values() if s.live is not None]
+    have = {id(p) for p in params.values()}
+    want = {id(p) for p in live}
+    if have != want:
+        extra = [k for k, p in params.items() if id(p) not in want]
+        if extra:
+            raise ValueError(f"fine-tune: parameters outside the fine-tune require grad ({extra[:3]}); a fine-tune "
+                             "trains no adapter and nothing else")
+        raise ValueError("fine-tune: the active window's layers are not inside `nets` (build the controller on the "
+                         "same modules)")
+    return params
+
+
+def _train_finetune(stage: Stage, items: Sequence[Any], cfg: LoopConfig, run: FineTuneRun, *,
+                    nets: dict[str, torch.nn.Module] | None, optimizer_factory: OptimizerFactory | None,
+                    on_step: StepCallback | None, resume_from: str | Path | None, stop_after: int | None,
+                    should_stop: Callable[[], bool] | None,
+                    every_steps: Sequence[tuple[int, Callable[[int], None]]], save_steps: set[int]) -> TrainResult:
+    """The fine-tune path of `train`: the controller's windows train one at a time.
+
+    A step is one optimizer update over every grad_accum micro-batch, exactly as the LoRA loop's. After
+    optimizer.step(): the anchor (controller.pull_to_base(lr x anchor) with that step's lr) and the step count. Then
+    on_step, a save if one is due, the every_steps callbacks, should_stop. A window that has trained
+    `run.window_steps` steps rotates at the end of the step (never inside an accumulation, never after the last
+    step): the window written back, the next one up, a fresh optimizer; the global lr schedule (lr_at) goes on.
+    With one window nothing rotates.
+
+    Order after each step: on_step, the every_steps callbacks, should_stop, then at most one save. Saves: save_every
+    / save_steps requests are kept until a cycle ends (the last window's last step) when there are two or more
+    windows, so every layer has trained alike; at the end, a stop or stop_after everything is saved (the active
+    window's live weights included), labelled partial when the layers' step counts differ. The loop writes the delta
+    (output_dir/DELTA_FILE, replaced at each save with its step in the metadata, when run.save_delta) and calls
+    run.on_save.
+    No checkpoint folder is written (they would not resume a fine-tune) and on_checkpoint is not called. At the end
+    the active window is written back, so the nets hold original + delta in their own layers.
+
+    On an error (or an interrupt) the window's optimizer, grads and the failed step's frames are let go of first,
+    then the live window is written back with its delta formed on the CPU (if that fails its live layers stay in
+    place and their update stays in the controller), then, when output_dir is set, run.save_delta is on and a step
+    was done, the delta is written (metadata stopped, partial and `error`) before the error is raised again. Saving
+    it again afterwards is harmless (same contents)."""
+    if not no_resume(resume_from):
+        raise ValueError("resume_from cannot continue a fine-tune; load a saved delta (finetune.resume) into the "
+                         "controller instead (a fresh optimizer and schedule, not an exact resume)")
+    if optimizer_factory is not None:
+        raise ValueError("a fine-tune builds its own optimizer (FineTuneRun.optimizer); optimizer_factory is not used")
+    if nets is None:
+        raise ValueError("a fine-tune needs `nets`: the modules its controller was built on")
+    ctl = run.controller
+    if not ctl.windows:
+        raise ValueError("fine-tune: plan the controller's windows before training")
+    if ctl.active is not None:
+        raise ValueError("fine-tune: no window may be active when training starts")
+    if int(run.window_steps) < 1:
+        raise ValueError("fine-tune: window_steps must be >= 1")
+    from ..common.finetune import RESERVED_META
+
+    clash = sorted(set(run.delta_metadata) & set(RESERVED_META))
+    if clash:
+        raise ValueError(f"fine-tune: delta_metadata keys {clash} are reserved for the delta format")
+    for net in nets.values():
+        net.train()
+
+    out_dir = Path(cfg.output_dir) if cfg.output_dir else None
+    result = TrainResult(step=0)
+    multi = len(ctl.windows) > 1
+    optimizer = params = None
+    try:
+        ctl.activate(0)
+        params = _finetune_params(nets, ctl)
+        optimizer = finetune_optimizer(list(params.values()), cfg.lr, run.optimizer)
+        device = next(iter(params.values())).device
+        gen = torch.Generator().manual_seed(cfg.seed)  # noise and timesteps
+        data_rng = np.random.default_rng(cfg.seed)  # item choice, windows, caption dropout
+        micro_batch = _micro_batch_fn(stage, items, cfg, nets, device, gen, data_rng)
+        if run.on_window is not None:
+            run.on_window(0, ctl.active, optimizer)
+
+        def save(done: int, final: bool, stopped: bool, requested: int | None) -> None:
+            progress = ctl.progress()
+            partial = not progress["complete"]
+            path = None
+            with eval_mode(nets):  # no_grad, and the RNG states restored (a randomized SVD draws from them)
+                if out_dir is not None and run.save_delta:
+                    meta = {**run.delta_metadata, "step": done, "final": final, "stopped": stopped,
+                            "partial": partial}
+                    path = ctl.save_delta(out_dir / DELTA_FILE, metadata=meta)  # one file, replaced atomically
+                info = FineTuneSave(done, final, stopped, requested, partial, progress, path)
+                if run.on_save is not None:
+                    run.on_save(info)
+            result.finetune_saves.append(info)
+
+        end = cfg.steps if stop_after is None else min(cfg.steps, stop_after)
+        in_window = 0  # steps the active window has trained since it came up
+        pending: int | None = None  # a requested save waiting for the cycle's end
+        for step in range(0, end):
+            lr = lr_at(cfg, step)
+            total = _finetune_step(cfg, optimizer, params, micro_batch, lr)  # no step local outlives the step
+            ctl.pull_to_base(lr * ctl.anchor)  # bounded drift toward the original weights, at this step's lr
+            ctl.record_step()
+            in_window += 1
+            done = step + 1
+            result.step = done
+            result.losses.append(total)
+            if on_step is not None:
+                on_step(done, total, lr)
+            last = done == end
+            rotate_due = multi and in_window >= run.window_steps
+            if (cfg.save_every and done % cfg.save_every == 0) or done in save_steps:
+                pending = done if pending is None else pending
+            for every, fn in every_steps:
+                if every > 0 and done % every == 0:
+                    with eval_mode(nets):
+                        fn(done)
+            stopped = should_stop is not None and should_stop()
+            if last or stopped:  # one save at the end, also when a periodic one was due here
+                save(done, True, stopped, pending)
+                result.stopped = stopped
+                break
+            cycle_end = not multi or (rotate_due and ctl.active == len(ctl.windows) - 1)
+            if pending is not None and cycle_end:
+                save(done, False, False, pending)
+                pending = None
+            if rotate_due:
+                optimizer.zero_grad(set_to_none=True)
+                # nothing here may keep the old window alive into rotate(): its optimizer, params, grads (the step
+                # helper's loss and param groups died with it), so its GPU memory is free for the next window
+                optimizer = params = None
+                ctl.rotate()
+                params = _finetune_params(nets, ctl)
+                optimizer = finetune_optimizer(list(params.values()), cfg.lr, run.optimizer)
+                in_window = 0
+                if run.on_window is not None:
+                    run.on_window(done, ctl.active, optimizer)
+    except BaseException as exc:
+        if params:
+            for p in params.values():
+                p.grad = None
+        optimizer = params = None  # the window's optimizer state and grads go first
+        traceback.clear_frames(exc.__traceback__)  # the failed step's frames (activations) too; the text stays
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        _finetune_error_cleanup(ctl, run, out_dir, result.step, exc)
+        raise
+    ctl.deactivate()
+    return result
+
+
+def _finetune_step(cfg: LoopConfig, optimizer: torch.optim.Optimizer, params: dict[str, torch.nn.Parameter],
+                   micro_batch: Callable[[], torch.Tensor], lr: float) -> float:
+    """One fine-tune optimizer step (the LoRA loop's step, in its own frame so that its loss, autograd graph and
+    param-group references are gone when it returns); the mean loss."""
+    for group in optimizer.param_groups:
+        group["lr"] = lr
+    optimizer.zero_grad(set_to_none=True)
+    total = 0.0
+    for _ in range(cfg.grad_accum):
+        loss = micro_batch()
+        (loss / cfg.grad_accum).backward()
+        total += float(loss.detach()) / cfg.grad_accum
+    if cfg.max_grad_norm > 0:
+        torch.nn.utils.clip_grad_norm_(list(params.values()), cfg.max_grad_norm)
+    optimizer.step()
+    return total
+
+
+def _finetune_error_cleanup(ctl: Any, run: FineTuneRun, out_dir: Path | None, step: int,
+                            exc: BaseException) -> None:
+    """After an error in the fine-tune loop: write the live window back (deltas formed on the CPU), then best-effort
+    save the delta labelled stopped / partial / error. Never raises: the original error is what the caller sees."""
+    what = f"{type(exc).__name__}: {exc}"
+    if ctl.active is not None:
+        try:
+            ctl.deactivate(on_device=False)
+        except Exception:  # noqa: BLE001 - the live layers stay in the model; their update stays in the controller
+            log.exception("Fine-tune: the active window could not be written back after %s; its update is kept "
+                          "(the delta file below holds it)", type(exc).__name__)
+    if out_dir is None or not run.save_delta or step <= 0:
+        return
+    try:
+        meta = {**run.delta_metadata, "step": step, "final": True, "stopped": True, "partial": True,
+                "error": what[:2000]}
+        path = ctl.save_delta(out_dir / DELTA_FILE, metadata=meta)
+        log.warning("Fine-tune ended by %s after step %d: the delta so far is saved in %s (labelled partial)",
+                    type(exc).__name__, step, path)
+    except Exception:  # noqa: BLE001 - the original error matters more; say clearly that nothing was saved
+        log.exception("Fine-tune: the delta could NOT be saved after %s at step %d; the update of this run is only "
+                      "in memory", type(exc).__name__, step)
