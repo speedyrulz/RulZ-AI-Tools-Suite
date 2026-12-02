@@ -134,6 +134,11 @@ def test_the_subject_falls_back_to_the_isolation_class():
     cfg.probe_subject = "a tall woman"
     assert P.subject_of(cfg) == "a tall woman"
     assert P.subject_of(TrainConfig()) == "a person"
+    # datasets of a man and a woman: no one class fits both, so the presets say "a person"
+    mixed = TrainConfig(datasets=[{"path": "a", "class": "a man"}, {"path": "b", "class": "a woman"}])
+    assert P.subject_of(mixed) == "a person"
+    same = TrainConfig(datasets=[{"path": "a", "class": "a woman"}, {"path": "b", "class": "A Woman"}])
+    assert P.subject_of(same) == "a woman"
 
 
 def test_the_identity_recipes_prompts_are_the_classic_presets():
