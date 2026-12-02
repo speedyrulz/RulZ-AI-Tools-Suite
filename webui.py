@@ -2277,10 +2277,20 @@ class Form:
         return {t for t in TARGETS + list(EXTRA_TARGETS)
                 if self.w.get(f"target_{t}") is not None and self.w[f"target_{t}"].value}
 
+    def effective_family(self) -> str:
+        """The family as the form shows it: a model_arch a loaded config set (while the model fields are as loaded),
+        else the preset, else the typed path. Never the hidden single-file fields (a kept transformer_file)."""
+        preset = self.w["model_preset"].value
+        path = self.w["model_path"].value if self.w.get("model_path") is not None else ""
+        explicit = getattr(self, "explicit_arch", None)
+        if explicit and explicit[1:] == (preset, path):
+            return explicit[0]
+        return preset_arch(preset, path)
+
     def follow_family_targets(self) -> None:
         """On a model change, tick the new family's default LoRA targets, unless the user changed the ticks from
         the previous family's defaults (their own choice stays)."""
-        family = preset_arch(self.w["model_preset"].value, self.w["model_path"].value)
+        family = self.effective_family()
         if family == self.target_family:
             return
         if not self.loading and self.ticked_targets() == set(ARCH_DEFAULT_TARGETS[self.target_family]):
@@ -2814,11 +2824,13 @@ class Form:
                   "probe_checks": [e for e in cfg.probe_checks if isinstance(e, str)
                                    and any(p.key == e for p in promptcheck.PRESETS)],
                   "model_source": FILE_SOURCE if cfg.model_source == "files" else HF_SOURCE}
-        if cfg.model_source == "files" and not single_file_source_allowed(cfg.arch_name()):
+        explicit = cfg.model_arch if cfg.model_arch and cfg.model_arch != "auto" else None
+        shown = explicit or preset_arch(preset, cfg.model_path)
+        if cfg.model_source == "files" and not single_file_source_allowed(shown):
             # a saved config of an HF-only family (LTX-2.5) with the files source: its radio and single-file fields are
             # hidden, so it could not be set back and Start would fail
             values["model_source"] = HF_SOURCE
-            ui.notify(f"{cfg.arch_name()} reads Hugging Face only: the model source was moved from single files to "
+            ui.notify(f"{shown} reads Hugging Face only: the model source was moved from single files to "
                       "Hugging Face", type="warning")
         values["datasets"] = [{"path": sp.path, "resolutions": list(sp.resolutions), "repeats": sp.repeats,
                                "trigger": sp.trigger, "class": sp.subject_class, "kind": sp.subject_kind,
@@ -2851,6 +2863,9 @@ class Form:
                     widget.value = values[key]
         finally:
             self.loading = False
+        self.explicit_arch = ((explicit, self.w["model_preset"].value, self.w["model_path"].value)
+                              if explicit and self.w.get("model_preset") is not None
+                              and self.w.get("model_path") is not None else None)
         self.target_family = cfg.arch_name()
         self.apply_family_support(self.target_family, notify=True)  # a loaded setting the model refuses is reset
         self.sync_video_data_preset()
@@ -7701,9 +7716,10 @@ MODEL_GB["pan2"] = {"bf16": 67.6, "int8": 29.4, "nvfp4": 16.6}
 # ~5 GB, nvfp4 ~3 GB (Comfy-Org fp16 file 10.0 GB; UMT5-XXL fp16 11.4 / fp8 6.7 / int8 5.7 GB; Wan 2.2 VAE 1.4 GB)
 MODEL_GB["wan22_5b"] = {"bf16": 10.0, "int8": 5.0, "nvfp4": 3.0}
 # LTX-2.3 (22B weights, 48 dual-stream blocks): estimates, not yet measured on hardware. All-in-one dev file 46.1 GB
-# (bf16; transformer 42.0 GB, fp8 file 29.1 GB / transformer 25.0 GB); quantized on load: int8 ~22 GB, nvfp4 ~12 GB;
+# (bf16; transformer 38.0 GB, fp8 file 29.1 GB / transformer 21.0 GB; the file's other 4.0 GB of model weights are
+# the text connectors, used only while captions are cached); quantized on load: int8 ~19 GB, nvfp4 ~11 GB;
 # Gemma 3 12B text encoder fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed 9.4 GB (runs only during caching)
-MODEL_GB["ltx2"] = {"bf16": 42.0, "int8": 22.0, "nvfp4": 12.0}
+MODEL_GB["ltx2"] = {"bf16": 38.0, "int8": 19.0, "nvfp4": 11.0}
 # LTX-2.5 (22B weights, 48 dual-stream blocks): estimates, not yet measured on hardware. Gated diffusers repo
 # Lightricks/LTX-2.5-Diffusers (model_source hf only): transformer_full bf16 ~38 GB; quantized on load: int8 ~19 GB,
 # nvfp4 ~11 GB; Gemma 4 Unified text encoder ~24 GB (runs only during caching)
@@ -8041,8 +8057,8 @@ MODEL_NOTES["LTX-2.3"] = (
     "Experimental", "Lightricks' LTX-2.3 (22B, 48 dual-stream audio-video blocks): text-to-video LoRAs with sound, "
                     "trained on stills and on clips (8k + 1 frames at 24 fps, sizes multiples of 32; clips with sound "
                     "learn video and audio together, stills and silent or spread clips train video only). Single "
-                    "files: all-in-one ltx-2.3-22b-dev.safetensors (46.1 GB bf16; transformer 42.0 GB) or "
-                    "Lightricks/LTX-2.3-fp8 (29.1 GB; transformer 25.0 GB; nvfp4 file refused), holding transformer, "
+                    "files: all-in-one ltx-2.3-22b-dev.safetensors (46.1 GB bf16; transformer 38.0 GB) or "
+                    "Lightricks/LTX-2.3-fp8 (29.1 GB; transformer 21.0 GB; nvfp4 file refused), holding transformer, "
                     "video VAE, audio VAE and vocoder (estimates on load: int8 ~21-22 GB, nvfp4 ~12 GB), plus Gemma 3 "
                     "12B from Comfy-Org/ltx-2 (fp8_scaled 13.2 GB default, bf16 24.4 GB, fp4_mixed 9.4 GB; 1024 "
                     "tokens, runs only while caching). Suggested starting points (not set automatically): 512 px, "
@@ -8203,8 +8219,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["text_encoder_quant"] = ("auto", "UMT5-XXL (fp16 11.4 GB, fp8 6.7 GB, int8 5.7 GB; estimates) runs in bf16 "
                                            "from 20 GB, else int8 ConvRot")
     elif ltx2:
-        r["transformer_quant"] = ("auto", "LTX-2.3 (estimates: bf16 42.0 GB, fp8 file 25.0 GB, int8 ~21-22 GB, "
-                                          "nvfp4 ~12 GB) picks for the memory it runs in: bf16 from 64 GB, int8 from "
+        r["transformer_quant"] = ("auto", "LTX-2.3 (estimates: bf16 38.0 GB, fp8 file 21.0 GB, int8 ~19 GB, "
+                                          "nvfp4 ~11 GB) picks for the memory it runs in: bf16 from 64 GB, int8 from "
                                           "32 GB, else nvfp4")
         r["text_encoder_quant"] = ("auto", "Gemma 3 12B (fp8_scaled 13.2 GB default, bf16 24.4 GB, fp4_mixed 9.4 GB; "
                                            "runs only during caption caching) runs in bf16 from 32 GB, else int8 ConvRot")
@@ -10230,7 +10246,8 @@ class Wizard:
 
             async def download():
                 status.text = "Downloading / verifying..."
-                status.text = await run.io_bound(download_model, self.f.to_config().model_path)
+                status.text = await run.io_bound(download_model, self.f.to_config().model_path,
+                                                      self.f.effective_family())
 
             ui.button("Download / verify", icon="download", on_click=download).props("outline")
         with self.setting(None, "File formats to download",
@@ -17728,7 +17745,7 @@ def build_page(local: bool = True):
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
                             def files_allowed(_=None):  # the effective family: the preset, or a Custom path typed
-                                return model_files_allowed(w["model_preset"].value, w["model_path"].value)
+                                return single_file_source_allowed(f.effective_family())
 
                             for vis_key in ("model_preset", "model_path"):
                                 w["model_source"].bind_visibility_from(w[vis_key], "value", files_allowed)
@@ -17749,7 +17766,7 @@ def build_page(local: bool = True):
                                 async def on_download():
                                     dl_status.text = "Downloading / verifying... (the first download can be tens of GB)"
                                     cfg = f.to_config()
-                                    dl_status.text = await run.io_bound(download_model, cfg.model_path, cfg.arch_name())
+                                    dl_status.text = await run.io_bound(download_model, cfg.model_path, f.effective_family())
 
                                 ui.button("Download / verify model", icon="download", on_click=on_download) \
                                     .props("outline")
@@ -23011,8 +23028,8 @@ VAE and vocoder) or `ltx-2.3-22b-dev-fp8.safetensors` (29.1 GB, from `Lightricks
 refused (unsupported format). `transformer_quant` quantizes on load (int8 / nvfp4) as for other families. Text encoder:
 Gemma 3 12B from `Comfy-Org/ltx-2` `split_files/text_encoders/` as `fp8_scaled` (13.2 GB, default), `bf16` (24.4 GB) or
 `fp4_mixed` (9.4 GB); it runs only while captions are cached, the tokenizer comes from that file, and
-`max_token_length` is fixed at 1024. Memory estimates (not yet measured): transformer bf16 42.0 GB, fp8 25.0 GB, int8
-on load ~21-22 GB, nvfp4 ~12 GB.
+`max_token_length` is fixed at 1024. Memory estimates (not yet measured): transformer bf16 38.0 GB, fp8 21.0 GB, int8
+on load ~19 GB, nvfp4 ~11 GB.
 
 Clips with sound train video and audio together (`loss = video + audio_loss_weight x audio`, default 1.0; set under
 Dataset / video as **Audio loss weight**). Clips without a sound track, clips in *Spread over the whole video* mode,

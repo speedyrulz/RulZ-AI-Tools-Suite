@@ -296,6 +296,10 @@ def test_download_model_says_ready_only_for_a_complete_folder(monkeypatch, tmp_p
     for d in loading25.TRAIN_PARTS:
         (tmp_path / d).mkdir()
     monkeypatch.setattr(loading25, "component_ready", lambda folder: True)
+    assert "vae" in webui.download_model(LTX25_REPO, "ltx25")  # (no weights file of the name diffusers saves)
+    for d in loading25.TRAIN_PARTS:
+        name = "model.safetensors" if d == "text_encoder" else "diffusion_pytorch_model.safetensors"
+        (tmp_path / d / name).write_bytes(b"x")
     (tmp_path / "tokenizer").mkdir()
     for name in ("tokenizer.json", "tokenizer_config.json"):
         (tmp_path / "tokenizer" / name).write_text("{}", encoding="utf-8")
@@ -313,3 +317,46 @@ def test_the_source_radio_follows_the_effective_family_preset_or_typed_path():
 
     src = inspect.getsource(webui.build_page)
     assert 'for vis_key in ("model_preset", "model_path"):' in src and src.count("files_allowed") >= 3
+
+
+def _form_with(loaded, monkeypatch):
+    class Box:
+        def __init__(self, value=None):
+            self.value = value
+
+    class DatasetBox(Box):
+        selected: list = []
+
+    monkeypatch.setattr(webui.ui, "notify", lambda *a, **kw: None)
+    keys = set(loaded.to_dict()) | {"model_preset", "soup_run", "noise_run", "race_paired", "sample_aspect",
+                                    "sample_mp", "turbo_mode", "sample_lora_mode", "adapter_mode"}
+    keys |= {f"target_{t}" for t in webui.TARGETS + list(webui.EXTRA_TARGETS)}
+    f = webui.Form()
+    f.w = {k: Box() for k in keys}
+    f.w["datasets"] = DatasetBox()
+    f.set_quant_options = lambda *a: None
+    f.apply_family_support = lambda *a, **kw: []
+    return f
+
+
+def test_the_effective_family_ignores_a_hidden_single_file_name(monkeypatch):
+    loaded = TrainConfig(model_path=LTX25_REPO, model_source="hf", datasets=[{"path": "a"}])
+    f = _form_with(loaded, monkeypatch)
+    f.from_config(loaded)
+    f.w["transformer_file"].value = "qwen_image_2.1_bf16.safetensors"  # kept after the field was hidden
+    assert f.effective_family() == "ltx25"
+    assert f.to_config().arch_name() != "ltx25"  # what the download button used to pass
+    f.w["model_preset"].value = "MOSS-Image-Base"
+    assert f.effective_family() == "moss_image"
+
+
+def test_an_explicit_model_arch_of_a_loaded_config_keeps_a_renamed_folder_ltx25(monkeypatch):
+    loaded = TrainConfig(model_arch="ltx25", model_path="D:/models/my_video_model", model_source="files",
+                         datasets=[{"path": "a"}])
+    f = _form_with(loaded, monkeypatch)
+    f.from_config(loaded)
+    assert f.w["model_source"].value == webui.HF_SOURCE
+    assert f.effective_family() == "ltx25"
+    # the model is changed by hand: the explicit family no longer applies
+    f.w["model_path"].value = "D:/models/another"
+    assert f.effective_family() == "moss_image"

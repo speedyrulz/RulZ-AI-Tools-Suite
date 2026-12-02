@@ -927,3 +927,24 @@ def test_check_folder_reads_the_resolved_name(repo, monkeypatch):
     monkeypatch.chdir(repo.root / "transformer")
     with pytest.raises(ValueError, match="distilled LTX-2.5 transformer"):
         L25.check_folder(Path("."))
+
+
+def test_ltx23_and_ltx25_never_share_a_text_cache(tmp_path):
+    """Both cache [1024, 4096 + 2048] features, so a Gemma 3 cache read for Gemma 4 would raise no shape error: the
+    path itself must differ by family for the same caption."""
+    a = TrainConfig(model_arch="ltx2", cache_dir=str(tmp_path))
+    b = TrainConfig(model_arch="ltx25", cache_dir=str(tmp_path))
+    pa, pb = D.text_cache_path(a, "a woman sings by a lake"), D.text_cache_path(b, "a woman sings by a lake")
+    assert pa != pb
+    assert pa.name.endswith("_ltx2_wo.safetensors") and pb.name.endswith("_ltx25_wo.safetensors")
+
+
+def test_ready_needs_the_weights_file_diffusers_names(repo, tmp_path):
+    import shutil
+
+    folder = tmp_path / "copy"
+    shutil.copytree(repo.root, folder)
+    assert L25.missing_parts(folder) == []
+    vae = folder / "vae"
+    (vae / "diffusion_pytorch_model.safetensors").rename(vae / "other_name.safetensors")
+    assert L25.missing_parts(folder) == ["vae"]

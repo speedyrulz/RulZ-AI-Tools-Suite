@@ -638,7 +638,7 @@ ARCH_TURBO["ltx2"] = {"repo": LTX2_REPO, "file": "ltx-2.3-22b-distilled-lora-384
 ARCH_SAMPLE_DEFAULTS["ltx2"] = (ARCH_TURBO["ltx2"]["steps"], ARCH_TURBO["ltx2"]["cfg"])
 # Weight sizes in GB, ESTIMATES from the files and parameter counts (not measured on a run), for the WebUI's memory plan
 LTX2_PARAMS = 22.0e9
-LTX2_MEMORY_GB = {"transformer": {"bf16": 42.0, "fp8": 25.0, "int8": 22.0, "nvfp4": 12.0},
+LTX2_MEMORY_GB = {"transformer": {"bf16": 38.0, "fp8": 21.0, "int8": 19.0, "nvfp4": 11.0},
                   "text_encoder": {"bf16": 24.4, "fp8": 13.2, "int8": 12.5, "fp4": 9.4},
                   "vae": 2.0}
 
