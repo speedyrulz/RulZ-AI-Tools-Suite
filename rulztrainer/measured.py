@@ -92,7 +92,8 @@ EXTRAS = {"id_loss": lambda get: float(get("id_loss_weight", 0) or 0) > 0,
           "activation_offload": lambda get: bool(get("activation_offload", False)),
           "checkpoint_save_attention": lambda get: bool(get("checkpoint_save_attention", False)),
           "reward": lambda get: int(get("reward_steps", 0) or 0) > 0,
-          # its kept W^T copies (half a byte per nvfp4 weight) are in the step's measured memory
+          # its kept W^T copies (half a byte per nvfp4 weight) are in the step's measured memory; a run's own row takes
+          # whether they were really kept from its status.json (measurement)
           "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False))}
 # What must agree for a row to be comparable (find); the block swap count and the adapter are adjusted for instead
 SAME_KEYS = ("family", "side", "batch_size", "gradient_checkpointing", "frames", "video_side", "extras")
@@ -292,6 +293,9 @@ def measurement(cfg, status, *, folder=None, cards: dict | None = None, when: fl
     try:
         row = settings(cfg)
         sides = len(cfg.training_sides())
+        if "nvfp4_backward_cache" in status:  # whether copies were really kept (not when none were built, e.g. an
+            #                                   expert pair, no FP4 GPU, or no room for them)
+            row["extras"]["nvfp4_backward_cache"] = bool(status["nvfp4_backward_cache"])
     except Exception as e:  # noqa: BLE001  (a config this version cannot size)
         return None, f"settings not read: {type(e).__name__}"
     if getattr(cfg, "resolution_step_up", False) and sides > 1:  # it must say it reached its last stage

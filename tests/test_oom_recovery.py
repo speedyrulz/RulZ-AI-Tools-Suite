@@ -69,13 +69,16 @@ def test_lighter_goes_checkpointing_kept_blocks_then_block_swap_to_its_most():
     assert change == "block swap is at its most" and cfg["block_swap"] == 27
 
 
-def test_lighter_drops_the_nvfp4_backward_cache_before_block_swap():
-    """The fp4 backward's kept weights go before any block swap (the two cannot be combined)."""
-    cfg = {"gradient_checkpointing": True, "checkpoint_keep_blocks": 0, "block_swap": 0, "nvfp4_backward_cache": True}
+def test_lighter_drops_the_nvfp4_backward_cache_first():
+    """The fp4 backward's kept weights go before anything else (and before any block swap: the two cannot be
+    combined)."""
+    cfg = {"gradient_checkpointing": True, "checkpoint_keep_blocks": -1, "block_swap": 0, "nvfp4_backward_cache": True}
     new, change = R.lighter(cfg, 28)
-    assert new["nvfp4_backward_cache"] is False and new["block_swap"] == 0 and "nvfp4_backward_cache off" in change
+    assert new["nvfp4_backward_cache"] is False and new["checkpoint_keep_blocks"] == -1 and new["block_swap"] == 0
+    assert "nvfp4_backward_cache off" in change
     new, change = R.lighter(new, 28)
-    assert change == "block swap 0 -> 4" and new["nvfp4_backward_cache"] is False
+    assert change == "blocks keeping their activations auto -> 0" and new["nvfp4_backward_cache"] is False
+    assert R.lighter(new, 28)[1] == "block swap 0 -> 4"
 
 
 def test_lighter_without_block_swap_to_raise():

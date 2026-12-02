@@ -326,7 +326,8 @@ class RaceParallelMixin:
                         for m in self.replicas[r][1].values():
                             for p in m.adapter_params().values():
                                 p.grad = None
-                if not self._shrink_kept_blocks():
+                drop = getattr(self, "_drop_nvfp4_backward_caches", None)  # the kept W^T copies first
+                if not ((drop is not None and drop("in a parallel race step")) or self._shrink_kept_blocks()):
                     raise
                 free_cuda()
         wall = time.perf_counter() - t_step

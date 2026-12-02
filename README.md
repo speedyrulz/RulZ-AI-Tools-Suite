@@ -1096,7 +1096,10 @@ gives 14.9-15.5%, W^T's requantization alone 9.0%, both together 17.3-17.9%, clo
 **Keep the requantized weights (`nvfp4_backward_cache`, opt-in, off by default).** With `nvfp4_backward: fp4`, keeps
 each nvfp4 layer's requantized W^T on the GPU instead of making it again in every backward: about another half byte per
 weight (Krea 2's 12.2 billion block weights: about 6.8 GB). The copies are built before the kept-block memory is measured
-(`checkpoint_keep_blocks: -1`), so the measurement counts them; if they do not fit, the run goes on without them. A
+(`checkpoint_keep_blocks: -1`), so the measurement counts them, and only for blocks a backward runs through (from the
+first trained block on). If they do not fit, or a later step runs out of GPU memory, they are let go first (before
+fewer blocks keep their activations; the WebUI's out-of-memory restart also turns the option off first) and the run
+goes on without them. With `nvfp4_backward: bf16` the setting does nothing (in a race it applies to the fp4 rows only). A
 fine-tune (it trains the base weights) and block swap (the copies would stay on the GPU) refuse the setting; for a Wan
 2.2 A14B expert pair it is switched off with a warning. Not measured on a GPU yet: what it saves per step is open.
 

@@ -1020,3 +1020,13 @@ H3_BEFORE = (27, "the 21 GB model does not fit 16 GB: 27 of the 50 blocks' froze
 
 def test_the_h3_estimate_s_words_are_the_3_20_words():
     assert wizard(TrainConfig(model_arch="minimax_h3"))["block_swap"] == H3_BEFORE
+
+
+def test_the_nvfp4_backward_cache_is_recorded_as_it_was_in_effect():
+    """A run's row says whether the fp4 backward's kept weights were in its measured memory: from status.json when the
+    run says (the option on but nothing built: not held), else from the config; old rows without it read as off."""
+    held, _ = M.measurement(krea(nvfp4_backward_cache=True), status(nvfp4_backward_cache=True), adapter_gb=1.0)
+    none, _ = M.measurement(krea(nvfp4_backward_cache=True), status(nvfp4_backward_cache=False), adapter_gb=1.0)
+    older, _ = M.measurement(krea(), status(), adapter_gb=1.0)
+    assert held["extras"]["nvfp4_backward_cache"] is True and none["extras"]["nvfp4_backward_cache"] is False
+    assert older["extras"]["nvfp4_backward_cache"] is False

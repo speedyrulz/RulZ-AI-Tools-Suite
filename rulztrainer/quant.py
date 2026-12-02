@@ -33,6 +33,7 @@ import logging
 import math
 import os
 import threading
+import weakref
 from dataclasses import dataclass
 
 import torch
@@ -1128,8 +1129,11 @@ def _nvfp4_weight_t_eager(qw: "QuantWeight", dtype):
     w = (vals.reshape(n, k // 16, 16) * s.unsqueeze(-1)).reshape(n, k).to(dtype).float()
     wt = w.t().reshape(k, n // 16, 16)  # W^T in 16-blocks along N
     g = (wt.abs().amax().clamp(min=1e-12) / (F8_E4M3_MAX * F4_E2M1_MAX)).reshape(1)
-    s8 = (wt.abs().amax(-1) / F4_E2M1_MAX / g).clamp(max=F8_E4M3_MAX).to(torch.float8_e4m3fn)
-    total = g * s8.float()
+    # as the eager definition (quantize_act_nvfp4 -> quantize_nvfp4) rounds: its blocks use the per-tensor scale clamped
+    # to 1e-12 while the returned scale is not (they differ only for amax < 2.688e-9); the triton kernels use g as is
+    gb = g.clamp(min=1e-12)
+    s8 = (wt.abs().amax(-1) / F4_E2M1_MAX / gb).clamp(max=F8_E4M3_MAX).to(torch.float8_e4m3fn)
+    total = gb * s8.float()
     v = torch.where(total.unsqueeze(-1) == 0, torch.zeros_like(wt),
                     (wt / torch.where(total == 0, torch.ones_like(total), total).unsqueeze(-1)).clamp(-6.0, 6.0))
     a = v.abs()
@@ -1149,17 +1153,39 @@ def _nvfp4_weight_t_eager(qw: "QuantWeight", dtype):
 def _wt_fingerprint(qw: "QuantWeight"):
     """What must be unchanged for a kept W^T (or its scale) to still be this weight's: the storage and in-place
     version of the codes, the block scales and the per-tensor scale. None: do not keep anything (no version counter,
-    e.g. an inference tensor)."""
+    e.g. an inference tensor). The entry is keyed on the codes tensor object itself and also holds the identity of the
+    two scale tensors (_wt_valid): a freed scale tensor whose memory another one reuses has the same data_ptr and
+    version 0, but is another object.
+
+    In-place writes that do not bump the version (`t.data = ...`) are not seen. No code in RulZ writes a quantized
+    weight's buffers that way: block swap, the Wan 2.2 expert pair and Module.to put new tensors into `_buffers`, a
+    fine-tune builds new QuantLinear modules, the loaders use load_state_dict(assign=True) (new tensors) and `.data =`
+    appears only on parameters (adapters, norm weights, block swap's frozen parameters), never on these buffers."""
     try:
         return tuple((t.data_ptr(), t._version, t.device) for t in (qw.qdata, qw.scale, qw.scale2)) + (qw.orig_shape,)
     except Exception:  # noqa: BLE001
         return None
 
 
+def _wt_valid(e: dict | None, qw: "QuantWeight", fp) -> bool:
+    return (e is not None and e["key"] == fp and e["scale"]() is qw.scale and e["scale2"]() is qw.scale2)
+
+
 def _wt_entry(qw: "QuantWeight", fp) -> dict | None:
     with _WT_LOCK:
         e = _WT_CACHE.get(qw.qdata) if _WT_CACHE is not None else None
-    return e if e is not None and e["key"] == fp else None
+        return e if _wt_valid(e, qw, fp) else None
+
+
+def _wt_lookup(qw: "QuantWeight", fp, dtype):
+    """(kept W^T for `dtype` or None, kept per-tensor scale for `dtype` or None), read together under the lock (a
+    drop from another thread cannot change them between the two reads)."""
+    with _WT_LOCK:
+        e = _WT_CACHE.get(qw.qdata) if _WT_CACHE is not None else None
+        if not _wt_valid(e, qw, fp):
+            return None, None
+        wt = e["wt"]
+        return (wt[1] if wt is not None and wt[0] == dtype else None), e["g"].get(dtype)
 
 
 def _wt_store(qw: "QuantWeight", fp, dtype, out, keep: bool) -> None:
@@ -1169,10 +1195,11 @@ def _wt_store(qw: "QuantWeight", fp, dtype, out, keep: bool) -> None:
             from torch.utils.weak import WeakIdKeyDictionary
             _WT_CACHE = WeakIdKeyDictionary()  # an entry goes when its weight's codes tensor does
         e = _WT_CACHE.get(qw.qdata)
-        if e is None or e["key"] != fp:
-            e = _WT_CACHE[qw.qdata] = {"key": fp, "g": {}, "wt": None}
+        if not _wt_valid(e, qw, fp):
+            e = _WT_CACHE[qw.qdata] = {"key": fp, "scale": weakref.ref(qw.scale), "scale2": weakref.ref(qw.scale2),
+                                       "g": {}, "wt": None}
         e["g"][dtype] = out[2]
-        if keep and e["wt"] is None:  # one kept copy per weight (a second grad dtype is requantized each call)
+        if keep:  # one kept copy per weight, for the grad dtype the backward actually uses (the latest one asked)
             e["wt"] = (dtype, out)
 
 
@@ -1184,13 +1211,13 @@ def nvfp4_weight_t(qw: "QuantWeight", dtype, keep: bool = False):
     and grad dtype. keep (nvfp4_backward_cache): also keep the result for the next calls (about half a byte per
     weight), until the weight's tensors change or go."""
     fp = _wt_fingerprint(qw)
-    e = _wt_entry(qw, fp) if fp is not None else None
-    if e is not None and e["wt"] is not None and e["wt"][0] == dtype:
-        return e["wt"][1]
+    kept, g = _wt_lookup(qw, fp, dtype) if fp is not None else (None, None)
+    if kept is not None:
+        return kept
     out = None
     if USE_TRITON and USE_TRITON_NVFP4_WT and qw.qdata.is_cuda and _wt_kernel_takes(qw, dtype):
         try:
-            out = _nvfp4_weight_t_triton(qw, dtype, e["g"].get(dtype) if e is not None else None)
+            out = _nvfp4_weight_t_triton(qw, dtype, g)
         except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
             raise
         except Exception as ex:  # noqa: BLE001  (a kernel failure: compile, launch)
@@ -1209,38 +1236,53 @@ def nvfp4_backward_cache_bytes(qw: "QuantWeight") -> int:
 
 
 def nvfp4_weight_t_fusable(qw: "QuantWeight") -> bool:
-    """Whether the fp4 backward can take this weight at all (its own checks: N % 32, K % 16) on this device."""
+    """Whether a layer with this weight takes the fp4 backward on its device: the native forward's own condition
+    (nvfp4_native_supported: CUDA, FP4 tensor cores, K % 32, codes [*, K / 2]) and the fp4 backward's
+    (nvfp4_backward_fp4_supported: triton, N % 32, K % 16)."""
     n, k = qw.orig_shape
     return (qw.fmt == "nvfp4" and qw.qdata.is_cuda and USE_TRITON and fp4_tensor_cores(qw.qdata.device)
-            and n % 32 == 0 and k % 16 == 0)
+            and k % 32 == 0 and qw.qdata.shape[1] * 2 == k and n % 32 == 0)
 
 
-def build_nvfp4_backward_caches(model: nn.Module) -> tuple[int, int]:
-    """nvfp4_backward_cache: build the kept W^T of every nvfp4 QuantLinear in `model` that has the option on, now
-    (before the memory is measured for the kept blocks, so the measurement counts it). Returns (layers, bytes)."""
+def build_nvfp4_backward_caches(model: nn.Module, trained_blocks=None, dtype=None) -> tuple[int, int]:
+    """nvfp4_backward_cache: build the kept W^T of every nvfp4 QuantLinear in `model` that has the option on and takes
+    the fp4 backward, now (before the memory is measured for the kept blocks, so the measurement counts it).
+    trained_blocks: indices of model.layers that run a backward (checkpointing.trained_block_indices); layers elsewhere
+    never run one here, so the option is turned off on them (no copy now, none built later). dtype: the gradients'
+    dtype (default: each layer's compute dtype); a layer whose backward sees another one replaces its copy then.
+    Returns (layers, bytes)."""
+    allowed = None
+    if trained_blocks is not None and isinstance(getattr(model, "layers", None), nn.ModuleList):
+        allowed = {id(m) for i in trained_blocks for m in model.layers[i].modules()}
     n_layers = n_bytes = 0
     for m in model.modules():
-        if not (isinstance(m, QuantLinear) and m.fmt == "nvfp4" and m.nvfp4_backward_cache and m.nvfp4_matmul):
-            continue  # (without the native matmul there is no fp4 backward to use it)
-        qw = m.qw
-        if not nvfp4_weight_t_fusable(qw):
+        if not (isinstance(m, QuantLinear) and m.fmt == "nvfp4" and m.nvfp4_backward_cache):
             continue
-        nvfp4_weight_t(qw, m.compute_dtype, keep=True)
+        if allowed is not None and id(m) not in allowed:
+            m.nvfp4_backward_cache = False  # no backward through this layer: nothing to keep
+            continue
+        qw = m.qw
+        if not (m.nvfp4_matmul and nvfp4_weight_t_fusable(qw)):
+            continue  # (without the native matmul there is no fp4 backward to use it)
+        nvfp4_weight_t(qw, dtype or m.compute_dtype, keep=True)
         n_layers += 1
         n_bytes += nvfp4_backward_cache_bytes(qw)
     return n_layers, n_bytes
 
 
-def drop_nvfp4_backward_caches(model: nn.Module) -> None:
-    """Turn nvfp4_backward_cache off on every layer of `model` and let its kept W^T copies go (e.g. after running out
-    of memory building them)."""
+def drop_nvfp4_backward_caches(model: nn.Module) -> int:
+    """Turn nvfp4_backward_cache off on every layer of `model` and let its kept W^T copies go (after running out of
+    memory). Returns the number of kept copies let go."""
+    n = 0
     for m in model.modules():
         if isinstance(m, QuantLinear) and m.fmt == "nvfp4":
             m.nvfp4_backward_cache = False
             with _WT_LOCK:
                 e = _WT_CACHE.get(m.qdata) if _WT_CACHE is not None else None
-                if e is not None:
+                if e is not None and e["wt"] is not None:
                     e["wt"] = None
+                    n += 1
+    return n
 
 
 def nvfp4_backward_fp4(g2d: torch.Tensor, qw: "QuantWeight", keep_wt: bool = False) -> torch.Tensor:

@@ -647,6 +647,63 @@ def test_nvfp4_weight_t_eager_maths_equals_the_definition(dtype):
             assert _same_wt(got, want), (n, k, dtype)
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_nvfp4_weight_t_eager_maths_on_a_tiny_weight(dtype):
+    """amax below 2.688e-9: the eager definition quantizes the blocks against the per-tensor scale clamped to 1e-12
+    (quantize_nvfp4) but returns the unclamped one; the eager maths do the same."""
+    torch.manual_seed(10)
+    for scale in (1e-11, 1e-13):
+        qw = Q.quantize_weight(torch.randn(96, 64) * scale, "nvfp4")
+        got, want = Q._nvfp4_weight_t_eager(qw, dtype), Q._nvfp4_weight_t_unfused(qw, dtype)
+        assert want[2].item() < 1e-12 and _same_wt(got, want), scale
+
+
+def test_build_nvfp4_backward_caches_only_where_a_backward_runs(monkeypatch):
+    """Layers in blocks before the first trained one never run a backward: no copy, and the option is turned off on
+    them (no copy later either); the others are built; layers off native matmul are skipped."""
+    blocks = torch.nn.ModuleList()
+    for i in range(4):
+        blk = torch.nn.Module()
+        blk.lin = Q.QuantLinear(_handmade_nvfp4(64, 64, seed=i), None, torch.bfloat16)
+        blocks.append(blk)
+    model = torch.nn.Module()
+    model.layers = blocks
+    Q.configure_nvfp4(model, True, "fp4", cache=True)
+    blocks[3].lin.nvfp4_matmul = False
+    monkeypatch.setattr(Q, "nvfp4_weight_t_fusable", lambda qw: True)
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    n, b = Q.build_nvfp4_backward_caches(model, [1, 2, 3])
+    assert (n, b) == (2, 2 * Q.nvfp4_backward_cache_bytes(blocks[1].lin.qw))
+    assert [blk.lin.nvfp4_backward_cache for blk in blocks] == [False, True, True, True]
+    for i, want in enumerate((False, True, True, False)):
+        qw = blocks[i].lin.qw
+        kept, _ = Q._wt_lookup(qw, Q._wt_fingerprint(qw), torch.bfloat16)
+        assert (kept is not None) == want, i
+    assert Q.drop_nvfp4_backward_caches(model) == 2
+    assert not any(blk.lin.nvfp4_backward_cache for blk in blocks)
+
+
+def test_trainer_drops_the_kept_wt_on_out_of_memory(monkeypatch):
+    """Trainer._drop_nvfp4_backward_caches (first answer to an out-of-memory step): copies go, the option goes off,
+    status.json keeps saying they were held (the run's measured memory had them); False once nothing is left."""
+    from types import SimpleNamespace
+
+    from rulztrainer.trainer import Trainer
+
+    ql = Q.QuantLinear(_handmade_nvfp4(64, 64), None, torch.bfloat16)
+    model = torch.nn.Sequential(ql)
+    Q.configure_nvfp4(model, True, "fp4", cache=True)
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    Q.nvfp4_weight_t(ql.qw, torch.bfloat16, keep=True)
+    status = {"nvfp4_backward_cache": True}
+    fake = SimpleNamespace(replicas=[(model, None, "cpu")], status=SimpleNamespace(update=status.update))
+    drop = Trainer._drop_nvfp4_backward_caches.__get__(fake)
+    assert drop("at step 3") is True
+    assert not ql.nvfp4_backward_cache and Q._wt_lookup(ql.qw, Q._wt_fingerprint(ql.qw), torch.bfloat16)[0] is None
+    assert status == {"nvfp4_backward_cache": True}
+    assert drop("at step 4") is False
+
+
 def test_nvfp4_weight_t_scale_kept_per_weight_and_dropped_when_it_changes(monkeypatch):
     """W^T's per-tensor scale is reduced once per weight and grad dtype and handed to the fused kernel afterwards;
     an in-place change of the codes, block scales or per-tensor scale, or another tensor, starts over. keep (the
@@ -680,16 +737,25 @@ def test_nvfp4_weight_t_scale_kept_per_weight_and_dropped_when_it_changes(monkey
         assert calls[n] is None
     qw2 = Q.QuantWeight("nvfp4", qw.qdata.clone(), qw.scale, qw.scale2, qw.orig_shape)  # another tensor
     assert Q._wt_entry(qw2, Q._wt_fingerprint(qw2)) is None
+    # the same codes with another block-scale or per-tensor-scale object (equal values, or memory reused): a miss
+    assert Q._wt_entry(qw, Q._wt_fingerprint(qw)) is not None
+    for other in (Q.QuantWeight("nvfp4", qw.qdata, qw.scale.clone(), qw.scale2, qw.orig_shape),
+                  Q.QuantWeight("nvfp4", qw.qdata, qw.scale, qw.scale2.clone(), qw.orig_shape)):
+        assert Q._wt_entry(other, Q._wt_fingerprint(other)) is None
     # keep: the whole W^T stays for the next calls (same objects), until the weight changes
     kept = Q.nvfp4_weight_t(qw, torch.bfloat16, keep=True)
     n = len(calls)
     assert Q.nvfp4_weight_t(qw, torch.bfloat16) is kept and len(calls) == n
     assert Q.nvfp4_weight_t(qw, torch.float16) is not kept and len(calls) == n + 1  # one kept copy: bf16's
+    assert Q.nvfp4_weight_t(qw, torch.bfloat16) is kept
+    kept16 = Q.nvfp4_weight_t(qw, torch.float16, keep=True)  # the backward's dtype differs: its copy replaces
+    assert Q.nvfp4_weight_t(qw, torch.float16) is kept16 and Q.nvfp4_weight_t(qw, torch.bfloat16) is not kept
+    kept = Q.nvfp4_weight_t(qw, torch.bfloat16, keep=True)
     qw.qdata.copy_(qw.qdata.clone())
     assert Q.nvfp4_weight_t(qw, torch.bfloat16) is not kept
     # an entry goes with its weight's codes tensor
     n_entries = len(Q._WT_CACHE)
-    del qw, qw2, kept
+    del qw, qw2, kept, other
     import gc
     gc.collect()
     assert len(Q._WT_CACHE) < n_entries
@@ -810,8 +876,11 @@ def test_nvfp4_backward_cache_validation():
 
     assert TrainConfig().nvfp4_backward_cache is False
     TrainConfig(nvfp4_backward="fp4", nvfp4_backward_cache=True).validate()
-    for bad, msg in ((dict(nvfp4_backward_cache=True), "set nvfp4_backward to fp4"),
-                     (dict(nvfp4_backward="fp4", nvfp4_backward_cache=True, finetune=True, learning_rate=1e-5),
+    TrainConfig(nvfp4_backward_cache=True).validate()  # bf16 backward: it does nothing (a race's bf16 row, its winner)
+    # a race with an fp4 row and a bf16 row: every row validates (the cache applies to the fp4 row only)
+    TrainConfig(race=True, probe_every=10, face_refs=["ref.png"], steps=40, nvfp4_backward_cache=True,
+                race_configs=[{"name": "a"}, {"name": "b", "nvfp4_backward": "fp4"}]).validate()
+    for bad, msg in ((dict(nvfp4_backward="fp4", nvfp4_backward_cache=True, finetune=True, learning_rate=1e-5),
                       "fine-tune"),
                      (dict(nvfp4_backward="fp4", nvfp4_backward_cache=True, block_swap=4), "block_swap")):
         with pytest.raises(ValueError, match=msg):
