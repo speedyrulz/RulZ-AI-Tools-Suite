@@ -17,8 +17,9 @@ DEFAULT_AREAS = "face,hair"  # Fizgig's default, "Face and hair"
 MIN_MP = 0.75  # Fizgig BOOST_MIN_MP: under this a small face is a patch or two wide and boosting teaches pixelation
 UNSET_EPOCHS = 12  # Fizgig: a window with no epoch limit still splits into 12 equal stretches
 
-TOO_SMALL = (f"Element boost is on, but the run trains at {{mp:g}} MP: below {MIN_MP:g} MP a small face is only a patch "
-             "or two wide, and boosting it teaches the LoRA pixelation.")
+TOO_SMALL = (f"Element boost is on, but no training size reaches {MIN_MP:g} MP (the largest is {{mp:g}} MP): it only "
+             "boosts pictures trained at that size or more, because below it a small face is a patch or two wide and "
+             "boosting it teaches the LoRA pixelation. So it will never act in this run.")
 
 
 def parse_areas(spec: str) -> tuple[str, ...]:
@@ -38,11 +39,16 @@ def window_steps(steps_per_epoch: int, cfg) -> int | None:
     return min(limits) if limits else None
 
 
-def phase(step: int, steps_per_epoch: int, cfg) -> str:
+def phase(step: int, steps_per_epoch: int, cfg, per_step: int = 1) -> str:
     """"off" (the setting is off), "ended" (past its window), "on" or "normal" (a normal stretch) for the step about
-    to run. step: steps completed so far (0 for the first), so the epoch is step // steps_per_epoch."""
+    to run. step: optimizer steps completed so far (0 for the first). Fizgig counts one step per batch (global_step,
+    0-based while the batch's loss is made, `steps_per_epoch = len(loader)`, train.py:3377 / 1549), not per optimizer
+    update, so the schedule runs in batches: per_step is the batches in one optimizer step here (gradient accumulation
+    x model copies), and the step's first batch is the one counted. With 1 (the default) the two are the same."""
     if not cfg.element_boost:
         return "off"
+    per_step = max(1, int(per_step))
+    step, steps_per_epoch = step * per_step, steps_per_epoch * per_step
     spe = max(1, int(steps_per_epoch))
     win = window_steps(spe, cfg)
     if win is not None and step >= win:
@@ -57,35 +63,49 @@ def phase(step: int, steps_per_epoch: int, cfg) -> str:
     return "on" if (step // unit) % (on_n + off_n) < on_n else "normal"
 
 
-def boost_factor(step: int, steps_per_epoch: int, cfg) -> float:
+def boost_factor(step: int, steps_per_epoch: int, cfg, per_step: int = 1) -> float:
     """The loss weight of the boosted area at this step: element_boost_weight in a boosted stretch, else 1."""
-    return float(cfg.element_boost_weight) if phase(step, steps_per_epoch, cfg) == "on" else 1.0
+    return float(cfg.element_boost_weight) if phase(step, steps_per_epoch, cfg, per_step) == "on" else 1.0
 
 
-def stretch_steps(steps_per_epoch: int, cfg) -> int:
-    """How many steps a stretch lasts (for the log)."""
-    spe = max(1, int(steps_per_epoch))
+def stretch_steps(steps_per_epoch: int, cfg, per_step: int = 1) -> int:
+    """How many batches a stretch lasts (for the log; see phase for per_step)."""
+    spe = max(1, int(steps_per_epoch)) * max(1, int(per_step))
     win = window_steps(spe, cfg)
     if win is None:
         return spe
     return max(1, min(spe, win // (int(cfg.element_boost_until_epochs) or UNSET_EPOCHS)))
 
 
-def too_small_mp(cfg) -> float | None:
-    """The lowest training size in megapixels when it is under MIN_MP (the boost runs early in the run, and a mixed or
-    stepped-up run trains its smallest size first), else None."""
+def side_mp(side: int) -> float:
+    """A training size (square-equivalent side) in megapixels as the settings give it (1 MP = 1024 x 1024)."""
     from .config import side_to_mp
 
+    return side_to_mp(int(side))
+
+
+def too_small_mp(cfg) -> float | None:
+    """The largest training size in megapixels when even that is under MIN_MP (the boost then never acts: it only
+    boosts pictures of a size of MIN_MP or more), else None."""
     sides = cfg.training_sides()
-    low = side_to_mp(min(sides)) if sides else 0.0
-    return low if 0 < low < MIN_MP else None
+    top = side_mp(max(sides)) if sides else 0.0
+    return top if 0 < top < MIN_MP else None
+
+
+def item_big_enough(item) -> bool:
+    """The picture trains at MIN_MP or more (its bucket's size: item.side, else its bucket's area). Fizgig boosts
+    only the main-size bucket and not at all below MIN_MP."""
+    side = int(getattr(item, "side", 0) or 0)
+    if not side:
+        side = round(((getattr(item, "width", 0) or 0) * (getattr(item, "height", 0) or 0)) ** 0.5)
+    return side > 0 and side_mp(side) >= MIN_MP
 
 
 def gains_for(item, rm, cfg, factor: float) -> dict | None:
     """One picture's {region: weight}, or None: not boosted now, a regularisation picture, a side-by-side pair, no parts
     map, or no face found in it."""
     if (factor == 1.0 or getattr(item, "reg", False) or getattr(item, "pair_side", "") or rm is None
-            or rm.parts is None or rm.face_cells is None):
+            or rm.parts is None or rm.face_cells is None or not item_big_enough(item)):
         return None
     return {a: factor for a in parse_areas(cfg.element_boost_areas)}
 
@@ -99,3 +119,12 @@ def weight_map(batch, regions, cfg, factor: float, like):
     if not any(gains):
         return None
     return regionwatch.weight_maps([rm.parts for rm in regions.meta], gains, like)
+
+
+def apply(sq, batch, regions, cfg, step: int, steps_per_epoch: int, per_step: int = 1):
+    """The trainer's loss branch: `sq` (the per-cell squared error [B, C, h, w]) times this step's boost map, or `sq`
+    itself when there is none (off, a normal stretch or the end, no region maps, no picture to boost)."""
+    if not cfg.element_boost or regions is None:
+        return sq
+    boost = weight_map(batch, regions, cfg, boost_factor(step, steps_per_epoch, cfg, per_step), sq)
+    return sq if boost is None else sq * boost
