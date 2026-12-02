@@ -2309,27 +2309,37 @@ class TrainConfig:
                 raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
 
     def h3_fl2va_base(self) -> bool:
-        """MiniMax H3's FL2VA checkpoint (first / last frame to video) renders the samples: not the Ref2VA one
-        (model_path "...#ref2va", or a diffusion model or sampling model file named *ref2va*)."""
-        if str(self.model_path or "").strip().lower().endswith("#ref2va"):
-            return False
-        files = [self.transformer_file if self.model_source == "files" else "", self.sample_model_path]
-        return not any(f and "ref2va" in Path(str(f)).name.lower() for f in files)
+        """MiniMax H3's FL2VA checkpoint (first / last frame to video) renders the samples, not the Ref2VA one. Judged
+        on the model the samples use: sample_model_path when set (a fine-tune ignores it), else the training model's
+        diffusion model file (model_source files) or model_path. Ref2VA: a path or repo id ending "#ref2va", or a
+        file named *ref2va*."""
+        if self.sample_model_path and not self.finetune:
+            name = str(self.sample_model_path)
+        elif self.model_source == "files" and self.transformer_file:
+            name = str(self.transformer_file)
+        else:
+            name = str(self.model_path or "")
+        name = name.strip().lower()
+        return not (name.endswith("#ref2va") or "ref2va" in Path(name).name)
 
     def validate_h3_keyframes(self) -> None:
         """MiniMax H3 clip samples that start / end on a picture (rulztrainer.h3.keyframes): sample_start_images (the
         first frames) and sample_end_images (the last frames, optional), each by sample prompt index. Off while
         sample_start_images is empty; samples only (probes and training never see them). Refuses only what never
-        worked (end pictures without start pictures, or on another family); start pictures on stills or the Ref2VA
-        base are left out with a warning, so an older config with left-over pictures runs as it did."""
+        worked (MiniMax H3 end pictures without start pictures, values that are not lists); pictures on stills, on the
+        Ref2VA base or on another family are left out with a warning, so a config with left-over pictures runs as it
+        did."""
         for key in ("sample_start_images", "sample_end_images"):
             value = getattr(self, key)
             if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
                 raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
         if self.family() != "minimax_h3":
-            if self.sample_end_images:
-                raise ValueError("sample_end_images (the last frame of each sample clip) is for MiniMax H3 (FL2VA) "
-                                 "only: clear it")
+            if self.sample_end_images:  # (left over from a MiniMax H3 config: the run is as it would be without)
+                import logging
+
+                logging.getLogger("rulztrainer").warning(
+                    "sample_end_images are ignored: they set the last frame of MiniMax H3 (FL2VA) sample clips, and "
+                    "this run is %s", self.family())
             return
         if not self.sample_start_images:
             if self.sample_end_images:
