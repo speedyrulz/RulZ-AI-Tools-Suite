@@ -178,18 +178,32 @@ def wan22_14b_field_visible(field: str, family: str, *, turbo_mode: str = "auto"
     return True
 
 
-def h3_keyframes_visible(preset: str, model_path: str = "") -> bool:
-    """True when the form's model is MiniMax H3's FL2VA base: its sample clips can start / end on a picture
-    (sample_start_images / sample_end_images). Not the Ref2VA base (config.TrainConfig.h3_fl2va_base)."""
+def h3_keyframes_visible(preset: str, model_path: str = "", sample_model_path: str = "", transformer_file: str = "",
+                         files: bool = False) -> bool:
+    """True when the form's run is MiniMax H3 and its samples render the FL2VA base: its sample clips can start / end
+    on a picture (sample_start_images / sample_end_images). The rule is config.TrainConfig.h3_fl2va_base's: the
+    sampling model when one is set, else the training model's file (files) or path."""
     path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-    cfg = TrainConfig(model_path=path)
+    cfg = TrainConfig(model_path=path, sample_model_path=(sample_model_path or "").strip(),
+                      model_source="files" if files else "hf", transformer_file=(transformer_file or "").strip())
     return cfg.arch_name() == "minimax_h3" and cfg.h3_fl2va_base()
 
 
-def sample_start_images_visible(preset: str, model_path: str = "") -> bool:
-    """The sample start pictures field: Wan 2.2 I2V-A14B's start pictures, or MiniMax H3 FL2VA's first frames."""
+def sample_start_images_visible(preset: str, model_path: str = "", **kw) -> bool:
+    """The sample start pictures field: Wan 2.2 I2V-A14B's start pictures, or MiniMax H3 FL2VA's first frames
+    (kw: h3_keyframes_visible's sampling model / file arguments)."""
     family = preset_arch(preset, model_path)
-    return wan22_14b_field_visible("sample_start_images", family) or h3_keyframes_visible(preset, model_path)
+    return wan22_14b_field_visible("sample_start_images", family) or h3_keyframes_visible(preset, model_path, **kw)
+
+
+def form_keyframe_args(w: dict) -> dict:
+    """h3_keyframes_visible's sampling model / file arguments from the form's widgets (any not built yet: empty)."""
+    def val(key):
+        box = w.get(key)
+        return getattr(box, "value", None) if box is not None else None
+
+    return {"sample_model_path": val("sample_model_path") or "", "transformer_file": val("transformer_file") or "",
+            "files": val("model_source") == FILE_SOURCE}
 
 
 def single_file_source_allowed(family: str) -> bool:
@@ -2902,7 +2916,7 @@ class Form:
         soup_on = bool(v("soup_run")) and not no_tools
         noise_on = bool(v("noise_run")) and not no_tools
         # sample start / end pictures left in the hidden fields from another model do not act (H3: the FL2VA base only)
-        h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "")
+        h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
         starts_on = h3_keyframes or preset_arch(preset, v("model_path") or "") != "minimax_h3"
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
@@ -19866,14 +19880,15 @@ def build_page(local: bool = True):
                                      "sample start pictures. Empty: the clips end where the model takes them. The "
                                      "prompt is read as text only (the pictures do not reach the text encoder, unlike "
                                      "ComfyUI's MiniMax H3 Image to Video node). Not yet checked against real weights.")
-                        for vis_key in ("model_preset", "model_path"):
+                        for vis_key in ("model_preset", "model_path", "model_source", "transformer_file"):
                             w["sample_start_images"].bind_visibility_from(
                                 w[vis_key], "value",
-                                lambda _: sample_start_images_visible(w["model_preset"].value,
-                                                                      w["model_path"].value))
+                                lambda _: sample_start_images_visible(w["model_preset"].value, w["model_path"].value,
+                                                                      **form_keyframe_args(w)))
                             w["sample_end_images"].bind_visibility_from(
                                 w[vis_key], "value",
-                                lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value))
+                                lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
+                                                               **form_keyframe_args(w)))
                         with fields():
                             aspect0, mp0 = size_aspect(d.sample_width, d.sample_height)
                             w["sample_aspect"] = ui.select(SAMPLE_ASPECTS, value=aspect0, label="Sample aspect ratio") \
@@ -20088,6 +20103,16 @@ def build_page(local: bool = True):
                             with fields():
                                 path_input(f, "sample_model_path", "Sampling model (optional; .safetensors, diffusers "
                                                                    "folder or repo id)", "file", "", "w-[34rem]")
+                                # (the samples' model decides whether H3 sample clips can start / end on a picture)
+                                w["sample_start_images"].bind_visibility_from(
+                                    w["sample_model_path"], "value",
+                                    lambda _: sample_start_images_visible(w["model_preset"].value,
+                                                                          w["model_path"].value,
+                                                                          **form_keyframe_args(w)))
+                                w["sample_end_images"].bind_visibility_from(
+                                    w["sample_model_path"], "value",
+                                    lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
+                                                                   **form_keyframe_args(w)))
                                 w["sample_model_quant"] = ui.select(QUANTS, value="auto",
                                                                     label="Sampling model quant").classes("w-48")
                             hint("Use a different checkpoint (e.g. SFT) for sample images only; the trained LoRA is "

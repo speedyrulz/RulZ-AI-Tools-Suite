@@ -388,10 +388,57 @@ def test_left_over_start_pictures_are_ignored_with_a_warning(kw, why, caplog, tm
     assert tr.keyframe_starts == [] and tr.keyframe_ends == []
 
 
+def test_end_pictures_left_over_on_another_family_are_ignored(caplog):
+    cfg = TrainConfig(model_arch="wan22_14b_i2v", sample_start_images=["a.png"], sample_end_images=["b.png"])
+    with caplog.at_level("WARNING", logger="rulztrainer"):
+        cfg.validate_h3_keyframes()
+    assert any("sample_end_images are ignored" in r.message and "wan22_14b_i2v" in r.message for r in caplog.records)
+    assert not cfg.h3_keyframes_on()
+
+
+def test_the_base_is_the_model_the_samples_render():
+    def base(**kw):
+        return TrainConfig(model_path=kw.pop("model_path", "MiniMaxAI/MiniMax-H3"), **kw).h3_fl2va_base()
+
+    assert base() and not base(model_path="MiniMaxAI/MiniMax-H3#ref2va")
+    # a Ref2VA training run whose samples render an FL2VA sampling model, and the other way round
+    assert base(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_model_path="/m/minimax_h3_fl2va_bf16.safetensors")
+    assert base(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_model_path="MiniMaxAI/MiniMax-H3")
+    assert not base(sample_model_path="/m/minimax_h3_ref2va_int8_convrot.safetensors")
+    assert not base(sample_model_path="MiniMaxAI/MiniMax-H3#ref2va")
+    # single files: the diffusion model file decides; without one, model_path (the file downloaded for it)
+    assert not base(model_source="files", transformer_file="/m/minimax_h3_ref2va_bf16.safetensors")
+    assert base(model_path="MiniMaxAI/MiniMax-H3#ref2va", model_source="files",
+                transformer_file="/m/minimax_h3_fl2va_bf16.safetensors")
+    assert not base(model_path="MiniMaxAI/MiniMax-H3#ref2va", model_source="files")
+    # a fine-tune's samples render the fine-tuned model (the trainer drops sample_model_path)
+    assert not base(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_model_path="MiniMaxAI/MiniMax-H3",
+                    finetune=True)
+    on = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_model_path="MiniMaxAI/MiniMax-H3",
+                     sample_frames=39, sample_start_images=["a.png"])
+    on.validate_h3_keyframes()
+    assert on.h3_keyframes_on()
+
+
+def test_webui_visibility_follows_the_sampling_model():
+    import webui
+
+    assert webui.h3_keyframes_visible("MiniMax-H3-Ref2VA", sample_model_path="MiniMaxAI/MiniMax-H3") is True
+    assert webui.h3_keyframes_visible("MiniMax-H3-FL2VA",
+                                      sample_model_path="/m/minimax_h3_ref2va_bf16.safetensors") is False
+    assert webui.h3_keyframes_visible("MiniMax-H3-FL2VA", transformer_file="/m/minimax_h3_ref2va_bf16.safetensors",
+                                      files=True) is False
+    assert webui.sample_start_images_visible("MiniMax-H3-Ref2VA", sample_model_path="MiniMaxAI/MiniMax-H3") is True
+    box = type("Box", (), {})
+    w = {"sample_model_path": box(), "model_source": box(), "transformer_file": box()}
+    w["sample_model_path"].value, w["model_source"].value, w["transformer_file"].value = \
+        "MiniMaxAI/MiniMax-H3", webui.FILE_SOURCE, "/m/x.safetensors"
+    assert webui.form_keyframe_args(w) == {"sample_model_path": "MiniMaxAI/MiniMax-H3",
+                                           "transformer_file": "/m/x.safetensors", "files": True}
+    assert webui.form_keyframe_args({}) == {"sample_model_path": "", "transformer_file": "", "files": False}
+
+
 def test_settings_refuse_only_what_never_worked():
-    with pytest.raises(ValueError, match="MiniMax H3 \\(FL2VA\\) only"):
-        TrainConfig(model_arch="wan22_14b_i2v", sample_start_images=["a.png"],
-                    sample_end_images=["b.png"]).validate_h3_keyframes()
     with pytest.raises(ValueError, match="list of picture paths"):
         TrainConfig(model_path="MiniMaxAI/MiniMax-H3", sample_end_images="b.png").validate_h3_keyframes()
     # Wan's start pictures stay Wan's: no H3 rule touches them
@@ -517,6 +564,10 @@ def test_webui_form_round_trip_keeps_the_pictures_where_they_act():
     out = f.to_config()
     assert out.sample_start_images == [] and out.sample_end_images == []
     out.validate_h3_keyframes()
+    f.w["sample_model_path"].value = "MiniMaxAI/MiniMax-H3"  # ...unless its samples render the FL2VA model
+    out = f.to_config()
+    assert out.sample_start_images == ["/d/a.png"] and out.h3_keyframes_on()
+    f.w["sample_model_path"].value = ""
     f.w["model_preset"].value = "Wan 2.2 I2V-A14B"
     out = f.to_config()
     assert out.sample_start_images == ["/d/a.png"] and out.sample_end_images == []  # (Wan's own start pictures)
