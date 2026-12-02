@@ -47,6 +47,7 @@ from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
+from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
@@ -3066,6 +3067,12 @@ class Form:
             loss_watch_exclude_after=int(v("loss_watch_exclude_after")),
             region_watch=bool(v("region_watch")),
             region_class_weights=str(v("region_class_weights") or "").strip(),
+            element_boost=bool(v("element_boost")), element_boost_weight=num("element_boost_weight", float),
+            element_boost_areas=str(v("element_boost_areas") or "face,hair"),
+            element_boost_cycle_on=num("element_boost_cycle_on", int),
+            element_boost_cycle_off=num("element_boost_cycle_off", int),
+            element_boost_until_epochs=num("element_boost_until_epochs", int),
+            element_boost_until_steps=num("element_boost_until_steps", int),
             region_steer=bool(v("region_steer")),
             region_steer_regions=str(v("region_steer_regions") or "background,clothes"),
             region_steer_cap=num("region_steer_cap", float), region_steer_ahead=num("region_steer_ahead", float),
@@ -7997,6 +8004,10 @@ RACE_LABELS = {
     "training_maps_trigger_off": "Training maps: trigger-off pass",
     "likeness_lr_control": "Likeness lr control", "loss_watch": "Per-image loss watch",
     "region_watch": "Region watch", "region_class_weights": "Region class weights",
+    "element_boost": "Element boost", "element_boost_weight": "Element boost: weight",
+    "element_boost_areas": "Element boost: areas", "element_boost_cycle_on": "Element boost: boosted stretches",
+    "element_boost_cycle_off": "Element boost: normal stretches", "element_boost_until_epochs": "Element boost: until epoch",
+    "element_boost_until_steps": "Element boost: until step",
     "region_steer": "Region steering", "region_steer_regions": "Region steering: regions",
     "region_steer_cap": "Region steering: cap", "region_steer_ahead": "Region steering: ahead",
     "region_steer_boost": "Region steering: boost", "region_steer_prior": "Region steering: background prior",
@@ -9463,6 +9474,10 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         if checked and not checked.get("stale") and checked.get("warnings"):
             of = f" of {Path(sp.path).name}" if len(specs) > 1 else ""
             out.append(f"Dataset check{of}: {checked['warnings'][0]} (see the Dataset page)")
+    for row_name, row_cfg, _ in rows:  # Element boost (a warning only: the boost still runs, as the person asked)
+        low = element_boost_too_small_mp(row_cfg) if row_cfg.element_boost else None
+        if low:
+            out.append((f"{row_name}: " if row_name else "") + ELEMENT_BOOST_TOO_SMALL.format(mp=low))
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
     if kind and cfg.optimizer not in AUTOMAGIC and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
@@ -20352,6 +20367,38 @@ def build_page(local: bool = True):
                                 "background. A region left out stays at 1, 0 masks it out, and the weights are "
                                 "rescaled to mean 1 per picture. Empty = off. Not with the region-weighted loss or "
                                 "Hull's region gains.")
+                        with fields():
+                            w["element_boost"] = ui.switch("Element boost (experimental)", value=d.element_boost)                                 .tooltip(
+                                "After Fizgig. Early in the run the chosen areas count several times as much in the "
+                                "loss, in boosted stretches with a normal one between, then it ends and the rest of "
+                                "the run trains as normal. Each picture is rescaled to mean 1; regularisation "
+                                "pictures and pictures with no face found are left alone. Needs MediaPipe (parts "
+                                "maps, built once) and only boosts pictures trained at 0.75 MP or more. Not with the region-"
+                                "weighted loss, region class weights, region steering, Hull's region gains or a "
+                                "parallel race. Untested on a real run.")
+                            w["element_boost_areas"] = ui.select(
+                                {"face,hair": "face and hair", "face": "face only", "hair": "hair only",
+                                 "face,hair,skin": "face, hair and body skin", "skin": "body skin only"},
+                                label="Boost", value=d.element_boost_areas if d.element_boost_areas in (
+                                    "face,hair", "face", "hair", "face,hair,skin", "skin") else "face,hair")                                 .classes("w-56").bind_visibility_from(w["element_boost"], "value")
+                            w["element_boost_weight"] = ui.number("Weight", value=d.element_boost_weight, min=0,
+                                                                  max=20, step=0.5).classes("w-32")                                 .bind_visibility_from(w["element_boost"], "value").tooltip(
+                                "The boosted areas' loss weight (Fizgig: 9). 0 trains them not at all.")
+                        with fields().bind_visibility_from(w["element_boost"], "value"):
+                            w["element_boost_cycle_on"] = ui.number("Boosted stretches", value=d.element_boost_cycle_on,
+                                                                    min=1, step=1).classes("w-40").tooltip(
+                                "Boosted stretches in a row, then the normal ones (Fizgig: 3 then 1). With a limit "
+                                "below, a stretch is the limit cut into 12 equal blocks of steps (an epoch at most); "
+                                "with no limit it is an epoch.")
+                            w["element_boost_cycle_off"] = ui.number("Normal stretches", value=d.element_boost_cycle_off,
+                                                                     min=0, step=1).classes("w-40").tooltip(
+                                "Normal stretches after each run of boosted ones. 0 = boosted throughout.")
+                            w["element_boost_until_epochs"] = ui.number(
+                                "Ends after epoch (0 = no limit)", value=d.element_boost_until_epochs, min=0, step=1)                                 .classes("w-56").tooltip(
+                                "The boost ends after this epoch or the step below, whichever comes first "
+                                "(Fizgig: 12 epochs or 600 steps). A resumed run carries on the same schedule.")
+                            w["element_boost_until_steps"] = ui.number(
+                                "Ends after step (0 = no limit)", value=d.element_boost_until_steps, min=0, step=50)                                 .classes("w-56")
                         with fields():
                             w["region_steer"] = ui.switch("Region steering (experimental)",
                                                           value=d.region_steer).tooltip(

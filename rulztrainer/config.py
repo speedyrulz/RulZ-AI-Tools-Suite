@@ -1364,6 +1364,15 @@ class TrainConfig:
     region_class_weights: str = ""  # one fixed loss weight per region, "face=3,hair=1.5,skin=1.5,clothes=0.5,
     #                                 background=0.3" (left out = 1; mean 1 per sample); "" = off. Not with
     #                                 region_weights or hull_regions parts
+    element_boost: bool = False  # Element boost (after Fizgig, elementboost.py): the areas below count element_boost_weight
+    #                              times as much in the loss in boosted stretches, early in the run only. Not with
+    #                              region_weights, region_class_weights, region_steer, hull_regions parts or race_parallel
+    element_boost_weight: float = 9.0  # the boosted areas' loss weight (Fizgig: 9); each picture is rescaled to mean 1
+    element_boost_areas: str = "face,hair"  # what is boosted: face, hair, skin (Fizgig: "Face and hair")
+    element_boost_cycle_on: int = 3  # boosted stretches in a row ...
+    element_boost_cycle_off: int = 1  # ... then this many normal ones (0 = never a normal one); Fizgig 3:1
+    element_boost_until_epochs: int = 12  # the boost ends after this epoch or step, whichever comes first (0 = no
+    element_boost_until_steps: int = 600  # limit); with a limit a stretch is the window / 12 steps (an epoch at most)
     region_steer: bool = False  # region steering: the region watch (turned on with it) moves loss weights once an
     #                             epoch by the rules below, each off at 0. Not in a race
     region_steer_regions: str = "background,clothes"  # what the cap and ahead rules may turn down
@@ -1770,10 +1779,35 @@ class TrainConfig:
                 raise ValueError("hull_regions parts runs on the primary model copy only: multi_gpu data_parallel and "
                                  "race_parallel would dilute or skip its gains")
 
+    def validate_element_boost(self) -> None:
+        """Element boost: raises ValueError with what to change (nothing is checked while it is off)."""
+        from .elementboost import parse_areas
+
+        if not self.element_boost:
+            return
+        if not 0.0 <= self.element_boost_weight <= 20.0:
+            raise ValueError("element_boost_weight must be 0 (the areas count nothing) to 20; Fizgig uses 9")
+        parse_areas(self.element_boost_areas)
+        if self.element_boost_cycle_on < 1 or self.element_boost_cycle_off < 0:
+            raise ValueError("element_boost_cycle_on must be 1 or more and element_boost_cycle_off 0 or more")
+        if self.element_boost_until_epochs < 0 or self.element_boost_until_steps < 0:
+            raise ValueError("element_boost_until_epochs and element_boost_until_steps must be 0 (no limit) or more")
+        if self.region_weights:
+            raise ValueError("element_boost and region_weights are two weightings of the same loss: use one")
+        if self.region_class_weights.strip():
+            raise ValueError("element_boost and region_class_weights are two weightings of the same loss: use one")
+        if self.region_steer:
+            raise ValueError("element_boost refuses region_steer: steering moves the same loss weights")
+        if self.wants_parts():
+            raise ValueError("element_boost refuses hull_regions parts: Hull's gains are its only weighting")
+        if self.race and self.race_parallel:
+            raise ValueError("element_boost does not run in a race_parallel race: turn race_parallel off")
+
     def validate_region_actions(self) -> None:
         """region_class_weights and region steering: raises ValueError with what to change."""
         from .regionwatch import parse_class_weights
 
+        self.validate_element_boost()
         if parse_class_weights(self.region_class_weights):
             if self.region_weights:
                 raise ValueError("region_class_weights and region_weights are two fixed weightings of the same loss: "
@@ -2465,7 +2499,7 @@ class TrainConfig:
         """Region maps carry the parser's parts tensor: Hull's region gains, or the region watch (which, unlike
         wants_parts, changes nothing about the training step)."""
         return (self.wants_parts() or self.wants_region_watch() or self.wants_region_sweep()
-                or bool(str(self.region_class_weights or "").strip()))
+                or bool(str(self.region_class_weights or "").strip()) or bool(self.element_boost))
 
     def wants_region_sweep(self) -> bool:
         """Fixed-noise sweeps run: asked for, or needed by held-out pictures."""
