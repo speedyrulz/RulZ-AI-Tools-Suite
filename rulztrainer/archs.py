@@ -1217,6 +1217,8 @@ class MiniMaxH3Arch(Arch):
     supports_video = True  # clips of 17n + 5 frames at 24 fps (5n + 2 latent frames), with the silent audio stream
     # sample clips can start / end on a picture (sample_start_images / sample_end_images: h3/keyframes.py)
     keyframe_samples = True
+    # Ref2VA sample clips on reference pictures (sample_reference_images: h3/reference.py)
+    reference_samples = True
 
     def __init__(self):
         from .h3 import loading
@@ -1274,10 +1276,12 @@ class MiniMaxH3Arch(Arch):
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         keyframes = kw.pop("keyframes", None)
-        if keyframes:  # a clip sample on its first / last frame (sample_start_images): its own inference path
+        refs, pos_tags = kw.pop("refs", None), kw.pop("pos_tags", None)
+        if keyframes or refs:  # a clip on its first / last frame or on reference pictures: its own inference path
             from .h3.keyframes import sample_keyframes
 
-            return sample_keyframes(model, pos_e, pos_m, neg_e, neg_m, keyframes=keyframes, **kw)
+            return sample_keyframes(model, pos_e, pos_m, neg_e, neg_m, keyframes=keyframes or [], refs=refs or (),
+                                    pos_tags=pos_tags if refs else None, **kw)
         from .h3.sampler import sample
 
         return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
@@ -1287,6 +1291,13 @@ class MiniMaxH3Arch(Arch):
         from .h3.keyframes import encode_keyframe
 
         return encode_keyframe(self, vae, path, width, height)
+
+    def encode_reference(self, vae, path, width, height):
+        """A Ref2VA sample clip's reference picture as the normalized latent its condition rows take (its own size,
+        h3/reference.reference_size for a width x height clip)."""
+        from .h3.reference import encode_reference_latent
+
+        return encode_reference_latent(self, vae, path, width, height)
 
     def sample_sigmas(self, model, steps, height, width, shift):
         from .h3.sampler import h3_sigmas
@@ -1356,6 +1367,7 @@ class PH3ImageArch(MiniMaxH3Arch):
     latent_tag = "_ph3vae"
     supports_video = False  # an image model: H3's clip methods stay unused (the trainer reads supports_video)
     keyframe_samples = False
+    reference_samples = False
 
     def __init__(self):
         from .ph3 import loading
@@ -1403,6 +1415,7 @@ class MiniMaxH3ImageArch(MiniMaxH3Arch):
     latent_tag = "_h3ivae"
     supports_video = False  # no audio stream, no temporal decoder: stills only, unlike MiniMax H3
     keyframe_samples = False
+    reference_samples = False
 
     def __init__(self):
         from .h3image import loading

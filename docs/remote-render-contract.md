@@ -82,6 +82,8 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
 - MiniMax H3 sample clips on a first / last frame (`sample_start_images`, `RenderJob.start_image` / `end_image`) are
   never delegated: the pictures are files on the instance. Their sample rounds render on the instance; probes may still
   go to the helper (probes never carry the pictures).
+- MiniMax H3 Ref2VA sample clips on reference pictures (`sample_reference_images`, `RenderJob.ref_images` and the
+  reference prompt cache in `text_path`) are never delegated either, for the same reason.
 - Shadow round: the first probe round after the helper becomes ready is rendered on BOTH: the helper's copy is
   taken when in, the instance renders its own inline (training pauses as today); the instance's scores drive the
   decisions; the helper's pictures go to `remote_render/shadow/`, not the real out_paths. Compare face scores, and if the mean difference exceeds `likeness_noise_band` (scores in percent
