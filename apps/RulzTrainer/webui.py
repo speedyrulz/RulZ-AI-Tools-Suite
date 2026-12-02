@@ -153,7 +153,6 @@ def is_wan22_14b_arch(family: str) -> bool:
     return family in WAN22_14B_FAMILIES
 
 
-WAN22_14B_BLEND_OPTIMIZERS = ("keel", "keel_fb", "keel3", "keel3_fb", "automagic4")  # one sensitivity reference
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
 
 
@@ -9159,10 +9158,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif cfg.arch_name() == "minimax_h3_image":
         h3image_recommendations(cfg, r, goal, gpus, vram, character)
     if wan22_14b:
-        r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's choice for Wan 2.2 A14B. Keel and Automagic 4 keep "
-                                       "one sensitivity reference for the whole optimizer, which with both experts "
-                                       "(switching every few steps) becomes a permanent blend of the two (effect "
-                                       "unmeasured)")
+        r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is "
+                                       "allowed and keeps a sensitivity reference per expert, but is untested on "
+                                       "A14B")
     return r
 
 
@@ -9572,12 +9570,6 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             "half the run's steps. Suggested starting points (not set automatically): rank 32, alpha "
                             "32, lr 1e-4, 512 px, samples 832x480 with 33 frames. Not yet tested on the real model or "
                             "in ComfyUI: check the first samples."))
-        if cfg.optimizer in WAN22_14B_BLEND_OPTIMIZERS and cfg.wan_experts == "both":
-            out.append(("warning", f"{cfg.optimizer} keeps one sensitivity reference for the whole optimizer, so with "
-                                   "Experts to train = both (switching every "
-                                   f"{cfg.expert_switch_every} steps) the reference is a permanent blend of the two "
-                                   "experts; the effect is unmeasured. adamw8bit is ai-toolkit's choice for Wan 2.2 "
-                                   "A14B."))
     elif cfg.arch_name() == "ltx2":
         out.append(("info", "LTX-2.3 is under the LTX-2 Community License Agreement: free under $10M yearly revenue "
                             "(companies with $10M or more need a paid licence); LoRAs are derivatives and must be "
@@ -23734,10 +23726,9 @@ from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM bes
 **Experts to train** (`wan_experts`) defaults to `both` (trains a LoRA for each expert, alternating every
 **Switch experts every** / `expert_switch_every` optimizer steps, default 10, so each expert gets about half the run's
 steps); `high` or `low` trains one expert alone. Noise levels are drawn evenly inside each expert's range (ai-toolkit's
-method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The optimizer should be
-`adamw8bit` (ai-toolkit's choice): Keel and Automagic 4 keep ONE sensitivity reference for the whole optimizer, so
-with `both` (switching every 10 steps) it is a permanent blend of the two experts (effect unmeasured), and the review
-step warns about it. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
+method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The recommended optimizer
+is `adamw8bit` (ai-toolkit's documented choice). Keel and Automagic 4 are allowed: they keep a separate sensitivity
+reference per expert, and each expert's first step only measures. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
 and stills train with themselves as the start picture; **Sample start pictures** (`sample_start_images`) sets a start
 picture per sample prompt (empty uses the first frames of the first 3 training clips or pictures). Suggested starting
 points (not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with 33 frames.

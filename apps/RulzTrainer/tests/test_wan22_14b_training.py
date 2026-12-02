@@ -215,6 +215,31 @@ def test_the_idle_expert_is_left_alone_in_the_loop(rig):
         assert torch.equal(saved[key + ".lora_down.weight"].float(), m.lora_down.weight.detach().to(torch.bfloat16).float())
 
 
+def test_keel_keeps_one_sensitivity_reference_per_expert(rig, monkeypatch):
+    """Keel through the loop, the experts switching every 2 steps: each expert's groups are a reference domain of
+    their own, and after the switches each expert's params carry their own expert's reference."""
+    built = []
+    real = T.build_optimizer
+
+    def build(*a, **k):
+        opt = real(*a, **k)
+        built.append(opt)
+        return opt
+
+    monkeypatch.setattr(T, "build_optimizer", build)
+    cfg = rig(steps=8, expert_switch_every=2, optimizer="keel")
+    tr = _run(cfg)
+    assert {c[0] for c in CALLS} == {"high", "low"}
+    opt = built[-1]
+    assert {g.get("ref_domain") for g in opt.param_groups} == {"high", "low"}
+    assert all(g["ref_domain"] == g["name"].split(".")[0] for g in opt.param_groups if "name" in g)
+    assert set(opt._refs) == {"high", "low"} and opt._ref is None
+    for n, m in tr.injected.items():
+        for p in m.adapter_params().values():
+            assert torch.equal(opt.state[p]["sens_ref"], opt._refs[n.split(".")[0]])
+    assert not torch.equal(opt._refs["high"], opt._refs["low"])
+
+
 def test_samples_swap_experts_and_put_the_training_one_back(rig, monkeypatch):
     seen = []
     real_set_active = WanExpertPair.set_active
