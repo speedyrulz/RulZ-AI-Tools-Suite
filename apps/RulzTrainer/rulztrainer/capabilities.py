@@ -239,6 +239,19 @@ _WAN22_14B = [
     _only("sweep_async", _WAN14_PAIR + "a second GPU would need its own pair of experts", False),
     _only("sample_model_path", _WAN14_PAIR + "a sampling model is one transformer, the pair has two (the Lightning "
                                              "LoRA pair is turbo_lora / turbo_lora_2)", ""),
+    # what the trainer's start check (runplan.check_expert_pair_settings) refuses as well, so the WebUI greys it out
+    _only("race_follow", _WAN14_PAIR + "a race trains several configurations of one model", False),
+    _only("race_configs", _WAN14_PAIR + "a race trains several configurations of one model", []),
+    _only("block_audit_every", _WAN14_PAIR + "the block audit switches one model's blocks off", 0),
+    _only("isolation", _WAN14_PAIR + "LoRA Isolation's trigger-free pass draws noise levels of its own, which could "
+                                     "fall in the idle expert's range", False),
+    _only("selftrain", _WAN14_PAIR + "self-training renders and trains on one model", False),
+    # (empty, as the config's list or the form's one-path-per-line text)
+    _only("soup_files", _WAN14_PAIR + "a seed soup reads each LoRA as one file; the pair saves one per expert", [], "",
+          default=""),
+    _only("noise_files", _WAN14_PAIR + "the probe noise check reads each LoRA as one file; the pair saves one per "
+                                       "expert", [], "", default=""),
+    _only("activation_offload", _WAN14_PAIR + "the activation offload is set on one model", False),
     # the weight average and the render helpers read one model: the run skips them for the pair (not refused: their
     # defaults, 0.98 and auto, are on)
     _only("lora_ema", _WAN14_PAIR + "the weight average (EMA) is not kept for the pair's adapters", 0.0, ignored=True),

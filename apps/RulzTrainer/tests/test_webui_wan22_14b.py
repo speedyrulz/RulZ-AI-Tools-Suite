@@ -323,22 +323,74 @@ def test_loaded_a14b_config_with_soup_files_is_cleared_with_a_notice(monkeypatch
     assert any("cleared" in n for n in notes)
 
 
-def test_keep_both_pair_uses_one_counter_and_skips_a_same_file(tmp_path):
+def _best_pair(tmp_path):
     src_dir, dst_dir = tmp_path / "src", tmp_path / "dst"
     src_dir.mkdir()
     dst_dir.mkdir()
-    hi, lo = src_dir / "j_high_noise.safetensors", src_dir / "j_low_noise.safetensors"
-    hi.write_bytes(b"hi")
-    lo.write_bytes(b"lo")
-    pairs = [(hi, dst_dir / hi.name), (lo, dst_dir / lo.name)]
-    (dst_dir / hi.name).write_bytes(b"other")  # a half conflict
-    (dst_dir / "j_low_noise_2.safetensors").write_bytes(b"x")  # the low one's _2 is taken, the high one's is free
-    out = webui.keep_both_pair_targets(pairs)
-    assert [t.name for _, t in out] == ["j_high_noise_3.safetensors", "j_low_noise_3.safetensors"]
-    (dst_dir / lo.name).write_bytes(b"lo")  # the low one is already there, the same file: it is skipped
-    out = webui.keep_both_pair_targets(pairs)
-    assert [t.name for _, t in out] == ["j_high_noise_2.safetensors", "j_low_noise.safetensors"]
+    hi, lo = src_dir / "uitest_best_high_noise.safetensors", src_dir / "uitest_best_low_noise.safetensors"
+    hi.write_bytes(b"new-hi")
+    lo.write_bytes(b"same-lo")
+    (dst_dir / hi.name).write_bytes(b"old-hi")  # differs
+    (dst_dir / lo.name).write_bytes(b"same-lo")  # identical
+    return [(hi, dst_dir / hi.name), (lo, dst_dir / lo.name)], dst_dir
 
+
+def test_keep_both_names_a_new_complete_pair_with_the_counter_in_the_stem(tmp_path, monkeypatch):
+    import asyncio
+
+    from rulztrainer import ckptnames
+
+    pairs, dst = _best_pair(tmp_path)
+    (dst / "uitest_best_2_low_noise.safetensors").write_bytes(b"taken")  # n = 2 is taken by one name: use 3
+    msgs = []
+    monkeypatch.setattr(webui.ui, "notify", lambda text, **kw: msgs.append(text))
+
+    async def io_bound(fn, *a, **kw):
+        return fn(*a, **kw)
+
+    monkeypatch.setattr(webui.run, "io_bound", io_bound)
+
+    class Dlg:
+        def close(self):
+            pass
+
+    panel = webui.JobFiles.__new__(webui.JobFiles)
+    asyncio.run(webui.JobFiles.finish_copy_pair(panel, Dlg(), pairs, "wan22_14b", "both"))
+    assert sorted(p.name for p in dst.iterdir()) == [
+        "uitest_best_2_low_noise.safetensors",  # the pre-existing one, untouched
+        "uitest_best_3_high_noise.safetensors", "uitest_best_3_low_noise.safetensors",
+        "uitest_best_high_noise.safetensors", "uitest_best_low_noise.safetensors"]
+    assert (dst / "uitest_best_high_noise.safetensors").read_bytes() == b"old-hi"  # the old files are kept
+    assert (dst / "uitest_best_3_high_noise.safetensors").read_bytes() == b"new-hi"
+    assert (dst / "uitest_best_3_low_noise.safetensors").read_bytes() == b"same-lo"  # the identical one copied too
+    split = [ckptnames.split_expert(n[: -len(".safetensors")]) for n in
+             ("uitest_best_3_high_noise.safetensors", "uitest_best_3_low_noise.safetensors")]
+    assert split == [("uitest_best_3", "high"), ("uitest_best_3", "low")]  # one stem, both read as expert files
+
+
+def test_keep_both_targets_free_counter(tmp_path):
+    pairs, dst = _best_pair(tmp_path)
+    out = webui.keep_both_pair_targets(pairs)
+    assert [t.name for _, t in out] == ["uitest_best_2_high_noise.safetensors", "uitest_best_2_low_noise.safetensors"]
+    (dst / "uitest_best_2_high_noise.safetensors.part").write_bytes(b"x")  # a copy in progress counts as taken
+    out = webui.keep_both_pair_targets(pairs)
+    assert [t.name for _, t in out] == ["uitest_best_3_high_noise.safetensors", "uitest_best_3_low_noise.safetensors"]
+
+
+def test_conflict_dialog_names_only_the_files_that_differ(tmp_path):
+    pairs, dst = _best_pair(tmp_path)
+    differ, same = webui.pair_conflicts(pairs)
+    assert [p.name for p in differ] == ["uitest_best_high_noise.safetensors"]
+    assert [p.name for p in same] == ["uitest_best_low_noise.safetensors"]
+    text = webui.pair_conflict_text(differ, same)
+    head, tail = text.split("already identical")
+    assert "uitest_best_high_noise.safetensors" in head and "other contents" in head
+    assert "uitest_best_low_noise.safetensors" not in head.split("other contents")[0]
+    assert "uitest_best_low_noise.safetensors is" in head and tail.strip() == "there."
+    (dst / pairs[1][1].name).write_bytes(b"other-lo")
+    differ, same = webui.pair_conflicts(pairs)
+    assert len(differ) == 2 and not same
+    assert "already identical" not in webui.pair_conflict_text(differ, same)
 
 def test_failed_pair_copy_takes_the_first_file_back(tmp_path, monkeypatch):
     import asyncio
@@ -443,7 +495,8 @@ def test_replace_pair_leaves_comfyui_as_it_was_on_a_failure(tmp_path, monkeypatc
     assert (dst / hi.name).read_bytes() == b"old-hi" and (dst / lo.name).read_bytes() == b"old-lo"
     assert not list(dst.glob("*.part"))
     monkeypatch.setattr(webui.shutil, "copyfile", real)
-    res = webui.replace_pair(pairs)
+    res, left = webui.replace_pair(pairs)
+    assert left == [] and not list(dst.glob("*.old"))
     assert [r for r, _ in res] == ["copied", "copied"]
     assert (dst / hi.name).read_bytes() == b"new-hi" and (dst / lo.name).read_bytes() == b"new-lo"
 
@@ -501,3 +554,96 @@ def test_follow_transformer_label_switches_for_a14b_and_back(monkeypatch):
     assert title.text == "High-noise expert file"
     wiz.f.family_callbacks[-1]("moss_image")
     assert title.text == "Diffusion model file"
+
+
+def _swap_setup(tmp_path):
+    hi, lo = tmp_path / "j_high_noise.safetensors", tmp_path / "j_low_noise.safetensors"
+    hi.write_bytes(b"new-hi")
+    lo.write_bytes(b"new-lo")
+    dst = tmp_path / "loras"
+    dst.mkdir()
+    (dst / hi.name).write_bytes(b"old-hi")
+    (dst / lo.name).write_bytes(b"old-lo")
+    return [(hi, dst / hi.name), (lo, dst / lo.name)], dst
+
+
+def _fail_replace(monkeypatch, match):
+    real = webui.os.replace
+    calls = {"n": 0}
+
+    def fake(a, b):
+        if match(Path(a), Path(b)):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise PermissionError("in use")
+        return real(a, b)
+
+    monkeypatch.setattr(webui.os, "replace", fake)
+
+
+def test_replace_pair_second_swap_failure_restores_both_old_files(tmp_path, monkeypatch):
+    pairs, dst = _swap_setup(tmp_path)
+    _fail_replace(monkeypatch, lambda a, b: a.name.endswith(".part"))  # the second part cannot move in
+    with pytest.raises(webui.PairCopyError) as err:
+        webui.replace_pair(pairs)
+    assert err.value.outcome == webui.UNCHANGED_OUTCOME
+    assert (dst / pairs[0][1].name).read_bytes() == b"old-hi" and (dst / pairs[1][1].name).read_bytes() == b"old-lo"
+    assert not list(dst.glob("*.part")) and not list(dst.glob("*.old"))
+
+
+def test_replace_pair_second_aside_failure_changes_nothing(tmp_path, monkeypatch):
+    pairs, dst = _swap_setup(tmp_path)
+    _fail_replace(monkeypatch, lambda a, b: b.name.endswith(".old"))  # the second target cannot move aside
+    with pytest.raises(webui.PairCopyError) as err:
+        webui.replace_pair(pairs)
+    assert err.value.outcome == webui.UNCHANGED_OUTCOME
+    assert (dst / pairs[0][1].name).read_bytes() == b"old-hi" and (dst / pairs[1][1].name).read_bytes() == b"old-lo"
+    assert not list(dst.glob("*.part")) and not list(dst.glob("*.old"))
+
+
+def test_replace_pair_says_what_it_could_not_restore(tmp_path, monkeypatch):
+    pairs, dst = _swap_setup(tmp_path)
+    real = webui.os.replace
+    state = {"parts": 0}
+
+    def fake(a, b):
+        a, b = Path(a), Path(b)
+        if a.name.endswith(".part"):
+            state["parts"] += 1
+            if state["parts"] == 2:
+                raise PermissionError("in use")
+        if a.name.endswith(".old") and a.name.startswith("j_high"):
+            raise PermissionError("cannot restore")
+        return real(a, b)
+
+    monkeypatch.setattr(webui.os, "replace", fake)
+    with pytest.raises(webui.PairCopyError) as err:
+        webui.replace_pair(pairs)
+    assert "j_high_noise.safetensors" in err.value.outcome and "mismatched" in err.value.outcome
+    assert (dst / pairs[1][1].name).read_bytes() == b"old-lo"
+
+
+def test_wizard_recommends_adamw8bit_and_review_warns_about_keel_on_a14b():
+    for repo in (T2V_REPO, I2V_REPO):
+        cfg = TrainConfig(model_path=repo)
+        r = webui.wizard_recommendations(cfg, "character", [{"total": 24 * 1024}], None)
+        assert r["optimizer"][0] == "adamw8bit" and "ai-toolkit" in r["optimizer"][1]
+        assert "timestep_sampling" in r  # the wizard still lists it; the trainer ignores it
+        for opt in ("keel", "keel_fb", "keel3", "automagic4"):
+            both = TrainConfig(model_path=repo, optimizer=opt, wan_experts="both")
+            warn = [t for lvl, t in webui.review_issues(both, "character", None, 1)
+                    if lvl == "warning" and "sensitivity reference" in t]
+            assert warn and "blend" in warn[0] and "adamw8bit" in warn[0] and "ai-toolkit" in warn[0]
+        one = TrainConfig(model_path=repo, optimizer="keel", wan_experts="high")
+        assert not [t for _, t in webui.review_issues(one, "character", None, 1) if "sensitivity reference" in t]
+        plain = TrainConfig(model_path=repo, optimizer="adamw8bit", wan_experts="both")
+        assert not [t for _, t in webui.review_issues(plain, "character", None, 1) if "sensitivity reference" in t]
+
+
+def test_help_and_cards_cover_the_fix_rounds():
+    section = " ".join(webui.HELP.split("## Wan 2.2 A14B", 1)[1].split("\n## ", 1)[0].split())
+    for needle in ("both expert files or neither", "57 GB", "sigma bounds are ignored", "Keel and Automagic 4",
+                   "content fingerprint", "resume_force", "LoRA Isolation"):
+        assert needle in section, needle
+    for preset in (T2V_PRESET, I2V_PRESET):
+        assert "57 GB" in webui.MODEL_NOTES[preset][1] and "both expert files or neither" in webui.MODEL_NOTES[preset][1]

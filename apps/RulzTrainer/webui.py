@@ -153,6 +153,7 @@ def is_wan22_14b_arch(family: str) -> bool:
     return family in WAN22_14B_FAMILIES
 
 
+WAN22_14B_BLEND_OPTIMIZERS = ("keel", "keel_fb", "keel3", "keel3_fb", "automagic4")  # one sensitivity reference
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
 
 
@@ -1184,27 +1185,66 @@ def read_log_tail(n: int = 80) -> str:
 
 
 def keep_both_pair_targets(pairs: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
-    """The (source, target) list of a "Keep both" copy of a LoRA pair: ONE counter for the pair, the first n where every
-    target name (`<stem>_<n><suffix>`, no .part beside it) is free, so a half conflict never names the files apart. A
-    file whose target already holds the same file keeps that target (nothing to copy)."""
-    from rulztrainer import comfycopy
+    """The (source, target) list of a "Keep both" copy of a LoRA pair: BOTH files go under one new numbered stem, the
+    first n where every new name is free (no .part beside it): `job_best_high_noise` + `job_best_low_noise` become
+    `job_best_2_high_noise` + `job_best_2_low_noise`. The counter sits in the stem, before the expert suffix, so the
+    names still read as expert files of one pair. A file that is already there identically is copied too: the new pair
+    is complete."""
+    from rulztrainer import ckptnames
 
-    same = [t.exists() and comfycopy.same_file(s, t) for s, t in pairs]
-    todo = [t for (_, t), skip in zip(pairs, same) if not skip]
+    parts = []
+    for _, t in pairs:
+        base, expert = ckptnames.split_expert(t.stem)
+        parts.append((base, ckptnames.EXPERT_SUFFIXES[expert] if expert else ""))
     n = 2
     while True:
-        names = [t.with_name(f"{t.stem}_{n}{t.suffix}") for t in todo]
+        names = [t.with_name(f"{base}_{n}{suffix}{t.suffix}") for (_, t), (base, suffix) in zip(pairs, parts)]
         if all(not c.exists() and not c.with_name(c.name + ".part").exists() for c in names):
-            break
+            return [(s, c) for (s, _), c in zip(pairs, names)]
         n += 1
-    it = iter(names)
-    return [(s, t) if skip else (s, next(it)) for (s, t), skip in zip(pairs, same)]
 
 
-def replace_pair(pairs: list[tuple[Path, Path]]) -> list[tuple[str, Path]]:
-    """Replace a LoRA pair in ComfyUI: both files are copied to .part names and size-checked first, the targets are
-    replaced only when both copies succeeded, so a failure leaves ComfyUI as it was. A target that already holds the
-    same file is left alone. Returns (result, target) per file."""
+def pair_conflicts(pairs: list[tuple[Path, Path]]) -> tuple[list[Path], list[Path]]:
+    """(targets that exist with other contents, targets that exist identically) of a pair copy."""
+    from rulztrainer import comfycopy
+
+    differ, same = [], []
+    for src, target in pairs:
+        if target.exists():
+            (same if comfycopy.same_file(src, target) else differ).append(target)
+    return differ, same
+
+
+def pair_conflict_text(differ: list[Path], same: list[Path]) -> str:
+    """The conflict dialog's sentence: only the files that differ are named as having other contents."""
+    names = ", ".join(t.name for t in differ)
+    where = differ[0].parent if differ else ""
+    text = (f"{names} in {where} already exist{'s' if len(differ) == 1 else ''} with other contents. "
+            "Replace it, keep both (the new pair gets a number in its name), or cancel."
+            if len(differ) == 1 else
+            f"{names} in {where} already exist with other contents. Replace them, keep both (the new pair gets a "
+            "number in its name), or cancel.")
+    if same:
+        text += f" {', '.join(t.name for t in same)} {'is' if len(same) == 1 else 'are'} already identical there."
+    return text
+
+
+class PairCopyError(OSError):
+    """A pair swap that failed after the staging; `outcome` says what state ComfyUI is in."""
+
+    def __init__(self, error: Exception, outcome: str):
+        super().__init__(str(error))
+        self.outcome = outcome
+
+
+UNCHANGED_OUTCOME = "ComfyUI still has the files it had before."
+
+
+def replace_pair(pairs: list[tuple[Path, Path]]) -> tuple[list[tuple[str, Path]], list[str]]:
+    """Replace a LoRA pair in ComfyUI. Both files are copied to .part names and size-checked first. Then each existing
+    target is moved aside (to <name>.old) and the parts are moved in; a failure at any step moves everything back
+    (PairCopyError says in which state ComfyUI is left). A target that already holds the same file is left alone.
+    Returns ((result, target) per file, the .old files that could not be deleted)."""
     from rulztrainer import comfycopy
 
     results: list[tuple[str, Path]] = []
@@ -1221,17 +1261,66 @@ def replace_pair(pairs: list[tuple[Path, Path]]) -> list[tuple[str, Path]]:
             want, got = src.stat().st_size, part.stat().st_size
             if got != want:
                 raise OSError(f"The copy of {src.name} is {got} bytes, expected {want}")
-        for part, dst in list(staged):
-            os.replace(part, dst)
-            staged.remove((part, dst))
-            results.append(("copied", dst))
-    finally:
-        for part, _ in staged:
+    except BaseException:
+        _drop_parts(staged)
+        raise
+
+    def put_back(asides) -> list[str]:
+        stuck = []
+        for dst, old in asides:
             try:
-                part.unlink()
+                os.replace(old, dst)
+            except OSError:
+                stuck.append(dst.name)
+        return stuck
+
+    def restore_text(stuck: list[str], asides) -> str:
+        if not stuck:
+            return UNCHANGED_OUTCOME
+        return ("Could not put back " + ", ".join(stuck) + ": the old copy is next to it as <name>.old, rename it "
+                "by hand. ComfyUI may now hold a mismatched high and low pair.")
+
+    asides: list[tuple[Path, Path]] = []
+    try:
+        for _, dst in staged:
+            if dst.exists():
+                old = dst.with_name(dst.name + ".old")
+                os.replace(dst, old)
+                asides.append((dst, old))
+    except OSError as e:
+        stuck = put_back(asides)
+        _drop_parts(staged)
+        raise PairCopyError(e, restore_text(stuck, asides)) from e
+    placed: list[Path] = []
+    try:
+        for part, dst in staged:
+            os.replace(part, dst)
+            placed.append(dst)
+            results.append(("copied", dst))
+    except OSError as e:
+        for dst in placed:
+            try:
+                dst.unlink()
             except OSError:
                 pass
-    return results
+        stuck = put_back(asides)
+        _drop_parts(staged)
+        raise PairCopyError(e, restore_text(stuck, asides)) from e
+    left = []
+    for _, old in asides:
+        try:
+            old.unlink()
+        except OSError:
+            left.append(old.name)
+    return results, left
+
+
+def _drop_parts(staged) -> None:
+    for part, _ in staged:
+        try:
+            part.unlink()
+        except OSError:
+            pass
 
 
 def undo_pair_copy(created: list[Path]) -> list[str]:
@@ -5037,12 +5126,12 @@ class JobFiles:
             self.report_copy(result, target, arch)
             return
         try:
-            conflict = await run.io_bound(lambda: any(t.exists() and not comfycopy.same_file(s, t) for s, t in pairs))
+            differ, same = await run.io_bound(pair_conflicts, pairs)
         except OSError as e:
             ui.notify(f"Could not check existing files: {e}", type="negative")
             return
-        if conflict:
-            self.ask_replace_pair(pairs, arch)
+        if differ:
+            self.ask_replace_pair(pairs, arch, pair_conflict_text(differ, same))
             return
         results = []
         created = []  # what this call put there: a failed second file takes the first one back
@@ -5058,11 +5147,11 @@ class JobFiles:
         self.report_copy_many(results, arch)
 
     async def pair_copy_failed(self, src: Path, error: Exception, created: list[Path],
-                               replacing: bool = False) -> None:
+                               outcome: str | None = None) -> None:
         stuck = await run.io_bound(undo_pair_copy, created)
         text = f"The pair was not copied: could not copy {src.name}: {error}."
-        if replacing:
-            text += " ComfyUI still has the files it had before."
+        if outcome is not None:  # a Replace: no single file is to blame, ComfyUI's state is what matters
+            text = f"The pair was not replaced: {error}. {outcome}"
         if created and not stuck:
             text += f" {', '.join(p.name for p in created)} was removed again."
         if stuck:
@@ -5105,12 +5194,10 @@ class JobFiles:
                     .props("flat no-caps")
         dlg.open()
 
-    def ask_replace_pair(self, pairs: list[tuple[Path, Path]], arch: str) -> None:
-        names = ", ".join(t.name for _, t in pairs)
+    def ask_replace_pair(self, pairs: list[tuple[Path, Path]], arch: str, text: str) -> None:
         with ui.dialog() as dlg, ui.card().classes("w-[28rem] max-w-full gap-3"):
             ui.label("Different files are already there").classes("rz-setting-title")
-            hint(f"{names} in {pairs[0][1].parent} already exist with other contents. Replace them, keep both "
-                 "(new copies get a number), or cancel.")
+            hint(text)
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
                 ui.button("Keep both", on_click=lambda: self.finish_copy_pair(dlg, pairs, arch, "both")) \
@@ -5132,11 +5219,17 @@ class JobFiles:
             return
         if how == "replace":  # both copies first, the targets replaced only when both worked
             try:
-                results = await run.io_bound(replace_pair, pairs)
+                results, left = await run.io_bound(replace_pair, pairs)
+            except PairCopyError as e:
+                await self.pair_copy_failed(pairs[0][0], e, [], outcome=e.outcome)
+                return
             except OSError as e:
-                await self.pair_copy_failed(pairs[0][0], e, [], replacing=True)
+                await self.pair_copy_failed(pairs[0][0], e, [], outcome=UNCHANGED_OUTCOME)
                 return
             self.report_copy_many(results, arch)
+            if left:
+                ui.notify(f"Replaced, but could not delete {', '.join(left)} (the old copies): delete them by hand.",
+                          type="warning")
             return
         for src, dst in targets:
             try:
@@ -8322,8 +8415,9 @@ MODEL_NOTES["Wan 2.2 T2V-A14B"] = (
                     "at a time and the other in system RAM, saving a _high_noise and _low_noise LoRA pair for "
                     "ComfyUI. Apache-2.0, not gated. Comfy-Org's split files (fp8_scaled 14.3 GB or fp16 28.6 GB "
                     "each; estimates per expert: bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB, plus ~15 GB free system "
-                    "RAM at int8), Wan 2.1 VAE (254 MB), and UMT5-XXL. Not yet tested on the real model or in "
-                    "ComfyUI.")
+                    "RAM at int8), Wan 2.1 VAE (254 MB), and UMT5-XXL. In files mode give both expert files or "
+                    "neither; the diffusers experts are fp32 on disk, about 57 GB each. Not yet tested on the real "
+                    "model or in ComfyUI.")
 MODEL_NOTES["Wan 2.2 I2V-A14B"] = (
     "Experimental", "Wan-AI's Wan 2.2 I2V-A14B (two 14B experts, 40 blocks each): image-to-video LoRAs on clips "
                     "(first frame as start picture) and stills (trained with themselves as start picture; 4k + 1 "
@@ -8332,7 +8426,8 @@ MODEL_NOTES["Wan 2.2 I2V-A14B"] = (
                     "the other in system RAM, saving a _high_noise and _low_noise LoRA pair for ComfyUI. Apache-2.0, "
                     "not gated. Comfy-Org's split files (fp8_scaled 14.3 GB or fp16 28.6 GB each; estimates per "
                     "expert: bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB, plus ~15 GB free system RAM at int8), Wan 2.1 "
-                    "VAE (254 MB), and UMT5-XXL. Not yet tested on the real model or in ComfyUI.")
+                    "VAE (254 MB), and UMT5-XXL. In files mode give both expert files or neither; the diffusers "
+                    "experts are fp32 on disk, about 57 GB each. Not yet tested on the real model or in ComfyUI.")
 MODEL_NOTES["LTX-2.3"] = (
     "Experimental", "Lightricks' LTX-2.3 (22B, 48 dual-stream audio-video blocks): text-to-video LoRAs with sound, "
                     "trained on stills and on clips (8k + 1 frames at 24 fps, sizes multiples of 32; clips with sound "
@@ -8959,6 +9054,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         ph3_recommendations(cfg, r, goal, gpus, vram, character)
     elif cfg.arch_name() == "minimax_h3_image":
         h3image_recommendations(cfg, r, goal, gpus, vram, character)
+    if wan22_14b:
+        r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's choice for Wan 2.2 A14B. Keel and Automagic 4 keep "
+                                       "one sensitivity reference for the whole optimizer, which with both experts "
+                                       "(switching every few steps) becomes a permanent blend of the two (effect "
+                                       "unmeasured)")
     return r
 
 
@@ -9368,6 +9468,12 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             "half the run's steps. Suggested starting points (not set automatically): rank 32, alpha "
                             "32, lr 1e-4, 512 px, samples 832x480 with 33 frames. Not yet tested on the real model or "
                             "in ComfyUI: check the first samples."))
+        if cfg.optimizer in WAN22_14B_BLEND_OPTIMIZERS and cfg.wan_experts == "both":
+            out.append(("warning", f"{cfg.optimizer} keeps one sensitivity reference for the whole optimizer, so with "
+                                   "Experts to train = both (switching every "
+                                   f"{cfg.expert_switch_every} steps) the reference is a permanent blend of the two "
+                                   "experts; the effect is unmeasured. adamw8bit is ai-toolkit's choice for Wan 2.2 "
+                                   "A14B."))
     elif cfg.arch_name() == "ltx2":
         out.append(("info", "LTX-2.3 is under the LTX-2 Community License Agreement: free under $10M yearly revenue "
                             "(companies with $10M or more need a paid licence); LoRAs are derivatives and must be "
@@ -23472,7 +23578,9 @@ Two sources work: Comfy-Org's split files from `Comfy-Org/Wan_2.2_ComfyUI_Repack
 (`wan_2.1_vae`, 254 MB — NOT the 5B's VAE), and UMT5-XXL as for the 5B; or the diffusers repos
 `Wan-AI/Wan2.2-T2V-A14B-Diffusers` / `Wan-AI/Wan2.2-I2V-A14B-Diffusers` (`model_source: hf`; `transformer/` = high,
 `transformer_2/` = low). Under Single files, **High-noise expert file** (`transformer_file`) holds the high-noise
-expert and **Low-noise expert file** (`transformer_file_2`) holds the low-noise expert.
+expert and **Low-noise expert file** (`transformer_file_2`) holds the low-noise expert. In files mode give both
+expert files or neither: both are needed, since the untrained expert still renders its half of every sample. The
+diffusers experts are fp32 on disk, about 57 GB each (a bf16 single file is about 28.6 GB).
 
 Only one expert sits on the GPU at a time while the other waits in system RAM. Memory estimates per expert on the GPU
 (not yet measured): bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB (`transformer_quant: auto` picks bf16 from 40 GB, int8
@@ -23481,7 +23589,10 @@ from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM bes
 **Experts to train** (`wan_experts`) defaults to `both` (trains a LoRA for each expert, alternating every
 **Switch experts every** / `expert_switch_every` optimizer steps, default 10, so each expert gets about half the run's
 steps); `high` or `low` trains one expert alone. Noise levels are drawn evenly inside each expert's range (ai-toolkit's
-method). Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
+method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The optimizer should be
+`adamw8bit` (ai-toolkit's choice): Keel and Automagic 4 keep ONE sensitivity reference for the whole optimizer, so
+with `both` (switching every 10 steps) it is a permanent blend of the two experts (effect unmeasured), and the review
+step warns about it. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
 and stills train with themselves as the start picture; **Sample start pictures** (`sample_start_images`) sets a start
 picture per sample prompt (empty uses the first frames of the first 3 training clips or pictures). Suggested starting
 points (not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with 33 frames.
@@ -23495,8 +23606,12 @@ one-expert run saves only its file); load each into its own expert model in Comf
 
 Not available for Wan 2.2 A14B: block swap, compile, kept blocks, model split, data parallel, races, remote render,
 async probes, EMA, fine-tune, region weights / watch / steer / sweeps, held-out photos, identity loss and alignment,
-attention localization, training maps, Keel face gain, `keel_fb` / `keel3_fb` / Hull, reward steps, text-embedder
-training, and (not yet for A14B LoRAs) Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
+attention localization, training maps, Keel face gain, `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
+activation offload, self-training, region and identity features, reward steps, text-embedder training, and (not yet
+for A14B LoRAs) Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
+
+Resume checks each expert's content fingerprint: a saved state moves between this PC and vast.ai, but a different
+expert file is refused, even with `resume_force`.
 
 ## LTX-2.5
 

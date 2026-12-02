@@ -154,7 +154,10 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if model_id not in ('ltx2', 'ltx25', 'wan22_14b', 'wan22_14b_i2v'):
         wizard('region_weights', True, 'The best measured single setting for face likeness.')
     wizard('look_warmup', False, 'No outliers are available from saved look scans.')
-    wizard('isolation', bool(trigger), 'Keeps the subject face off other people; needs a trigger word.')
+    if model_id in ('wan22_14b', 'wan22_14b_i2v'):
+        wizard('isolation', False, "LoRA Isolation is not available for Wan 2.2 A14B: its trigger-free pass draws noise levels of its own, which could fall in the idle expert's range.")
+    else:
+        wizard('isolation', bool(trigger), 'Keeps the subject face off other people; needs a trigger word.')
     wizard('batch_size', 1, 'Small batches with more steps beat large batches for LoRAs.')
     wizard('optimizer', 'adamw8bit', 'AdamW with 8-bit state uses less memory.')
     wizard('learning_rate', 0.0002 if model_id == 'qwen_image21' else 0.0001, 'The usual LoRA learning rate; lower it if samples look burnt.')
@@ -164,7 +167,7 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     wizard('lora_alpha', float(rank), 'Alpha equal to rank keeps the adapter scale at 1.')
     if model_id not in ('wan22_14b', 'wan22_14b_i2v'):
         wizard('lora_ema', 0.98, 'Weight averaging improves likeness and reduces checkpoint swings.')
-    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'wan22_5b', 'wan22_14b', 'wan22_14b_i2v', 'ltx2', 'ltx25'):
+    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'wan22_5b', 'ltx2', 'ltx25'):  # not Wan 2.2 A14B: it draws inside each expert's range and ignores this
         wizard('timestep_sampling', 'reference', 'Uses the model reference timestep schedule.')
     if model_id in ('krea2', 'qwen_image21', 'flux3_klein', 'moss_image', 'ideogram4', 'fibo2'):
         wizard('resolution_shift', True, 'Shifts the noise levels by image size, as the sampler does; 1024 px learns slowly without it.')

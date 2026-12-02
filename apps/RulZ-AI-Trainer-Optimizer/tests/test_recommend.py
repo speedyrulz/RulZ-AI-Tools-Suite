@@ -135,7 +135,7 @@ def test_wan22_14b():
     assert config['model_arch'] == model.id
     assert config['model_path'] == 'Wan-AI/Wan2.2-T2V-A14B-Diffusers'
     assert (config['lora_rank'], config['lora_alpha'], config['learning_rate']) == (32, 32.0, 1e-4)
-    assert config['optimizer'] == 'adamw8bit' and config['timestep_sampling'] == 'reference'
+    assert config['optimizer'] == 'adamw8bit' and 'timestep_sampling' not in config
     assert config['wan_experts'] == 'both' and config['expert_switch_every'] == 10
     assert config['resolutions'] == [0.25] and config['train_frames'] == 1
     assert config['sample_frames'] == 33 and config['training_adapter'] == ''
@@ -143,8 +143,9 @@ def test_wan22_14b():
     assert config['turbo_lora'] == 'auto' and config['turbo_lora_2'] == 'auto'
     assert (config['sample_steps'], config['sample_cfg']) == (4, 1.0)
     assert (config['probe_steps'], config['probe_cfg']) == (4, 1.0)
-    assert all(rec.choices[key].confidence == 'DOC' for key in ('lora_rank', 'lora_alpha', 'learning_rate', 'timestep_sampling', 'wan_experts', 'expert_switch_every', 'region_weights', 'lora_ema', 'turbo_lora', 'turbo_lora_2'))
+    assert all(rec.choices[key].confidence == 'DOC' for key in ('lora_rank', 'lora_alpha', 'learning_rate', 'wan_experts', 'expert_switch_every', 'region_weights', 'lora_ema', 'turbo_lora', 'turbo_lora_2'))
     assert all(rec.choices[key].confidence == 'GUESS' for key in ('optimizer', 'train_frames'))
+    assert 'timestep_sampling' not in rec.choices and 'Keel' in rec.choices['optimizer'].why
     assert all(fact['confidence'] != 'MEAS' for fact in model.facts)
     assert all(choice.confidence != 'MEAS' for choice in rec.choices.values())
 
@@ -162,7 +163,7 @@ def test_wan22_14b_i2v():
     assert config['model_arch'] == model.id
     assert config['model_path'] == 'Wan-AI/Wan2.2-I2V-A14B-Diffusers'
     assert (config['lora_rank'], config['lora_alpha'], config['learning_rate']) == (32, 32.0, 1e-4)
-    assert config['optimizer'] == 'adamw8bit' and config['timestep_sampling'] == 'reference'
+    assert config['optimizer'] == 'adamw8bit' and 'timestep_sampling' not in config
     assert config['wan_experts'] == 'both' and config['expert_switch_every'] == 10
     assert config['resolutions'] == [0.25] and config['train_frames'] == 1
     assert config['sample_frames'] == 33 and config['training_adapter'] == ''
@@ -170,8 +171,9 @@ def test_wan22_14b_i2v():
     assert config['turbo_lora'] == 'auto' and config['turbo_lora_2'] == 'auto'
     assert (config['sample_steps'], config['sample_cfg']) == (4, 1.0)
     assert (config['probe_steps'], config['probe_cfg']) == (4, 1.0)
-    assert all(rec.choices[key].confidence == 'DOC' for key in ('lora_rank', 'lora_alpha', 'learning_rate', 'timestep_sampling', 'wan_experts', 'expert_switch_every', 'region_weights', 'lora_ema', 'turbo_lora', 'turbo_lora_2'))
+    assert all(rec.choices[key].confidence == 'DOC' for key in ('lora_rank', 'lora_alpha', 'learning_rate', 'wan_experts', 'expert_switch_every', 'region_weights', 'lora_ema', 'turbo_lora', 'turbo_lora_2'))
     assert all(rec.choices[key].confidence == 'GUESS' for key in ('optimizer', 'train_frames'))
+    assert 'timestep_sampling' not in rec.choices and 'Keel' in rec.choices['optimizer'].why
     assert all(fact['confidence'] != 'MEAS' for fact in model.facts)
     assert all(choice.confidence != 'MEAS' for choice in rec.choices.values())
 
