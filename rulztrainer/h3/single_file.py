@@ -105,6 +105,29 @@ def is_quantized_file(path: str | Path) -> bool:
         return False
 
 
+def int8_attention_modules(path: str | Path) -> frozenset:
+    """The attention modules of the file ("blocks.N.attn") whose `comfy_attention.config` is comfy_kitchen_int8: ComfyUI
+    runs exactly those through comfy-kitchen's INT8 attention (the token refiner's attention has no config, so it stays
+    on normal attention there). Read from the header and the small config tensors; empty for any other file."""
+    names = set()
+    try:
+        with safe_open(str(path), "pt") as f:
+            for k in f.keys():
+                if not k.endswith(".comfy_attention.config"):
+                    continue
+                try:
+                    cfg = json.loads(bytes(f.get_tensor(k).to(torch.uint8).flatten().tolist()).decode("utf-8"))
+                except ValueError:
+                    continue
+                if any(isinstance(c, dict) and c.get("attention") == "comfy_kitchen_int8"
+                       for c in (cfg if isinstance(cfg, list) else [cfg])):
+                    name = k[:-len(".comfy_attention.config")]
+                    names.add(name[name.index("blocks."):] if "blocks." in name else name)
+    except Exception:  # noqa: BLE001
+        return frozenset()
+    return frozenset(names)
+
+
 def file_metadata(path: str | Path) -> dict:
     try:
         with safe_open(str(path), "pt") as f:

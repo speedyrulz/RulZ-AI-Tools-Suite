@@ -1059,6 +1059,8 @@ class TrainConfig:
     sdxl_zero_terminal_snr: bool = False
     attention_backend: str = "auto"  # DiT attention kernel: auto (cuDNN on RTX 40 / 50 and B200, else PyTorch's pick) |
     #   torch (PyTorch picks) | cudnn | flash | efficient | math
+    sample_int8_attention: bool = False  # MiniMax-H3-Image int8 files only: samples, probes and LoRA tests render with the
+    #   INT8 attention the file asks ComfyUI for (comfy-kitchen's kernel, optional package); training attention unchanged
 
     # --- dataset ---
     dataset_dir: str = "datasets/my_dataset"  # the dataset folder when `datasets` lists none (single-dataset configs)
@@ -1921,6 +1923,7 @@ class TrainConfig:
                              f"a batch of stills can only train layers the LoRA has (add them to lora_targets)")
 
     def validate(self) -> None:
+        self.sample_int8_attention = bool(self.sample_int8_attention)
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table
             value = str(getattr(self, key) or "").strip()
             if len(value) > 80:

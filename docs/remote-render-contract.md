@@ -12,12 +12,12 @@ App root: `apps/RulzTrainer/` (paths below relative to it). Protocol version con
 It holds these shared pieces (used by both sides, so their names and behaviour are fixed here):
 - `PROTOCOL = 1`
 - `RENDER_SOURCES`: a list of package-relative source files that determine render output (at least
-  `probeworker.py`, `remoterender.py`, `lora.py`, `quant.py`, `attention.py`, the sampling functions' modules, and the
+  `probeworker.py`, `remoterender.py`, `lora.py`, `quant.py`, `attention.py`, `int8_attention.py`, the sampling functions' modules, and the
   family's `archs/<family>/` folder files, determined at call time from the family). `render_hash(family) -> str`:
   sha256 over those files' bytes with `\r\n` normalised to `\n` (Windows checkouts are CRLF), first 16 hex chars.
 - `recipe_hash(cfg_dict, files) -> str`: sha256 over the render-relevant cfg fields (sampling model, quant, turbo /
   sample LoRA identity and strengths, lora shape: rank, alpha, targets, blocks, network_type, factor, oft, dora,
-  attention backend, int8/nvfp4 matmul flags, sample/probe sizes, steps, cfg, shift) plus each file's (name, size).
+  attention backend, `sample_int8_attention` (H3 Image), int8/nvfp4 matmul flags, sample/probe sizes, steps, cfg, shift) plus each file's (name, size).
 - `job_to_dict(RenderJob, job_dir) -> dict` / `job_from_dict(d, base_dir) -> RenderJob`: out_path stored as a path
   relative to job_dir with forward slashes; on the PC it is rebased under the helper's own work folder.
 - Path layout helpers (below) and `atomic_rename(src, dst) -> bool` (False when src is gone / dst exists).
