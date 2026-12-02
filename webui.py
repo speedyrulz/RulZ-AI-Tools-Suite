@@ -178,6 +178,59 @@ def wan22_14b_field_visible(field: str, family: str, *, turbo_mode: str = "auto"
     return True
 
 
+def _keyframe_config(preset: str, model_path: str = "", sample_model_path: str = "", transformer_file: str = "",
+                     files: bool = False, finetune: bool = False) -> TrainConfig:
+    """The few settings the sample start / end picture rules read, as a TrainConfig."""
+    path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+    return TrainConfig(model_path=path, sample_model_path=(sample_model_path or "").strip(),
+                       model_source="files" if files else "hf", transformer_file=(transformer_file or "").strip(),
+                       finetune=bool(finetune))
+
+
+def h3_keyframes_visible(preset: str, model_path: str = "", **kw) -> bool:
+    """True when the form's run is MiniMax H3 and its samples render the FL2VA base: its sample clips can start / end
+    on a picture (sample_start_images / sample_end_images). The rule is config.TrainConfig.h3_fl2va_base's: the
+    sampling model when one is set (not on a fine-tune), else the training model's file (files) or path. kw:
+    sample_model_path, transformer_file, files, finetune (form_keyframe_args)."""
+    # (the family as the form shows it, preset_arch: never from a kept single file's name)
+    return (preset_arch(preset, model_path) == "minimax_h3"
+            and _keyframe_config(preset, model_path, **kw).h3_fl2va_base())
+
+
+def h3_references_visible(preset: str, model_path: str = "", **kw) -> bool:
+    """The sample reference pictures field (and whether to_config keeps its value): the form's run is MiniMax H3 and
+    its samples render the Ref2VA base, h3_keyframes_visible's rule for the other base (kw: as there)."""
+    return (preset_arch(preset, model_path) == "minimax_h3"
+            and not _keyframe_config(preset, model_path, **kw).h3_fl2va_base())
+
+
+def reference_lines(text: str) -> list[str]:
+    """The reference pictures field's lines, one per sample prompt by index (an empty line: that prompt has none),
+    trailing empty lines dropped."""
+    lines = [line.strip() for line in (text or "").splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def sample_start_images_visible(preset: str, model_path: str = "", **kw) -> bool:
+    """The sample start pictures field (and whether to_config keeps its value): Wan 2.2 I2V-A14B's start pictures,
+    or MiniMax H3 FL2VA's first frames (kw: as h3_keyframes_visible)."""
+    family = preset_arch(preset, model_path)
+    return wan22_14b_field_visible("sample_start_images", family) or h3_keyframes_visible(preset, model_path, **kw)
+
+
+def form_keyframe_args(w: dict) -> dict:
+    """h3_keyframes_visible's sampling model / file / fine-tune arguments from the form's widgets (any not built yet:
+    empty)."""
+    def val(key):
+        box = w.get(key)
+        return getattr(box, "value", None) if box is not None else None
+
+    return {"sample_model_path": val("sample_model_path") or "", "transformer_file": val("transformer_file") or "",
+            "files": val("model_source") == FILE_SOURCE, "finetune": bool(val("finetune"))}
+
+
 def single_file_source_allowed(family: str) -> bool:
     """True when a family supports single-file training (model_source="files")."""
     return family not in HF_ONLY_ARCHS
@@ -2887,6 +2940,10 @@ class Form:
         no_tools = is_wan22_14b_arch(self.effective_family())
         soup_on = bool(v("soup_run")) and not no_tools
         noise_on = bool(v("noise_run")) and not no_tools
+        # sample start / end pictures left in the hidden fields from another model do not act (H3: the FL2VA base only)
+        h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
+        starts_on = sample_start_images_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
+        h3_references = h3_references_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
             job_name=s("job_name") or "my_lora", output_dir=s("output_dir") or "output", seed=int(v("seed")),
@@ -2991,7 +3048,11 @@ class Form:
             run_report=bool(v("run_report")),
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
             sample_every=int(v("sample_every")), sample_prompts=prompts,
-            sample_start_images=[p.strip() for p in (v("sample_start_images") or "").splitlines() if p.strip()],
+            sample_start_images=[p.strip() for p in (v("sample_start_images") or "").splitlines()
+                                 if p.strip()] if starts_on else [],
+            sample_end_images=[p.strip() for p in (v("sample_end_images") or "").splitlines()
+                               if p.strip()] if h3_keyframes else [],
+            sample_reference_images=reference_lines(v("sample_reference_images") or "") if h3_references else [],
             reward_steps=int(v("reward_steps") or 0), reward_lr=float(v("reward_lr") or 2e-5),
             reward_group=int(v("reward_group") or 4),
             reward_prompts=[p.strip() for p in (v("reward_prompts") or "").splitlines() if p.strip()],
@@ -3152,6 +3213,8 @@ class Form:
         preset = next((k for k, v in MODEL_PRESETS.items() if v == cfg.model_path), CUSTOM)
         values = {**cfg.to_dict(), "model_preset": preset, "sample_prompts": "\n".join(cfg.sample_prompts),
                   "sample_start_images": "\n".join(cfg.sample_start_images),
+                  "sample_end_images": "\n".join(cfg.sample_end_images),
+                  "sample_reference_images": "\n".join(cfg.sample_reference_images),
                   "reward_prompts": "\n".join(cfg.reward_prompts),
                   "selftrain_prompts": "\n".join(cfg.selftrain_prompts),
                   "soup_files": "\n".join(cfg.soup_files), "soup_run": bool(cfg.soup_files),
@@ -19857,16 +19920,42 @@ def build_page(local: bool = True):
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
                         w["sample_start_images"] = ui.textarea(
-                            "Sample start pictures (one path per line, matching sample prompts; empty = first frames "
-                            "of first 3 clips/pictures)").classes("w-full") \
-                            .tooltip("Wan 2.2 I2V-A14B only: the start picture for each sample prompt, by line. "
-                                     "Empty uses the first frames of the first 3 training clips or pictures.")
-                        for vis_key in ("model_preset", "model_path"):
+                            "Sample start pictures (one path per line, matching sample prompts)").classes("w-full") \
+                            .tooltip("Wan 2.2 I2V-A14B: the start picture for each sample prompt, by line; empty uses "
+                                     "the first frames of the first 3 training clips or pictures. MiniMax H3 (FL2VA): "
+                                     "the first frame of each sample clip, by line (Sample frames above 1); empty "
+                                     "renders text-only clips as before. Probes never use them.")
+                        w["sample_end_images"] = ui.textarea(
+                            "Sample end pictures (MiniMax H3; one path per line, matching sample prompts)") \
+                            .classes("w-full") \
+                            .tooltip("MiniMax H3 (FL2VA) only: the last frame of each sample clip, by line; needs "
+                                     "sample start pictures. Empty: the clips end where the model takes them. The "
+                                     "prompt is read as text only (the pictures do not reach the text encoder, unlike "
+                                     "ComfyUI's MiniMax H3 Image to Video node). Not yet checked against real weights.")
+                        w["sample_reference_images"] = ui.textarea(
+                            "Sample reference pictures (MiniMax H3 Ref2VA; one line per sample prompt, up to 2 paths "
+                            "separated by ;)").classes("w-full") \
+                            .tooltip("MiniMax H3 (Ref2VA) only, clip samples (Sample frames above 1): the pictures "
+                                     "each sample clip is made from, by line; an empty line leaves that prompt "
+                                     "text-only. Name them in the prompt as <Picture 1> / <Picture 2>. Each picture "
+                                     "is read by the text encoder's vision tower (loaded at the start for this, then "
+                                     "freed) and packed as reference rows, as ComfyUI's MiniMax H3 Reference to Video "
+                                     "node does. Probes never use them. Not yet checked against real weights.")
+                        for vis_key in ("model_preset", "model_path", "model_source", "transformer_file", "finetune"):
+                            if vis_key not in w:
+                                continue
                             w["sample_start_images"].bind_visibility_from(
                                 w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "sample_start_images",
-                                    preset_arch(w["model_preset"].value, w["model_path"].value)))
+                                lambda _: sample_start_images_visible(w["model_preset"].value, w["model_path"].value,
+                                                                      **form_keyframe_args(w)))
+                            w["sample_end_images"].bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
+                                                               **form_keyframe_args(w)))
+                            w["sample_reference_images"].bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: h3_references_visible(w["model_preset"].value, w["model_path"].value,
+                                                                **form_keyframe_args(w)))
                         with fields():
                             aspect0, mp0 = size_aspect(d.sample_width, d.sample_height)
                             w["sample_aspect"] = ui.select(SAMPLE_ASPECTS, value=aspect0, label="Sample aspect ratio") \
@@ -20081,6 +20170,20 @@ def build_page(local: bool = True):
                             with fields():
                                 path_input(f, "sample_model_path", "Sampling model (optional; .safetensors, diffusers "
                                                                    "folder or repo id)", "file", "", "w-[34rem]")
+                                # (the samples' model decides whether H3 sample clips can start / end on a picture)
+                                w["sample_start_images"].bind_visibility_from(
+                                    w["sample_model_path"], "value",
+                                    lambda _: sample_start_images_visible(w["model_preset"].value,
+                                                                          w["model_path"].value,
+                                                                          **form_keyframe_args(w)))
+                                w["sample_end_images"].bind_visibility_from(
+                                    w["sample_model_path"], "value",
+                                    lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
+                                                                   **form_keyframe_args(w)))
+                                w["sample_reference_images"].bind_visibility_from(
+                                    w["sample_model_path"], "value",
+                                    lambda _: h3_references_visible(w["model_preset"].value, w["model_path"].value,
+                                                                    **form_keyframe_args(w)))
                                 w["sample_model_quant"] = ui.select(QUANTS, value="auto",
                                                                     label="Sampling model quant").classes("w-48")
                             hint("Use a different checkpoint (e.g. SFT) for sample images only; the trained LoRA is "
@@ -23793,6 +23896,18 @@ within about 50 steps without an adapter). The setup wizard suggests the recipe 
 rank 16 (32 for styles), alpha = rank, learning rate 1e-4, adamw8bit, H3's own timesteps (*reference*: one base time,
 shift 12 for video), 1 MP buckets on a 32 px grid, EMA. Samples render on the plain model with lightx2v's 8-step turbo
 LoRA (CFG 1), or 30 steps without it.
+
+Clip samples (*Frames per sample* above 1) on the FL2VA base can start on a picture: **Sample start pictures**
+(`sample_start_images`, one path per sample prompt) and, optionally, end on one: **Sample end pictures**
+(`sample_end_images`). The pictures condition the clip as first / last frame rows (the FL2VA checkpoint's own
+mechanism); the prompt is read as text only, without the pictures (ComfyUI's *Image to Video* node also shows them to
+the text encoder). Samples only, off when empty; not yet run on the real weights.
+
+Clip samples on the Ref2VA base can be made from reference pictures: **Sample reference pictures**
+(`sample_reference_images`, one line per sample prompt, up to 2 paths separated by `;`; name them in the prompt as
+`<Picture 1>` / `<Picture 2>`). Each picture is read by the text encoder's vision tower (loaded at the start for this,
+then freed) and packed as reference rows, as ComfyUI's *MiniMax H3 Reference to Video* node does. Samples only, off
+when empty; not yet run on the real weights.
 
 LoRAs are saved as `diffusion_model.blocks.N.attn.qkv_proj.lora_A/B` without alpha (alpha = rank), the layout
 ai-toolkit and diffusion-pipe write and ComfyUI's Load LoRA, musubi-tuner and diffusers read:
