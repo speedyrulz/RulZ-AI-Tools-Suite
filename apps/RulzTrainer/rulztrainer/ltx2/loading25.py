@@ -147,7 +147,12 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
 def missing_parts(folder: Path) -> list[str]:
     """What a run reads that this folder does not wholly hold: the TRAIN_PARTS components and the tokenizer files."""
     folder = Path(folder)
-    missing = [d for d in TRAIN_PARTS if not component_ready(folder / d)]
+    missing = []
+    for d in TRAIN_PARTS:
+        stem = "model" if d == "text_encoder" else "diffusion_pytorch_model"  # the names diffusers saves them under
+        sharded = any((folder / d).glob("*.safetensors.index.json"))
+        if not component_ready(folder / d) or not sharded and not (folder / d / f"{stem}.safetensors").is_file():
+            missing.append(d)
     missing += [f"tokenizer/{f}" for f in ("tokenizer.json", "tokenizer_config.json")
                 if not (folder / "tokenizer" / f).is_file()]
     return missing

@@ -29,15 +29,15 @@ def test_model_choice_and_card():
 def test_memory_row_and_block_count():
     assert webui.N_BLOCKS["ltx2"] == archs.arch_by_name("ltx2").n_blocks == 48
     row = webui.MODEL_GB["ltx2"]
-    assert row["bf16"] == 42.0
-    assert row["int8"] == 22.0
-    assert row["nvfp4"] == 12.0
+    assert row["bf16"] == 38.0
+    assert row["int8"] == 19.0
+    assert row["nvfp4"] == 11.0
     assert webui.plan_quant_of("ltx2", "files", "bf16", 80, "auto") == "bf16"
     assert webui.plan_quant_of("ltx2", "files", "bf16", 48, "auto") == "int8"
     assert webui.plan_quant_of("ltx2", "files", "bf16", 24, "auto") == "nvfp4"
     assert webui.model_fit_text("ltx2", 32) == "Fits your GPU"
-    assert webui.model_fit_text("ltx2", 24) == "Fits in 4-bit"
-    assert webui.model_fit_text("ltx2", 16) == "Needs block swap"
+    assert webui.model_fit_text("ltx2", 24) == "Fits your GPU"  # int8 19 GB (transformer without the 4 GB connectors)
+    assert webui.model_fit_text("ltx2", 16) == "Fits in 4-bit"  # nvfp4 11 GB
 
 
 def test_download_choices_and_target_groups():

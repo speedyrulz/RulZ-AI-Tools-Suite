@@ -4897,8 +4897,8 @@ python -m rulztrainer.checkrun queue --config my_ltx2.yaml --only ltx23_stills,l
   The all-in-one file holds the transformer, video VAE, audio VAE and vocoder, so `vae_file` can stay empty. The
   tokenizer comes from the Gemma 3 12B file; the text encoder runs only while captions are cached, and
   `max_token_length` is fixed at 1024. The nvfp4 file (`Lightricks/LTX-2.3-nvfp4`) is refused (unsupported format).
-- **Memory (estimates, not yet measured on hardware).** Transformer weights: bf16 42.0 GB, fp8 file 25.0 GB; quantized
-  on load (`transformer_quant` int8 / nvfp4 as for other families): int8 about 21-22 GB, nvfp4 about 12 GB. Gemma 3
+- **Memory (estimates, not yet measured on hardware).** Transformer weights: bf16 38.0 GB, fp8 file 21.0 GB; quantized
+  on load (`transformer_quant` int8 / nvfp4 as for other families): int8 about 19 GB, nvfp4 about 11 GB. Gemma 3
   12B text encoder (runs only during caption caching): fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed 9.4 GB.
   `transformer_quant: auto` picks bf16 from 64 GB, int8 from 32 GB, else nvfp4 (estimates).
 - **Frames and fps.** Clips run at 24 frames per second with 8k + 1 frames (rounded down; 49 is 2 seconds); frame
