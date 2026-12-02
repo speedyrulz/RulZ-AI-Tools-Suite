@@ -140,6 +140,24 @@ def run_short(tmp_path, steps=4, **kw):
     return stage, model, nets, ctl, base, result
 
 
+def test_a_bf16_model_trains_in_fine_tune_mode(tmp_path):
+    # Live test 2026-12-02 (RTX 5090): the bf16 Small model failed its first step, a float32 input meeting the
+    # bf16 Conv1d that a fine-tune leaves alone (a LoRA's parametrizations hand it float32 weights).
+    import dataclasses
+
+    stage, model, nets = loaded(tmp_path=tmp_path)
+    model.to(torch.bfloat16)  # what a bf16 load gives (the tiny fixture builds float32)
+    stage.trained_settings = dataclasses.replace(stage.trained_settings, model_dtype="bfloat16")
+    ctl = controller(stage, nets, windows_hint=1)
+    run = FineTuneRun(ctl, window_steps=25, optimizer=FinetuneConfig().optimizer_settings())
+    items = [cached_item(frames=30, seed=1)]
+    cfg = LoopConfig(steps=2, lr=1e-3, timestep_mode="reference", seed=0, output_dir=str(tmp_path / "run"),
+                     save_every=0)
+    result = train(stage, items, cfg, nets=nets, finetune=run)
+    assert result.step == 2 and all(torch.isfinite(torch.tensor(result.losses)))
+    assert model.model.model.preprocess_conv.weight.dtype == torch.bfloat16  # the Conv1d stays frozen in bf16
+
+
 def test_a_short_fine_tune_trains_two_windows_and_extracts(tmp_path):
     stage, model, nets, ctl, base, result = run_short(tmp_path, steps=4)
     assert result.step == 4 and all(torch.isfinite(torch.tensor(result.losses)))

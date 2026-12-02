@@ -294,6 +294,21 @@ def test_extract_cli_writes_the_ranks_from_a_delta_alone(tmp_path, capsys):
     assert load_file(printed[1])["net.0.down"].shape[0] in (1, 3)
 
 
+def test_extract_never_turns_a_name_into_a_path(tmp_path, caplog):
+    delta = _delta_run(tmp_path)
+    stage = FtStage()
+
+    def factory(cfg):
+        return SimpleNamespace(), stage
+
+    with pytest.raises(F.FineTuneError, match="plain file name"):
+        extract_finetune.extract(delta, [1], tmp_path / "out", name="../escape", stage_factory=factory)
+    meta = extract_finetune.read_delta_metadata(delta)
+    cfg = extract_finetune.config_for({**meta, "name": "../../evil"}, tmp_path / "out")
+    assert cfg.name == "lora"  # a hostile run name in a shared delta falls back to a plain stem
+    assert extract_finetune.config_for({**meta, "name": "my-run.v2"}, tmp_path / "out").name == "my-run.v2"
+
+
 def test_extract_cli_uses_a_config_and_refuses_other_files_and_variants(tmp_path, capsys):
     delta = _delta_run(tmp_path)
     stage = FtStage()

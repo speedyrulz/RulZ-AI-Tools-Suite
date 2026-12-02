@@ -275,8 +275,22 @@ layers. It needs much more GPU memory than a LoRA, so the weights are trained **
 - **Extract a LoRA from a delta** (Train page, or `python -m rulzmusic.extract_finetune <delta> --rank 32 64
   [--out DIR] [--config CFG]`) makes LoRA files at other ranks from a saved delta without loading the model.
 
-A LoRA extracted from a fine-tune is the best low-rank approximation of the weight change. How it compares with a LoRA
-trained directly on the same songs has not been measured here, so do not assume it is better. Configs:
+Measured on an RTX 5090 (32 GB), 30 s clips, batch 1 (2026-12-02):
+
+| Model | Trained weights | Window | Speed | Delta file |
+| --- | --- | --- | --- | --- |
+| ACE-Step 1.5 base (2B), attention | 604M in 192 layers | one window of 6.75 GiB (of 21.9 GiB available) | about 0.45 s per step | 1.2 GB |
+| ACE-Step 1.5, base in int8 | the same | one window | about 0.45 s per step | 1.2 GB |
+| Stable Audio 3 Small | 459M in 190 layers (2 Conv1d skipped) | one window of 5.1 GiB | about 0.36 s per step | 0.9 GB |
+
+Each save extracts the LoRAs on the CPU (about a minute for two ranks of ACE-Step 2B). Weights that do not fit one
+window (ACE-Step XL, Stable Audio 3 Medium, or a smaller card) rotate; a forced 3-window run rotated on schedule.
+Extracted ACE-Step and Stable Audio 3 files were checked against ComfyUI's own key map: every layer matched.
+
+A LoRA extracted from a fine-tune is the best low-rank approximation of the weight change. In one short comparison
+(ACE-Step 2B, 10 songs, 200 steps) the fine-tune at 1e-5 and a rank-64 LoRA at 1e-4 moved the renders toward the
+held-out songs by about as much (CLAP 0.36 to 0.52 and 0.55; the seed spread is about 0.04), so do not assume either is
+better. Configs:
 `configs/acestep15-finetune-example.yaml` and `configs/stableaudio3-finetune-example.yaml`.
 
 On vast.ai the delta is its own download kind (**Fine-tune delta**, never downloaded unless you ask, and raised to

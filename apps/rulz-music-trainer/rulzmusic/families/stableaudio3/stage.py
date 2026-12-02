@@ -26,6 +26,7 @@ How one example is made (official code at github.com/Stability-AI/stable-audio-3
 """
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 import logging
@@ -476,10 +477,12 @@ class StableAudio3Stage(Stage):
 
         if ft.finetune_enabled(cfg):  # full fine-tune: the bare frozen model, no parametrizations
             self.lora_layers = []
+            self._finetune_mode = True
             self.model = model
             self.trained_settings = s
             log.info("fine-tune: %s loaded frozen in %s, no adapter added", s.variant, s.model_dtype)
             return {"dit": model}
+        self._finetune_mode = False
         self.lora_layers = inject_adapters(model, s)
         if not self.lora_layers:
             raise ValueError(f"no layer matches the adapter targets {tuple(s.targets)}")
@@ -556,7 +559,13 @@ class StableAudio3Stage(Stage):
             keep = ~drop.to(device).bool().view(-1, 1, 1)
             inputs["cross_attn_cond"] = torch.where(keep, inputs["cross_attn_cond"],
                                                     torch.zeros_like(inputs["cross_attn_cond"]))
-        out = model.model(x_t.transpose(1, 2), t, **inputs, cfg_dropout_prob=0.0, padding_mask=None)
+        # A fine-tune leaves the frozen layers (the two Conv1d among them) in the model dtype, while a LoRA's
+        # parametrizations hand them float32 weights: run the forward in that dtype so a float32 input meets bf16.
+        dt = torch_dtype(self.trained_settings.model_dtype) if self.trained_settings is not None else torch.float32
+        amp = (torch.autocast(device_type=device.type, dtype=dt)
+               if getattr(self, "_finetune_mode", False) and dt != torch.float32 else contextlib.nullcontext())
+        with amp:
+            out = model.model(x_t.transpose(1, 2), t, **inputs, cfg_dropout_prob=0.0, padding_mask=None)
         return out.float().transpose(1, 2)
 
     @staticmethod
