@@ -178,32 +178,41 @@ def wan22_14b_field_visible(field: str, family: str, *, turbo_mode: str = "auto"
     return True
 
 
-def h3_keyframes_visible(preset: str, model_path: str = "", sample_model_path: str = "", transformer_file: str = "",
-                         files: bool = False) -> bool:
+def _keyframe_config(preset: str, model_path: str = "", sample_model_path: str = "", transformer_file: str = "",
+                     files: bool = False, finetune: bool = False) -> TrainConfig:
+    """The few settings the sample start / end picture rules read, as a TrainConfig."""
+    path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+    return TrainConfig(model_path=path, sample_model_path=(sample_model_path or "").strip(),
+                       model_source="files" if files else "hf", transformer_file=(transformer_file or "").strip(),
+                       finetune=bool(finetune))
+
+
+def h3_keyframes_visible(preset: str, model_path: str = "", **kw) -> bool:
     """True when the form's run is MiniMax H3 and its samples render the FL2VA base: its sample clips can start / end
     on a picture (sample_start_images / sample_end_images). The rule is config.TrainConfig.h3_fl2va_base's: the
-    sampling model when one is set, else the training model's file (files) or path."""
-    path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-    cfg = TrainConfig(model_path=path, sample_model_path=(sample_model_path or "").strip(),
-                      model_source="files" if files else "hf", transformer_file=(transformer_file or "").strip())
-    return cfg.arch_name() == "minimax_h3" and cfg.h3_fl2va_base()
+    sampling model when one is set (not on a fine-tune), else the training model's file (files) or path. kw:
+    sample_model_path, transformer_file, files, finetune (form_keyframe_args)."""
+    # (the family as the form shows it, preset_arch: never from a kept single file's name)
+    return (preset_arch(preset, model_path) == "minimax_h3"
+            and _keyframe_config(preset, model_path, **kw).h3_fl2va_base())
 
 
 def sample_start_images_visible(preset: str, model_path: str = "", **kw) -> bool:
-    """The sample start pictures field: Wan 2.2 I2V-A14B's start pictures, or MiniMax H3 FL2VA's first frames
-    (kw: h3_keyframes_visible's sampling model / file arguments)."""
+    """The sample start pictures field (and whether to_config keeps its value): Wan 2.2 I2V-A14B's start pictures,
+    or MiniMax H3 FL2VA's first frames (kw: as h3_keyframes_visible)."""
     family = preset_arch(preset, model_path)
     return wan22_14b_field_visible("sample_start_images", family) or h3_keyframes_visible(preset, model_path, **kw)
 
 
 def form_keyframe_args(w: dict) -> dict:
-    """h3_keyframes_visible's sampling model / file arguments from the form's widgets (any not built yet: empty)."""
+    """h3_keyframes_visible's sampling model / file / fine-tune arguments from the form's widgets (any not built yet:
+    empty)."""
     def val(key):
         box = w.get(key)
         return getattr(box, "value", None) if box is not None else None
 
     return {"sample_model_path": val("sample_model_path") or "", "transformer_file": val("transformer_file") or "",
-            "files": val("model_source") == FILE_SOURCE}
+            "files": val("model_source") == FILE_SOURCE, "finetune": bool(val("finetune"))}
 
 
 def single_file_source_allowed(family: str) -> bool:
@@ -2917,7 +2926,7 @@ class Form:
         noise_on = bool(v("noise_run")) and not no_tools
         # sample start / end pictures left in the hidden fields from another model do not act (H3: the FL2VA base only)
         h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
-        starts_on = h3_keyframes or preset_arch(preset, v("model_path") or "") != "minimax_h3"
+        starts_on = sample_start_images_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
             job_name=s("job_name") or "my_lora", output_dir=s("output_dir") or "output", seed=int(v("seed")),
@@ -19880,7 +19889,9 @@ def build_page(local: bool = True):
                                      "sample start pictures. Empty: the clips end where the model takes them. The "
                                      "prompt is read as text only (the pictures do not reach the text encoder, unlike "
                                      "ComfyUI's MiniMax H3 Image to Video node). Not yet checked against real weights.")
-                        for vis_key in ("model_preset", "model_path", "model_source", "transformer_file"):
+                        for vis_key in ("model_preset", "model_path", "model_source", "transformer_file", "finetune"):
+                            if vis_key not in w:
+                                continue
                             w["sample_start_images"].bind_visibility_from(
                                 w[vis_key], "value",
                                 lambda _: sample_start_images_visible(w["model_preset"].value, w["model_path"].value,
