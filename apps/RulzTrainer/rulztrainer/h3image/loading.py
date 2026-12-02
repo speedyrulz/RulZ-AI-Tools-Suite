@@ -180,9 +180,11 @@ def load_transformer_file(path, device, quant: str = "auto", dtype=torch.bfloat1
         meta = {}
     if meta.get("pdd_sigmas"):
         overrides["pdd_sigmas"] = [float(s) for s in meta["pdd_sigmas"]]
-    return HL.build_transformer(hsf.file_reader(path, dtype), device, quant, dtype, quant_devices, source=path.name,
-                                quantized=hsf.is_quantized_file(path), source_bytes=path.stat().st_size,
-                                config_overrides=overrides)
+    model = HL.build_transformer(hsf.file_reader(path, dtype), device, quant, dtype, quant_devices, source=path.name,
+                                 quantized=hsf.is_quantized_file(path), source_bytes=path.stat().st_size,
+                                 config_overrides=overrides)
+    model.comfy_int8_attention = hsf.int8_attention_modules(path)  # sample_int8_attention (int8_attention.py)
+    return model
 
 
 def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:

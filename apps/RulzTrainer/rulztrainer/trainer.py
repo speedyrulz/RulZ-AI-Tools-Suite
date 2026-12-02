@@ -26,6 +26,7 @@ from . import attention
 from . import checkpointing as ckpt
 from . import compiling
 from . import history
+from . import int8_attention
 from . import lora as lora_mod
 from . import profiling
 from . import race as race_mod
@@ -1782,6 +1783,7 @@ class Trainer(RaceParallelMixin):
         log.info("Attention backend: %s%s", attention.backend_name(),
                  " (auto: cuDNN on a Blackwell GPU)" if cfg.attention_backend == "auto"
                  and attention.backend_name() == "cudnn" else "")
+        int8_attention.configure(cfg.sample_int8_attention)
         alloc = os.environ.get("PYTORCH_ALLOC_CONF") or os.environ.get("PYTORCH_CUDA_ALLOC_CONF")
         if alloc:
             log.info("CUDA allocator: %s", alloc)
