@@ -44,6 +44,9 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **LTX-2.3** (22B audio-video model, Lightricks, LTX-2 Community License): experimental text-to-video LoRAs with sound
   trained on stills and video clips (8k + 1 frames at 24 fps), saved in Lightricks' format for ComfyUI; not yet tested
   on the real model or in ComfyUI ([details](#ltx-23-text-to-video-loras-with-sound-since-4260)).
+- **LTX-2.5** (22B audio-video model, Lightricks, gated, LTX-2.x Community License): experimental text-to-video LoRAs
+  with sound trained from `Lightricks/LTX-2.5-Diffusers` (`model_source: hf`) on stills and video clips (8k + 1 frames
+  at 24 fps), saved in Lightricks' format for ComfyUI; never run on the real model ([details](#ltx-25-since-4260)).
 - **SDXL** (2.6B UNet, Stability AI; also Illustrious, Pony, NoobAI and other SDXL fine-tunes): LoRAs on the UNet from
   a Hugging Face folder or one all-in-one checkpoint, saved in kohya's format for ComfyUI; not yet run on the real
   model ([details](#sdxl)).
@@ -856,6 +859,7 @@ the file was there):
 | PAN 2 | none published: make them once from [IFM/PAN2](https://huggingface.co/IFM/PAN2) with `scripts/pan2/convert_pan2.py` and set all three file fields | see [PAN 2](#pan-2) | Qwen3.5-9B (30 of its 32 layers), from the same converter | Wan 2.2 VAE, from the same converter |
 | Wan 2.2 TI2V-5B | [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) (Apache-2.0, not gated) | fp16 10.0 GB (`wan2.2_ti2v_5B_fp16`, quantized for your GPU on load) | UMT5-XXL fp16 11.4 GB (`umt5_xxl_fp16`), fp8_scaled 6.7 GB (`umt5_xxl_fp8_e4m3fn_scaled`), int8_convrot 5.7 GB (`umt5_xxl_int8_convrot`) | `wan2.2_vae` (1.4 GB; shared with PAN 2) |
 | LTX-2.3 | [Lightricks/LTX-2.3](https://huggingface.co/Lightricks/LTX-2.3) / [Lightricks/LTX-2.3-fp8](https://huggingface.co/Lightricks/LTX-2.3-fp8) + [Comfy-Org/ltx-2](https://huggingface.co/Comfy-Org/ltx-2) (LTX-2 Community License) | bf16 all-in-one 46.1 GB (`ltx-2.3-22b-dev`), fp8 all-in-one 29.1 GB (`ltx-2.3-22b-dev-fp8`), quantized on load; nvfp4 file refused | Gemma 3 12B from `Comfy-Org/ltx-2`: fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed 9.4 GB (tokenizer inside) | video VAE, audio VAE and vocoder are inside the all-in-one model file |
+| LTX-2.5 | none for single files: use Hugging Face (`model_source: hf`, [Lightricks/LTX-2.5-Diffusers](https://huggingface.co/Lightricks/LTX-2.5-Diffusers), gated, LTX-2.x Community License) | `transformer_full/` (~38 GB bf16, quantized on load); split ComfyUI and single files not supported yet | Gemma 4 Unified (~24 GB, `transformers` 5.14.1+, runs only while caching) | `vae/`, `audio_vae/`, `vocoder/` and `connectors/` from the same repo |
 | SDXL (and fine-tunes) | none: nothing is downloaded from Comfy-Org. Set `transformer_file` to one all-in-one `.safetensors` checkpoint (for example `sd_xl_base_1.0.safetensors`), or use the Hugging Face source | the checkpoint's UNet (about 5 GB in bf16; `transformer_quant` int8 / int8_convrot quantizes its transformer blocks while loading, about 3 GB) | both CLIP text encoders (CLIP-L and OpenCLIP bigG, about 1.6 GB), read from the checkpoint unless `text_encoder_file` is set | the checkpoint's VAE, kept in fp32, unless `vae_file` is set |
 
 To use files you already have, set `transformer_file`, `text_encoder_file` and `vae_file` (the WebUI's optional file
@@ -4918,14 +4922,49 @@ python -m rulztrainer.checkrun queue --config my_ltx2.yaml --only ltx23_stills,l
 - **Licence.** LTX-2.3 is under the **LTX-2 Community License Agreement**: free under $10M yearly revenue (companies
   with $10M or more need a paid licence). LoRAs are derivatives and must be shared under the same licence with a full
   copy and its use restrictions; every saved LoRA carries the licence text in its metadata.
-- **Not supported in this version.** Image-to-video, IC-LoRAs, the nvfp4 file and LTX-2.0 are not supported. LTX-2.5
-  support is planned.
+- **Not supported in this version.** Image-to-video, IC-LoRAs, the nvfp4 file and LTX-2.0 are not supported.
+
+### LTX-2.5 (since 4.26.0)
+
+Pick the **LTX-2.5** preset (`ltx25`, [Lightricks/LTX-2.5-Diffusers](https://huggingface.co/Lightricks/LTX-2.5-Diffusers))
+to train text-to-video LoRAs with sound on LTX-2.5 (22B, 48 dual-stream blocks). Experimental. **Never run on the real
+model; the real 2.5 tensor names have not been seen.** Queue the check run cases once a config is ready:
+
+```bash
+python -m rulztrainer.checkrun queue --config my_ltx25.yaml --only ltx25_stills,ltx25_clips_audio
+```
+
+- **Source and gated access.** Hugging Face diffusers repo only (`model_source: hf`; the default `files` is refused,
+  and selecting LTX-2.5 in the WebUI switches to Hugging Face and hides the single-file fields). The repo is gated:
+  accept the licence on Hugging Face and run `hf auth login` before the first download. Gemma 4 needs `transformers`
+  5.14.1 or later.
+- **What is downloaded.** Only `transformer_full` (the trainable full model, about 38 GB bf16), `connectors`, `vae`,
+  `audio_vae`, `vocoder`, `text_encoder` (Gemma 4, about 24 GB, used only while captions are cached; `max_token_length`
+  is fixed at 1024), `tokenizer` and `scheduler`. Never the distilled `transformer/`, the diffusion decoder or the
+  upsamplers.
+- **Memory (estimates, not yet measured on hardware).** Transformer weights: bf16 ~38 GB, int8 ~19 GB, nvfp4 ~11 GB.
+  `transformer_quant: auto` picks bf16 from 64 GB, int8 from 32 GB, else nvfp4.
+- **Training and captions.** Same as LTX-2.3: video and sound, **Audio loss weight**, the same 17 target groups, 24 fps
+  clips with 8k + 1 frames, rank 32 and lr 1e-4 suggested, and the same features turned off. LTX-2.5 was trained on long
+  single-paragraph audio-visual captions and does worse on short ones: write full single-paragraph captions for both
+  training datasets and sample prompts.
+- **Samples.** With **Turbo LoRA** on `auto`, samples use Lightricks' 2.5 distilled LoRA
+  (`ltx-2.5-22b-distilled-lora-450-bf16.safetensors`, 9.7 GB, from the same repo): 8 steps, CFG 1, samples only. Off: 30
+  steps, CFG 3 (audio 7). Clip samples save `<name>.mp4` with sound beside the animated `.webp` and play in the
+  **Samples** tab as for 2.3.
+- **Licence.** **LTX-2.x Community License Agreement** (<https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x>), a
+  different licence from 2.3's. Free under $10M yearly revenue. When you give a 2.5 LoRA to anyone, you must tell them
+  in writing that it is under this agreement. A company with $10M or more yearly revenue needs a paid licence from
+  Lightricks before using it, and you may not give it to such a company unless it has one. Saved 2.5 LoRAs carry
+  `license`, `license_link` and `license_notice` in their metadata.
+- **Not supported.** The split ComfyUI files in `Lightricks/LTX-2.5`, single files, and image-to-video are not
+  supported yet.
 
 ## Video clip training (PAN 2, MiniMax H3)
 
 The video models train on **video clips** as well as on pictures: [PAN 2](#pan-2), the original
-[MiniMax H3](#minimax-h3) (the 33B video + audio model, FL2VA), [Wan 2.2 TI2V-5B](#wan-22-ti2v-5b-text-to-video-loras-since-4250)
-and [LTX-2.3](#ltx-23-text-to-video-loras-with-sound-since-4260). Not MiniMax-H3-Image and not P-H3-Image: those are
+[MiniMax H3](#minimax-h3) (the 33B video + audio model, FL2VA), [Wan 2.2 TI2V-5B](#wan-22-ti2v-5b-text-to-video-loras-since-4250),
+[LTX-2.3](#ltx-23-text-to-video-loras-with-sound-since-4260) and [LTX-2.5](#ltx-25-since-4260). Not MiniMax-H3-Image and not P-H3-Image: those are
 image models and refuse clips. Experimental.
 
 **How to use it.** Put video files (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) in the dataset folder with a
@@ -4936,16 +4975,16 @@ video files are left out, and the log says how many. The Dataset tab's upload an
 
 | Setting | What it does |
 |---|---|
-| `train_frames` | Frames per clip at 24 frames per second. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 s), LTX-2.3 down to 8k + 1 (49 is 2 s), MiniMax H3 up to 17n + 5 (22, 39, 56, ...: the H3 VAE encodes 17 frames into 5 latent frames). 1 = pictures only |
-| `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
-| `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
-| `audio_loss_weight` | LTX-2.3 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only) |
+| `train_frames` | Frames per clip at 24 frames per second. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 s), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 s), MiniMax H3 up to 17n + 5 (22, 39, 56, ...: the H3 VAE encodes 17 frames into 5 latent frames). 1 = pictures only |
+| `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3 and LTX-2.5, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
+| `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3 and LTX-2.5: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
+| `audio_loss_weight` | LTX-2.3 and LTX-2.5 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only) |
 
 **Training data presets.** For a video model the Train tab has a *Training data* menu beside the model:
 
 | Preset | Clip frames | LoRA layers | Photos train |
 |---|---|---|---|
-| Video only | about 2 s (H3 39, PAN 2 / Wan 2.2 / LTX-2.3 49; a count above 1 already set stays) | every layer, every block | (no photos) |
+| Video only | about 2 s (H3 39, PAN 2 / Wan 2.2 / LTX-2.3 / LTX-2.5 49; a count above 1 already set stays) | every layer, every block | (no photos) |
 | Photos only | 1 (video files left out) | feed-forward only (`ffn_up_gate`, `ffn_down`), `lora_blocks: all` | the same |
 | Photos + video (mixed) | as Video only | every layer, every block | feed-forward only (`still_lora_targets`) |
 

@@ -426,7 +426,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         if n_skipped_videos:
             log.info("Dataset %s: %d video file(s) left out: %s", root, n_skipped_videos,
                      "set train_frames above 1 to train them as clips" if getattr(arch, "supports_video", False)
-                     else f"{arch.label} trains on pictures (video clips need PAN 2, MiniMax H3, Wan 2.2 TI2V-5B or LTX-2.3)")
+                     else f"{arch.label} trains on pictures (video clips need PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, LTX-2.3 or LTX-2.5)")
         if not n_images:
             raise ValueError(f"No images found in {root}")
         summary.append((root, n_images, sides, spec.repeats))
@@ -1039,7 +1039,7 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         length = text_length(length)
     if arch == "wan22_5b":
         length = 512
-    if arch == "ltx2":  # always 1024 Gemma tokens (the connectors' registers need them all)
+    if arch in ("ltx2", "ltx25"):  # always 1024 Gemma tokens (the connectors' registers need them all)
         length = 1024
     if arch == "sdxl":
         tag += _sdxl_text_tag(cfg)

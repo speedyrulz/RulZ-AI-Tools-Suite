@@ -232,7 +232,7 @@ def test_capabilities_only_video_models_read_them():
     assert not violations("krea2", {"still_lora_targets": ["ffn_down"]})  # ignored, not refused
 
 
-@pytest.mark.parametrize("family", ["minimax_h3", "pan2", "wan22_5b", "ltx2"])
+@pytest.mark.parametrize("family", ["minimax_h3", "pan2", "wan22_5b", "ltx2", "ltx25"])
 def test_video_data_presets(family):
     photos = video_data_preset("photos", family)
     assert photos["train_frames"] == 1 and photos["lora_targets"] == list(STILL_FFN_TARGETS)
@@ -251,6 +251,7 @@ def test_preset_frames_fit_each_vae():
     assert (video_data_preset("video", "pan2")["train_frames"] - 1) % 4 == 0
     assert (video_data_preset("video", "wan22_5b")["train_frames"] - 1) % 4 == 0
     assert (video_data_preset("video", "ltx2")["train_frames"] - 1) % 8 == 0
+    assert (video_data_preset("video", "ltx25")["train_frames"] - 1) % 8 == 0
 
 
 def test_detect_preset_none():

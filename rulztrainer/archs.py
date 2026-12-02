@@ -40,6 +40,7 @@ ARCH_NAMES += ("sdxl",)
 ARCH_NAMES += ("zimage",)
 ARCH_NAMES += ("wan22_5b",)
 ARCH_NAMES += ("ltx2",)
+ARCH_NAMES += ("ltx25",)
 
 
 def _match_suffix(name: str, suffixes: Iterable[str]) -> bool:
@@ -1926,6 +1927,51 @@ class LtxArch(Arch):
 
 
 _ARCHS["ltx2"] = LtxArch
+
+
+class Ltx25Arch(LtxArch):
+    """LTX-2.5 (Lightricks): LtxArch's model, groups, targets, sound handling and sigmas on the 2.5 weights, read from
+    the gated diffusers repo `Lightricks/LTX-2.5-Diffusers` (rulztrainer.ltx2.loading25; model_source hf only).
+    transformer_full/ is the trainable full model; the distilled transformer/ is refused. Its latents get their own
+    cache tag (the 2.5 VAE's weights may differ from 2.3's). Samples use the distilled LoRA of the repo's root (rank
+    450) with diffusers' DISTILLED_SIGMA_VALUES and CFG 1, applied for samples only; a file in diffusers' LoRA names
+    (`transformer_blocks.N...`, `proj_in`, `time_embed...`) or in the original ones (`diffusion_model.<module>`, as
+    LtxArch saves) loads. A saved LoRA names the LTX-2.x Community License Agreement in its metadata."""
+    name = modelspec = "ltx25"
+    label = "LTX-2.5"
+    default_targets = ARCH_DEFAULT_TARGETS["ltx25"]
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["ltx25"]
+    latent_tag = "_ltx25vae"
+
+    def __init__(self):
+        from .ltx2 import loading25
+
+        self._loading = loading25
+
+    @staticmethod
+    def lora_module_name(name: str) -> str:
+        """A diffusers-style module name of a LoRA file (`proj_in`, `time_embed.linear`, `norm_q`...) -> the port's
+        original name; called for the names the model does not have as they are (the transformer blocks' linears carry
+        the same name in both styles)."""
+        from .ltx2.single_file import orig_name
+
+        for prefix in ("base_model.model.", "diffusion_model.", "transformer."):
+            if name.startswith(prefix):
+                name = name[len(prefix):]
+        return orig_name(name)
+
+    def distilled_sample_model(self, path: str) -> bool:
+        """The distilled DiT: the repo's transformer/ folder, or a file / folder named distilled (LoRAs aside)."""
+        name = Path(path or "").name.lower()
+        return name == "transformer" or ("distilled" in name and "lora" not in name)
+
+    def lora_metadata(self):
+        """modelspec, plus the LTX-2.x Community License Agreement's name, link and the plain written notice its
+        section 3.5 asks to travel with a LoRA (the files carry no licence text, and none is made up)."""
+        return {"modelspec.architecture": self.modelspec, **self._loading.license_metadata()}
+
+
+_ARCHS["ltx25"] = Ltx25Arch
 
 
 class SdxlArch(Arch):

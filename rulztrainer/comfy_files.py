@@ -62,6 +62,12 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
             out.append(("transformer_file", *SDXL_SINGLE_FILE))
     elif cfg.model_source == "files" and fam == "ltx2":
         out += _ltx2_downloads(cfg)
+    elif fam == "ltx25" and cfg.model_source == "files":
+        # LTX-2.5 is read from its diffusers repo only (rulztrainer.ltx2.loading25, which downloads what it reads, the
+        # gated-repo message included); only the distilled LoRA below is a file download
+        from .ltx2.single_file import LTX25_SINGLE_FILE_MESSAGE
+
+        raise ValueError(LTX25_SINGLE_FILE_MESSAGE)
     elif cfg.model_source == "files" and fam not in COMFY_REPOS:
         # a family nobody publishes single files of (PAN 2): every file has to be set
         missing = [f for f in ("transformer_file", "text_encoder_file", "vae_file") if not getattr(cfg, f)]

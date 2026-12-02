@@ -4,8 +4,12 @@ Parameter names are the single file's names under `model.diffusion_model.`, so `
 `single_file.split_all_in_one(state)["transformer"]` as it is. The two embeddings connectors (and the text projection
 before them) belong to the text side: `video_embeds` / `audio_embeds` are their outputs.
 
-Only the 2.3 configuration is built (split RoPE in float64 frequencies, gated attention, text cross-attention AdaLN
-with a timestep-dependent prompt modulation, biased feed-forwards); `from_config` refuses anything else.
+Two configurations are built: LTX-2.3 (the single file's metadata config: split RoPE in float64 frequencies, gated
+attention, text cross-attention AdaLN with a timestep-dependent prompt modulation, biased feed-forwards) and LTX-2.5
+(diffusers' LTX-2.5 config: the same blocks with a bias-free video feed-forward, the learned keyframe position
+embedding `keyframes_abs_pos_embedding` (used only when a keyframe mask is passed: text-to-video never passes one) and
+`perturbed_attn`, which adds no parameter and changes nothing without a perturbation mask: spatio-temporal guidance is
+not ported). `from_config` takes either config and refuses anything else.
 
 Timesteps: ltx-core's `Modality.timesteps` hold sigma (0..1) and its preprocessor multiplies them by
 `timestep_scale_multiplier` (1000) before every AdaLN (transformer_args.py 199, 305, 427, 433). The trainer passes
@@ -24,7 +28,8 @@ Block calling convention (gradient checkpointing, block swap and model splits wr
 
     vx     [B, N_video, dim] video tokens            ax     [B, N_audio, audio_dim] audio tokens, or None
     video  (context [B, S, dim], text bias [B, 1, 1, S] or None, modulation [B, 1, 9 * dim] fp32,
-            prompt modulation [B, 1, 2 * dim] fp32, rope cos, rope sin [1, heads, N_video, head_dim / 2] fp32)
+            prompt modulation [B, 1, 2 * dim] fp32 or None (no prompt AdaLN: the static table alone), rope cos,
+            rope sin [1, heads, N_video, head_dim / 2] fp32)
     audio  the same for the audio stream (audio_dim, audio heads), or None
     cross  (video a2v/v2a scale-shift [B, 1, 4 * dim], a2v gate [B, 1, dim], audio a2v/v2a scale-shift
             [B, 1, 4 * audio_dim], v2a gate [B, 1, audio_dim], video cross rope cos, sin, audio cross rope cos, sin),
@@ -110,9 +115,9 @@ class Attention(nn.Module):
 
 
 class GELUApprox(nn.Module):
-    def __init__(self, dim_in, dim_out):
+    def __init__(self, dim_in, dim_out, bias=True):
         super().__init__()
-        self.proj = nn.Linear(dim_in, dim_out)
+        self.proj = nn.Linear(dim_in, dim_out, bias=bias)
 
     def forward(self, x):
         return F.gelu(self.proj(x), approximate="tanh")
@@ -121,9 +126,10 @@ class GELUApprox(nn.Module):
 class FeedForward(nn.Module):
     """feed_forward.py: Linear(dim, 4 dim) + tanh GELU, Linear(4 dim, dim); `net.0.proj` and `net.2` as in the file."""
 
-    def __init__(self, dim, mult=4):
+    def __init__(self, dim, mult=4, bias=True):
         super().__init__()
-        self.net = nn.Sequential(GELUApprox(dim, dim * mult), nn.Identity(), nn.Linear(dim * mult, dim))
+        self.net = nn.Sequential(GELUApprox(dim, dim * mult, bias), nn.Identity(),
+                                 nn.Linear(dim * mult, dim, bias=bias))
 
     def forward(self, x):
         return self.net(x)
@@ -170,16 +176,17 @@ class Block(nn.Module):
     0-2, feed-forward 3-5, text query 6-8, each shift, scale, gate), a 2-row prompt key / value table (shift, scale)
     and 5-row a2v / v2a tables (a2v scale, shift, v2a scale, shift, gate)."""
 
-    def __init__(self, dim, heads, d_head, context_dim, audio_dim, audio_heads, audio_d_head, audio_context_dim, eps):
+    def __init__(self, dim, heads, d_head, context_dim, audio_dim, audio_heads, audio_d_head, audio_context_dim, eps,
+                 ff_bias=True, audio_ff_bias=True):
         super().__init__()
         self.eps = eps
         self.attn1 = Attention(dim, dim, heads, d_head, eps)
         self.attn2 = Attention(dim, context_dim, heads, d_head, eps)
-        self.ff = FeedForward(dim)
+        self.ff = FeedForward(dim, bias=ff_bias)
         self.scale_shift_table = _table(9, dim)
         self.audio_attn1 = Attention(audio_dim, audio_dim, audio_heads, audio_d_head, eps)
         self.audio_attn2 = Attention(audio_dim, audio_context_dim, audio_heads, audio_d_head, eps)
-        self.audio_ff = FeedForward(audio_dim)
+        self.audio_ff = FeedForward(audio_dim, bias=audio_ff_bias)
         self.audio_scale_shift_table = _table(9, audio_dim)
         # Q: video, K/V: audio; and Q: audio, K/V: video, both with the audio heads
         self.audio_to_video_attn = Attention(dim, audio_dim, audio_heads, audio_d_head, eps)
@@ -199,7 +206,10 @@ class Block(nn.Module):
         m = table.float() + mod.unflatten(-1, (9, -1))  # [B, 1, 9, dim]
         y = (_rms(x, self.eps) * (1 + m[:, :, 1]) + m[:, :, 0]).to(x.dtype)
         x = (x.float() + attn1(y, pe=(cos, sin)).float() * m[:, :, 2]).to(x.dtype)
-        kv = prompt_table.float() + prompt.unflatten(-1, (2, -1))  # [B, 1, 2, dim]: shift, scale
+        if prompt is None:  # no prompt AdaLN (use_prompt_adaln_single false): the static per-block table alone
+            kv = prompt_table.float()[None, None]  # [1, 1, 2, dim]: shift, scale
+        else:
+            kv = prompt_table.float() + prompt.unflatten(-1, (2, -1))  # [B, 1, 2, dim]: shift, scale
         y = (_rms(x, self.eps) * (1 + m[:, :, 7]) + m[:, :, 6]).to(x.dtype)
         context = (context.float() * (1 + kv[:, :, 1]) + kv[:, :, 0]).to(x.dtype)
         return (x.float() + attn2(y, context, mask=mask).float() * m[:, :, 8]).to(x.dtype)
@@ -290,12 +300,26 @@ class LtxTransformer(nn.Module):
                    'cross_attention_dim', 'norm_eps', 'positional_embedding_theta', 'positional_embedding_max_pos',
                    'timestep_scale_multiplier', 'av_ca_timestep_scale_multiplier', 'audio_num_attention_heads',
                    'audio_attention_head_dim', 'audio_in_channels', 'audio_out_channels', 'audio_cross_attention_dim',
-                   'audio_positional_embedding_max_pos', 'frequencies_precision', 'causal_temporal_positioning')
+                   'audio_positional_embedding_max_pos', 'frequencies_precision', 'causal_temporal_positioning',
+                   'ff_bias', 'audio_ff_bias', 'use_prompt_adaln_single', 'use_keyframes_abs_pos_embedding',
+                   'perturbed_attn')
     # what the 2.3 port supports, and its value in model_configurator.py when the config leaves the key out
     REQUIRED = (('rope_type', 'split', 'split'), ('apply_gated_attention', True, False),
                 ('cross_attention_adaln', True, False), ('use_prompt_adaln_single', True, True),
                 ('ff_bias', True, True), ('audio_ff_bias', True, True), ('use_middle_indices_grid', True, True),
                 ('use_keyframes_abs_pos_embedding', False, False), ('positional_embedding_type', 'rope', 'rope'))
+    # LTX-2.5's diffusers config (the transformer_full/ folder): what the port supports, with diffusers' defaults for a
+    # key the config leaves out. The rest of the config's keys name the same numbers as the 2.3 metadata config does
+    # (from_diffusers_config)
+    REQUIRED_25 = (('rope_type', 'split', 'interleaved'), ('gated_attn', True, False), ('cross_attn_mod', True, False),
+                   ('audio_gated_attn', True, False), ('audio_cross_attn_mod', True, False),
+                   ('use_prompt_embeddings', False, True), ('qk_norm', 'rms_norm_across_heads', 'rms_norm_across_heads'),
+                   ('activation_fn', 'gelu-approximate', 'gelu-approximate'), ('attention_bias', True, True),
+                   ('attention_out_bias', True, True), ('norm_elementwise_affine', False, False),
+                   ('patch_size', 1, 1), ('patch_size_t', 1, 1), ('audio_patch_size', 1, 1),
+                   ('audio_patch_size_t', 1, 1), ('audio_ff_bias', True, True),
+                   ('vae_scale_factors', [8, 32, 32], [8, 32, 32]), ('audio_scale_factor', 4, 4),
+                   ('audio_sampling_rate', 16000, 16000), ('audio_hop_length', 160, 160))
 
     def __init__(self, num_attention_heads=32, attention_head_dim=128, in_channels=128, out_channels=128,
                  num_layers=48, cross_attention_dim=4096, norm_eps=1e-6, positional_embedding_theta=10000.0,
@@ -303,7 +327,8 @@ class LtxTransformer(nn.Module):
                  av_ca_timestep_scale_multiplier=1000, audio_num_attention_heads=32, audio_attention_head_dim=64,
                  audio_in_channels=128, audio_out_channels=128, audio_cross_attention_dim=2048,
                  audio_positional_embedding_max_pos=(20,), frequencies_precision='float64',
-                 causal_temporal_positioning=True):
+                 causal_temporal_positioning=True, ff_bias=True, audio_ff_bias=True, use_prompt_adaln_single=True,
+                 use_keyframes_abs_pos_embedding=False, perturbed_attn=False):
         super().__init__()
         if num_attention_heads != audio_num_attention_heads:  # model_configurator.py 43 checks the same
             raise ValueError('LTX-2 needs the same number of video and audio attention heads')
@@ -320,21 +345,29 @@ class LtxTransformer(nn.Module):
                            audio_out_channels=audio_out_channels, audio_cross_attention_dim=audio_cross_attention_dim,
                            audio_positional_embedding_max_pos=list(audio_positional_embedding_max_pos),
                            frequencies_precision=frequencies_precision,
-                           causal_temporal_positioning=causal_temporal_positioning)
+                           causal_temporal_positioning=causal_temporal_positioning, ff_bias=ff_bias,
+                           audio_ff_bias=audio_ff_bias, use_prompt_adaln_single=use_prompt_adaln_single,
+                           use_keyframes_abs_pos_embedding=use_keyframes_abs_pos_embedding,
+                           perturbed_attn=perturbed_attn)
+        self.has_prompt_adaln = bool(use_prompt_adaln_single)
         self.hidden_size, self.audio_hidden_size, self.eps = dim, audio_dim, norm_eps
         self.heads, self.audio_heads = num_attention_heads, audio_num_attention_heads
         self.latent_channels, self.audio_channels, self.text_dim = out_channels, audio_out_channels, cross_attention_dim
         self.audio_text_dim = audio_cross_attention_dim
         self.gradient_checkpointing = False
         self.patchify_proj = nn.Linear(in_channels, dim)
+        if use_keyframes_abs_pos_embedding:  # zero at the start, as diffusers builds it; text-to-video never uses it
+            self.keyframes_abs_pos_embedding = nn.Parameter(torch.zeros(1, dim))
         self.adaln_single = AdaLayerNormSingle(dim, 9)
-        self.prompt_adaln_single = AdaLayerNormSingle(dim, 2)
+        if self.has_prompt_adaln:
+            self.prompt_adaln_single = AdaLayerNormSingle(dim, 2)
         self.scale_shift_table = nn.Parameter(torch.randn(2, dim) / dim ** 0.5)
         self.norm_out = nn.LayerNorm(dim, eps=norm_eps, elementwise_affine=False)
         self.proj_out = nn.Linear(dim, out_channels)
         self.audio_patchify_proj = nn.Linear(audio_in_channels, audio_dim)
         self.audio_adaln_single = AdaLayerNormSingle(audio_dim, 9)
-        self.audio_prompt_adaln_single = AdaLayerNormSingle(audio_dim, 2)
+        if self.has_prompt_adaln:
+            self.audio_prompt_adaln_single = AdaLayerNormSingle(audio_dim, 2)
         self.audio_scale_shift_table = nn.Parameter(torch.randn(2, audio_dim) / audio_dim ** 0.5)
         self.audio_norm_out = nn.LayerNorm(audio_dim, eps=norm_eps, elementwise_affine=False)
         self.audio_proj_out = nn.Linear(audio_dim, audio_out_channels)
@@ -344,12 +377,16 @@ class LtxTransformer(nn.Module):
         self.av_ca_v2a_gate_adaln_single = AdaLayerNormSingle(audio_dim, 1)
         self.transformer_blocks = nn.ModuleList([
             Block(dim, num_attention_heads, attention_head_dim, cross_attention_dim, audio_dim,
-                  audio_num_attention_heads, audio_attention_head_dim, audio_cross_attention_dim, norm_eps)
+                  audio_num_attention_heads, audio_attention_head_dim, audio_cross_attention_dim, norm_eps, ff_bias,
+                  audio_ff_bias)
             for _ in range(num_layers)])
 
     @classmethod
     def from_config(cls, config):
-        """From the transformer section of the single file's metadata config (single_file.config_from_metadata)."""
+        """From the transformer section of the single file's metadata config (single_file.config_from_metadata: LTX-2.3)
+        or from a diffusers transformer config (LTX-2.5's transformer_full/config.json), told apart by its keys."""
+        if 'gated_attn' in config or 'pos_embed_max_pos' in config or 'cross_attn_mod' in config:
+            return cls.from_diffusers_config(config)
         for key, want, default in cls.REQUIRED:
             if config.get(key, default) != want:
                 raise ValueError(f'LTX transformer config {key}={config.get(key, default)!r} is not supported '
@@ -357,6 +394,44 @@ class LtxTransformer(nn.Module):
         # a key the config leaves out takes model_configurator.py's default (lines 64, 66), not this class's
         config = {'av_ca_timestep_scale_multiplier': 1, 'frequencies_precision': 'float32', **config}
         return cls(**{k: config[k] for k in cls.CONFIG_KEYS if k in config})
+
+    @classmethod
+    def from_diffusers_config(cls, config):
+        """From a diffusers LTX2VideoTransformer3DModel config (LTX-2.5's transformer_full/config.json): the same
+        numbers under diffusers' names (rope_theta, pos_embed_max_pos with base_height / base_width,
+        cross_attn_timestep_scale_multiplier, rope_double_precision, causal_offset), plus the 2.5 flags ff_bias,
+        use_keyframes_abs_pos_embedding, perturbed_attn and use_prompt_adaln_single. Anything this port does not build
+        is refused."""
+        d = dict(config)
+        for key, want, default in cls.REQUIRED_25:
+            got = d.get(key, default)
+            if isinstance(want, list):
+                got = list(got) if isinstance(got, (list, tuple)) else got
+            if got != want:
+                raise ValueError(f'LTX transformer config {key}={got!r} is not supported (only {key}={want!r})')
+        if int(d.get('causal_offset', 1)) not in (0, 1):
+            raise ValueError(f'LTX transformer config causal_offset={d["causal_offset"]!r} is not supported (0 or 1)')
+        heads, audio_in = d.get('num_attention_heads', 32), d.get('audio_in_channels', 128)
+        return cls(
+            num_attention_heads=heads, attention_head_dim=d.get('attention_head_dim', 128),
+            in_channels=d.get('in_channels', 128), out_channels=d.get('out_channels') or d.get('in_channels', 128),
+            num_layers=d.get('num_layers', 48), cross_attention_dim=d.get('cross_attention_dim', 4096),
+            norm_eps=d.get('norm_eps', 1e-6), positional_embedding_theta=d.get('rope_theta', 10000.0),
+            positional_embedding_max_pos=(d.get('pos_embed_max_pos', 20), d.get('base_height', 2048),
+                                          d.get('base_width', 2048)),
+            timestep_scale_multiplier=d.get('timestep_scale_multiplier', 1000),
+            av_ca_timestep_scale_multiplier=d.get('cross_attn_timestep_scale_multiplier', 1000),
+            audio_num_attention_heads=d.get('audio_num_attention_heads', 32),
+            audio_attention_head_dim=d.get('audio_attention_head_dim', 64), audio_in_channels=audio_in,
+            audio_out_channels=d.get('audio_out_channels') or audio_in,
+            audio_cross_attention_dim=d.get('audio_cross_attention_dim', 2048),
+            audio_positional_embedding_max_pos=(d.get('audio_pos_embed_max_pos', 20),),
+            frequencies_precision='float64' if d.get('rope_double_precision', True) else 'float32',
+            causal_temporal_positioning=bool(int(d.get('causal_offset', 1))), ff_bias=d.get('ff_bias', True),
+            audio_ff_bias=d.get('audio_ff_bias', True),
+            use_prompt_adaln_single=d.get('use_prompt_adaln_single', True),
+            use_keyframes_abs_pos_embedding=d.get('use_keyframes_abs_pos_embedding', False),
+            perturbed_attn=d.get('perturbed_attn', False))
 
     @property
     def layers(self):
@@ -395,7 +470,7 @@ class LtxTransformer(nn.Module):
         return bias[:, None, None, :]
 
     def forward(self, video, timestep, video_embeds, video_mask=None, audio=None, audio_embeds=None, fps=24.0,
-                return_audio=False, skip_layers=None):
+                return_audio=False, skip_layers=None, keyframes_mask=None):
         """video [B, 128, T, H, W] latents ([B, 128, H, W]: a still, T = 1), timestep [B] = sigma * 1000,
         video_embeds [B, S, 4096] and video_mask [B, S] (bool or 0 / 1: the connector's mask, used for the audio
         text too), audio [B, t, 128] patchified audio latents or None, audio_embeds [B, S, 2048].
@@ -404,7 +479,11 @@ class LtxTransformer(nn.Module):
 
         video_embeds may also be the trainer's cached concatenation [B, S, 4096 + 2048] (the video connector's output,
         then the audio connector's) with audio_embeds None: it is split here, so every caller that passes the cached
-        features as they are (the training step, probes, sweeps, the sampler) reaches both streams' texts."""
+        features as they are (the training step, probes, sweeps, the sampler) reaches both streams' texts.
+
+        keyframes_mask [B, N_video, 1] (LTX-2.5 only; nothing in the trainer passes one): the tokens that encode a
+        single pixel frame get the learned `keyframes_abs_pos_embedding` added after the input projection, as
+        diffusers does."""
         if audio_embeds is None and video_embeds.shape[-1] == self.text_dim + self.audio_text_dim:
             video_embeds, audio_embeds = video_embeds.split([self.text_dim, self.audio_text_dim], dim=-1)
         still = video.ndim == 4
@@ -415,24 +494,27 @@ class LtxTransformer(nn.Module):
         cfg = self.config
         t = torch.as_tensor(timestep, device=device, dtype=torch.float32).reshape(-1).expand(batch)
         vx = self.patchify_proj(video.flatten(2).transpose(1, 2).to(_wdtype(self.patchify_proj)))
+        if keyframes_mask is not None and cfg['use_keyframes_abs_pos_embedding']:
+            marker = (keyframes_mask.to(device) > 0).to(vx.dtype)
+            vx = vx + marker * self.keyframes_abs_pos_embedding.to(vx.dtype)
         v_mod, v_emb = self.adaln_single(t)
-        v_prompt, _ = self.prompt_adaln_single(t)
+        v_prompt = self.prompt_adaln_single(t)[0][:, None] if self.has_prompt_adaln else None
         double = cfg['frequencies_precision'] == 'float64'
         theta = cfg['positional_embedding_theta']
         vb = video_bounds(frames, height, width, fps, device, cfg['causal_temporal_positioning'])
         v_cos, v_sin = rope_tables(vb, cfg['positional_embedding_max_pos'], self.hidden_size, self.heads, theta, double)
         bias = self._text_bias(None if video_mask is None else video_mask.to(device), vx.dtype)
         context = video_embeds.to(device)
-        video_args = (context, bias, v_mod[:, None], v_prompt[:, None], v_cos, v_sin)
+        video_args = (context, bias, v_mod[:, None], v_prompt, v_cos, v_sin)
         ax = audio_args = cross = a_emb = None
         if audio is not None:
             ax = self.audio_patchify_proj(audio.to(device, _wdtype(self.audio_patchify_proj)))
             a_mod, a_emb = self.audio_adaln_single(t)
-            a_prompt, _ = self.audio_prompt_adaln_single(t)
+            a_prompt = self.audio_prompt_adaln_single(t)[0][:, None] if self.has_prompt_adaln else None
             ab = audio_bounds(audio.shape[1], device)
             a_cos, a_sin = rope_tables(ab, cfg['audio_positional_embedding_max_pos'], self.audio_hidden_size,
                                        self.audio_heads, theta, double)
-            audio_args = (audio_embeds.to(device), bias, a_mod[:, None], a_prompt[:, None], a_cos, a_sin)
+            audio_args = (audio_embeds.to(device), bias, a_mod[:, None], a_prompt, a_cos, a_sin)
             # a2v / v2a: scale-shift from the stream's own timestep, the gate from the other stream's sigma
             # (transformer_args.py 415-438); the streams share it
             gate_t = t * (cfg['av_ca_timestep_scale_multiplier'] / cfg['timestep_scale_multiplier'])

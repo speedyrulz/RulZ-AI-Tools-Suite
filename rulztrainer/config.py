@@ -295,6 +295,9 @@ def family_named_in(text: str) -> str | None:
         return "wan22_5b"
     if re.search(r"(^|[^a-z0-9])pan[-_ ]?2", hint):  # IFM/PAN2, PAN2_nvfp4.safetensors, pan2_int8.safetensors
         return "pan2"
+    # Lightricks/LTX-2.5-Diffusers, ltx-2.5-22b-distilled-lora-450-bf16.safetensors, ltx25 (before LTX-2.3's ltx2)
+    if re.search(r"(?<![a-z0-9])ltx[-_ .]?2[-_ .]?5", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
+        return "ltx25"
     # Lightricks/LTX-2.3, ltx-2.3-22b-dev.safetensors, ltx2: the last path part only (a word "ltx" with 2)
     if re.search(r"(?<![a-z0-9])ltx[-_ .]?2", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
         return "ltx2"
@@ -639,6 +642,27 @@ LTX2_MEMORY_GB = {"transformer": {"bf16": 42.0, "fp8": 25.0, "int8": 22.0, "nvfp
                   "text_encoder": {"bf16": 24.4, "fp8": 13.2, "int8": 12.5, "fp4": 9.4},
                   "vae": 2.0}
 
+# LTX-2.5 (Lightricks, rulztrainer.ltx2.loading25): the LTX-2.3 model's successor, trained from its gated diffusers repo
+# (model_source hf; the split Comfy files are not read yet). transformer_full/ is the trainable full model (bf16 about
+# 38 GB); the folder's transformer/ is the distilled DiT and is refused. The text encoder is Gemma 4 Unified (about
+# 24 GB, its transformers need 5.14.1 or later), the VAEs and the vocoder come from the same repo, and samples default
+# to the repo's distilled LoRA (rank 450, 9.7 GB) at strength 1, 8 steps, CFG 1. Lightricks' card says the model was
+# trained on long single-paragraph audio-visual captions and degrades on short prompts. Same settings as LTX-2.3 otherwise.
+# Licence: LTX-2.x Community License Agreement (section 3.5: a LoRA given to anyone comes with written notice that it
+# is subject to the agreement; a company with $10M or more in yearly revenue needs a paid licence from Lightricks).
+MODEL_PRESETS["LTX-2.5"] = "Lightricks/LTX-2.5-Diffusers"
+ARCH_NAMES += ("ltx25",)
+ARCH_DEFAULT_TARGETS["ltx25"] = ARCH_DEFAULT_TARGETS["ltx2"]
+ARCH_FULL_SAMPLE["ltx25"] = ARCH_FULL_SAMPLE["ltx2"]
+LTX25_REPO = "Lightricks/LTX-2.5-Diffusers"
+ARCH_TURBO["ltx25"] = {"repo": LTX25_REPO, "file": "ltx-2.5-22b-distilled-lora-450-bf16.safetensors", "strength": 1.0,
+                       "steps": 8, "cfg": 1.0, "shift": 1.0}
+ARCH_SAMPLE_DEFAULTS["ltx25"] = (ARCH_TURBO["ltx25"]["steps"], ARCH_TURBO["ltx25"]["cfg"])
+# Weight sizes in GB, ESTIMATES from the repo's folder sizes and parameter counts (not measured on a run)
+LTX25_MEMORY_GB = {"transformer": {"bf16": 38.0, "int8": 19.0, "nvfp4": 11.0},
+                   "text_encoder": {"bf16": 24.0, "int8": 12.0, "fp4": 8.0},
+                   "vae": 2.0}
+
 # Suggested starting settings for a family where TrainConfig's own defaults do not fit it (family_run_defaults). They
 # are NOT applied automatically (4.25.0): the README lists them as starting points, and the wizard recommends the
 # rank and learning rate it already knows. Wan 2.2 TI2V-5B:
@@ -662,6 +686,7 @@ ARCH_RUN_DEFAULTS: dict[str, dict] = {
              "sample_frames": 49, "lora_rank": 32, "lora_alpha": 32.0, "learning_rate": 1e-4,
              "timestep_sampling": "reference"},
 }
+ARCH_RUN_DEFAULTS["ltx25"] = ARCH_RUN_DEFAULTS["ltx2"]  # LTX-2.5: the same example (Lightricks' LTX-2.x trainer)
 
 # Weight sizes in GB, ESTIMATES (from the parameter counts, not measured on a run): Wan 2.2 TI2V-5B's DiT is 5.0B
 # parameters (bf16 about 10 GB, int8 about 5 GB, nvfp4 about 3 GB at about 4.5 bits a weight); UMT5-XXL's encoder about
@@ -688,7 +713,7 @@ VIDEO_ARCHS = VIDEO_FAMILIES  # (defined in capabilities.py, with the rest of wh
 # the whole LoRA, batches of photos its feed-forward layers only (still_lora_targets; his "very experimental" mixed
 # recipe). Video only: the whole LoRA on every block.
 STILL_FFN_TARGETS = ("ffn_up_gate", "ffn_down")
-VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49, "wan22_5b": 49, "ltx2": 49}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1, 8k + 1)
+VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49, "wan22_5b": 49, "ltx2": 49, "ltx25": 49}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1, 8k + 1)
 VIDEO_DATA_PRESETS = {"video": "Video only", "photos": "Photos only", "mixed": "Photos + video (mixed)"}
 
 
@@ -1824,7 +1849,7 @@ class TrainConfig:
             self.validate_zimage()
         if self.family() == "sdxl":
             self.validate_sdxl()
-        if self.family() == "ltx2":
+        if self.family() in ("ltx2", "ltx25"):
             self.validate_ltx2()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
@@ -2115,24 +2140,39 @@ class TrainConfig:
                         "Base) unless you mean it", adapter)
 
     def validate_ltx2(self) -> None:
-        """LTX-2.3: audio_loss_weight's range, and its own noise levels as the default (timestep_sampling logit_normal,
-        the general default, becomes reference: Lightricks' shifted logit-normal over the clip's video tokens)."""
+        """LTX-2.3 and LTX-2.5: audio_loss_weight's range, LTX-2.5's model setting (its diffusers repo only), and the
+        family's own noise levels as the default (timestep_sampling logit_normal, the general default, becomes
+        reference: Lightricks' shifted logit-normal over the clip's video tokens)."""
         if not (isinstance(self.audio_loss_weight, (int, float)) and math.isfinite(float(self.audio_loss_weight))
                 and float(self.audio_loss_weight) >= 0.0):
             raise ValueError(f"audio_loss_weight must be 0 or more, got {self.audio_loss_weight!r}")
         from .archs import get_arch
 
+        label = get_arch(self).label
+        if self.family() == "ltx25":
+            from .ltx2.single_file import ltx25_single_file_problem
+
+            problem = ltx25_single_file_problem(self.model_source, self.model_path)
+            if problem is not None:
+                raise ValueError(problem)
+            import logging
+
+            logging.getLogger("rulztrainer").info(
+                "LTX-2.5 was trained on long single-paragraph audio-visual captions (what is seen and what is heard "
+                "in one paragraph) and degrades on short prompts: caption the clips that way. Its LoRAs fall under "
+                "the LTX-2.x Community License Agreement (every saved LoRA names it in its metadata): a company with "
+                "$10M or more in yearly revenue needs a paid licence from Lightricks")
         if self.sample_model_path and get_arch(self).distilled_sample_model(self.sample_model_path):
-            raise ValueError(f"sample_model_path {self.sample_model_path!r} is the distilled LTX-2.3 model, which "
+            raise ValueError(f"sample_model_path {self.sample_model_path!r} is the distilled {label} model, which "
                              "RulZ AI Trainer does not load: clear sample_model_path and use turbo_lora auto: "
-                             "Lightricks' distilled LoRA gives the distilled sampling on the dev model")
+                             "Lightricks' distilled LoRA gives the distilled sampling on the full model")
         if self.timestep_sampling == "logit_normal" and not self.race:
             import logging
 
             logging.getLogger("rulztrainer").info(
-                "timestep_sampling logit_normal -> reference: LTX-2.3 trains on Lightricks' shifted logit-normal noise "
+                "timestep_sampling logit_normal -> reference: %s trains on Lightricks' shifted logit-normal noise "
                 "levels (its mean moves with the clip's video tokens); use timestep_sampling: sigmoid for a plain "
-                "logit-normal draw")
+                "logit-normal draw", label)
             self.timestep_sampling = "reference"
 
     def validate_sdxl(self) -> None:
