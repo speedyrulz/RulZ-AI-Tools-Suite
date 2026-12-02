@@ -620,8 +620,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         return None
 
     # ======================================================================== upload
-    async def confirm_upload(pairs: list[tuple[str | Path, str]], source_label: str) -> tuple[bool, str, bool]:
-        """Show a summary of what will be uploaded. Returns (ok, commit message, create_pr)."""
+    async def confirm_upload(pairs: list[tuple[str | Path, str]], source_label: str,
+                             destination: str | None = None, warn_public: bool = False,
+                             warnings: list[str] | None = None, notes: list[str] | None = None
+                             ) -> tuple[bool, str, bool]:
+        """Show a summary of what will be uploaded. Returns (ok, commit message, create_pr).
+        ``destination``: text for the Destination line when it is not the open folder (a model card goes to the
+        repo root). ``warn_public``: add the public-repo warning. ``warnings``: problems found in a model card;
+        Upload stays disabled until "Upload anyway" is ticked. ``notes``: plain extra lines under the destination."""
         seen: set[str] = set()
         twice = sorted({d for _, d in pairs if d in seen or seen.add(d)})
         if twice:
@@ -635,11 +641,27 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         except Exception:  # noqa: BLE001
             conflicts = set()
         total = await run.io_bound(_local_total, [s for s, _ in pairs])  # thousands of stat calls: not on the loop
-        dest = state['folder'] or '(root)'
+        dest = destination or state['folder'] or '(root)'
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[620px] max-w-[95vw] gap-3'):
             ui.label('Upload').classes('text-lg font-semibold')
             ui.label(f'{len(pairs)} file(s), {hub.human_size(total)} from {source_label}')
             ui.label(f'Destination: {repo_id} / {dest}').classes('rulz-mono text-sm')
+            for note in notes or []:
+                ui.label(note).classes('text-sm rulz-muted')
+            anyway = None
+            if warnings:
+                with ui.column().classes('gap-1 rz-warn w-full'):
+                    for w in warnings:
+                        with ui.row().classes('items-center gap-2 no-wrap'):
+                            ui.icon('warning')
+                            ui.label(w)
+                    ui.label('Fix the card in RulZ AI Trainer and write it again, then upload it.') \
+                        .classes('text-sm')
+                anyway = ui.checkbox('Upload anyway', value=False)
+            if warn_public:
+                with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
+                    ui.icon('warning')
+                    ui.label('This repo is public: anyone can see these files.')
             with ui.scroll_area().classes('max-h-48 w-full rz-box'):
                 for _, d in pairs[:300]:
                     with ui.row().classes('items-center gap-2 no-wrap'):
@@ -656,20 +678,73 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                     f'Upload {pairs[0][1]}')
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
-                ui.button('Upload', icon='upload', on_click=lambda: dialog.submit(True))
+                go_btn = ui.button('Upload', icon='upload', on_click=lambda: dialog.submit(True))
+                if anyway is not None:
+                    go_btn.bind_enabled_from(anyway, 'value')
         ok = await dialog
         return bool(ok), (msg.value if msg else '') or 'Upload files', bool(pr.value) if pr else False
+
+    async def ask_card_upload(card_pairs: list[tuple[Path, str]]) -> bool | None:
+        """The picked files are a RulZ AI Trainer model card: offer to upload it as one. True = as a model card,
+        False = upload the picked files normally, None = cancelled."""
+        names = [d for _, d in card_pairs]
+        images = [d for d in names if d.startswith('images/')]
+        others = [d for d in names if d not in images and d != 'README.md']
+        with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw] gap-3'):
+            ui.label('This is a RulZ AI Trainer model card').classes('text-lg font-semibold')
+            ui.label('It can be uploaded as a model card, with exactly the files the card lists:')
+            with ui.column().classes('gap-0 rz-box w-full'):
+                if 'README.md' in names:
+                    ui.label('README.md').classes('rulz-mono text-sm')
+                for d in others:
+                    ui.label(d).classes('rulz-mono text-sm')
+                ui.label(f'{len(images)} image(s)').classes('rulz-mono text-sm')
+            as_card = ui.checkbox('Upload as model card', value=True)
+            ui.label('A model card goes to the repo root, not the folder you have open. Its README.md replaces '
+                     'the README the repo has now.').classes('text-xs rulz-muted')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat')
+                ui.button('Continue', icon='arrow_forward', on_click=lambda: dialog.submit(bool(as_card.value)))
+        return await dialog  # True / False = as card / normal upload; None = cancelled
 
     async def upload_from_computer() -> None:
         paths = await pick_local('any', 'Upload: choose files and folders')
         if not paths:
             return
         dest_folder = state['folder']
-        pairs = await run.io_bound(hub.local_items_to_uploads, paths, dest_folder)
+        card_dir = await run.io_bound(hub.find_model_card, paths)
+        pairs = None
+        warnings: list[str] = []
+        notes: list[str] = []
+        if card_dir is not None:
+            try:
+                manifest = await run.io_bound(hub.read_card_manifest, card_dir)
+            except ValueError as e:
+                notify_error(f'This looks like a RulZ AI Trainer model card, but it cannot be uploaded: {e}')
+                return
+            card_pairs = hub.card_upload_pairs(card_dir, manifest)
+            as_card = await ask_card_upload(card_pairs)
+            if as_card is None:
+                return
+            if as_card:
+                pairs = card_pairs
+                warnings = await run.io_bound(hub.card_warnings, card_dir, manifest)
+        if pairs is None:
+            pairs = await run.io_bound(hub.local_items_to_uploads, paths, dest_folder)
+            if card_dir is not None:
+                pairs, dropped = hub.drop_card_files(card_dir, pairs)
+                if dropped:
+                    notes.append(f'Left out: {" and ".join(dropped)} (they are never uploaded).')
+            card_dir = None
         if not pairs:
             ui.notify('Nothing to upload (empty folders?)', type='warning')
             return
-        ok, message, create_pr = await confirm_upload(pairs, 'this computer')
+        if card_dir is not None:
+            ok, message, create_pr = await confirm_upload(
+                pairs, 'a model card', destination='(root) - the repo root, not the open folder',
+                warn_public=state['summary'].get('private') is False, warnings=warnings)
+        else:
+            ok, message, create_pr = await confirm_upload(pairs, 'this computer', notes=notes)
         if not ok:
             return
         run_job(f'Upload {len(pairs)} file(s) to {repo_id}', lambda job: fs.upload(pairs, message, create_pr),
