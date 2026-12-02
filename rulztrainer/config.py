@@ -2334,9 +2334,15 @@ class TrainConfig:
             if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
                 raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
         if self.family() != "minimax_h3":
-            if self.sample_end_images:  # (left over from a MiniMax H3 config: the run is as it would be without)
-                import logging
+            import logging
 
+            from .archs import get_arch
+
+            if self.sample_start_images and not getattr(get_arch(self), "i2v", False):  # (left over: as without)
+                logging.getLogger("rulztrainer").warning(
+                    "sample_start_images are ignored: they set the start picture of Wan 2.2 I2V-A14B samples and the "
+                    "first frame of MiniMax H3 (FL2VA) sample clips, and this run is %s", self.family())
+            if self.sample_end_images:  # (left over from a MiniMax H3 config: the run is as it would be without)
                 logging.getLogger("rulztrainer").warning(
                     "sample_end_images are ignored: they set the last frame of MiniMax H3 (FL2VA) sample clips, and "
                     "this run is %s", self.family())
