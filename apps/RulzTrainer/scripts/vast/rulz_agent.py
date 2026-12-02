@@ -537,7 +537,13 @@ def cmd_files(args) -> int:
     if what & {"loras", "all"}:
         picked += [p for p in loras if tag is None or tag in p.name]
     elif "best" in what:  # (a Wan 2.2 A14B best is two files: <job>_best_high_noise / _low_noise)
-        picked += [p for p in loras if lora_stem(p.stem).endswith("_best")]
+        # the run's best and each person's (per-person likeness: <job>_best_<person>, the person key letters and
+        # digits only, never face / body), only right after the job's own name, so a job called "my_best_model" does
+        # not pick its ordinary checkpoints
+        picked += [p for p in loras if lora_stem(p.stem).endswith("_best")
+                   or (lora_stem(p.stem).startswith(d.name)
+                       and (m := re.fullmatch(r"_best_([A-Za-z0-9]+)", lora_stem(p.stem)[len(d.name):])) is not None
+                       and m.group(1).lower() not in ("face", "body"))]
     files = []
     for p in dict.fromkeys(picked):
         st = p.stat()

@@ -103,6 +103,7 @@ class RenderJob:
     context_path: Path | None = None
     # a clip rendered with its sound (a family that makes sound: LTX-2.3), saved as an MP4 beside the animated WebP
     audio: bool = False
+    person: str = ""  # per-person likeness: the person a probe render is of (its key)
     # an image-to-video family (Wan 2.2 I2V-A14B): the start picture (a picture or a video's first frame) it renders from
     start_image: str = ""
 
@@ -1104,6 +1105,13 @@ class Trainer(RaceParallelMixin):
         self.body_scorer = None
         self.copy_checker = None  # copycheck.CopyChecker when copy_check is on
         self.controller = None
+        # per-person likeness (personlikeness.py; LoRA Isolation with two or more people): the people with their
+        # references and prompts (planned before the text cache), their controllers and the aggregate (self.controller
+        # is then the aggregate), each person's (face scorer, body scorer)
+        self.person_plan = None
+        self.person_likeness = None
+        self.person_scorers: dict = {}
+        self.resumed_people = None  # the person controllers' state from a resumed training state
         self.batcher = None
         self.maps = None  # trainmaps.TrainingMaps when training_maps is on
         self.ts_logit_shift = 0.0
@@ -1463,6 +1471,7 @@ class Trainer(RaceParallelMixin):
             prompts += [render_negative(self, "probe"), self.negative_prompt()]
             # probe_checks: rendered, never scored
             prompts += [render_prompt(self, c.prompt, "probe") for c in promptcheck.extra_checks(cfg)]
+            prompts += self._person_probe_prompts()
         if cfg.reward_steps > 0:
             prompts += list(cfg.reward_prompts) + [self.negative_prompt()]
         if cfg.selftrain:
@@ -1788,7 +1797,11 @@ class Trainer(RaceParallelMixin):
         items = self._split_holdout(cfg, items)
         self.look_outliers = self._look_outlier_images(cfg, items)
         if cfg.isolation:
+            raw_checks = list(cfg.probe_checks or [])  # (before the isolation writes them out for the first subject)
             items = self._isolation_prepare(cfg, items)
+            self._plan_people(cfg, raw_checks)
+        else:
+            self._plan_people(cfg, [])  # (a resumed per-person state refuses a run without isolation)
         items = items + clips
         self.edit_pairs = edit_sample_pairs(items) if cfg.has_edit_data() else []
         if self.edit_pairs:
@@ -2057,6 +2070,8 @@ class Trainer(RaceParallelMixin):
                 log.warning("resolution_step_up with a single resolution (%s): nothing to step up to; the stop "
                             "patience still applies", describe_sides(cfg))
             self.controller.enter_stage(self.res_stage)
+            if self.person_likeness is not None:
+                self.person_likeness.enter_stage(self.res_stage)
             log.info("Resolution step-up: %s; next resolution after %d probe(s) without improvement, stop after %d "
                      "at the highest", describe_sides(cfg), cfg.step_up_patience, cfg.step_up_stop_patience)
         elif len(self.sides) > 1:
@@ -2115,8 +2130,8 @@ class Trainer(RaceParallelMixin):
         if self._samples_on() and cfg.sample_before_training and step == 0:
             self.sample_images(model, step)
         at_start = self.controller is not None and step == 0 and self._probe_at_start()
-        if at_start and self.remote is not None:  # the first probe interval (a delegated probe's deadline) starts here
-            self.remote.note_probe_step()
+        if at_start and self.remote is not None and self.person_likeness is None:  # the first probe interval (a
+            self.remote.note_probe_step()  # delegated probe's deadline) starts here; per-person probes stay here
         if at_start and self.probe_worker is not None and self._probe_async_start(step, injected):
             pass  # the baseline renders on the probe GPU while training starts
         elif at_start:  # (also when the probe GPU's process could not take it: it renders here)
@@ -2722,7 +2737,8 @@ class Trainer(RaceParallelMixin):
                         else:  # the process could not take it (closed): this probe renders on the training GPU
                             stop = probe_safely(lambda: self.run_probe(model, step, optimizer, scheduler, injected))
                             model.train()
-                elif self.remote is not None:  # a helper on the user's PC may render this one (or the instance does)
+                elif self.remote is not None and self.person_likeness is None:  # a helper on the user's PC may
+                    # render this one (or the instance does); per-person likeness probes always render here
                     stop = self._remote_probe_round(model, step, optimizer, scheduler, injected, last,
                                                     step in rounds, probe_safely) or stop
                     model.train()
@@ -3147,6 +3163,12 @@ class Trainer(RaceParallelMixin):
                 "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
                 "dp_counts": self.balancer.counts if self.balancer is not None else None,
                 "controller": controller.resume_state() if controller is not None else None,
+                # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
+                # the mode it was saved with; states without the key are single-check runs)
+                "likeness_mode": ("per_person" if getattr(self, "person_likeness", None) is not None
+                                  else "single" if controller is not None else "none"),
+                "people_likeness": (self.person_likeness.resume_state()
+                                    if getattr(self, "person_likeness", None) is not None else None),
                 "id_aligner": align_state, "id_align_opt": align_opt_state, "align_layer": align_layer,
                 "id_loss": id_loss_state,
                 "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
@@ -3444,6 +3466,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_id_loss = st.get("id_loss")
         self.resumed_dp_counts = st.get("dp_counts")
         self.resumed_controller = st.get("controller")
+        self.resumed_people = st.get("people_likeness")  # None in a single-check run's state (and older ones)
         self.resumed_clock = st.get("clock")  # None in states saved before clocks existed
         self._check_experts_state(st.get("experts"), int(st["step"]))
         return int(st["step"])
@@ -3530,7 +3553,40 @@ class Trainer(RaceParallelMixin):
                 ctrl.note_saved_best(float(meta[key]), int(meta["ss_steps"]), kind)
             except (OSError, KeyError, ValueError):  # no such file yet (or not one a probe wrote)
                 continue
+        pl = getattr(self, "person_likeness", None)
+        if pl is not None:
+            self._resume_people(pl)
+            self.status.update(likeness=pl.state())
+            return
         self.status.update(likeness=ctrl.state())
+
+    def _resume_people(self, pl) -> None:
+        """Per-person likeness on resume: each person's controller from the training state (a person it had nothing
+        for starts fresh), and each person's best files in the job folder count too (<job>_best_<person>,
+        _best_face_<person>, _best_body_<person>)."""
+        cfg = self.cfg
+        fresh = pl.load_resume_state(self.resumed_people)
+        if fresh:
+            log.warning("Per-person likeness: the training state has nothing for %s; %s likeness scale, smoothing and "
+                        "best start over", ", ".join(fresh), "its" if len(fresh) == 1 else "their")
+        for key, c in pl.controllers.items():
+            for kind in ("", "face", "body"):
+                name = f"{cfg.job_name}{self._best_tag()}_best{'_' + kind if kind else ''}_{key}.safetensors"
+                meta_key = f"likeness_best_{kind}" if kind else "likeness_best"
+                from . import ckptnames
+
+                # (an expert pair's files carry the same scores; a pair whose files are from different saves: none)
+                meta = ckptnames.checkpoint_metadata(self.job_dir / name, self._trained_experts()
+                                                     if getattr(self, "pair", None) is not None else None)
+                try:
+                    if meta is None:
+                        raise OSError(name)
+                    c.note_saved_best(float(meta[meta_key]), int(meta["ss_steps"]), kind)
+                except (OSError, KeyError, ValueError):
+                    continue
+        log.info("Per-person likeness restored from the training state: %s", ", ".join(
+            f"{k} best {c.best if c.best is None else round(c.best, 1)} at step {c.best_step}"
+            for k, c in pl.controllers.items()))
 
     # ------------------------------------------------------------ sampling
     def _lora_names(self, model, blocks) -> list[str]:
@@ -5428,6 +5484,7 @@ class Trainer(RaceParallelMixin):
         cfg.reward_prompts = [iso.fuse(p, rules) for p in cfg.reward_prompts]
         cfg.selftrain_prompts = [iso.fuse(p, rules) for p in cfg.selftrain_prompts]
         self.isolation = subjects
+        self.isolation_sets, self.isolation_rules = by_ds, rules  # (per-person likeness: _plan_people)
         for s in subjects:
             log.info("LoRA Isolation: %s (%s) trains as '%s'%s; prompt with '%s'", s.trigger, s.kind, s.fused,
                      f", its trigger-free caption says '{s.phrase}'" if s.phrase else ", dropped from the trigger-free "
@@ -5435,6 +5492,62 @@ class Trainer(RaceParallelMixin):
         log.info("LoRA Isolation: %d side-by-side pair item(s) at x%g, DOP on %d item(s) every %d step(s) at x%g",
                  n_pairs, cfg.isolation_pair_weight, n_dop, cfg.dop_every, cfg.dop_weight)
         return items
+
+    def _resumed_likeness_mode(self, cfg) -> str | None:
+        """The likeness mode the resumed training state was saved with ("per_person" / "single"; a state from before
+        per-person checks with a controller: "single"), None for a fresh run and for a state saved without a likeness
+        controller (mode "none", or none saved): undecided."""
+        if not getattr(cfg, "resume_state", ""):
+            return None
+        cached = getattr(self, "_resume_state_cache", None)
+        if isinstance(cached, tuple) and len(cached) == 2 and isinstance(cached[1], dict):
+            st = cached[1]
+        else:
+            st = load_train_state(cfg.resume_state)
+            self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+        mode = str(st.get("likeness_mode") or "")
+        if mode == "none" or (not mode and not st.get("controller")):
+            return None  # saved without likeness probes: nothing decided yet, the run decides now
+        return mode or "single"
+
+    def _plan_people(self, cfg, raw_checks) -> None:
+        """Per-person likeness (personlikeness.py): with LoRA Isolation, two or more people and probes, each person's
+        references, probe prompts and checks, planned before the text cache (their prompts are cached with the rest);
+        the v1 refusals and every reference / prompt problem are start errors. A resumed run keeps the mode its
+        training state was saved with."""
+        from . import personlikeness as PL
+
+        by_ds = (getattr(self, "isolation_sets", None) or {}) if cfg.isolation else {}
+        n_people = PL.count_people(by_ds)  # (the people's file names are checked only once the mode is on)
+        on = PL.mode_on(cfg, n_people)
+        resumed = self._resumed_likeness_mode(cfg)
+        if resumed == "single" and on:
+            log.info("Per-person likeness: the resumed training state was saved with one likeness check over every "
+                     "person's references, so this run carries on with it (a new run gets one check per person)")
+            on = False
+        elif resumed == "per_person" and not on:
+            raise ValueError("The resumed training state was saved with per-person likeness checks (LoRA Isolation, "
+                             "two or more people, probes on, likeness_per_person auto), which this run does not have: "
+                             "resume it with the same datasets, references and settings")
+        if not on:
+            if n_people >= 2 and cfg.probe_every > 0 and cfg.likeness_per_person == "off":
+                log.info("likeness_per_person off: one likeness check over the %d people's references mixed",
+                         n_people)
+            return
+        errors = PL.refusals(cfg, race=getattr(self, "race_base", None) is not None)
+        if errors:
+            raise ValueError("\n".join(errors))
+        if cfg.likeness_curriculum and cfg.likeness_curriculum_framing > 0 and not cfg.likeness_framing:
+            log.info("Per-person likeness: likeness_curriculum_framing is not used in this mode (the curriculum reads "
+                     "the weakest person's smoothed scores; turn likeness_framing on to count lost body renders)")
+        self.person_plan = PL.plan(cfg, by_ds, getattr(self, "isolation_rules", None) or [], raw_checks)
+        for p in self.person_plan:
+            log.info("Per-person likeness: %s: %d face and %d body reference(s); face probe %r; body probe %r%s",
+                     p.key, len(p.face_refs), len(p.body_refs), p.face_prompt, p.body_prompt,
+                     f"; {len(p.checks)} prompt-check prompt(s)" if p.checks else "")
+        log.info("Per-person likeness on for %d people: probe time grows with the number of people (about %dx the probe "
+                 "renders and scoring of one person, plus each face render scored against the others for bleed)",
+                 len(self.person_plan), len(self.person_plan))
 
     def _dop_job(self, cfg, batch, latents, cur_step: int, gen, shift: float, tokens: int, step_sigma=None):
         """The step's trigger-free pass for a batch, drawn in the main thread with the run's random streams: (the
@@ -5598,12 +5711,16 @@ class Trainer(RaceParallelMixin):
         if self.face_scorer is None and self.body_scorer is None:
             log.warning("Likeness probes need face_refs and/or body_refs (with the scoring packages); probes disabled")
             return None
-        if not (cfg.probe_face_prompt or cfg.probe_body_prompt):
+        plan = getattr(self, "person_plan", None)
+        if not (cfg.probe_face_prompt or cfg.probe_body_prompt) and not plan:
             log.warning("Likeness probes need a face and/or body probe prompt; probes disabled")
             return None
         from .likeness import LikenessController, classify_counts, face_area_fractions
 
-        ctrl = LikenessController(cfg, **self._controller_ceilings())
+        if plan:  # per-person likeness: the aggregate decides for the run (the person controllers beside it)
+            ctrl = self._make_person_likeness(plan)
+        else:
+            ctrl = LikenessController(cfg, **self._controller_ceilings())
         if cfg.likeness_curriculum:
             detector = self._buffalo_detector() if self.face_scorer is not None else None
             if detector is None:
@@ -5622,6 +5739,67 @@ class Trainer(RaceParallelMixin):
                  every, "+".join(k for k, p in (("face", cfg.probe_face_prompt), ("body", cfg.probe_body_prompt)) if p),
                  cfg.likeness_track_best, cfg.likeness_patience, cfg.likeness_lr_control, cfg.likeness_curriculum)
         return ctrl
+
+    def _person_probe_prompts(self) -> list[str]:
+        """Per-person likeness: every person's probe and prompt-check prompts as the text cache holds them."""
+        from . import personlikeness as PL
+        from . import promptcheck
+
+        out = []
+        for p in getattr(self, "person_plan", None) or []:
+            pcfg = PL.person_config(self.cfg, p)
+            out += [render_prompt(self, x, "probe") for x in (p.face_prompt, p.body_prompt) if x]
+            out += [render_prompt(self, c.prompt, "probe") for c in promptcheck.extra_checks(pcfg)]
+        return out
+
+    def _make_person_likeness(self, plan):
+        """Per-person likeness: each person's scorers (shallow copies of the run's with that person's references: the
+        models load once), its controller and the aggregate (returned: it is self.controller). The run's own scorers
+        then refuse to score (they hold everyone's references mixed); they stay the dataset's detectors."""
+        from . import personlikeness as PL
+
+        scorers, ceilings, status = {}, {}, {}
+        for p in plan:
+            face = body = None
+            if self.face_scorer is not None and p.face_refs:
+                self.status.update(stage=f"face references of {p.key}")
+                face = PL.scorer_copy(self.face_scorer, p.face_refs)
+                if not face.refs:
+                    log.warning("Per-person likeness: no face found in any face reference of %s; no face score for "
+                                "it", p.key)
+                    face = None
+                elif getattr(face, "gold", None) is not None and getattr(face, "gold_refs", None) is None:
+                    face.gold = None  # (the copy's own attribute: the run's scorer and the others keep theirs)
+                    log.warning("Per-person likeness: the gold face scorer found no usable reference face of %s; its "
+                                "probes judge with ArcFace alone (no gold face in its decisions)", p.key)
+            if self.body_scorer is not None and p.body_refs:
+                self.status.update(stage=f"body references of {p.key}")
+                body = PL.scorer_copy(self.body_scorer, p.body_refs)
+                if not body.ready:
+                    log.warning("Per-person likeness: no usable body in any body reference of %s; no body score "
+                                "for it", p.key)
+                    body = None
+            if not ((face is not None and p.face_prompt) or (body is not None and p.body_prompt)):
+                raise ValueError(f"Per-person likeness: {p.fused} has nothing to be scored on: "
+                                 f"{len(p.face_refs)} face reference(s) ({'usable' if face is not None else 'none usable'}"
+                                 f", face probe prompt {'set' if p.face_prompt else 'empty'}) and {len(p.body_refs)} "
+                                 f"body reference(s) ({'usable' if body is not None else 'none usable'}, body probe "
+                                 f"prompt {'set' if p.body_prompt else 'empty'}). Tick photos where its face or body "
+                                 f"shows, or give it a probe prompt, {PL.OFF_HINT}")
+            scorers[p.key] = (face, body)
+            ceilings[p.key] = PL.ceilings_of(face, body)
+            status[p.key] = {"fused": p.fused, "face_refs": len(face.refs) if face is not None else 0,
+                             "body_refs": getattr(body, "ref_count", 0) if body is not None else 0,
+                             "face_ref_similarity": getattr(face, "ref_self_similarity", None),
+                             "body_ref_similarity": getattr(body, "ref_self_similarity", None),
+                             "face_prompt": p.face_prompt, "body_prompt": p.body_prompt}
+        for base, kind in ((self.face_scorer, "face"), (self.body_scorer, "body")):
+            if base is not None:
+                PL.guard_scorer(base, kind)
+        self.person_scorers = scorers
+        self.person_likeness = PL.PersonLikeness(self.cfg, plan, ceilings)
+        self.status.update(likeness_people=status)
+        return self.person_likeness.aggregate
 
     def _setup_alignment(self, cfg, items) -> None:
         """Attention localization / identity alignment: taps on every model copy, the trigger's token positions in
@@ -6662,6 +6840,8 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         out_dir = self.job_dir / "probes"
         out_dir.mkdir(exist_ok=True)
+        if getattr(self, "person_likeness", None) is not None and not tag and not n_seeds:
+            return self._person_probe_jobs(step, out_dir, n_slots)
         jobs = []
         for kind, prompt in (("face", cfg.probe_face_prompt), ("body", cfg.probe_body_prompt)):
             if not prompt:
@@ -6697,20 +6877,21 @@ class Trainer(RaceParallelMixin):
                                       frames=render_frames(self, "probe"), shown=c.prompt))
         return jobs
 
-    def _probe_frame(self, path, expect: str) -> dict | None:
+    def _probe_frame(self, path, expect: str, scorers: tuple | None = None) -> dict | None:
         """One probe render's frame for the prompt check (promptcheck.frame_of), from the scorers that are there: the
         face scorer's boxes (the ones its score was just taken from, when it scored this render) and the body
         scorer's pose landmarks. A headshot needs the face alone. None when nothing can be told; never raises (a
-        probe must not fail on the check)."""
+        probe must not fail on the check). scorers: (face, body) to read with instead of the run's (a person's)."""
         from . import promptcheck
         from .facesim import image_size
 
+        face_scorer, body_scorer = scorers if scorers is not None else (self.face_scorer, self.body_scorer)
         try:
             size = image_size(path)
             faces = pose = None
-            if self.face_scorer is not None and hasattr(self.face_scorer, "boxes"):
-                faces = self.face_scorer.boxes(path)
-            source = getattr(self.body_scorer, "pose", self.body_scorer)  # the anchored scorers keep the pose model
+            if face_scorer is not None and hasattr(face_scorer, "boxes"):
+                faces = face_scorer.boxes(path)
+            source = getattr(body_scorer, "pose", body_scorer)  # the anchored scorers keep the pose model
             if (expect != "headshot" or faces is None) and hasattr(source, "landmarks"):
                 found = source.landmarks(path)
                 if found is not None:
@@ -6731,6 +6912,8 @@ class Trainer(RaceParallelMixin):
         checked prompt's renders for the prompt check, into seeds["frames"] ({prompt name: [frame per seed]})."""
         from . import promptcheck
 
+        if getattr(self, "person_likeness", None) is not None:
+            return self._score_person_probe(jobs, images, step, check)
         specs = {c.name: c for c in promptcheck.checks(self.cfg)} if check else {}
         frames: dict[str, list] = {}
         seeds: dict[str, list] = {"face": [], "body": []}
@@ -6760,6 +6943,97 @@ class Trainer(RaceParallelMixin):
         face = sum(face_scores) / len(face_scores) if face_scores else None
         body = sum(body_scores) / len(body_scores) if body_scores else None
         return face, body, seeds
+
+    # ------------------------------------------------------------ per-person likeness (personlikeness.py)
+    def _person_probe_jobs(self, step: int, out_dir: Path, n_slots: int = 1) -> list:
+        """Per-person likeness: each person's face and body probes (with that person's scorer and prompt), the same
+        seeds for everyone, then each person's prompt-check prompts; every job tagged with its person. Images:
+        probes/step<NNNNNN>_<person>_<kind>_<K>.png and step<NNNNNN>_<person>_check-<name>_<K>.png."""
+        from . import promptcheck
+        from .likeness import probe_body_size, probe_seed_count
+
+        cfg, pl = self.cfg, self.person_likeness
+        jobs = []
+        n_check = max(1, int(cfg.probe_check_seeds))
+        for key in pl.order:
+            pcfg = pl.controllers[key].cfg
+            face_sc, body_sc = self.person_scorers.get(key, (None, None))
+            for kind, prompt, scorer in (("face", pcfg.probe_face_prompt, face_sc),
+                                         ("body", pcfg.probe_body_prompt, body_sc)):
+                if not prompt or scorer is None:
+                    continue
+                w, h = (cfg.probe_size, cfg.probe_size) if kind == "face" else probe_body_size(cfg.probe_size)
+                n = probe_seed_count(cfg, step)  # more at step 0: each person's own scale's zero
+                for k in range(n):
+                    jobs.append(RenderJob(render_prompt(self, prompt, "probe"), w, h, cfg.probe_steps, cfg.probe_cfg,
+                                          cfg.probe_seed + k,
+                                          out_dir / f"{self._image_prefix()}step{step:06d}_{key}_{kind}_{k}.png",
+                                          f"probe {key} {kind} seed {k + 1}/{n} at step {step}" if n_slots == 1
+                                          else f"probe {key} {kind} seed {k + 1}/{n}", kind,
+                                          frames=render_frames(self, "probe"), shown=prompt, person=key))
+            if face_sc is None and body_sc is None:
+                continue
+            for c in promptcheck.extra_checks(pcfg):
+                w, h = (cfg.probe_size, cfg.probe_size) if c.kind == "face" else probe_body_size(cfg.probe_size)
+                for k in range(n_check):
+                    jobs.append(RenderJob(render_prompt(self, c.prompt, "probe"), w, h, cfg.probe_steps, cfg.probe_cfg,
+                                          cfg.probe_seed + k,
+                                          out_dir / f"{self._image_prefix()}step{step:06d}_{key}_check-{c.name}_{k}.png",
+                                          f"prompt check {key} {c.name} seed {k + 1}/{n_check} at step {step}"
+                                          if n_slots == 1 else f"prompt check {key} {c.name} seed {k + 1}/{n_check}",
+                                          f"check:{c.name}", frames=render_frames(self, "probe"), shown=c.prompt,
+                                          person=key))
+        return jobs
+
+    def _score_person_probe(self, jobs: list, images: list[str], step: int, check: bool = True):
+        """Per-person likeness: score each render with its own person's scorers (and its framing for that person's
+        prompt check), and each face render with every other person's face scorer (bleed, logged only). Returns (None,
+        None, {"people": {person: (face, body, images, seeds)}, "bleed": {"A>B": mean raw percent}})."""
+        from . import promptcheck
+
+        pl = self.person_likeness
+        self.status.update(stage=f"scoring probes (step {step})")
+        out, bleed = {}, {}
+        for key in pl.order:
+            face_sc, body_sc = self.person_scorers.get(key, (None, None))
+            mine = [(job, p) for job, p in zip(jobs, images) if job.person == key]
+            if not mine:
+                continue
+            specs = {c.name: c for c in promptcheck.checks(pl.controllers[key].cfg)} if check else {}
+            frames: dict[str, list] = {}
+            seeds: dict[str, list] = {"face": [], "body": []}
+            # gold only with this person's own gold references (the shared model alone scores nothing)
+            gold = (face_sc is not None and getattr(face_sc, "gold", None) is not None
+                    and getattr(face_sc, "gold_refs", None) is not None)
+            if gold:
+                seeds["gold"] = []
+            framing = (face_sc or self.face_scorer, body_sc or self.body_scorer)  # (the run's detect, never score)
+            for job, p in mine:  # scoring stays in this thread: the scorers are not shared across threads
+                if job.kind == "face" and face_sc is not None:
+                    sc = face_sc.score(p, step, 0, gold=gold, qc=True)
+                    if sc.skipped:
+                        log.info("Probe step %d: %s face left unscored (%s)", step, Path(p).name, sc.skipped)
+                    seeds["face"].append(sc.percent)
+                    if gold:
+                        seeds["gold"].append(sc.gold_percent)
+                    for other in pl.order:  # bleed: this person's render against the others' faces
+                        other_sc = self.person_scorers.get(other, (None, None))[0]
+                        if other != key and other_sc is not None:
+                            bleed.setdefault(f"{key}>{other}", []).append(other_sc.score(p, step, 0, qc=True).percent)
+                elif job.kind == "body" and body_sc is not None:
+                    seeds["body"].append(body_sc.score(p)[0])
+                spec = specs.get(job.kind[6:] if job.kind.startswith("check:") else job.kind)
+                if spec is not None and spec.expect:
+                    frames.setdefault(spec.name, []).append(self._probe_frame(p, spec.expect, framing))
+            if any(f is not None for group in frames.values() for f in group):
+                seeds["frames"] = frames
+            face_scores = [v for v in seeds["face"] if v is not None]
+            body_scores = [v for v in seeds["body"] if v is not None]
+            out[key] = (sum(face_scores) / len(face_scores) if face_scores else None,
+                        sum(body_scores) / len(body_scores) if body_scores else None, [p for _, p in mine], seeds)
+        from .likeness import mean_of
+
+        return None, None, {"people": out, "bleed": {pair: mean_of(v) for pair, v in bleed.items()}}
 
     def run_probe(self, model, step, optimizer, scheduler, injected, ema=None, sync_replicas: bool = True) -> bool:
         """Render + score probes, update the controller, apply its actions. Returns True to stop training.
@@ -6826,6 +7100,10 @@ class Trainer(RaceParallelMixin):
         on_probe = getattr(optimizer, "on_probe", None)
         if on_probe is None or self.controller is None:
             return
+        if getattr(self, "person_likeness", None) is not None and getattr(self, "likeness_stale", False):
+            log.info("Keel lookahead: no decision at this probe (a person has no usable likeness score), so the "
+                     "weights are neither anchored nor pulled back")
+            return
         weights = None
         if scored is not None:
             weights = {p: d["params"][part] for name, d in scored.items()
@@ -6849,6 +7127,8 @@ class Trainer(RaceParallelMixin):
         later than the step it scored). Returns True to stop training."""
         from .likeness import append_record, apply_lr_ratio
 
+        if getattr(self, "person_likeness", None) is not None:
+            return self._probe_finish_people(step, images, seeds, took, optimizer, scheduler, injected, now)
         cfg = self.cfg
         now = step if now is None else now
         self.last_probe = (face, body, images, seeds)
@@ -6958,6 +7238,122 @@ class Trainer(RaceParallelMixin):
 
         probes.append(asdict(rec))
         self.status.update(probes=probes[-500:], likeness=self.controller.state(), stage="training")
+        self._save_history()
+        return bool(actions.get("stop"))
+
+    def _save_likeness_best(self, injected, step: int, name: str, meta: dict) -> str:
+        """A best checkpoint of the per-person likeness (the run's, or a person's) into the job folder, through
+        _save_adapter (an expert pair writes one file per trained expert). Returns the files written, for the log."""
+        files = self._save_adapter(injected, self.job_dir / name,
+                                   {"ss_steps": str(step), **meta, **arch_metadata(self.arch)}, self.cfg.lora_save_dtype)
+        self._note_saved(files)
+        return self._shown_files(files)
+
+    def _probe_finish_people(self, step, images, seeds, took: str, optimizer, scheduler, injected,
+                             now: int | None = None) -> bool:
+        """_probe_finish for per-person likeness: every person's controller, then the aggregate on the weakest
+        person's scores; one likeness.jsonl row (the weakest's measured fields, the run's decisions, every person's
+        record, the bleed); each person's best saves; the run's actions from the aggregate. Returns True to stop."""
+        from . import personlikeness as PL
+        from .likeness import apply_lr_ratio
+
+        cfg, pl = self.cfg, self.person_likeness
+        now = step if now is None else now
+        seeds = seeds or {}
+        self.last_probe = (None, None, images, seeds)
+        res = pl.update(step, seeds.get("people") or {}, images, seeds.get("bleed"))
+        flat, actions = res.flat, res.actions
+        self.likeness_stale = bool(res.missing)  # the aggregate sat this round out: nothing may read it as fresh
+        self.last_probe_rec, self.last_probe_step = flat, step
+        face_model = getattr(self.face_scorer, "model_name", "buffalo_l") if self.face_scorer is not None else ""
+        for rec in [flat, *res.records.values()]:
+            if self.remote is not None:  # (probes render here in this mode: the instance)
+                rec.rendered_on = self.probe_rendered_on
+            if rec.gold is not None or rec.gold_norm_ema is not None:
+                rec.gold_name = self._gold_backend_name()
+            rec.face_model = face_model
+            if self.body_scorer is not None:
+                rec.body_score = cfg.body_score
+        copy_note = self._copy_probe(flat, [p for p in images if "_check-" not in Path(p).name])
+        row = PL.merged_row(flat, res.records, res.weakest, res.bleed)
+        PL.append_row(self.job_dir, row)
+        fmt = lambda v: "n/a" if v is None else f"{v:.1f}%"  # noqa: E731
+        if not getattr(self, "_people_banner_done", False):
+            self._people_banner_done = True
+            log.info("Per-person likeness: %d people (%s), each on its own scale with its own best checkpoint; the run's "
+                     "best, early stop, lr control, curriculum and step-up follow the weakest person's smoothed "
+                     "combined score", len(pl.order), ", ".join(pl.order))
+            for key in pl.order:
+                if pl.controllers[key].normalize:
+                    log.info("Likeness scale of %s: %s", key, pl.controllers[key].describe_scale())
+        for key, rec in res.records.items():
+            c = pl.controllers[key]
+            log.info("Probe step %d [%s]: face %s body %s (normalized %s / %s, combined %s) | ema normalized %s / %s, "
+                     "combined %s | best %s @%s", step, key, fmt(rec.face), fmt(rec.body), fmt(rec.face_norm),
+                     fmt(rec.body_norm), fmt(rec.combined), fmt(rec.face_norm_ema), fmt(rec.body_norm_ema),
+                     fmt(rec.combined_ema), fmt(rec.best), rec.best_step)
+            if rec.body_missing:
+                log.info("Body probe framing step %d [%s]: %d of %d renders show no measurable body", step, key,
+                         rec.body_missing, rec.body_probes)
+            if rec.prompt_check:
+                from . import promptcheck
+
+                log.info("Prompt check step %d [%s]: %s", step, key, promptcheck.describe(rec.prompt_check))
+            if rec.best_held:
+                log.info("Best checkpoint of %s held back at step %d: %.0f%% of its renders keep their prompt's frame, "
+                         "under likeness_best_min_kept %.0f%%", key, step, 100 * (c.last_kept or 0.0),
+                         100 * cfg.likeness_best_min_kept)
+            if c.has_gold:
+                log.info("Gold face (%s) step %d [%s]: %s (normalized %s) | ema %s vs ArcFace %s%s", self._gold_label(),
+                         step, key, fmt(rec.gold), fmt(rec.gold_norm), fmt(rec.gold_norm_ema), fmt(rec.face_norm_ema),
+                         " | its decisions follow the gold face" if rec.gold_select else "")
+        log.info("Probe step %d: the run follows the weakest person, %s%s | combined %s | best %s @%s | lr x%.2f | "
+                 "face bias %+.2f (%s)", step, res.weakest,
+                 f" (decisions wait: no usable score for {', '.join(res.missing)})" if res.missing else "",
+                 fmt(flat.combined_ema), fmt(flat.best), flat.best_step, flat.lr_factor, flat.face_bias, took)
+        if res.bleed:
+            log.info("Bleed step %d (logged only: a person's face renders against another's face references, raw): %s",
+                     step, ", ".join(f"{pair} {fmt(v['raw'])} (step 0 {fmt(v['step0'])})"
+                                     for pair, v in res.bleed.items()))
+        if flat.best_held:
+            log.info("Run's best checkpoint held back at step %d: a person's prompt check is under "
+                     "likeness_best_min_kept %.0f%%", step, 100 * cfg.likeness_best_min_kept)
+        if copy_note:
+            log.info("Copy check step %d: %s", step, copy_note)
+        if "step_up" in actions:
+            pl.enter_stage(actions["step_up"])  # every person enters the stage the run does
+            if step < cfg.steps:
+                log.info("Resolution step-up: stage %d stalled for %d probe(s) (stage best %s, the weakest person's)",
+                         flat.stage + 1, flat.stage_since_improve, fmt(flat.stage_best))
+                self._enter_stage(actions["step_up"], now)
+        best_tag = self._best_tag()
+        if actions.get("save_best"):
+            path = self._save_likeness_best(injected, step, f"{cfg.job_name}{best_tag}_best.safetensors",
+                                            {"likeness_best": f"{flat.best:.2f}", "likeness_weakest": res.weakest})
+            log.info("New best likeness %.1f%% (the weakest person, %s) at step %d -> %s", flat.best, res.weakest, step,
+                     path)
+        for key, act in res.person_actions.items():
+            rec, c = res.records[key], pl.controllers[key]
+            if act.get("save_best"):
+                path = self._save_likeness_best(injected, step, f"{cfg.job_name}{best_tag}_best_{key}.safetensors",
+                                                {"likeness_best": f"{rec.best:.2f}", "likeness_person": key})
+                log.info("New best likeness of %s %.1f%% at step %d -> %s", key, rec.best, step, path)
+            for kind in ("face", "body"):
+                if act.get(f"save_best_{kind}"):
+                    score = c.part_best[kind][0]
+                    path = self._save_likeness_best(
+                        injected, step, f"{cfg.job_name}{best_tag}_best_{kind}_{key}.safetensors",
+                        {f"likeness_best_{kind}": f"{score:.2f}", "likeness_person": key})
+                    log.info("New best %s likeness of %s %.1f%% at step %d -> %s", kind, key, score, step, path)
+        if "lr_ratio" in actions:
+            apply_lr_ratio(optimizer, scheduler, actions["lr_ratio"])
+            log.info("Likeness lr control (the weakest person): factor now x%.2f (lr %.2e)", flat.lr_factor,
+                     current_lr(optimizer, scheduler))
+        if "face_bias" in actions and self.batcher is not None:
+            self._apply_face_bias(actions["face_bias"])
+        probes = self.status.data.get("probes", [])
+        probes.append(row)
+        self.status.update(probes=probes[-500:], likeness=pl.state(), stage="training")
         self._save_history()
         return bool(actions.get("stop"))
 
@@ -7441,6 +7837,10 @@ class Trainer(RaceParallelMixin):
             return
         samples = bool(cfg.sample_prompts) and cfg.sample_every > 0
         probes = self.controller is not None and cfg.probe_every > 0
+        if probes and getattr(self, "person_likeness", None) is not None:
+            probes = False
+            log.info("Remote render: per-person likeness probes render here, never on a helper (v1)%s",
+                     "; samples may still go to one" if samples else "")
         why = ("a race switches configurations at each probe" if self.race_rows is not None else
                "a fine-tune has no LoRA to copy" if self.ft is not None else
                f"multi_gpu {cfg.multi_gpu} uses both GPUs already" if cfg.multi_gpu != "off" else
@@ -7995,6 +8395,13 @@ class Trainer(RaceParallelMixin):
                 from .facesim import score_samples
                 from dataclasses import asdict
 
+                if getattr(self, "person_likeness", None) is not None:
+                    rows = self._score_samples_people(paths, step)
+                    self.status.data["face_scores"] = self.status.data.get("face_scores", []) + rows
+                    self._save_history()
+                    self.status.update(stage="training")
+                    free_cuda()
+                    return
                 scores = score_samples(self.face_scorer, paths, step, self.job_dir, self.body_scorer,
                                        cfg.face_weight, cfg.body_weight, scale=self._likeness_scale())
                 self.status.data["face_scores"] = self.status.data.get("face_scores", []) + [asdict(s) for s in scores]
@@ -8003,6 +8410,14 @@ class Trainer(RaceParallelMixin):
                 log.warning("Similarity scoring failed: %s", e)
         self.status.update(stage="training")
         free_cuda()
+
+    def _score_samples_people(self, paths: list, step: int) -> list[dict]:
+        """Per-person likeness: each sample scored against the person its prompt names (else unscored)."""
+        from . import personlikeness as PL
+
+        pl, cfg = self.person_likeness, self.cfg
+        return PL.score_samples(paths, step, cfg.sample_prompts, list(pl.people.values()), self.person_scorers,
+                                pl.controllers, cfg.face_weight, cfg.body_weight, self.job_dir)
 
     def _make_face_scorer(self):
         cfg = self.cfg
