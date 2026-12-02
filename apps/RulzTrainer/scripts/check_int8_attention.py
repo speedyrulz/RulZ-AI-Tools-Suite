@@ -116,6 +116,7 @@ def main(argv=None) -> int:
             if not n:
                 print("The LoRA matches no layer of this model.", file=sys.stderr)
                 return 2
+            lora_mod.set_extras_enabled(model, True)  # attached extras start switched off, as in the trainer
         model.eval()
         vae = arch.get_vae(cfg, mdir)
 
