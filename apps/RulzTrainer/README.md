@@ -1110,6 +1110,29 @@ covers training steps only: a sample or probe render that hits the error still f
 of torch.compile's cache keys from v3.6.2 on, so a run with another backend never gets the first one's graphs back
 from the compile cache (older cache files compile once more).
 
+### INT8 attention in MiniMax-H3-Image samples (`sample_int8_attention`)
+
+The MiniMax-H3-Image files from Comfy-Org carry `attn.comfy_attention.config` = `comfy_kitchen_int8` in each of the 50
+blocks (not in the token refiner), so ComfyUI runs those blocks' attention through comfy-kitchen's INT8 kernel
+(NVIDIA's: Q and K rotated and quantized to int8, V to int8, the softmax weights to uint8, the softmax in fp32). With
+`sample_int8_attention: true` (Train tab, Attention kernel: "INT8 attention in samples (H3 Image)"; off by default)
+samples, probes, LoRA tests and remote renders of such a file use the same kernel in the same blocks, so a sample
+matches the same seed in ComfyUI more closely. Fizgig measured 22 dB (PSNR) against ComfyUI without it and 27 dB with
+it; no such measurement has been made here yet. `scripts/check_int8_attention.py` renders once with and once without
+it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it before turning the setting on.
+
+- Needs the optional package `comfy-kitchen` (`pip install comfy-kitchen`, version 0.2.42 has Windows and Linux CUDA
+  wheels) and an NVIDIA GPU of compute capability 7.5 or newer. Without them the log says so once and samples use
+  normal attention; the run never fails because of it. A kernel error while rendering also drops back to normal
+  attention for the rest of the process, with one warning.
+- Training is unchanged. Only the render path switches it on, for the length of one sample, on the block attention
+  layers the file names; a training step takes the normal attention even in the same process, and torch.compile keeps
+  its training graphs (a render with the setting on compiles one more graph per sample size).
+- It does nothing for a folder or any other model, and nothing for a file without that config (the log says so once).
+- The kernel is approximate (about 1.6% relative error per call): the picture differs a little from the setting-off
+  render by design, as ComfyUI's does. The CPU tests check the switching and fallbacks with a pure-torch stand-in of the
+  maths (`rulztrainer/int8_attention.py`, `reference()`), not the real kernel, which needs a GPU: untested here.
+
 ## Settings a model cannot use
 
 Since 3.26.0, picking a model in the WebUI greys out the settings that model cannot use, on the Train tab and in the
@@ -1225,6 +1248,16 @@ one is saved; 0 (the default) keeps them all. The final file (`<job>.safetensors
 files (and the ones it resumed from): a job name used again no longer makes each new save give way to the old run's
 higher-numbered files, and a fresh run leaves an earlier run's files alone. The WebUI's *Checkpoints to keep* field is
 in Saving & samples.
+
+**Keep newest N for a finished run.** On the Previous Runs tab, tick one run and press *Keep newest N...*, give a number
+and confirm the dialog, which says how many files and GB will be moved. The step checkpoints beyond the newest N of each
+set (named as above, with a fine-tune's `_r<rank>` files and a Wan expert pair going together) are moved, not deleted,
+into `_trimmed_<YYYYmmdd-HHMMSS>/` inside the job folder: Linux, Docker and vast.ai have no Recycle Bin. Delete that
+folder to free the space, or move the files back. The final file, the best files (`_best`, `_best_face`, `_best_body`,
+`_holdout_best`), the state folders and every file that is not a step checkpoint stay. A job that is running or waiting
+in the queue is refused. The logic is `rulztrainer/trim.py` (`trim_checkpoints`, which also gives a dry-run plan). It
+counts every step file in the folder, so for a job name used again the older run's files are counted too. Not tried in the
+WebUI on a real run yet.
 
 **What a saved file's metadata says (since 4.7.0).** Every LoRA, LoKr and extracted fine-tune file carries the
 standard kohya `ss_*` training keys (`ss_seed`, `ss_learning_rate`, `ss_lr_scheduler`, `ss_optimizer`,
@@ -1605,6 +1638,40 @@ shows each picture's steered weights, and the log line says how many pictures ar
 
 What to compare it against: the same run with `region_class_weights`, and the same run with neither. Runs with the
 same settings and seed have differed by up to 15 points here, so one run of each shows little.
+
+## Element boost (experimental, off by default)
+
+After Fizgig's Element boost. Early in the run the chosen areas of each picture count `element_boost_weight` times as
+much in the loss. The boost comes in stretches (several boosted ones, then a normal one) and ends at a limit; the rest of
+the run trains as normal. Set `element_boost: true` (WebUI: Train tab, next to the region class weights). It is off in
+every existing config.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `element_boost_weight` | 9 | the boosted areas' loss weight (Fizgig's 9); each picture's weights are then rescaled to mean 1, so the loss scale is unchanged |
+| `element_boost_areas` | `face,hair` | any of `face`, `hair`, `skin` (the parts parser's face skin, hair and body skin) |
+| `element_boost_cycle_on` / `_off` | 3 / 1 | boosted stretches in a row, then normal ones (`_off: 0` = boosted until the limit) |
+| `element_boost_until_epochs` / `_steps` | 12 / 600 | the boost ends after this epoch or step, whichever comes first (0 = no limit) |
+
+With a limit, a stretch is the limit cut into 12 equal blocks of steps (never longer than an epoch): 50 steps each at
+the defaults on a 62 picture set, so the boost runs 150 steps, rests 50, runs 150, rests 50, and ends at step 600. With
+no limit a stretch is an epoch. The schedule is worked out from the completed step count alone, so a resumed run
+carries on where it was. The log has one line when the boost turns on, off or ends.
+
+What it leaves alone: regularisation pictures (`reg_dir`), LoRA Isolation's side-by-side pairs, a picture in which no
+face was found, and clips. It needs the parts maps (MediaPipe, built once, as for the region watch); if the parser
+cannot start the boost is off for the run and the log says so. It is refused together with `region_weights`,
+`region_class_weights`, `region_steer`, Hull's `hull_regions: parts` and a `race_parallel` race; a configuration race
+can set it per row. Only pictures in buckets of 0.75 MP or more are boosted, as in Fizgig (a small face is a patch or
+two wide below that, and boosting it teaches pixelation): a run mixing 0.25, 0.5, 0.75 and 1 MP boosts only its 0.75 and
+1 MP batches. If no training size reaches 0.75 MP the start check warns that the boost will never act.
+
+Like Fizgig, the schedule counts batches (its `global_step`, 0 at the first), not optimizer steps: with gradient
+accumulation 4 the 600 step limit is 150 optimizer steps.
+
+Differences from Fizgig: it boosts the largest detected face's soft oval (its "head" is that oval grown over the hair);
+this boosts the parser's classes of every person in the picture. **Not tested on a real run**: the schedule, the map
+and the refusals have unit tests (`tests/test_elementboost.py`), nothing has trained with it.
 
 ## Region sweeps and held-out photos (experimental)
 
@@ -3545,6 +3612,12 @@ Fizgig measured on Krea 2: a LoRA *extracted* from a fine-tune beat one *trained
 dataset, and rank 64 was indistinguishable from the full 26 GB checkpoint at about 0.5 GB. The full-rank phase does
 the work; extraction is one SVD per layer. Unmeasured here.
 
+**Learning rate in the wizard.** A fine-tune is recommended 1e-5 with Adafactor, except Z-Image and MiniMax-H3-Image,
+which get 5e-5 with Adafactor (also after Fizgig; the Train tab's check does not warn about those two). For
+MiniMax-H3-Image, Fizgig's pod test (a 53-photo person set at 0.25 MP) found 3e-5 kept the pictures clean but barely
+moved the face in 6 epochs, and 5e-5 had the face by epoch 4: 5e-5 is its Fine-tune preset. Not tested in RulZ AI
+Trainer. A LoRA on that model is not changed.
+
 **How it fits one card.** The model stays as it was loaded (its int8 / nvfp4 trunk, or bf16). The target layers (the
 same `lora_targets` / `lora_blocks` / `train_text_embedder` as a LoRA's) are grouped into *components*, one Linear
 name across every block (every block's attention query, say), and the components are packed into *windows* of what
@@ -4719,8 +4792,8 @@ and measured here, so the rest are things to try, not defaults):
   faster on a card of 40 GB or more (23.4 GB at 0.25 MP, 30.6 GB at 1 MP).
 - **Samples against ComfyUI.** The int8 file asks for INT8 attention in every block, which ComfyUI uses. Fizgig
   measured its own renders 22 dB (PSNR) from ComfyUI's without it and 27 dB with it, at 2048 px on the same LoRA,
-  prompt and seed. RulZ AI Trainer's samples and probes do not use INT8 attention, so expect a gap of the first kind
-  between a sample here and the same seed in ComfyUI.
+  prompt and seed. RulZ AI Trainer's samples and probes use normal attention unless `sample_int8_attention` is on (see
+  below), so by default expect a gap of the first kind between a sample here and the same seed in ComfyUI.
 - **Sliders from prompts did not work** on this model for Fizgig (a smile slider moved clothes and light instead):
   a change of prompt rearranges the whole picture.
 
@@ -5183,6 +5256,26 @@ What happens to a clip:
 layout (its audio rows denoised alongside and never decoded) and decoded by the VAE's own chunked decoder; the turbo
 LoRA was distilled on video, so 8-step clip samples are what it was made for. The released H3 makes 5-15 s clips
 (121-360 frames); shorter ones are what samples can afford.
+
+**MiniMax H3 clip samples on a first and last frame** (FL2VA, `sample_start_images` / `sample_end_images`; off by
+default). Give *Sample start pictures* (one path per line, by sample prompt, repeated when there are fewer) and each
+sample clip starts on that picture; *Sample end pictures* (optional, the same way) makes it end on one too. They need
+`sample_frames` above 1 and the FL2VA base (on stills or the Ref2VA base they are ignored, with a warning in the log,
+and the clips render text-only as before), and an end picture needs a start picture. The
+pictures (or a video's first frame) are centre-cropped to the sample's size, encoded by the H3 VAE and ride as
+condition rows, the way the FL2VA checkpoint was built for (diffusers' fl2va layout, ComfyUI's keyframes): their
+own rows right after the text on the clip's grid, at the clip's first and last frame on its rotary clock, a trace of
+noise blended in at 0.999 (seeded by the sample seed, as ComfyUI does), held at time 0.999 for every step with the
+video tag, and never denoised. The clip's own noise is the text-only sample's (the same seed gives the same starting
+noise). Samples only: likeness probes, prompt checks and training never see the pictures (Fizgig does not train with
+keyframes either: its training loss packs none, only its previews do), and such samples render on this machine, never
+on a remote render helper. Not the same as ComfyUI's *MiniMax H3 Image to Video* node: that node also shows the
+pictures to the text encoder ("<Picture 1>: " vision blocks of Qwen3-VL), which RulZ AI Trainer does not load; the
+text-only equivalent in ComfyUI is a plain text encode with *Add Guide for MiniMax H3* at frame 0 and -1 (Fizgig's
+previews do the same). Checked without weights against diffusers' `MiniMaxH3Transformer3DModel` on its fl2va layout
+and against Fizgig's H3 port (tests/test_h3_keyframes.py, tiny random models in fp32: at most 1.4e-6 on outputs up to
+4.6 against diffusers, 1.2e-7 against Fizgig); **not yet run on the real weights**.
+`scripts/check_h3_keyframes.py` renders one such clip on a GPU and compares it with ComfyUI's frames.
 
 **Run on the real models** (one RTX 5090, 32 GB, November 2026). The test set was 16 short clips made from 16
 pictures of one fictional character (slow camera push-ins, pull-backs and tilts, 3 s at 24 fps, the picture's caption

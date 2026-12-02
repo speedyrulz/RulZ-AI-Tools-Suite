@@ -182,6 +182,7 @@ _LTX2 = [
           0.0),
     _only("region_weights", _LTX_CELLS, False),
     _only("region_class_weights", _LTX_CELLS, ""),
+    _only("element_boost", _LTX_CELLS, False),
     _only("region_watch", _LTX_CELLS, False),
     _only("region_steer", _LTX_CELLS, False),
     _only("region_sweep_every", f"the region sweeps read the parts maps: {_LTX_CELLS}", 0),
@@ -220,6 +221,7 @@ _WAN22_14B = [
           0.0),
     _only("region_weights", _WAN14_CELLS, False),
     _only("region_class_weights", _WAN14_CELLS, ""),
+    _only("element_boost", _WAN14_CELLS, False),
     _only("region_watch", _WAN14_CELLS, False),
     _only("region_steer", _WAN14_CELLS, False),
     _only("region_sweep_every", f"the region sweeps read the parts maps: {_WAN14_CELLS}", 0),
@@ -284,6 +286,7 @@ CLIP_STILL_ONLY = {
     "keel_face_gain": "Keel's face-token gain needs the taps' token layout, which a clip turns off",
     "id_loss_weight": "the identity loss needs a face region map, which clips do not get",
     "region_weights": "region weighting needs a region map, which clips do not get",
+    "element_boost": "element boost needs a region map, which clips do not get",
 }
 
 

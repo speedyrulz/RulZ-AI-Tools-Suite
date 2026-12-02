@@ -1059,6 +1059,8 @@ class TrainConfig:
     sdxl_zero_terminal_snr: bool = False
     attention_backend: str = "auto"  # DiT attention kernel: auto (cuDNN on RTX 40 / 50 and B200, else PyTorch's pick) |
     #   torch (PyTorch picks) | cudnn | flash | efficient | math
+    sample_int8_attention: bool = False  # MiniMax-H3-Image int8 files only: samples, probes and LoRA tests render with the
+    #   INT8 attention the file asks ComfyUI for (comfy-kitchen's kernel, optional package); training attention unchanged
 
     # --- dataset ---
     dataset_dir: str = "datasets/my_dataset"  # the dataset folder when `datasets` lists none (single-dataset configs)
@@ -1295,7 +1297,8 @@ class TrainConfig:
     keep_checkpoints: int = 0  # rolling number of the step checkpoints (LoRA / LoKr files) to keep; 0 = keep all
     sample_every: int = 250
     sample_prompts: list[str] = field(default_factory=list)
-    sample_start_images: list[str] = field(default_factory=list)  # Wan 2.2 I2V-A14B: the start picture of each sample prompt (by index)
+    sample_start_images: list[str] = field(default_factory=list)  # Wan 2.2 I2V-A14B: the start picture of each sample prompt (by index); MiniMax H3 (FL2VA): the first frame of each sample clip (empty = none)
+    sample_end_images: list[str] = field(default_factory=list)  # MiniMax H3 (FL2VA): the last frame of each sample clip (by index; needs sample_start_images)
     sample_width: int = 1024
     sample_height: int = 1024
     sample_steps: int = 12  # the default MOSS-Image turbo LoRA's (ARCH_TURBO); each family has its own
@@ -1362,6 +1365,15 @@ class TrainConfig:
     region_class_weights: str = ""  # one fixed loss weight per region, "face=3,hair=1.5,skin=1.5,clothes=0.5,
     #                                 background=0.3" (left out = 1; mean 1 per sample); "" = off. Not with
     #                                 region_weights or hull_regions parts
+    element_boost: bool = False  # Element boost (after Fizgig, elementboost.py): the areas below count element_boost_weight
+    #                              times as much in the loss in boosted stretches, early in the run only. Not with
+    #                              region_weights, region_class_weights, region_steer, hull_regions parts or race_parallel
+    element_boost_weight: float = 9.0  # the boosted areas' loss weight (Fizgig: 9); each picture is rescaled to mean 1
+    element_boost_areas: str = "face,hair"  # what is boosted: face, hair, skin (Fizgig: "Face and hair")
+    element_boost_cycle_on: int = 3  # boosted stretches in a row ...
+    element_boost_cycle_off: int = 1  # ... then this many normal ones (0 = never a normal one); Fizgig 3:1
+    element_boost_until_epochs: int = 12  # the boost ends after this epoch or step, whichever comes first (0 = no
+    element_boost_until_steps: int = 600  # limit); with a limit a stretch is the window / 12 steps (an epoch at most)
     region_steer: bool = False  # region steering: the region watch (turned on with it) moves loss weights once an
     #                             epoch by the rules below, each off at 0. Not in a race
     region_steer_regions: str = "background,clothes"  # what the cap and ahead rules may turn down
@@ -1768,10 +1780,35 @@ class TrainConfig:
                 raise ValueError("hull_regions parts runs on the primary model copy only: multi_gpu data_parallel and "
                                  "race_parallel would dilute or skip its gains")
 
+    def validate_element_boost(self) -> None:
+        """Element boost: raises ValueError with what to change (nothing is checked while it is off)."""
+        from .elementboost import parse_areas
+
+        if not self.element_boost:
+            return
+        if not 0.0 <= self.element_boost_weight <= 20.0:
+            raise ValueError("element_boost_weight must be 0 (the areas count nothing) to 20; Fizgig uses 9")
+        parse_areas(self.element_boost_areas)
+        if self.element_boost_cycle_on < 1 or self.element_boost_cycle_off < 0:
+            raise ValueError("element_boost_cycle_on must be 1 or more and element_boost_cycle_off 0 or more")
+        if self.element_boost_until_epochs < 0 or self.element_boost_until_steps < 0:
+            raise ValueError("element_boost_until_epochs and element_boost_until_steps must be 0 (no limit) or more")
+        if self.region_weights:
+            raise ValueError("element_boost and region_weights are two weightings of the same loss: use one")
+        if self.region_class_weights.strip():
+            raise ValueError("element_boost and region_class_weights are two weightings of the same loss: use one")
+        if self.region_steer:
+            raise ValueError("element_boost refuses region_steer: steering moves the same loss weights")
+        if self.wants_parts():
+            raise ValueError("element_boost refuses hull_regions parts: Hull's gains are its only weighting")
+        if self.race and self.race_parallel:
+            raise ValueError("element_boost does not run in a race_parallel race: turn race_parallel off")
+
     def validate_region_actions(self) -> None:
         """region_class_weights and region steering: raises ValueError with what to change."""
         from .regionwatch import parse_class_weights
 
+        self.validate_element_boost()
         if parse_class_weights(self.region_class_weights):
             if self.region_weights:
                 raise ValueError("region_class_weights and region_weights are two fixed weightings of the same loss: "
@@ -1921,6 +1958,7 @@ class TrainConfig:
                              f"a batch of stills can only train layers the LoRA has (add them to lora_targets)")
 
     def validate(self) -> None:
+        self.sample_int8_attention = bool(self.sample_int8_attention)
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table
             value = str(getattr(self, key) or "").strip()
             if len(value) > 80:
@@ -1957,6 +1995,7 @@ class TrainConfig:
             self.validate_ltx2()
         if self.family() in WAN22_14B_FAMILIES:
             self.validate_wan22_14b()
+        self.validate_h3_keyframes()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
         self.validate_region_actions()
@@ -2269,6 +2308,66 @@ class TrainConfig:
             if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
                 raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
 
+    def h3_fl2va_base(self) -> bool:
+        """MiniMax H3's FL2VA checkpoint (first / last frame to video) renders the samples, not the Ref2VA one. Judged
+        on the model the samples use: sample_model_path when set (a fine-tune ignores it), else the training model's
+        diffusion model file (model_source files) or model_path. Ref2VA: a path or repo id ending "#ref2va", or a
+        file named *ref2va*."""
+        if self.sample_model_path and not self.finetune:
+            name = str(self.sample_model_path)
+        elif self.model_source == "files" and self.transformer_file:
+            name = str(self.transformer_file)
+        else:
+            name = str(self.model_path or "")
+        name = name.strip().lower()
+        return not (name.endswith("#ref2va") or "ref2va" in Path(name).name)
+
+    def validate_h3_keyframes(self) -> None:
+        """MiniMax H3 clip samples that start / end on a picture (rulztrainer.h3.keyframes): sample_start_images (the
+        first frames) and sample_end_images (the last frames, optional), each by sample prompt index. Off while
+        sample_start_images is empty; samples only (probes and training never see them). Refuses only what never
+        worked (MiniMax H3 end pictures without start pictures, values that are not lists); pictures on stills, on the
+        Ref2VA base or on another family are left out with a warning, so a config with left-over pictures runs as it
+        did."""
+        for key in ("sample_start_images", "sample_end_images"):
+            value = getattr(self, key)
+            if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+                raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
+        if self.family() != "minimax_h3":
+            if self.sample_end_images:  # (left over from a MiniMax H3 config: the run is as it would be without)
+                import logging
+
+                logging.getLogger("rulztrainer").warning(
+                    "sample_end_images are ignored: they set the last frame of MiniMax H3 (FL2VA) sample clips, and "
+                    "this run is %s", self.family())
+            return
+        if not self.sample_start_images:
+            if self.sample_end_images:
+                raise ValueError("sample_end_images needs sample_start_images: a MiniMax H3 sample clip ends on a "
+                                 "picture only when it also starts on one")
+            return
+        why = self.h3_keyframes_ignored()
+        if why:  # (a config from before 4.31 may carry them, e.g. left from Wan I2V: it runs as it did, text-only)
+            import logging
+
+            logging.getLogger("rulztrainer").warning(
+                "sample_start_images / sample_end_images are ignored on this MiniMax H3 run: %s. The sample clips "
+                "render text-only, as before", why)
+
+    def h3_keyframes_ignored(self) -> str:
+        """Why a MiniMax H3 run with sample_start_images leaves them out ("" when its sample clips use them): stills
+        have no first / last frame, and the Ref2VA base takes reference pictures (not supported yet)."""
+        if self.sample_frames <= 1:
+            return "sample_frames is 1 (a still has no first and last frame; set it above 1 to use them)"
+        if not self.h3_fl2va_base():
+            return "the Ref2VA base takes reference pictures, not first / last frames (pick the FL2VA base to use them)"
+        return ""
+
+    def h3_keyframes_on(self) -> bool:
+        """MiniMax H3 sample clips start (and maybe end) on the given pictures."""
+        return (self.family() == "minimax_h3" and bool(self.sample_start_images)
+                and not self.h3_keyframes_ignored())
+
     def validate_ltx2(self) -> None:
         """LTX-2.3 and LTX-2.5: audio_loss_weight's range, LTX-2.5's model setting (its diffusers repo only), and the
         family's own noise levels as the default (timestep_sampling logit_normal, the general default, becomes
@@ -2462,7 +2561,7 @@ class TrainConfig:
         """Region maps carry the parser's parts tensor: Hull's region gains, or the region watch (which, unlike
         wants_parts, changes nothing about the training step)."""
         return (self.wants_parts() or self.wants_region_watch() or self.wants_region_sweep()
-                or bool(str(self.region_class_weights or "").strip()))
+                or bool(str(self.region_class_weights or "").strip()) or bool(self.element_boost))
 
     def wants_region_sweep(self) -> bool:
         """Fixed-noise sweeps run: asked for, or needed by held-out pictures."""

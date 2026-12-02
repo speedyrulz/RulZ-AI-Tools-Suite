@@ -70,6 +70,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .. import int8_attention as _int8
 from ..attention import sdpa
 from ..checkpointing import checkpointed
 from ..compiling import thread_prepare
@@ -288,8 +289,15 @@ def unpatchify(rows: torch.Tensor, channels: int, h: int, w: int) -> torch.Tenso
 class Attention(nn.Module):
     """Self-attention: fused [q; k; v] projection, per-head q/k RMSNorm, partial RoPE (blocks only), padding mask."""
 
+    # sample_int8_attention: the H3 Image sampler turns this on for the length of a render (int8_attention.sample_scope);
+    # training steps and every other family never see it on. A plain attribute: torch.compile guards on it, so the
+    # training graphs (False) stay as they are and a render takes its own graph. Set on the instance in __init__ (not
+    # only as a class default): the first assignment of an instance attribute would itself invalidate a compiled graph.
+    int8_attn = False
+
     def __init__(self, hidden: int, heads: int, head_dim: int, eps: float = 1e-5):
         super().__init__()
+        self.int8_attn = False
         self.heads, self.head_dim = heads, head_dim
         self.inner = heads * head_dim  # larger than hidden in H3 (56 x 128 = 7168 > 5376)
         self.qkv_proj = nn.Linear(hidden, 3 * self.inner, bias=False)
@@ -315,7 +323,9 @@ class Attention(nn.Module):
                 tap(torch.cat([q[:, :, :v0], cells.flatten(2, 3)], dim=2), k)
             else:
                 tap(q, k)
-        out = sdpa(q, k, v, attn_mask=key_mask)
+        out = _int8.attend(q, k, v, key_mask) if self.int8_attn and not torch.is_grad_enabled() else None
+        if out is None:
+            out = sdpa(q, k, v, attn_mask=key_mask)
         return self.out_proj(out.transpose(1, 2).flatten(2).to(x.dtype))
 
 

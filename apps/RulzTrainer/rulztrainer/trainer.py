@@ -26,6 +26,7 @@ from . import attention
 from . import checkpointing as ckpt
 from . import compiling
 from . import history
+from . import int8_attention
 from . import lora as lora_mod
 from . import profiling
 from . import race as race_mod
@@ -44,7 +45,7 @@ from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, d
 from .archs import detect_arch, get_arch
 from .idloss import effective_weight as idloss_weight
 from .losses import elementwise_loss
-from . import blockaudit, regionsweep, regionwatch
+from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
@@ -106,6 +107,9 @@ class RenderJob:
     person: str = ""  # per-person likeness: the person a probe render is of (its key)
     # an image-to-video family (Wan 2.2 I2V-A14B): the start picture (a picture or a video's first frame) it renders from
     start_image: str = ""
+    # a MiniMax H3 sample clip on its first / last frame (sample_start_images / sample_end_images; start_image holds
+    # the first): the picture it ends on, "" for none
+    end_image: str = ""
 
     @property
     def shape_key(self):
@@ -1074,6 +1078,10 @@ class Trainer(RaceParallelMixin):
     pair = None
     lightning: dict | None = None
     start_images: list = []
+    # MiniMax H3 (FL2VA): the sample clips' first and last frame pictures (sample_start_images / sample_end_images,
+    # h3/keyframes.py); empty: text-only clips as before
+    keyframe_starts: list = []
+    keyframe_ends: list = []
 
     def __init__(self, cfg: TrainConfig):
         self.cfg = cfg
@@ -1137,6 +1145,9 @@ class Trainer(RaceParallelMixin):
         self.holdout_items: list = []  # the photos kept out of training (holdout_images)
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
+        self.boost_per_step = 1  # batches in one optimizer step (accumulation x copies): Fizgig counts batches
+        self.boost_spe = 1  # steps in an epoch, for Element boost's schedule (set each step in the loop)
+        self.boost_phase: dict = {}  # configuration -> its Element boost phase last logged
         self.curriculum_w: dict[str, float] | None = None
         self.all_items: list = []
         self.edit_pairs: list = []  # an edit run: the pairs every sample round also renders (edit_sample_pairs)
@@ -1416,8 +1427,9 @@ class Trainer(RaceParallelMixin):
                     parts_fn = R.PartsParser(cfg.models_dir, progress=self._stage_progress)
                 except Exception as e:  # noqa: BLE001
                     self.region_watch_off = f"{type(e).__name__}: {str(e)[:200]}"
-                    log.warning("The region watch, region steering and region_class_weights are off: the picture "
-                                "parser could not start (%s); training goes on without them", self.region_watch_off)
+                    log.warning("The region watch, region steering, region_class_weights and element boost are off: the "
+                                "picture parser could not start (%s); training goes on without them",
+                                self.region_watch_off)
             self.status.update(stage="building region weight maps")
             fns = None
             side = self.side_devices()
@@ -1782,6 +1794,7 @@ class Trainer(RaceParallelMixin):
         log.info("Attention backend: %s%s", attention.backend_name(),
                  " (auto: cuDNN on a Blackwell GPU)" if cfg.attention_backend == "auto"
                  and attention.backend_name() == "cudnn" else "")
+        int8_attention.configure(cfg.sample_int8_attention)
         alloc = os.environ.get("PYTORCH_ALLOC_CONF") or os.environ.get("PYTORCH_CUDA_ALLOC_CONF")
         if alloc:
             log.info("CUDA allocator: %s", alloc)
@@ -2078,6 +2091,7 @@ class Trainer(RaceParallelMixin):
                          "(%d steps without a new graph), then in parallel", DP_COMPILE_QUIET_STEPS)
         self.all_items = items
         self._setup_start_images(cfg, items)  # (an image-to-video family: what its samples start from)
+        self._setup_keyframe_images(cfg)  # (MiniMax H3: the pictures its sample clips start / end on, if any)
         self.copy_checker = self._make_copy_checker(items)
         self._check_near_duplicates(items)
         self.sides = cfg.training_sides()
@@ -2256,6 +2270,8 @@ class Trainer(RaceParallelMixin):
                 sq = sq * wmap
             elif class_w is not None:
                 sq = sq * class_w
+            if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
+                sq = elementboost.apply(sq, batch, regions, cfg, cur_step - 1, self.boost_spe, self.boost_per_step)
             per = sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
@@ -2423,6 +2439,8 @@ class Trainer(RaceParallelMixin):
             # batches per model copy this step: gradient_accumulation each in lockstep, split by speed with dp_balance
             counts = self.balancer.counts if self.balancer is not None else [cfg.gradient_accumulation] * n_dev
             n_total = sum(counts)
+            if cfg.element_boost:
+                self._note_element_boost(cfg, step)
             compiled_now = False
             if retry_jobs is not None:  # an out-of-memory retry trains the same batches with the same noise
                 per_rep, step_images = retry_jobs
@@ -3756,6 +3774,41 @@ class Trainer(RaceParallelMixin):
             log.info("%s start pictures for samples (%s; probes use the first): %s", self.arch.label, how,
                      ", ".join(Path(p).name for p in self.start_images))
 
+    def _setup_keyframe_images(self, cfg) -> None:
+        """MiniMax H3's sample clips on a first (and last) frame: sample_start_images / sample_end_images, one per
+        sample prompt by index (repeated when there are fewer). Nothing when sample_start_images is empty (text-only
+        clips, as before), for stills, probes, the Ref2VA base and every other family (config.validate_h3_keyframes
+        warns about pictures it leaves out)."""
+        self.keyframe_starts, self.keyframe_ends = [], []
+        if not getattr(self.arch, "keyframe_samples", False) or not cfg.h3_keyframes_on():
+            return  # (left-over pictures on stills or the Ref2VA base: config.validate warned, the run is as before)
+        starts = [str(p) for p in cfg.sample_start_images]
+        ends = [str(p) for p in (getattr(cfg, "sample_end_images", None) or [])]
+        missing = [p for p in starts + ends if not Path(p).is_file()]
+        if missing:
+            raise ValueError(f"sample_start_images / sample_end_images: {', '.join(missing[:3])} not found")
+        self.keyframe_starts, self.keyframe_ends = starts, ends
+        log.info("%s sample clips start on %s%s (first / last frame rows; the prompt is encoded as text only, without "
+                 "the pictures; probes stay text-only)", self.arch.label,
+                 ", ".join(Path(p).name for p in starts),
+                 f" and end on {', '.join(Path(p).name for p in ends)}" if ends else "")
+
+    def _keyframe_render_kwargs(self, slot, job) -> dict:
+        """A MiniMax H3 sample clip's keyframes for the sampler: [(pixel frame, latent)], the first frame at 0 and
+        the last at -1 (the clip's last frame), encoded at the render's size; {} for every other render."""
+        if not (getattr(self.arch, "keyframe_samples", False) and job.frames > 1 and job.start_image):
+            return {}
+        cache = self.__dict__.setdefault("_keyframe_latents", {})
+        out = []
+        for idx, path in ((0, job.start_image), (-1, job.end_image)):
+            if not path:
+                continue
+            key = (path, job.width, job.height, Path(path).stat().st_mtime_ns)
+            if key not in cache:
+                cache[key] = self.arch.encode_keyframe(slot.vae, path, job.width, job.height)
+            out.append((idx, cache[key]))
+        return {"keyframes": out}
+
     def _start_condition(self, vae, path: str, frames: int, width: int, height: int) -> torch.Tensor:
         """I2V's [1, 20, T, h, w] condition of a start picture (a video: its first frame), fitted to the render's size
         as a training picture is ([1, 20, h, w] for a still)."""
@@ -4849,6 +4902,7 @@ class Trainer(RaceParallelMixin):
                 edit = {**edit, **self._pair_render_kwargs(slot, job)}
                 if "sigmas" in edit:  # the Lightning pair: its 4 steps at CFG 1, whatever sample_steps / sample_cfg
                     steps, guidance = len(edit["sigmas"]) - 1, 1.0
+            edit = {**edit, **self._keyframe_render_kwargs(slot, job)}  # (MiniMax H3: a clip on its first frame)
             log.info("%s on %s (seed %d, %d steps, %dx%d): %s", job.label[:1].upper() + job.label[1:], slot.device,
                      job.seed, steps, job.width, job.height, (job.shown or job.prompt)[:80])
             board.set(slot.device, f"{job.label} | step 0/{steps}")
@@ -5324,6 +5378,30 @@ class Trainer(RaceParallelMixin):
         log.info("New best held-out subject score %.1f%% at step %d -> %s", 100 * score, step,
                  self._shown_files(path))
         self._note_saved(path)
+
+    def _note_element_boost(self, cfg, step: int) -> None:
+        """Element boost, once per step in the main loop: the steps in an epoch for the schedule (work_batch reads
+        it), and one log line when the boost turns on or off, ends, or (the first step, a resume too) where it stands."""
+        if self.region_watch_off:
+            return
+        self.boost_spe = spe = self._maps_epoch_steps()[0]
+        self.boost_per_step = per = max(1, cfg.gradient_accumulation * len(self.replicas))
+        ph = elementboost.phase(step, spe, cfg, per)
+        key = id(cfg)
+        if self.boost_phase.get(key) == ph:
+            return
+        first = key not in self.boost_phase
+        self.boost_phase[key] = ph
+        where = f"step {step + 1} (epoch {step // spe + 1}, batch {step * per + 1})"
+        if ph == "on":
+            log.info("Element boost: on at %s, %s x%g, %d batches%s", where, "+".join(elementboost.parse_areas(
+                cfg.element_boost_areas)), cfg.element_boost_weight, elementboost.stretch_steps(spe, cfg, per),
+                " (a resumed run carries on its schedule)" if first and step else "")
+        elif ph == "normal":
+            log.info("Element boost: off at %s for %d batches (a normal stretch)", where,
+                     elementboost.stretch_steps(spe, cfg, per))
+        else:
+            log.info("Element boost: ended at %s, the rest of the run trains without it", where)
 
     def _make_region_watch(self, items, step: int):
         """The region watch (observe only), or None: off, a race, or no parser for the parts maps."""
@@ -7855,6 +7933,10 @@ class Trainer(RaceParallelMixin):
             self._clear_remote_folder()  # (a resumed job must not leave a helper an old run to prepare for)
             return
         samples = bool(cfg.sample_prompts) and cfg.sample_every > 0
+        if samples and getattr(self, "keyframe_starts", None):
+            samples = False  # the first / last frame pictures are files on this machine, not the helper's
+            log.info("Remote render: MiniMax H3 sample clips on their first / last frame (sample_start_images) "
+                     "render here, never on a helper")
         probes = self.controller is not None and cfg.probe_every > 0
         if probes and getattr(self, "person_likeness", None) is not None:
             probes = False
@@ -8118,7 +8200,7 @@ class Trainer(RaceParallelMixin):
         if started is None:  # the second GPU's process failed: render here, as the log line says (no remote helper)
             return self.sample_images(model, step)
         rr = self.remote
-        if rr is None:
+        if rr is None or getattr(self, "keyframe_starts", None):  # (H3 keyframe clips: never on a helper)
             return self.sample_images(model, step)
         rr.poll()
         if not (rr.can_delegate("sample") and len(self.remote_samples) < RR.MAX_SAMPLE_ROUNDS):
@@ -8386,13 +8468,17 @@ class Trainer(RaceParallelMixin):
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
         starts = list(getattr(self, "start_images", None) or [])  # an I2V family: each prompt's start picture
+        ends = []
+        if frames > 1 and getattr(self, "keyframe_starts", None):  # MiniMax H3: each clip's first / last frame
+            starts, ends = list(self.keyframe_starts), list(self.keyframe_ends)
         jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
                           cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed + (i if cfg.sample_walk_seed else 0),
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
                           audio=frames > 1 and getattr(self.arch, "trains_audio", False),
-                          start_image=starts[i % len(starts)] if starts else "")
+                          start_image=starts[i % len(starts)] if starts else "",
+                          end_image=ends[i % len(ends)] if ends else "")
                 for i, prompt in enumerate(cfg.sample_prompts)]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture
