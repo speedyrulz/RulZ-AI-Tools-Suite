@@ -99,6 +99,14 @@ MESSAGES = {
                         '"Relay race over: %s won the last round (%s); its LoRA is the run\'s'],
     "h3_image_likeness": ['"clean_share on %s: the share is the steps at its last noise level (0.232'],
     "wan22_5b_clips": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips'],
+    "wan22_14b_stills": ['log.info("Wan 2.2 A14B: %s; both experts in RAM', 'f"both experts train, a LoRA each, {int(getattr(cfg, \'expert_switch_every\', 10))} optimizer steps "',
+                         '"Expert pair: step %d trains the %s-noise expert%s (%.1fs)"',
+                         '"Lightning LoRA (%s-noise expert) %s: matched %d modules (strength %g, sampling only)"'],
+    "wan22_14b_clips": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
+                        '"Expert pair: step %d trains the %s-noise expert%s (%.1fs)"'],
+    "wan22_14b_i2v_clips": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
+                            '"%s start pictures for samples (%s; probes use the first): %s"',
+                            '"Expert pair: step %d trains the %s-noise expert%s (%.1fs)"'],
     "ltx23_clips_audio": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
                           '"Clips with sound: %d of %d (they train the sound too; %s)"'],
     "ltx25_clips_audio": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
@@ -340,6 +348,20 @@ LINES = {
                         "Relay race over: a won the last round (seed=101); its LoRA is the run's"],
     "h3_image_likeness": ["clean_share on MiniMax-H3-Image: the share is the steps at its last noise level (0.232"],
     "wan22_5b_clips": ["Dataset: 12 images and 3 video clips of 5 frames in /data/set"],
+    "wan22_14b_stills": ["Wan 2.2 A14B: both experts train, a LoRA each, 5 optimizer steps each in turn (high first); "
+                         "both experts in RAM, one at a time on cuda:0 (boundary 0.875; the LoRA adapters of both stay "
+                         "on the GPU)",
+                         "Expert pair: step 6 trains the low-noise expert (the high-noise one to RAM) (21.3s)",
+                         "Lightning LoRA (high-noise expert) /m/high_noise_model.safetensors: matched 400 modules "
+                         "(strength 1, sampling only)",
+                         "Lightning LoRA (low-noise expert) /m/low_noise_model.safetensors: matched 400 modules "
+                         "(strength 1, sampling only)"],
+    "wan22_14b_clips": ["Dataset: 0 images and 3 video clips of 17 frames in /data/set",
+                        "Expert pair: step 6 trains the low-noise expert (the high-noise one to RAM) (21.3s)"],
+    "wan22_14b_i2v_clips": ["Dataset: 0 images and 3 video clips of 17 frames in /data/set",
+                            "Wan 2.2 I2V-A14B start pictures for samples (the first frames of the first training "
+                            "clips; probes use the first): a.mp4, b.mp4, c.mp4",
+                            "Expert pair: step 6 trains the low-noise expert (the high-noise one to RAM) (21.3s)"],
     "ltx23_clips_audio": ["Dataset: 0 images and 3 video clips of 9 frames in /data/set",
                           "Clips with sound: 2 of 3 (they train the sound too; the others have no sound stream)"],
     "ltx25_clips_audio": ["Dataset: 0 images and 3 video clips of 9 frames in /data/set",
@@ -403,6 +425,30 @@ def test_every_case_passes_on_the_folder_a_good_run_leaves(tmp_path):
             assert res["verdict"] == "pass", (entry["name"], failed(res), res["notes"])
             assert res["peak_gb"] == 11.2 and res["step_seconds"] == 1.5 and res["loss"] == 0.2345
             assert res["step"] == res["total"]
+
+
+def test_an_expert_pair_needs_every_trained_expert_s_file(tmp_path):
+    """Wan 2.2 A14B's final LoRA is a file per expert: both on disk pass; fetched without LoRA files, status.json must
+    list each trained expert's own file (one of them is not enough)."""
+    entry = entry_of(planned(tmp_path, ["baseline"]), "baseline")
+    entry = {**entry, "expect": {**entry["expect"], "experts": ["high", "low"]}}
+    jobs, name = tmp_path / "jobs", entry["job"]
+    pair = [f"/remote/out/{name}/{name}_high_noise.safetensors", f"/remote/out/{name}/{name}_low_noise.safetensors"]
+
+    def job(saved, on_disk):
+        folder = make_job(jobs, entry, saved=saved)
+        (folder / f"{name}.safetensors").unlink()
+        for p in folder.glob("*_noise.safetensors"):
+            p.unlink()
+        for p in on_disk:
+            (folder / Path(p).name).write_bytes(b"lora")
+        return folder
+
+    assert checkrun.evaluate(entry, job(pair, pair))["verdict"] == "pass"
+    assert checkrun.evaluate(entry, job(pair, []))["verdict"] == "pass"
+    for one in pair:
+        assert failed(checkrun.evaluate(entry, job([one], []))) == ["every trained expert's LoRA was saved"]
+    assert "every trained expert's LoRA was saved" in failed(checkrun.evaluate(entry, job(pair, pair[:1])))
 
 
 def test_a_missing_log_line_fails_the_feature_and_says_which(tmp_path):
@@ -703,7 +749,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "13 of 23 cases" in out
+    assert "dry run: nothing is queued" in out and "13 of 26 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out

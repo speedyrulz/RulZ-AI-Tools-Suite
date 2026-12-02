@@ -151,7 +151,7 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     wizard('crop_augment', 'face' if goals.focus == 'face' else 'face+bust', 'Close-up crops teach face detail and, for face and body, the bust.')
     if model_id == 'ltx25':
         wizard('model_source', 'hf', 'LTX-2.5 reads Lightricks/LTX-2.5-Diffusers only; single files are refused.')
-    if model_id not in ('ltx2', 'ltx25'):
+    if model_id not in ('ltx2', 'ltx25', 'wan22_14b', 'wan22_14b_i2v'):
         wizard('region_weights', True, 'The best measured single setting for face likeness.')
     wizard('look_warmup', False, 'No outliers are available from saved look scans.')
     wizard('isolation', bool(trigger), 'Keeps the subject face off other people; needs a trigger word.')
@@ -162,8 +162,9 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     rank = 8 if model_id == 'qwen_image21' else 16 if model_id in ('flux2_klein', 'flux2_klein4b', 'zimage', 'minimax_h3', 'minimax_h3_image', 'p_h3_image') else 32
     wizard('lora_rank', rank, 'The wizard character rank leaves room for face detail.')
     wizard('lora_alpha', float(rank), 'Alpha equal to rank keeps the adapter scale at 1.')
-    wizard('lora_ema', 0.98, 'Weight averaging improves likeness and reduces checkpoint swings.')
-    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'wan22_5b', 'ltx2', 'ltx25'):
+    if model_id not in ('wan22_14b', 'wan22_14b_i2v'):
+        wizard('lora_ema', 0.98, 'Weight averaging improves likeness and reduces checkpoint swings.')
+    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'wan22_5b', 'wan22_14b', 'wan22_14b_i2v', 'ltx2', 'ltx25'):
         wizard('timestep_sampling', 'reference', 'Uses the model reference timestep schedule.')
     if model_id in ('krea2', 'qwen_image21', 'flux3_klein', 'moss_image', 'ideogram4', 'fibo2'):
         wizard('resolution_shift', True, 'Shifts the noise levels by image size, as the sampler does; 1024 px learns slowly without it.')
@@ -178,6 +179,8 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if model_id in ARCH_TURBO:
         turbo = ARCH_TURBO[model_id]
         wizard('turbo_lora', 'auto', 'Use the model turbo LoRA for fast previews.')
+        if 'file_2' in turbo:
+            wizard('turbo_lora_2', 'auto', 'Use the low-noise expert turbo LoRA for fast previews.')
         sample_steps, sample_cfg = turbo['steps'], turbo['cfg']
     for key, value in (('sample_steps', sample_steps), ('sample_cfg', sample_cfg), ('probe_steps', sample_steps), ('probe_cfg', sample_cfg)):
         wizard(key, value, 'Use the model sampler settings for previews and probes.')

@@ -103,6 +103,8 @@ class RenderJob:
     context_path: Path | None = None
     # a clip rendered with its sound (a family that makes sound: LTX-2.3), saved as an MP4 beside the animated WebP
     audio: bool = False
+    # an image-to-video family (Wan 2.2 I2V-A14B): the start picture (a picture or a video's first frame) it renders from
+    start_image: str = ""
 
     @property
     def shape_key(self):
@@ -197,20 +199,22 @@ def prune_checkpoints(job_dir: Path, stem: str, keep: int, up_to: int | None = N
     up_to: the run's current step: checkpoints numbered above it are left alone. own (the paths this run saved) and
     lineage (the step it resumed from, 0 for a fresh run): only those files, and the ones numbered up to lineage (the
     run it carries on), take part. An earlier run in the same job folder (a job name used again) keeps its files:
-    counted in, they made the new run delete each checkpoint it had just saved, or one between them."""
+    counted in, they made the new run delete each checkpoint it had just saved, or one between them.
+
+    An expert pair's files (<stem>_<step>_high_noise / _low_noise, ckptnames) are one checkpoint: kept or deleted
+    together."""
     if keep <= 0:
         return []
-    import re
+    from . import ckptnames
 
-    pat = re.compile(r"^" + re.escape(stem) + r"_(\d{6})(?:_r\d+)?\.safetensors$")
     by_step: dict[int, list[Path]] = {}
     for p in Path(job_dir).iterdir():
-        m = pat.match(p.name)
-        if not m or (up_to is not None and int(m.group(1)) > up_to):
+        found = ckptnames.step_of(p.name, stem)
+        if found is None or (up_to is not None and found > up_to):
             continue
-        if own is not None and str(p) not in own and int(m.group(1)) > lineage:
+        if own is not None and str(p) not in own and found > lineage:
             continue
-        by_step.setdefault(int(m.group(1)), []).append(p)
+        by_step.setdefault(found, []).append(p)
     gone = []
     for step in sorted(by_step)[: max(0, len(by_step) - keep)]:
         for p in by_step[step]:
@@ -542,16 +546,26 @@ def sigma_tokens(arch, latents: torch.Tensor) -> int:
 
 
 def draw_sigmas(cfg: TrainConfig, n: int, gen: torch.Generator, shift: float, tokens: int, arch,
-                step_sigma: torch.Tensor | None, strata: TimestepStrata | None = None):
+                step_sigma: torch.Tensor | None, strata: TimestepStrata | None = None, expert: tuple | None = None):
     """A micro-batch's sigmas: sample_sigmas, or the step's one sigma repeated when pairs_sigma(cfg) (drawn with the
-    step's first micro-batch). Returns (sigma [n], the step's sigma to carry to the next micro-batch, or None)."""
+    step's first micro-batch). Returns (sigma [n], the step's sigma to carry to the next micro-batch, or None).
+    expert: (name, boundary) of the expert that trains this step (Wan 2.2 A14B): drawn inside its range instead
+    (wan22.pair.expert_sigmas), the curriculum shift and the timestep settings left out."""
     if step_sigma is not None:
         return step_sigma.expand(n).clone(), step_sigma
+    if expert is not None:
+        from .wan22.pair import expert_sigmas
+
+        def draw(k):
+            return expert_sigmas(k, gen, expert[0], expert[1], strata)
+    else:
+        def draw(k):
+            return sample_sigmas(cfg, k, gen, shift, tokens=tokens, arch=arch, strata=strata)
     if pairs_sigma(cfg):  # (a bucketed run draws the one sigma alone: the others would leave the deck unused)
-        sigma = sample_sigmas(cfg, 1 if strata is not None else n, gen, shift, tokens=tokens, arch=arch, strata=strata)
+        sigma = draw(1 if strata is not None else n)
         step_sigma = sigma[:1].clone()
         return step_sigma.expand(n).clone(), step_sigma
-    return sample_sigmas(cfg, n, gen, shift, tokens=tokens, arch=arch, strata=strata), None
+    return draw(n), None
 
 
 def step_grad_norm(params, max_norm: float) -> float | None:
@@ -710,6 +724,27 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
     raise ValueError(f"Unknown optimizer {cfg.optimizer}")
 
 
+def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, group_of=None) -> list[dict]:
+    """Wan 2.2 A14B's param groups: each expert's adapter (names high.* / low.*) in groups of its own, named
+    "<expert>.<group>", so nothing an optimizer keeps per group (Automagic's and Keel's adapted lr, which
+    reset_lr_at_ceiling writes into every parameter of a group) is shared by the expert that trains and the idle one.
+    The groups within an expert are the ones a single model gets: one group with Automagic / Keel (by_type: one per
+    layer type), LoRA+'s down / up pair, scaled OFT's block sizes otherwise. `name`: the optimizer (trained_optimizer)."""
+    from .wan22.pair import split_adapter
+
+    groups = []
+    for expert, sub in split_adapter(injected).items():
+        if name in AUTOMAGIC and cfg.automagic_groups == "by_type" and group_of is not None:
+            own = lora_mod.lora_param_groups_by(sub, cfg.learning_rate, group_of)
+        elif name in AUTOMAGIC:  # (one adapted lr per expert, as build_optimizer collapses a single model's groups)
+            own = [{"params": list(lora_mod.lora_parameters(sub)), "lr": lr, "name": "lora"}]
+        else:
+            oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
+            own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
+        groups += [{**g, "name": f"{expert}.{g['name']}"} for g in own if g["params"]]
+    return groups
+
+
 def limit_step_mult(cfg: TrainConfig, mult: float) -> float:
     """A step's lr multiplier: nothing loss-driven may raise Hull's step."""
     return min(mult, 1.0) if cfg.optimizer.lower() == "hull" else mult
@@ -737,13 +772,18 @@ def lr_at_floor(optimizer, lr_now: float) -> bool:
 
 
 @torch.no_grad()
-def reset_lr_at_ceiling(optimizer, reset_lr: float, counter: torch.Tensor | None = None) -> torch.Tensor | None:
+def reset_lr_at_ceiling(optimizer, reset_lr: float, counter: torch.Tensor | None = None,
+                        idle: set | None = None) -> torch.Tensor | None:
     """Automagic 3/4 and Keel: when a param group's adapted lr has reached its ceiling (max_lr), write `reset_lr`
     (0 = the group's start lr; clamped to [min_lr, max_lr]) in place into every mirror tensor of that group and add
-    the hit to the on-device integer `counter`. No host sync; each group resets on its own."""
+    the hit to the on-device integer `counter`. No host sync; each group resets on its own. idle: id() of parameters
+    that did not train this step (Wan 2.2 A14B's idle expert, in groups of its own): a group of them alone is left as
+    it was. (Not read from .grad: these optimizers clear the gradients inside step().)"""
     for group in optimizer.param_groups:
         max_lr = group.get("max_lr")
         if max_lr is None:
+            continue
+        if idle and group["params"] and all(id(p) in idle for p in group["params"]):
             continue
         min_lr = float(group.get("min_lr", 0.0))
         by_dev: dict = {}
@@ -1015,6 +1055,11 @@ class Trainer(RaceParallelMixin):
     remote_plan: tuple = ()
     probe_rendered_on = "instance"
     _resume_state_cache = None  # (folder, train_state dict) read once in the preflight, used by load_state
+    # Wan 2.2 A14B (wan22/pair.py): the expert pair being trained, the Lightning pair attached for samples ({"high":
+    # path, "low": path}) and the I2V sample start pictures; None / empty for every other family
+    pair = None
+    lightning: dict | None = None
+    start_images: list = []
 
     def __init__(self, cfg: TrainConfig):
         self.cfg = cfg
@@ -1423,9 +1468,12 @@ class Trainer(RaceParallelMixin):
         if cfg.selftrain:
             prompts += list(cfg.selftrain_prompts) + [self.negative_prompt()]
         prompts += self._trigger_off_prompts(cfg, items)
+        from .dataset import conditions_missing
+
         need_latents = cfg.recache or any(
             not it.latent_path.exists() or (it.ref_latent_path and not it.ref_latent_path.exists())
-            or (it.latent_flip_path and not it.latent_flip_path.exists()) for it in items)
+            or (it.latent_flip_path and not it.latent_flip_path.exists())
+            or conditions_missing(it, cfg, self.arch) for it in items)  # (I2V: a T2V cache of the same latents)
         need_text = cfg.recache or not dropout_text_path(cfg).exists() or any(
             not it.text_path.exists() or (it.dop_text_path is not None and not it.dop_text_path.exists())
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
@@ -1575,8 +1623,8 @@ class Trainer(RaceParallelMixin):
             return None
         targets = list(cfg.still_lora_targets) or list(cfg.lora_targets)
         spec = (cfg.still_lora_blocks or "").strip() or cfg.lora_blocks
-        return set(self.arch.lora_module_names(model, targets, lora_mod.parse_blocks(spec, len(model.layers)),
-                                               cfg.train_text_embedder))
+        return set(self._filter_experts(self.arch.lora_module_names(
+            model, targets, lora_mod.parse_blocks(spec, self._n_blocks(model)), cfg.train_text_embedder)))
 
     def _still_gradless(self, injected: dict, keep: set[str] | None, cfg: TrainConfig, clips: list) -> None:
         """The LoRA modules a batch of stills gives no gradient: every one outside `keep` (_still_keep). They still
@@ -1642,6 +1690,10 @@ class Trainer(RaceParallelMixin):
         model then returns (video, audio) predictions; without it, the video prediction alone."""
         if self.cfg.has_edit_data() and edit_batch and refs is None:
             raise RuntimeError("edit batch is missing reference latents")
+        if getattr(self.arch, "i2v", False):  # Wan 2.2 I2V-A14B: `refs` holds the batch's first-frame condition
+            if refs is None:
+                raise RuntimeError("an image-to-video batch is missing its first-frame condition")
+            return model(noisy, t, embeds, mask, **self.arch.model_kwargs(None, condition=refs))
         if audio is not None:
             return model(noisy, t, embeds, mask, **self.arch.model_kwargs(refs, audio=audio))
         return model(noisy, t, embeds, mask, **self.arch.model_kwargs(refs))
@@ -1653,6 +1705,10 @@ class Trainer(RaceParallelMixin):
         for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
             log.info("%s", note)
         check_edit_settings(cfg)
+        from .runplan import expert_pair_settings
+
+        for note in expert_pair_settings(cfg):  # Wan 2.2 A14B: the weight average and the render helper off
+            log.info("%s", note)
         cfg.validate()
         from .runplan import check_state_paths
 
@@ -1684,6 +1740,8 @@ class Trainer(RaceParallelMixin):
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
         cfg.model_arch = self.arch.name
+        for note in expert_pair_settings(cfg, self.arch):  # (again: a single file names its own family only now)
+            log.info("%s", note)
         if self.arch.name == "sdxl":  # found by its folder or file only now: validate() may have guessed another family
             cfg.validate_sdxl()
             self.ts_strata = make_strata(cfg)  # (validate_sdxl may move timestep_sampling to reference)
@@ -1742,7 +1800,11 @@ class Trainer(RaceParallelMixin):
         self.status.update(stage="loading transformer", step=0, total=cfg.steps)
         # block swap: loaded in RAM, the swapped blocks' frozen weights stay there and the rest moves to the GPU
         model = self.arch.get_transformer(cfg, self.model_dir, device="cpu" if cfg.block_swap > 0 else None)
-        model.gradient_checkpointing = cfg.gradient_checkpointing
+        model.gradient_checkpointing = cfg.gradient_checkpointing  # (an expert pair passes it to both experts)
+        self.pair = model if getattr(self.arch, "expert_pair", False) else None
+        if self.pair is not None:
+            log.info("Wan 2.2 A14B: %s; both experts in RAM, one at a time on %s (boundary %g; the LoRA adapters of "
+                     "both stay on the GPU)", self._experts_note(cfg), model.home, model.boundary)
         if hasattr(self.arch, "bind_model"):  # SDXL: what the loaded model predicts (sigma bounds, loss weight)
             self.arch.bind_model(cfg, model)
         n_quant = Q.configure_int8(model, cfg.int8_matmul, cfg.int8_backward)
@@ -1752,7 +1814,7 @@ class Trainer(RaceParallelMixin):
                      "on" if cfg.int8_matmul else "off", cfg.int8_backward)
         if n_fp4:
             self._log_nvfp4(n_fp4)
-        blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(model.layers))
+        blocks = lora_mod.parse_blocks(cfg.lora_blocks, self._n_blocks(model))
         if self.race_rows:  # wrappers over every configuration's modules
             blocks = self._race_lora_layout(model)
         unknown = [t for t in cfg.lora_targets if t not in self.arch.target_groups] if not self.race_rows else []
@@ -1775,19 +1837,27 @@ class Trainer(RaceParallelMixin):
                                             kind=cfg.network_type, factor=cfg.lokr_factor,
                                             block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
             # blocks the backward runs from (None = all); a UNet's blocks are no chain (skip connections), so the
-            # backward always runs through all of them
-            backprop = (lora_mod.backprop_blocks(model, injected, blocks) if self.arch.linear_blocks else None)
+            # backward always runs through all of them; an expert pair has no one chain of blocks (each expert is one)
+            backprop = (lora_mod.backprop_blocks(model, injected, blocks)
+                        if self.arch.linear_blocks and self.pair is None else None)
             self._still_gradless(injected, still_keep, cfg, clips)
             self._audio_gradless(injected)
+            if self.pair is not None:
+                self.pair.home_adapters()  # the idle expert's wrappers were made on the CPU: every adapter on the GPU
+                self.pair.set_active(self._expert_at(0))  # (the training loop puts the step's own expert in place)
+                self.status.update(expert=self.pair.active, experts=list(self._trained_experts()))
         if blocks is not None:
-            log.info("LoRA blocks: %s (%d of %d); %s", lora_mod.format_blocks(blocks), len(blocks), len(model.layers),
+            log.info("LoRA blocks: %s (%d of %d); %s", lora_mod.format_blocks(blocks), len(blocks),
+                     self._n_blocks(model),
                      f"backward skips blocks before {min(blocks) if blocks else 'n/a'}" if backprop is not None else
                      "the backward runs through every block" if not self.arch.linear_blocks else
                      "LoRA before the blocks too (text fusion / projections), so the backward runs through every block")
         if not injected and not cfg.finetune:
             raise ValueError("No LoRA modules selected: check lora_targets / lora_blocks")
         self._attach_training_adapter(model, log_it=True)
-        if cfg.resolution_shift and not (self.arch.reference_sigmas_exact and not self.arch.reference_exact_curriculum):
+        if self.pair is not None:  # Wan 2.2 A14B: its own draw, and a line naming what it leaves out
+            self._log_pair_sigmas(cfg)
+        elif cfg.resolution_shift and not (self.arch.reference_sigmas_exact and not self.arch.reference_exact_curriculum):
             for level, text in resolution_shift_note(cfg, self.arch):
                 (log.warning if level == "warning" else log.info)("%s", text)
         elif cfg.resolution_shift:
@@ -1840,7 +1910,7 @@ class Trainer(RaceParallelMixin):
 
             split_model(model, self.devices, trained=backprop, plan=cfg.split_plan)
         if cfg.resume_from:
-            n = lora_mod.load_lora_weights(injected, cfg.resume_from)
+            n = self._load_resume_lora(injected, cfg.resume_from)
             log.info("Resumed %d LoRA modules from %s", n, cfg.resume_from)
         if cfg.block_swap > 0:
             self._setup_block_swap(cfg, model)
@@ -1975,6 +2045,7 @@ class Trainer(RaceParallelMixin):
                 log.info("Data parallel + compile: replicas run one after another until compilation settles "
                          "(%d steps without a new graph), then in parallel", DP_COMPILE_QUIET_STEPS)
         self.all_items = items
+        self._setup_start_images(cfg, items)  # (an image-to-video family: what its samples start from)
         self.copy_checker = self._make_copy_checker(items)
         self._check_near_duplicates(items)
         self.sides = cfg.training_sides()
@@ -2295,6 +2366,8 @@ class Trainer(RaceParallelMixin):
             if (self.ft is not None and step > start_step and step % self.ft_rotate_steps == 0
                     and step != self.ft_rotated_at):  # (an out-of-memory retry of a step must not rotate twice)
                 ft_rotate(step)
+            if self.pair is not None:  # Wan 2.2 A14B: this step's expert, chosen once for all its micro-batches
+                self._enter_expert(step)
             t_step = time.perf_counter()
             prof = profiling.StepProfile(self.job_dir, step + 1, self.devices) if step + 1 == profile_at else None
             if prof is not None:
@@ -2329,11 +2402,17 @@ class Trainer(RaceParallelMixin):
                     loaded = load_batch(batch, cfg, rng)
                     latents, embeds, mask, regions = loaded
                     refs = loaded.ref_latents
+                    if getattr(loaded, "condition", None) is not None:
+                        # an image-to-video family (Wan 2.2 I2V-A14B; no edit data): the first-frame condition rides
+                        # where an edit batch's reference latents go, and _forward hands it to the model as condition=
+                        refs = loaded.condition
                     tok = latents.shape[-2] * latents.shape[-1]  # one frame's cells (the shifts are per picture)
                     shift = self.ts_logit_shift + self._clean_offset(
                         cfg, step, tok, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
                     sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], gen, shift, sigma_tokens(self.arch, latents),
-                                                    self.arch, step_sigma, self.ts_strata)
+                                                    self.arch, step_sigma, self.ts_strata,
+                                                    expert=(self.pair.active, self.pair.boundary)
+                                                    if self.pair is not None else None)
                     noise = torch.randn(latents.shape, generator=gen)
                     audio = getattr(loaded, "audio", None)  # a batch with sound: its own noise, drawn after the video's
                     sound = (audio, torch.randn(audio.shape, generator=gen)) if audio is not None else None
@@ -2465,9 +2544,10 @@ class Trainer(RaceParallelMixin):
                 if self.ema is not None:
                     self.ema.update(step_images)
                 if cfg.weight_noise > 0:  # after the average, on the primary LoRA; sync_weights below copies it on
-                    wn_stats = self._apply_weight_noise(  # (not on the audio layers a step without sound masked)
-                        cfg, injected, step, (step + 1) % 5 == 0 or compute_done == 0,
-                        skip=() if jobs_with_sound(per_rep) else getattr(self, "audio_gradless_names", ()))
+                    wn_stats = self._apply_weight_noise(  # (not on the audio layers a step without sound masked, nor
+                        cfg, injected, step, (step + 1) % 5 == 0 or compute_done == 0,  # the idle expert's)
+                        skip=(() if jobs_with_sound(per_rep) else tuple(getattr(self, "audio_gradless_names", ())))
+                        + tuple(self._idle_names()))
             scheduler.step()
             scheduler_done = True
             if retries0 is not None:
@@ -3011,13 +3091,14 @@ class Trainer(RaceParallelMixin):
             v = self.race.active
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
         with self._averaged():
-            lora_mod.save_lora(injected, path, metadata=meta, dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
-        log.info("Saved %s (%s)", path, cfg.lora_save_dtype)
-        self.status.data["saved"].append(str(path))
+            files = self._save_adapter(injected, path, meta, cfg.lora_save_dtype)
+        for file in files:  # (an expert pair: one file per trained expert, one checkpoint)
+            log.info("Saved %s (%s)", file, cfg.lora_save_dtype)
+            self.status.data["saved"].append(str(file))
         if not final:
             self._prune_saved(f"{cfg.job_name}{tag}", step)
         self.status.write()
-        return path
+        return files[0]
 
     def save_state(self, step, injected, optimizer, scheduler, gen, rng) -> Path | None:
         """Write the training state of `step` (None when an earlier run's state folder of that step stays locked)."""
@@ -3069,6 +3150,7 @@ class Trainer(RaceParallelMixin):
                 "id_aligner": align_state, "id_align_opt": align_opt_state, "align_layer": align_layer,
                 "id_loss": id_loss_state,
                 "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
+                "experts": self._experts_state(step),
             }, tmp)
         log.info("Saved training state %s", state_dir)
         self.status.data["states"].append(str(state_dir))
@@ -3126,7 +3208,9 @@ class Trainer(RaceParallelMixin):
                 self._lr_resets_total += max(0, int(entry[1].item()) - entry[2])
             entry = [weakref.ref(optimizer), None, 0]
             self._lr_reset_state[key] = entry
-        entry[1] = reset_lr_at_ceiling(optimizer, reset_lr, entry[1])
+        idle = {id(p) for n in self._idle_names() for p in self.injected[n].adapter_params().values()} \
+            if getattr(self, "pair", None) is not None else None
+        entry[1] = reset_lr_at_ceiling(optimizer, reset_lr, entry[1], idle=idle)
 
     def _poll_lr_resets(self, cfg: TrainConfig, optimizer, who: str = "") -> int:
         """Read the on-device ceiling-reset counter for `optimizer` (one sync), log if it grew, return the delta."""
@@ -3274,6 +3358,14 @@ class Trainer(RaceParallelMixin):
 
         state = cached[1]
         saved = state.get("config") if isinstance(state, dict) else None
+        if getattr(getattr(self, "arch", None), "expert_pair", False):  # each expert's base weights, files resolved
+            from .runplan import expert_source_problems, expert_sources
+
+            experts = state.get("experts") if isinstance(state, dict) else None
+            problems = expert_source_problems((experts or {}).get("sources"), expert_sources(cfg, self.model_dir),
+                                              self._trained_experts())
+            if problems:  # (resume_force does not apply: a LoRA on other base weights is wrong, not risky)
+                raise ValueError("This training state does not match this run's experts: " + "; ".join(problems))
         refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg, arch_only=True)
         if refusals:
             raise ValueError("This training state does not match this run: " + " ".join(refusals))
@@ -3353,6 +3445,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_dp_counts = st.get("dp_counts")
         self.resumed_controller = st.get("controller")
         self.resumed_clock = st.get("clock")  # None in states saved before clocks existed
+        self._check_experts_state(st.get("experts"), int(st["step"]))
         return int(st["step"])
 
     def _clock_begin(self, step: int, start_step: int) -> None:
@@ -3426,8 +3519,14 @@ class Trainer(RaceParallelMixin):
         for kind in ("", "face", "body"):
             name = f"{cfg.job_name}{self._best_tag()}_best{'_' + kind if kind else ''}.safetensors"
             key = f"likeness_best_{kind}" if kind else "likeness_best"
+            from . import ckptnames
+
+            # (an expert pair's files carry the same scores; a pair whose files are from different saves counts as none)
+            meta = ckptnames.checkpoint_metadata(self.job_dir / name, self._trained_experts()
+                                                 if getattr(self, "pair", None) is not None else None)
             try:
-                meta = lora_mod.read_metadata(self.job_dir / name)
+                if meta is None:
+                    raise OSError(name)
                 ctrl.note_saved_best(float(meta[key]), int(meta["ss_steps"]), kind)
             except (OSError, KeyError, ValueError):  # no such file yet (or not one a probe wrote)
                 continue
@@ -3437,13 +3536,265 @@ class Trainer(RaceParallelMixin):
     def _lora_names(self, model, blocks) -> list[str]:
         if self.race_union_names is not None:  # a race: wrappers over every configuration's modules
             return list(self.race_union_names)
-        return self.arch.lora_module_names(model, self.cfg.lora_targets, blocks, self.cfg.train_text_embedder)
+        return self._filter_experts(
+            self.arch.lora_module_names(model, self.cfg.lora_targets, blocks, self.cfg.train_text_embedder))
+
+    # ------------------------------------------------------------ Wan 2.2 A14B's expert pair (wan22/pair.py)
+    def _n_blocks(self, model) -> int:
+        """The blocks lora_blocks counts: the model's own, or each expert's for an expert pair (Arch.n_blocks)."""
+        if getattr(self, "pair", None) is not None and model is self.pair:
+            return len(model.high.blocks)
+        return len(model.layers)
+
+    def _trained_experts(self) -> tuple[str, ...]:
+        experts = str(getattr(self.cfg, "wan_experts", "both") or "both")
+        return ("high", "low") if experts == "both" else (experts,)
+
+    def _filter_experts(self, names: list[str]) -> list[str]:
+        """An expert pair's LoRA module names of the experts wan_experts trains (the family's lookup gives both)."""
+        if getattr(self, "pair", None) is None:
+            return names
+        from .wan22.pair import expert_of_name
+
+        keep = set(self._trained_experts())
+        return [n for n in names if expert_of_name(n) in keep]
+
+    # the noise-level settings Wan 2.2 A14B's draw leaves out (wan22.pair.expert_sigmas: uniform inside the expert's range)
+    PAIR_IGNORED_SIGMA_KEYS = ("timestep_sampling", "timestep_shift", "sigma_min", "sigma_max", "resolution_shift",
+                               "logit_mean", "logit_std", "sigmoid_scale", "content_power", "logsnr_mean",
+                               "logsnr_std", "clean_share", "likeness_curriculum")
+
+    def _log_pair_sigmas(self, cfg) -> None:
+        """One line at the start: how an expert pair draws its noise levels, and which settings that move them on the
+        other families were set here and are ignored."""
+        defaults = {f.name: f.default for f in dataclasses.fields(TrainConfig)
+                    if f.default is not dataclasses.MISSING}
+        changed = [f"{k} {getattr(cfg, k)!r}" for k in self.PAIR_IGNORED_SIGMA_KEYS
+                   if k in defaults and hasattr(cfg, k) and getattr(cfg, k) != defaults[k]]
+        b = self.pair.boundary
+        log.info("Wan 2.2 A14B noise levels: uniform inside the training expert's range (high [%g, 1], low [0, %g)), "
+                 "on the 1000-step grid%s", b, b,
+                 f"; set here and ignored for Wan 2.2 A14B: {', '.join(changed)}" if changed else
+                 "; timestep_sampling, timestep_shift, sigma_min / sigma_max, resolution_shift and the curriculum "
+                 "shift do not apply")
+
+    def _expert_at(self, step: int) -> str:
+        """The expert that trains optimizer step `step` (0-based): wan22.pair.expert_at."""
+        from .wan22.pair import expert_at
+
+        return expert_at(step, getattr(self.cfg, "wan_experts", "both"), getattr(self.cfg, "expert_switch_every", 10))
+
+    def _experts_note(self, cfg) -> str:
+        experts = str(getattr(cfg, "wan_experts", "both") or "both")
+        if experts == "both":
+            return (f"both experts train, a LoRA each, {int(getattr(cfg, 'expert_switch_every', 10))} optimizer steps "
+                    "each in turn (high first)")
+        return f"the {experts}-noise expert trains alone"
+
+    def _idle_names(self) -> list[str]:
+        """The LoRA modules of the expert that does not train this step (left out of weight noise)."""
+        if self.pair is None or self.pair.active is None:
+            return []
+        from .wan22.pair import expert_of_name
+
+        return [n for n in self.injected if expert_of_name(n) != self.pair.active]
+
+    def _enter_expert(self, step: int) -> None:
+        """At an optimizer step's start: the expert of this step on the GPU (a swap at a stretch's start only)."""
+        want = self._expert_at(step)
+        if self.pair.active == want:
+            return
+        t0 = time.time()
+        before = self.pair.active
+        self.pair.set_active(want)
+        log.info("Expert pair: step %d trains the %s-noise expert%s (%.1fs)", step + 1, want,
+                 f" (the {before}-noise one to RAM)" if before else "", time.time() - t0)
+        self.status.update(expert=want)
+
+    def _pair_files(self, path) -> list[Path]:
+        """The files a LoRA named `path` is saved as: [path], or its expert files for an expert pair (ckptnames)."""
+        from . import ckptnames
+
+        if self.pair is None:
+            return [Path(path)]
+        return ckptnames.checkpoint_files(path, self._trained_experts())
+
+    def _save_adapter(self, injected, path, metadata: dict, dtype) -> list[Path]:
+        """save_lora, once per file: an expert pair writes each trained expert's adapter, its names as one expert's
+        (ComfyUI's and the Lightning LoRA's: diffusion_model.blocks.N...), into <stem>_high_noise / _low_noise with
+        its expert and the boundary in the metadata. Returns the files written."""
+        if self.pair is None:
+            lora_mod.save_lora(injected, path, metadata=metadata, dtype=dtype, fmt=self.arch.lora_format)
+            return [Path(path)]
+        import uuid
+
+        from . import ckptnames
+        from .wan22.pair import split_adapter
+
+        parts = split_adapter(injected)
+        # one save, one stamp on every file: a pair whose files carry different stamps is not one checkpoint
+        # (ckptnames.pair_problem). Every file is written under a temporary name first and takes its own name only
+        # once all of them are written: a crash or error part-way leaves the previous pair whole
+        stamp = {ckptnames.PAIR_ID_KEY: uuid.uuid4().hex, ckptnames.PAIR_STEP_KEY: str(metadata.get("ss_steps", ""))}
+        out = []
+        with contextlib.ExitStack() as stack:
+            for expert in self._trained_experts():
+                file = ckptnames.expert_file(path, expert)
+                tmp = stack.enter_context(atomic.writing(file))
+                lora_mod.save_lora(parts[expert], tmp, dtype=dtype, fmt=self.arch.lora_format,
+                                   metadata={**metadata, **stamp, "rz_expert": f"{expert}_noise",
+                                             "rz_boundary": f"{self.pair.boundary:g}",
+                                             "rz_experts": ",".join(self._trained_experts())})
+                out.append(file)
+        return out
+
+    START_IMAGES = 3  # I2V samples without sample_start_images: the first frames of the first 3 training clips
+
+    def _setup_start_images(self, cfg, items) -> None:
+        """An image-to-video family's sample start pictures: sample_start_images (one per sample prompt, by index,
+        repeated when there are fewer), else the first frames of the first START_IMAGES training clips (or, without
+        clips, the first training pictures). Probes start from the first one. Nothing for the other families."""
+        self.start_images = []
+        if not getattr(self.arch, "i2v", False):
+            return
+        given = [str(p) for p in (getattr(cfg, "sample_start_images", None) or [])]
+        missing = [p for p in given if not Path(p).is_file()]
+        if missing:
+            raise ValueError(f"sample_start_images: {', '.join(missing[:3])} not found")
+        if given:
+            self.start_images = given
+            how = "sample_start_images"
+        else:
+            own = [it for it in items if not getattr(it, "reg", False)]
+            pick = [it for it in own if it.frames > 1] or [it for it in own if it.frames <= 1]
+            seen = []
+            for it in pick:
+                if str(it.image) not in seen:
+                    seen.append(str(it.image))
+            self.start_images = seen[: self.START_IMAGES]
+            how = "the first frames of the first training clips" if any(it.frames > 1 for it in own) else \
+                "the first training pictures"
+        if not self.start_images and (self._samples_on() or cfg.probe_every > 0):
+            raise ValueError(f"{self.arch.label} renders samples and probes from a start picture: set "
+                             "sample_start_images, or train on pictures or clips")
+        if self.start_images:
+            log.info("%s start pictures for samples (%s; probes use the first): %s", self.arch.label, how,
+                     ", ".join(Path(p).name for p in self.start_images))
+
+    def _start_condition(self, vae, path: str, frames: int, width: int, height: int) -> torch.Tensor:
+        """I2V's [1, 20, T, h, w] condition of a start picture (a video: its first frame), fitted to the render's size
+        as a training picture is ([1, 20, h, w] for a still)."""
+        from .config import VIDEO_EXTS
+        from .dataset import load_image_fit
+
+        if Path(path).suffix.lower() in VIDEO_EXTS:
+            from PIL import ImageOps
+
+            from . import clips
+
+            img = ImageOps.fit(clips.first_frame(path), (width, height), method=Image.Resampling.LANCZOS,
+                               centering=(0.5, 0.5))
+        else:
+            img = load_image_fit(Path(path), width, height)
+        import numpy as np
+
+        pixels = torch.from_numpy(np.asarray(img.convert("RGB")).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
+        frames = max(1, int(frames))
+        cond = self.arch.condition_latent(vae, pixels.unsqueeze(0), frames, height, width)
+        return cond[:, :, 0] if frames <= 1 else cond
+
+    def _pair_render_kwargs(self, slot, job) -> dict:
+        """An expert pair's extra sampler arguments: the Lightning pair's schedule (4 steps, shift 5; CFG 1) when it is
+        attached, and an I2V render's first-frame condition."""
+        out = {}
+        if getattr(slot.model, "turbo_lora_attached", False) and hasattr(self.arch, "lightning_sigmas"):
+            out["sigmas"] = self.arch.lightning_sigmas()
+        if getattr(self.arch, "i2v", False):
+            start = job.start_image or (self.start_images[0] if self.start_images else "")
+            if not start:
+                raise ValueError(f"{self.arch.label}: no start picture for {job.label}")
+            out["condition"] = self._start_condition(slot.vae, start, job.frames, job.width, job.height)
+        return out
+
+    def _note_saved(self, files) -> None:
+        """A saved LoRA (a path, or _save_adapter's list of an expert pair's files) into the status's saved list."""
+        for f in files if isinstance(files, (list, tuple)) else [files]:
+            if str(f) not in self.status.data["saved"]:
+                self.status.data["saved"].append(str(f))
+
+    @staticmethod
+    def _shown_files(files) -> str:
+        return ", ".join(str(f) for f in files) if isinstance(files, (list, tuple)) else str(files)
+
+    def _experts_state(self, step: int) -> dict | None:
+        """What a training state records of an expert pair: which experts train, how often they switch, and where in
+        its stretch step `step` (the next one to run) falls. The expert of a step follows from the step itself
+        (expert_at), so this is for the resume's check, not to set anything. None for every other family."""
+        if getattr(self, "pair", None) is None:
+            return None
+        from .wan22.pair import stretch_position
+
+        cfg = self.cfg
+        experts, every = str(getattr(cfg, "wan_experts", "both")), int(getattr(cfg, "expert_switch_every", 10))
+        from .runplan import expert_sources
+
+        return {"wan_experts": experts, "expert_switch_every": every, "boundary": self.pair.boundary,
+                "sources": expert_sources(cfg, getattr(self, "model_dir", None)),
+                **stretch_position(step, experts, every)}
+
+    def _check_experts_state(self, saved: dict | None, step: int) -> None:
+        """A resumed expert pair: the state's experts and switch period must be this run's (resume_identity refuses
+        it before the model loads; checked again here, against the state itself)."""
+        if getattr(self, "pair", None) is None:
+            return
+        now = self._experts_state(step)
+        if not saved:
+            raise ValueError("This training state holds no expert pair: it was not saved by a Wan 2.2 A14B run")
+        for key in ("wan_experts", "expert_switch_every"):
+            if key == "expert_switch_every" and now["wan_experts"] != "both":
+                continue
+            if saved.get(key) != now[key]:
+                raise ValueError(f"This training state was saved with {key} {saved.get(key)}, this run has {now[key]}: "
+                                 "set the same to resume it")
+        log.info("Expert pair resumed at step %d: the %s-noise expert, %d step(s) into its stretch", step,
+                 now["expert"], now["in_stretch"])
+
+    def _load_resume_lora(self, injected, path) -> int:
+        """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
+        if self.pair is None:
+            return lora_mod.load_lora_weights(injected, path)
+        from . import ckptnames
+        from .wan22.pair import split_adapter
+
+        parts = split_adapter(injected)
+        stem, _ = ckptnames.split_expert(Path(path).name[: -len(ckptnames.SUFFIX)])
+        base = Path(path).with_name(stem + ckptnames.SUFFIX)
+        loaded = 0
+        files = [ckptnames.expert_file(base, e) for e in parts]
+        missing = [f.name for f in files if not f.is_file()]
+        if missing:
+            raise ValueError(f"resume_from: {', '.join(missing)} is not there (an expert pair resumes from both "
+                             "experts' files, <name>_high_noise / _low_noise.safetensors, for the experts it trains)")
+        problem = ckptnames.pair_problem(files)
+        if problem:
+            raise ValueError(f"resume_from: {base.name}'s expert files are not one checkpoint: {problem}. Resume from "
+                             "a pair saved together (a step checkpoint), or from a training state")
+        for e, sub in parts.items():
+            file = ckptnames.expert_file(base, e)
+            n = lora_mod.load_lora_weights(sub, file)
+            if n == 0:
+                raise ValueError(f"resume_from: {file.name} matches none of the {e}-noise expert's LoRA modules")
+            loaded += n
+        return loaded
 
     # ------------------------------------------------------------ selective checkpointing
 
     def _setup_checkpointing(self, items, blocks) -> None:
         """Pick the blocks that keep their activations (see rulztrainer.checkpointing)."""
         cfg = self.cfg
+        if getattr(self, "pair", None) is not None:  # an expert pair: every block checkpointed (no layers to measure)
+            self.kept = {}
+            return
         n_blocks = len(self.replicas[0][0].layers)
         candidates = ckpt.trained_block_indices(n_blocks, blocks)
         if self.block_swap is not None:  # swapped blocks must stay checkpointed (or their weights stay on the GPU)
@@ -4122,7 +4473,11 @@ class Trainer(RaceParallelMixin):
         note = alpha_lr_note(cfg)
         if note is not None:
             log.info("%s", note[0])
-        if name in AUTOMAGIC and cfg.automagic_groups == "by_type":
+        if getattr(self, "pair", None) is not None:  # Wan 2.2 A14B: each expert's adapter in param groups of its own
+            groups = pair_param_groups(injected, cfg, name, lr, self.arch.param_group_of)
+            log.info("Expert pair: %d param groups (%s)", len(groups), ", ".join(
+                f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
+        elif name in AUTOMAGIC and cfg.automagic_groups == "by_type":
             groups = lora_mod.lora_param_groups_by(injected, cfg.learning_rate, self.arch.param_group_of)
             log.info("%s: an adaptive lr per layer type (%s)", cfg.optimizer, ", ".join(
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
@@ -4238,9 +4593,12 @@ class Trainer(RaceParallelMixin):
                 log.info("Training adapter %s is not used by a fine-tune (it trains the weights themselves)",
                          cfg.training_adapter)
             return
-        n = lora_mod.attach_training_adapter(model, cfg.training_adapter, cfg.training_adapter_strength,
-                                             rename=getattr(self.arch, "lora_module_name", None),
-                                             convert=getattr(self.arch, "extra_lora_converter", None))
+        targets = [model.high, model.low] if getattr(self, "pair", None) is not None and model is self.pair \
+            else [model]  # (an expert pair: the file's single-expert names onto each expert)
+        n = sum(lora_mod.attach_training_adapter(m, cfg.training_adapter, cfg.training_adapter_strength,
+                                                 rename=getattr(self.arch, "lora_module_name", None),
+                                                 convert=getattr(self.arch, "extra_lora_converter", None))
+                for m in targets)
         if log_it:
             log.info("Training adapter %s: matched %d modules (strength %g; on while training, off for samples and "
                      "probes, not saved)", cfg.training_adapter, n, cfg.training_adapter_strength)
@@ -4248,9 +4606,41 @@ class Trainer(RaceParallelMixin):
             raise ValueError(f"The training adapter {cfg.training_adapter} matches no layer of this {self.arch.label} "
                              "model: pick one made for it, or clear training_adapter")
 
+    def _attach_lightning_pair(self, pair) -> None:
+        """Wan 2.2 A14B: the Lightning LoRA pair, sampling only: turbo_lora onto the high-noise expert, turbo_lora_2 onto
+        the low-noise one (diffusion_model. stripped, lora_down / lora_up / alpha read as any turbo LoRA), never merged
+        into the trained LoRA; with both on, samples and probes use the 4-step schedule at CFG 1 (_render_round)."""
+        cfg = self.cfg
+        files = {"high": cfg.turbo_lora, "low": getattr(cfg, "turbo_lora_2", "")}
+        files = {e: p for e, p in files.items() if p and p != "auto"}
+        if not files:
+            return
+        if len(files) == 1:
+            raise ValueError(f"The Lightning LoRA of {self.arch.label} is a pair: turbo_lora (the high-noise expert's) "
+                             f"and turbo_lora_2 (the low-noise one's); only the {next(iter(files))}-noise one is set. "
+                             "Set both, or both to auto, or clear both")
+        for expert, path in files.items():
+            n = lora_mod.attach_extra_lora(pair.expert(expert), path, cfg.turbo_lora_strength)
+            log.info("Lightning LoRA (%s-noise expert) %s: matched %d modules (strength %g, sampling only)", expert,
+                     path, n, cfg.turbo_lora_strength)
+            if not n:
+                raise ValueError(f"The Lightning LoRA {path} matches no layer of the {expert}-noise expert of "
+                                 f"{self.arch.label}: pick the pair made for it, or set turbo_lora / turbo_lora_2 to "
+                                 "auto or none")
+        pair.turbo_lora_attached = True
+        self.lightning = dict(files)
+
     def _attach_sampling_loras(self, model) -> None:
         """Attach the sampling-only LoRAs (turbo + optional secondary) to a model."""
         cfg = self.cfg
+        if getattr(self, "pair", None) is not None and model is self.pair:
+            self._attach_lightning_pair(model)
+            if cfg.sample_lora and cfg.sample_lora != "auto":
+                for expert in ("high", "low"):
+                    n = lora_mod.attach_extra_lora(model.expert(expert), cfg.sample_lora, cfg.sample_lora_strength)
+                    log.info("Sampling LoRA %s on the %s-noise expert: matched %d modules (strength %g, sampling "
+                             "only)", cfg.sample_lora, expert, n, cfg.sample_lora_strength)
+            return
         for label, path, strength in (("Turbo LoRA", cfg.turbo_lora, cfg.turbo_lora_strength),
                                       ("Sampling LoRA", cfg.sample_lora, cfg.sample_lora_strength)):
             if path and path != "auto":  # auto: resolve_downloads picks the file (or none) before the model loads
@@ -4324,8 +4714,11 @@ class Trainer(RaceParallelMixin):
                 pairs = [(model, norm_device(self.device))]
             modes = [m.training for m, _ in pairs]
             slots = [SampleSlot(m, d, self._vae_on(d), compiled=self.compiled) for m, d in pairs]
+            # an expert pair swaps experts as a render crosses the boundary; the training expert is back afterwards
+            expert_pair = self.pair.sampling() if getattr(self, "pair", None) is not None else contextlib.nullcontext()
             try:
-                yield slots
+                with expert_pair:
+                    yield slots
             finally:
                 slots = None
                 for (m, _), mode in zip(pairs, modes):
@@ -4376,9 +4769,14 @@ class Trainer(RaceParallelMixin):
             edit = {} if job.context_path is None else {
                 "context_latents": [load_file(str(job.context_path))["latent"][None].float()]}
             pos_e, pos_m = self.arch.pad_embeds([emb])
+            steps, guidance = job.steps, job.cfg_scale
+            if getattr(self.arch, "expert_pair", False):  # Wan 2.2 A14B: the pair's own recipe and I2V's start picture
+                edit = {**edit, **self._pair_render_kwargs(slot, job)}
+                if "sigmas" in edit:  # the Lightning pair: its 4 steps at CFG 1, whatever sample_steps / sample_cfg
+                    steps, guidance = len(edit["sigmas"]) - 1, 1.0
             log.info("%s on %s (seed %d, %d steps, %dx%d): %s", job.label[:1].upper() + job.label[1:], slot.device,
-                     job.seed, job.steps, job.width, job.height, (job.shown or job.prompt)[:80])
-            board.set(slot.device, f"{job.label} | step 0/{job.steps}")
+                     job.seed, steps, job.width, job.height, (job.shown or job.prompt)[:80])
+            board.set(slot.device, f"{job.label} | step 0/{steps}")
 
             def on_progress(k, total, _slot=slot, _job=job):
                 board.set(_slot.device, f"{_job.label} | step {k}/{total}")
@@ -4387,7 +4785,7 @@ class Trainer(RaceParallelMixin):
             if clip and job.audio:  # (only a family that makes sound gets such a job: LTX-2.3)
                 clip["with_audio"] = True
             lat = self.arch.sample(slot.model, pos_e, pos_m, neg_e, neg_m, width=job.width, height=job.height,
-                                   steps=job.steps, cfg=job.cfg_scale, shift=cfg.sample_shift, seed=job.seed,
+                                   steps=steps, cfg=guidance, shift=cfg.sample_shift, seed=job.seed,
                                    skip_layer=cfg.sample_skip_layer, device=slot.device, progress=on_progress, **clip,
                                    **edit)
             sound = None
@@ -4846,12 +5244,11 @@ class Trainer(RaceParallelMixin):
         else:
             path = self.job_dir / f"{cfg.job_name}_holdout_best.safetensors"
             with self._averaged() if averaged else contextlib.nullcontext():
-                lora_mod.save_lora(injected, path, metadata={"ss_steps": str(step), "holdout_best": f"{score:.4f}",
-                                                             **arch_metadata(self.arch)},
-                                   dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
-        log.info("New best held-out subject score %.1f%% at step %d -> %s", 100 * score, step, path)
-        if str(path) not in self.status.data["saved"]:
-            self.status.data["saved"].append(str(path))
+                path = self._save_adapter(injected, path, {"ss_steps": str(step), "holdout_best": f"{score:.4f}",
+                                                           **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+        log.info("New best held-out subject score %.1f%% at step %d -> %s", 100 * score, step,
+                 self._shown_files(path))
+        self._note_saved(path)
 
     def _make_region_watch(self, items, step: int):
         """The region watch (observe only), or None: off, a race, or no parser for the parts maps."""
@@ -6523,13 +6920,11 @@ class Trainer(RaceParallelMixin):
             path = self._finetune_save(step, True, label="_best")
         elif actions.get("save_best"):
             path = self.job_dir / f"{cfg.job_name}{self._best_tag()}_best.safetensors"
-            lora_mod.save_lora(injected, path, metadata={"ss_steps": str(step), "likeness_best": f"{rec.best:.2f}",
-                                                         **arch_metadata(self.arch)},
-                               dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
+            path = self._save_adapter(injected, path, {"ss_steps": str(step), "likeness_best": f"{rec.best:.2f}",
+                                                       **arch_metadata(self.arch)}, cfg.lora_save_dtype)
         if actions.get("save_best"):
-            log.info("New best likeness %.1f%% at step %d -> %s", rec.best, step, path)
-            if str(path) not in self.status.data["saved"]:
-                self.status.data["saved"].append(str(path))
+            log.info("New best likeness %.1f%% at step %d -> %s", rec.best, step, self._shown_files(path))
+            self._note_saved(path)
         for kind in ("face", "body"):
             if actions.get(f"save_best_{kind}"):
                 score = self.controller.part_best[kind][0]
@@ -6537,13 +6932,11 @@ class Trainer(RaceParallelMixin):
                     path = self._finetune_save(step, True, label=f"_best_{kind}")
                 else:
                     path = self.job_dir / f"{cfg.job_name}{self._best_tag()}_best_{kind}.safetensors"
-                    lora_mod.save_lora(injected, path, metadata={"ss_steps": str(step),
-                                                                 f"likeness_best_{kind}": f"{score:.2f}",
-                                                                 **arch_metadata(self.arch)},
-                                       dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
-                log.info("New best %s likeness %.1f%% at step %d -> %s", kind, score, step, path)
-                if str(path) not in self.status.data["saved"]:
-                    self.status.data["saved"].append(str(path))
+                    path = self._save_adapter(injected, path, {"ss_steps": str(step),
+                                                               f"likeness_best_{kind}": f"{score:.2f}",
+                                                               **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+                log.info("New best %s likeness %.1f%% at step %d -> %s", kind, score, step, self._shown_files(path))
+                self._note_saved(path)
         if actions.get("id_loss_veto") and self.id_loss is not None:
             self.id_loss = None
             if self._race_running():
@@ -7573,12 +7966,14 @@ class Trainer(RaceParallelMixin):
         out_dir = self.job_dir / "samples"
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
+        starts = list(getattr(self, "start_images", None) or [])  # an I2V family: each prompt's start picture
         jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
                           cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed + (i if cfg.sample_walk_seed else 0),
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
-                          audio=frames > 1 and getattr(self.arch, "trains_audio", False))
+                          audio=frames > 1 and getattr(self.arch, "trains_audio", False),
+                          start_image=starts[i % len(starts)] if starts else "")
                 for i, prompt in enumerate(cfg.sample_prompts)]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture

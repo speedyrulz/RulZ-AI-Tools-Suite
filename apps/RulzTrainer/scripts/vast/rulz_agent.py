@@ -536,8 +536,8 @@ def cmd_files(args) -> int:
     loras = sorted(d.glob("*.safetensors"))
     if what & {"loras", "all"}:
         picked += [p for p in loras if tag is None or tag in p.name]
-    elif "best" in what:
-        picked += [p for p in loras if p.stem.endswith("_best")]
+    elif "best" in what:  # (a Wan 2.2 A14B best is two files: <job>_best_high_noise / _low_noise)
+        picked += [p for p in loras if lora_stem(p.stem).endswith("_best")]
     files = []
     for p in dict.fromkeys(picked):
         st = p.stat()
@@ -547,6 +547,16 @@ def cmd_files(args) -> int:
         files.append(item)
     show({"base": str(d.parent.resolve()), "files": files})
     return 0
+
+
+def lora_stem(stem: str) -> str:
+    """A LoRA file's stem without an expert pair's _high_noise / _low_noise (rulztrainer.ckptnames.split_expert; read
+    here too, for an install whose trainer predates it)."""
+    try:
+        from rulztrainer.ckptnames import split_expert
+    except Exception:  # noqa: BLE001
+        return re.sub(r"_(high|low)_noise$", "", stem)
+    return split_expert(stem)[0]
 
 
 # ---------------------------------------------------------------- act

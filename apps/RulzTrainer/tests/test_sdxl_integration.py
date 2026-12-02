@@ -83,7 +83,9 @@ def test_base_hooks_leave_the_other_families_alone():
             continue
         a = arch_by_name(name)
         assert a.sigma_bounds(cfg) == (0.0, 1.0) and a.init_noise_scale(0.93) == 1.0
-        assert not a.weighted_dop and a.supports_kept_blocks and a.supports_compile and a.linear_blocks
+        assert not a.weighted_dop and a.linear_blocks
+        # Wan 2.2 A14B's two experts refuse kept blocks and compile (one block list per expert, not one model)
+        assert (a.supports_kept_blocks and a.supports_compile) != a.expert_pair
         assert not a.reference_exact_curriculum and a.max_text_tokens is None
         for mode in ("none", "min_snr", "sigma_sqrt"):
             c = TrainConfig(loss_weighting=mode)

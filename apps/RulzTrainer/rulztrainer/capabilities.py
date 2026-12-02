@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 # families that train on video clips (train_frames) and render samples and probes as clips (sample_frames,
 # probe_frames). MiniMax H3 is the video + audio model, not MiniMax-H3-Image or P-H3-Image (stills only).
-VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b", "ltx2", "ltx25")
+VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b", "ltx2", "ltx25", "wan22_14b", "wan22_14b_i2v")
 # families that train edit LoRAs from control + target picture pairs (DatasetSpec.control_dir)
 EDIT_FAMILIES = ("fibo2",)
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
@@ -197,6 +197,57 @@ _LTX2 = [
 # run while captions are cached, Gemma 4 encodes 1024 tokens)
 _LTX25 = [dataclasses.replace(rule, reason=rule.reason.replace("LTX-2.3", "LTX-2.5")) for rule in _LTX2]
 
+# Wan 2.2 A14B (T2V and I2V, rulztrainer.wan22): two 14B experts that the trainer swaps through the GPU one at a time
+# (a WanExpertPair). Its VAE is the 8x Wan 2.1 one, so a latent cell is 8 px and a token 16 px, not the 5B's 16 and 32:
+# the region maps and what is built on them, and the attention taps' token layout, are not set for it (as for LTX).
+# What the pair cannot do: block swap (the pair is the swap), compile and kept blocks (the experts alternate), the
+# weight average, fine-tuning (two windowed 14B models), several GPUs, races and the render helpers (they read one
+# model).
+_WAN14_CELLS = "Wan 2.2 A14B's latent cells are 8 px and the region maps are cut in 16 px cells"
+_WAN14_TAPS = "it reads the attention taps' token layout, which Wan 2.2 A14B does not set"
+_WAN14_PAIR = "Wan 2.2 A14B trains two experts that swap through the GPU: "
+_WAN22_14B = [
+    _only("attn_localize", _WAN14_TAPS, False),
+    _only("id_align", _WAN14_TAPS, False),
+    _only("body_align", _WAN14_TAPS, False),
+    _only("training_maps", _WAN14_TAPS, False),
+    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which Wan 2.2 A14B does "
+                         "not have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
+            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _only("keel_face_gain", "the face-token gain needs the taps' token layout, which Wan 2.2 A14B does not set", 0.0,
+          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+    _only("id_loss_weight", f"the identity loss needs a face region map and a differentiable decode: {_WAN14_CELLS}",
+          0.0),
+    _only("region_weights", _WAN14_CELLS, False),
+    _only("region_class_weights", _WAN14_CELLS, ""),
+    _only("region_watch", _WAN14_CELLS, False),
+    _only("region_steer", _WAN14_CELLS, False),
+    _only("region_sweep_every", f"the region sweeps read the parts maps: {_WAN14_CELLS}", 0),
+    _only("holdout_images", f"held-out pictures are read by the region sweeps: {_WAN14_CELLS}", 0),
+    _only("reward_steps", "reward fine-tuning renders through one model; the expert pair swaps", 0),
+    _only("train_text_embedder", "the text projection is inside each expert; it is not trained here", False),
+    _only("block_swap", _WAN14_PAIR + "the experts are the swap (a 14B expert is moved in and out whole)", 0),
+    _only("block_swap_compile", _WAN14_PAIR + "there is no block swap to compile", False),
+    _only("compile_model", _WAN14_PAIR + "a compiled graph would recompile at every swap", False, "auto"),
+    _only("checkpoint_keep_blocks", _WAN14_PAIR + "the kept-block calibration measures one model; use -1 or 0", -1, 0),
+    _only("finetune", _WAN14_PAIR + "a 14B fine-tune needs its own windows; LoRA only", False),
+    _only("multi_gpu", _WAN14_PAIR + "data parallel and the model split read one model; use off", "off"),
+    _only("race", _WAN14_PAIR + "a race trains several configurations of one model", False),
+    _only("probe_async", _WAN14_PAIR + "a second GPU would need its own pair of experts", False),
+    _only("sample_async", _WAN14_PAIR + "a second GPU would need its own pair of experts", False),
+    _only("maps_async", _WAN14_PAIR + "a second GPU would need its own pair of experts", False),
+    _only("sweep_async", _WAN14_PAIR + "a second GPU would need its own pair of experts", False),
+    _only("sample_model_path", _WAN14_PAIR + "a sampling model is one transformer, the pair has two (the Lightning "
+                                             "LoRA pair is turbo_lora / turbo_lora_2)", ""),
+    # the weight average and the render helpers read one model: the run skips them for the pair (not refused: their
+    # defaults, 0.98 and auto, are on)
+    _only("lora_ema", _WAN14_PAIR + "the weight average (EMA) is not kept for the pair's adapters", 0.0, ignored=True),
+    _only("remote_render", _WAN14_PAIR + "the render helper loads one model; samples and probes render here", "off",
+          ignored=True),
+    _only("max_token_length", "Wan 2.2 always encodes 512 UMT5 tokens, the length it was trained with", 1024,
+          ignored=True),
+]
+
 _TABLES: dict[str, list[Rule]] = {
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
@@ -204,6 +255,8 @@ _TABLES: dict[str, list[Rule]] = {
     "wan22_5b": _WAN22,
     "ltx2": _LTX2,
     "ltx25": _LTX25,
+    "wan22_14b": _WAN22_14B,
+    "wan22_14b_i2v": _WAN22_14B,
 }
 
 # What a video family's clip batches (train_frames above 1) train without: the model turns its attention taps off on a
