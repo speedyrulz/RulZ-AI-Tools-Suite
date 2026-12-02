@@ -1137,6 +1137,7 @@ class Trainer(RaceParallelMixin):
         self.holdout_items: list = []  # the photos kept out of training (holdout_images)
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
+        self.boost_per_step = 1  # batches in one optimizer step (accumulation x copies): Fizgig counts batches
         self.boost_spe = 1  # steps in an epoch, for Element boost's schedule (set each step in the loop)
         self.boost_phase: dict = {}  # configuration -> its Element boost phase last logged
         self.curriculum_w: dict[str, float] | None = None
@@ -2259,11 +2260,8 @@ class Trainer(RaceParallelMixin):
                 sq = sq * wmap
             elif class_w is not None:
                 sq = sq * class_w
-            if cfg.element_boost and regions is not None and not self.region_watch_off:  # Element boost (it is refused
-                boost = elementboost.weight_map(  # with the weightings above): this step's stretch, mean 1 per picture
-                    batch, regions, cfg, elementboost.boost_factor(cur_step - 1, self.boost_spe, cfg), sq)
-                if boost is not None:
-                    sq = sq * boost
+            if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
+                sq = elementboost.apply(sq, batch, regions, cfg, cur_step - 1, self.boost_spe, self.boost_per_step)
             per = sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
@@ -5341,20 +5339,21 @@ class Trainer(RaceParallelMixin):
         if self.region_watch_off:
             return
         self.boost_spe = spe = self._maps_epoch_steps()[0]
-        ph = elementboost.phase(step, spe, cfg)
+        self.boost_per_step = per = max(1, cfg.gradient_accumulation * len(self.replicas))
+        ph = elementboost.phase(step, spe, cfg, per)
         key = id(cfg)
         if self.boost_phase.get(key) == ph:
             return
         first = key not in self.boost_phase
         self.boost_phase[key] = ph
-        where = f"step {step + 1} (epoch {step // spe + 1})"
+        where = f"step {step + 1} (epoch {step // spe + 1}, batch {step * per + 1})"
         if ph == "on":
-            log.info("Element boost: on at %s, %s x%g, %d steps%s", where, "+".join(elementboost.parse_areas(
-                cfg.element_boost_areas)), cfg.element_boost_weight, elementboost.stretch_steps(spe, cfg),
+            log.info("Element boost: on at %s, %s x%g, %d batches%s", where, "+".join(elementboost.parse_areas(
+                cfg.element_boost_areas)), cfg.element_boost_weight, elementboost.stretch_steps(spe, cfg, per),
                 " (a resumed run carries on its schedule)" if first and step else "")
         elif ph == "normal":
-            log.info("Element boost: off at %s for %d steps (a normal stretch)", where,
-                     elementboost.stretch_steps(spe, cfg))
+            log.info("Element boost: off at %s for %d batches (a normal stretch)", where,
+                     elementboost.stretch_steps(spe, cfg, per))
         else:
             log.info("Element boost: ended at %s, the rest of the run trains without it", where)
 

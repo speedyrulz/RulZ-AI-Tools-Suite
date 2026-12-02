@@ -20295,7 +20295,7 @@ def build_page(local: bool = True):
                                 "loss, in boosted stretches with a normal one between, then it ends and the rest of "
                                 "the run trains as normal. Each picture is rescaled to mean 1; regularisation "
                                 "pictures and pictures with no face found are left alone. Needs MediaPipe (parts "
-                                "maps, built once) and a training size of 0.75 MP or more. Not with the region-"
+                                "maps, built once) and only boosts pictures trained at 0.75 MP or more. Not with the region-"
                                 "weighted loss, region class weights, region steering, Hull's region gains or a "
                                 "parallel race. Untested on a real run.")
                             w["element_boost_areas"] = ui.select(

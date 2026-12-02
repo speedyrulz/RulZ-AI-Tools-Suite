@@ -124,8 +124,63 @@ def _batch(items, maps, h=8, w=8):
     return RegionBatch(torch.ones(len(maps), 1, h, w), torch.zeros(len(maps), 1, h, w, dtype=torch.bool), maps, [])
 
 
-def _item(reg=False, pair_side=""):
-    return SimpleNamespace(reg=reg, pair_side=pair_side)
+def _item(reg=False, pair_side="", side=1024):
+    return SimpleNamespace(reg=reg, pair_side=pair_side, side=side, width=side, height=side)
+
+
+def test_only_buckets_of_075_mp_or_more_are_boosted():
+    from rulztrainer.config import mp_to_side
+
+    like = torch.zeros(5, 1, 8, 8)
+    sides = [mp_to_side(m) for m in (0.25, 0.5, 0.75, 1.0)] + [0]  # the last: no side, its bucket's area is read
+    items = [_item(side=s) for s in sides[:4]] + [SimpleNamespace(reg=False, pair_side="", side=0, width=1024, height=1024)]
+    m = EB.weight_map(items, _batch(None, [_rm() for _ in items]), _cfg(), 9.0, like)
+    boosted = [float(m[i].max()) > 1.5 for i in range(5)]
+    assert boosted == [False, False, True, True, True]
+    assert EB.weight_map(items[:2], _batch(None, [_rm(), _rm()]), _cfg(), 9.0, torch.zeros(2, 1, 8, 8)) is None
+    assert not EB.item_big_enough(_item(side=mp_to_side(0.74)))
+
+
+def test_the_schedule_counts_batches_as_fizgig_does():
+    """Fizgig's step is one batch (global_step, 0-based, steps_per_epoch = len(loader)): with accumulation 4 its 600
+    step limit is 150 optimizer steps here, and a stretch 50 batches."""
+    cfg = _cfg()
+    assert EB.window_steps(62 * 4, cfg) == 600  # in batches
+    assert EB.phase(149, 62, cfg, per_step=4) == "on" or EB.phase(149, 62, cfg, per_step=4) == "normal"
+    assert EB.phase(150, 62, cfg, per_step=4) == "ended" and EB.phase(149, 62, cfg, per_step=4) != "ended"
+    # step s, accum 4 == Fizgig's batch 4*s
+    for s in range(0, 160):
+        assert EB.phase(s, 62, cfg, per_step=4) == EB.phase(4 * s, 62 * 4, cfg, per_step=1)
+    assert EB.stretch_steps(62, cfg, per_step=4) == 50
+    assert EB.phase(37, 62, cfg) == EB.phase(37, 62, cfg, per_step=1)  # the default is the plain count
+
+
+def test_the_trainers_loss_branch_reaches_the_loss():
+    """elementboost.apply is the branch trainer.py runs on `sq`: a boosted stretch changes it, mean 1, the rest not."""
+    cfg = _cfg()
+    sq = torch.rand(3, 4, 8, 8) + 0.1
+    items = [_item(), _item(side=512), _item(reg=True)]
+    regions = _batch(items, [_rm(), _rm(), _rm()])
+    out = EB.apply(sq, items, regions, cfg, 0, SPE)  # step 0: boosted
+    w = out / sq
+    assert float(w[0].max()) > 1.5 and abs(float(w[0, 0].mean()) - 1.0) < 1e-5  # reaches the loss, mean 1
+    assert torch.equal(out[1], sq[1]) and torch.equal(out[2], sq[2])  # small bucket and reg picture: untouched
+    assert float(w[0, 0, 3, 3]) / float(w[0, 0, 0, 0]) == pytest.approx(9.0, rel=1e-4)
+    for step in (150, 199, 600, 5_000):  # a normal stretch, then the end
+        assert torch.equal(EB.apply(sq, items, regions, cfg, step, SPE), sq), step
+    assert torch.equal(EB.apply(sq, items, regions, TrainConfig(), 0, SPE), sq)  # off
+    assert torch.equal(EB.apply(sq, items, None, cfg, 0, SPE), sq)  # no region maps
+    # the weighted mean loss: boosting moves the loss towards the head's error, the scale stays comparable
+    err = torch.zeros(1, 1, 8, 8)
+    err[0, 0, 2:6, 2:6] = 1.0
+    plain = float(err.mean())
+    boosted = float(EB.apply(err, [_item()], _batch(None, [_rm()]), cfg, 0, SPE).mean())
+    assert boosted > plain
+
+
+def test_the_trainer_calls_it():
+    src = (Path(__file__).resolve().parents[1] / "rulztrainer" / "trainer.py").read_text(encoding="utf-8")
+    assert "sq = elementboost.apply(sq, batch, regions, cfg, cur_step - 1, self.boost_spe, self.boost_per_step)" in src
 
 
 def test_the_map_is_mean_one_and_boosts_face_and_hair():
@@ -180,7 +235,7 @@ def test_default_off_leaves_the_loss_bit_identical():
     assert EB.weight_map([_item()], _batch(None, [_rm()]), _cfg(element_boost_weight=1.0), 1.0,
                          torch.zeros(1, 1, 8, 8)) is None
     src = (Path(__file__).resolve().parents[1] / "rulztrainer" / "trainer.py").read_text(encoding="utf-8")
-    assert "if cfg.element_boost and regions is not None and not self.region_watch_off:" in src  # the only entry
+    assert "if cfg.element_boost and not self.region_watch_off:" in src  # the only entry
 
 
 # ---------------------------------------------------------------- settings and refusals
@@ -237,7 +292,9 @@ def test_start_warning_under_the_minimum_size():
     assert not mine(TrainConfig(resolutions=[0.5]))  # off: nothing said
     assert mine(_cfg(resolutions=[0.5]))
     assert "0.5 MP" in mine(_cfg(resolutions=[0.5]))[0]
-    assert mine(_cfg(resolutions=[1.0, 0.5]))  # the smallest size trains first or mixed in
+    assert "never act" in mine(_cfg(resolutions=[0.25, 0.5]))[0]
+    assert not mine(_cfg(resolutions=[0.25, 0.5, 0.75, 1.0]))  # some sizes reach it: those pictures are boosted
+    assert not mine(_cfg(resolutions=[1.0, 0.5]))
     assert not mine(_cfg(resolutions=[0.75]))  # the limit itself is allowed
     assert not mine(_cfg(resolutions=[1.0]))
     assert not mine(_cfg())  # the default 1024 px

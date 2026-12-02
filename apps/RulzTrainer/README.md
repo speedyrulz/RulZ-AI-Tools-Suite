@@ -1605,8 +1605,12 @@ What it leaves alone: regularisation pictures (`reg_dir`), LoRA Isolation's side
 face was found, and clips. It needs the parts maps (MediaPipe, built once, as for the region watch); if the parser
 cannot start the boost is off for the run and the log says so. It is refused together with `region_weights`,
 `region_class_weights`, `region_steer`, Hull's `hull_regions: parts` and a `race_parallel` race; a configuration race
-can set it per row. Below 0.75 MP (the smallest size the run trains at) the start check warns: as in Fizgig, a small
-face is a patch or two wide and boosting it teaches pixelation. Unlike Fizgig, which switches it off there, it still runs.
+can set it per row. Only pictures in buckets of 0.75 MP or more are boosted, as in Fizgig (a small face is a patch or
+two wide below that, and boosting it teaches pixelation): a run mixing 0.25, 0.5, 0.75 and 1 MP boosts only its 0.75 and
+1 MP batches. If no training size reaches 0.75 MP the start check warns that the boost will never act.
+
+Like Fizgig, the schedule counts batches (its `global_step`, 0 at the first), not optimizer steps: with gradient
+accumulation 4 the 600 step limit is 150 optimizer steps.
 
 Differences from Fizgig: it boosts the largest detected face's soft oval (its "head" is that oval grown over the hair);
 this boosts the parser's classes of every person in the picture. **Not tested on a real run**: the schedule, the map
