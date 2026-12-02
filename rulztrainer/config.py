@@ -295,6 +295,9 @@ def family_named_in(text: str) -> str | None:
         return "wan22_5b"
     if re.search(r"(^|[^a-z0-9])pan[-_ ]?2", hint):  # IFM/PAN2, PAN2_nvfp4.safetensors, pan2_int8.safetensors
         return "pan2"
+    # Lightricks/LTX-2.3, ltx-2.3-22b-dev.safetensors, ltx2: the last path part only (a word "ltx" with 2)
+    if re.search(r"(?<![a-z0-9])ltx[-_ .]?2", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
+        return "ltx2"
     # SDXL and its fine-tune families (sd_xl_base_1.0.safetensors, Illustrious-XL, ponyDiffusionV6XL, noobaiXL): all the
     # SDXL architecture. After the families above, so a name that holds one of them wins; a word, not a substring
     # ("ponytail"), for the short one
@@ -598,6 +601,44 @@ COMFY_TEXT_ENCODER_QUANTS["wan22_5b"] = ("bf16", "fp8_scaled", "int8_convrot")
 COMFY_VAE_FILES["wan22_5b"] = "split_files/vae/wan2.2_vae.safetensors"
 COMFY_DEFAULT_QUANT["wan22_5b"] = "bf16"
 
+# LTX-2.3 (Lightricks, rulztrainer.ltx2): the 22B text-to-video + audio model. Lightricks/LTX-2.3's all-in-one file
+# (ltx-2.3-22b-dev.safetensors, bf16 46.1 GB; Lightricks/LTX-2.3-fp8's fp8 file 29.1 GB) holds the transformer, the
+# text connectors, the video and audio VAEs and the vocoder, so vae_file can stay empty (the same file). The Gemma 3 12B
+# text encoder comes from Comfy-Org/ltx-2 (bf16 24.4 GB, fp8_scaled 13.2 GB, fp4_mixed 9.4 GB), the tokenizer from
+# inside it. Samples default to Lightricks' distilled LoRA (rank 384, 7.6 GB) at strength 1, 8 steps, CFG 1, as the
+# sampling-only turbo LoRA; without it (turbo_lora "") the dev schedule, 30 steps, CFG 3 (audio CFG 7).
+# Lightricks' t2v LoRA recipe: rank 32, lr 1e-4, to_q / to_k / to_v / to_out.0 of every attention.
+# Licence: LTX-2 Community License (free under $10M yearly revenue; a LoRA is a derivative, distributed under it with
+# a full copy: every saved LoRA carries the base file's licence text in its metadata).
+MODEL_PRESETS["LTX-2.3"] = "Lightricks/LTX-2.3"
+ARCH_NAMES += ("ltx2",)
+ARCH_DEFAULT_TARGETS["ltx2"] = ("q", "k", "v", "o", "audio_q", "audio_k", "audio_v", "audio_o", "av_q", "av_k", "av_v",
+                                "av_o")
+ARCH_FULL_SAMPLE["ltx2"] = (30, 3.0)
+LTX2_REPO = "Lightricks/LTX-2.3"
+LTX2_MODEL_FILES = {"bf16": (LTX2_REPO, "ltx-2.3-22b-dev.safetensors"),
+                    "fp8": ("Lightricks/LTX-2.3-fp8", "ltx-2.3-22b-dev-fp8.safetensors")}
+LTX2_TEXT_ENCODER_REPO = "Comfy-Org/ltx-2"
+COMFY_REPOS["ltx2"] = LTX2_REPO
+COMFY_DIFFUSION_FILES[LTX2_REPO] = dict(LTX2_MODEL_FILES)
+COMFY_DIFFUSION_QUANTS["ltx2"] = ("bf16", "fp8")
+COMFY_TEXT_ENCODER_FILES["ltx2"] = {"fp8_scaled": "split_files/text_encoders/gemma_3_12B_it_fp8_scaled.safetensors",
+                                    "bf16": "split_files/text_encoders/gemma_3_12B_it.safetensors",
+                                    "fp4_mixed": "split_files/text_encoders/gemma_3_12B_it_fp4_mixed.safetensors"}
+COMFY_TEXT_ENCODER_QUANTS["ltx2"] = ("fp8_scaled", "bf16", "fp4_mixed")
+COMFY_TEXT_ENCODER_REPOS["ltx2"] = {q: LTX2_TEXT_ENCODER_REPO for q in COMFY_TEXT_ENCODER_QUANTS["ltx2"]}
+COMFY_VAE_FILES["ltx2"] = ""  # inside the model file
+# the defaults model_file_quant / text_encoder_file_quant (int8_convrot) name no LTX file: these are fetched instead
+LTX2_DEFAULT_QUANTS = {"model": "bf16", "text_encoder": "fp8_scaled"}
+ARCH_TURBO["ltx2"] = {"repo": LTX2_REPO, "file": "ltx-2.3-22b-distilled-lora-384.safetensors", "strength": 1.0,
+                      "steps": 8, "cfg": 1.0, "shift": 1.0}
+ARCH_SAMPLE_DEFAULTS["ltx2"] = (ARCH_TURBO["ltx2"]["steps"], ARCH_TURBO["ltx2"]["cfg"])
+# Weight sizes in GB, ESTIMATES from the files and parameter counts (not measured on a run), for the WebUI's memory plan
+LTX2_PARAMS = 22.0e9
+LTX2_MEMORY_GB = {"transformer": {"bf16": 42.0, "fp8": 25.0, "int8": 22.0, "nvfp4": 12.0},
+                  "text_encoder": {"bf16": 24.4, "fp8": 13.2, "int8": 12.5, "fp4": 9.4},
+                  "vae": 2.0}
+
 # Suggested starting settings for a family where TrainConfig's own defaults do not fit it (family_run_defaults). They
 # are NOT applied automatically (4.25.0): the README lists them as starting points, and the wizard recommends the
 # rank and learning rate it already knows. Wan 2.2 TI2V-5B:
@@ -614,6 +655,12 @@ COMFY_DEFAULT_QUANT["wan22_5b"] = "bf16"
 ARCH_RUN_DEFAULTS: dict[str, dict] = {
     "wan22_5b": {"resolution": 640, "video_resolution": 0, "sample_width": 832, "sample_height": 480,
                  "sample_frames": 49, "lora_rank": 32, "lora_alpha": 32.0, "learning_rate": 1e-4},
+    # LTX-2.3: Lightricks' t2v LoRA example (ltx-trainer configs/t2v_lora.yaml: rank 32, alpha 32, lr 1e-4, its
+    # shifted logit-normal sigmas = timestep_sampling reference); 512 px clips of 49 frames (about 2 s at 24 fps on
+    # the VAE's 8k + 1 grid), samples 768 x 512 (multiples of its 32 px grid)
+    "ltx2": {"resolution": 512, "video_resolution": 0, "sample_width": 768, "sample_height": 512,
+             "sample_frames": 49, "lora_rank": 32, "lora_alpha": 32.0, "learning_rate": 1e-4,
+             "timestep_sampling": "reference"},
 }
 
 # Weight sizes in GB, ESTIMATES (from the parameter counts, not measured on a run): Wan 2.2 TI2V-5B's DiT is 5.0B
@@ -641,7 +688,7 @@ VIDEO_ARCHS = VIDEO_FAMILIES  # (defined in capabilities.py, with the rest of wh
 # the whole LoRA, batches of photos its feed-forward layers only (still_lora_targets; his "very experimental" mixed
 # recipe). Video only: the whole LoRA on every block.
 STILL_FFN_TARGETS = ("ffn_up_gate", "ffn_down")
-VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49, "wan22_5b": 49}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1)
+VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49, "wan22_5b": 49, "ltx2": 49}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1, 8k + 1)
 VIDEO_DATA_PRESETS = {"video": "Video only", "photos": "Photos only", "mixed": "Photos + video (mixed)"}
 
 
@@ -655,7 +702,8 @@ def video_data_preset(name: str, family: str, train_frames: int = 1) -> dict:
     if name == "photos":
         return {"train_frames": 1, "lora_targets": list(STILL_FFN_TARGETS), "lora_blocks": "all",
                 "still_lora_targets": [], "still_lora_blocks": ""}
-    if name == "mixed":
+    if name == "mixed":  # (the stills' feed-forward layers are in the LoRA: LTX-2.3's default leaves them out)
+        every += [t for t in STILL_FFN_TARGETS if t not in every]
         return {"train_frames": frames, "lora_targets": every, "lora_blocks": "",
                 "still_lora_targets": list(STILL_FFN_TARGETS), "still_lora_blocks": ""}
     return {"train_frames": frames, "lora_targets": every, "lora_blocks": "", "still_lora_targets": [],
@@ -931,6 +979,10 @@ class TrainConfig:
     # skipped, pictures only
     train_frames: int = 1
     train_video_mode: str = "fps"  # fps: real time from the clip's start (ai-toolkit's trim) | spread: the whole video
+    # LTX-2.3: the audio loss's weight beside the video loss on batches of clips with sound (Lightricks' trainer adds
+    # the two unweighted: 1.0); 0 = the sound is still cached, but a batch with sound trains as a silent one (no
+    # audio stream, the audio LoRA layers left alone)
+    audio_loss_weight: float = 1.0
     # a clip's bucket side in px (area = side^2, the video's aspect kept); 0 = the run's first training resolution. A
     # clip holds a latent frame per 4 frames (PAN 2, Wan) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
     # near the token count of a 4 MP picture
@@ -1772,6 +1824,8 @@ class TrainConfig:
             self.validate_zimage()
         if self.family() == "sdxl":
             self.validate_sdxl()
+        if self.family() == "ltx2":
+            self.validate_ltx2()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
         self.validate_region_actions()
@@ -2059,6 +2113,27 @@ class TrainConfig:
             log.warning("training_adapter %s is set on Z-Image Base: the Turbo training adapters de-distill Turbo and "
                         "do not belong on Base, which trains without one; set training_adapter to auto (none for "
                         "Base) unless you mean it", adapter)
+
+    def validate_ltx2(self) -> None:
+        """LTX-2.3: audio_loss_weight's range, and its own noise levels as the default (timestep_sampling logit_normal,
+        the general default, becomes reference: Lightricks' shifted logit-normal over the clip's video tokens)."""
+        if not (isinstance(self.audio_loss_weight, (int, float)) and math.isfinite(float(self.audio_loss_weight))
+                and float(self.audio_loss_weight) >= 0.0):
+            raise ValueError(f"audio_loss_weight must be 0 or more, got {self.audio_loss_weight!r}")
+        from .archs import get_arch
+
+        if self.sample_model_path and get_arch(self).distilled_sample_model(self.sample_model_path):
+            raise ValueError(f"sample_model_path {self.sample_model_path!r} is the distilled LTX-2.3 model, which "
+                             "RulZ AI Trainer does not load: clear sample_model_path and use turbo_lora auto: "
+                             "Lightricks' distilled LoRA gives the distilled sampling on the dev model")
+        if self.timestep_sampling == "logit_normal" and not self.race:
+            import logging
+
+            logging.getLogger("rulztrainer").info(
+                "timestep_sampling logit_normal -> reference: LTX-2.3 trains on Lightricks' shifted logit-normal noise "
+                "levels (its mean moves with the clip's video tokens); use timestep_sampling: sigmoid for a plain "
+                "logit-normal draw")
+            self.timestep_sampling = "reference"
 
     def validate_sdxl(self) -> None:
         """What an SDXL run cannot do (v1 is a LoRA on the UNet): each refusal names the setting, none is a silent

@@ -215,6 +215,16 @@ def _frame_time_s(resampled_frame, source_frame) -> float | None:
     return None
 
 
+def _video_start_s(container) -> float:
+    """The first video stream's start time in seconds (0 when the file has no video stream or no start time)."""
+    if not container.streams.video:
+        return 0.0
+    v = container.streams.video[0]
+    if v.start_time is None or v.time_base is None:
+        return 0.0
+    return max(0.0, float(v.start_time * v.time_base))
+
+
 def read_clip_audio(
     path: str | Path,
     start_s: float,
@@ -241,6 +251,14 @@ def read_clip_audio(
             return None
         if target_samples == 0:
             return torch.zeros((2, 0), dtype=torch.float32)
+
+        # The clip's frames are counted from the first decoded video frame (clips.read_frames), so `start_s` is
+        # measured from the video stream's start time, not from 0: a file whose video starts at, say, 1.2 s would
+        # otherwise pair its first frames with the sound of 0-1.2 s. Audio frame times below are absolute.
+        video_start = _video_start_s(container)
+        start_s += video_start
+        start_sample = int(round(start_s * sample_rate))
+        end_sample = start_sample + target_samples
 
         stream = container.streams.audio[0]
         if start_s > 0.5:

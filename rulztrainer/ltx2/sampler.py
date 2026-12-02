@@ -75,3 +75,76 @@ def euler_step(x, v, sigma, sigma_next):
     """One flow-matching Euler step: the model predicts v = noise - clean, x_sigma = (1 - sigma) clean + sigma noise,
     so x_next = x + (sigma_next - sigma) v (diffusers FlowMatchEulerDiscreteScheduler.step: x + (s_next - s) v)."""
     return x - (sigma - sigma_next) * v
+
+
+AUDIO_CFG = 7.0  # the dev model's audio guidance (Lightricks' pipelines: video 3, audio 7)
+DEV_STEPS, DEV_CFG = 30, 3.0
+
+
+def sample_sigmas(model, steps, height, width, frames=1):
+    """The schedule a render uses: the distilled LoRA's 8 sigmas when it is attached for sampling
+    (model.turbo_lora_attached), else the dev schedule for the render's video tokens."""
+    if getattr(model, "turbo_lora_attached", False):
+        return torch.tensor(DISTILLED_SIGMAS, dtype=torch.float32)
+    tokens = latent_frames(frames) * max(1, height // 32) * max(1, width // 32)
+    return dev_sigmas(max(1, int(steps)), tokens)
+
+
+@torch.no_grad()
+def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=DEV_STEPS, cfg=DEV_CFG,
+           shift=None, seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None, frames=1, fps=24.0,
+           with_audio=False, audio_cfg=None):
+    """Joint Euler flow matching over the video and (for a clip) the sound. Returns the video latents [1, C, h, w]
+    for a still or [1, C, T, h, w] for a clip (fp32, the trainer's layout); with_audio (a clip): the tuple (video,
+    audio latents [1, t, 128]).
+
+    The schedule: `sigmas`, else the distilled LoRA's 8 sigmas when it is attached for sampling, else the dev
+    schedule (dev_sigmas) for the render's video tokens. Guidance: uncond + cfg (cond - uncond) on the video and
+    audio_cfg (None: 7 when cfg is above 1, else 1) on the sound; no STG or modality guidance. `shift` and
+    `skip_layer` are accepted for the shared signature and ignored. A still renders without the audio stream, as the
+    model does with no sound; a clip always steps its sound (audio_latent_frames of its duration at `fps`)."""
+    gen = torch.Generator("cpu").manual_seed(seed)
+    h, w = max(1, height // 32), max(1, width // 32)
+    channels = getattr(model, "latent_channels", 128)
+    shape = (1, channels, h, w) if frames <= 1 else (1, channels, latent_frames(frames), h, w)
+    latents = torch.randn(shape, generator=gen).to(device)
+    audio = None
+    if frames > 1:
+        n_audio = max(1, audio_latent_frames(snap_frames(frames) / float(fps)))
+        audio = torch.randn((1, n_audio, getattr(model, "audio_channels", 128)), generator=gen).to(device)
+    sched = sample_sigmas(model, steps, height, width, frames) if sigmas is None else \
+        torch.as_tensor(sigmas, dtype=torch.float32)
+    sched = sched.to(device)
+    a_cfg = (AUDIO_CFG if cfg != 1.0 else 1.0) if audio_cfg is None else float(audio_cfg)
+    pos_embeds = pos_embeds.to(device)
+    pos_mask = pos_mask.to(device) if pos_mask is not None else None
+    guided = neg_embeds is not None and (cfg != 1.0 or (audio is not None and a_cfg != 1.0))
+    if guided:
+        neg_embeds = neg_embeds.to(device)
+        neg_mask = neg_mask.to(device) if neg_mask is not None else None
+    n = len(sched) - 1
+    for i in range(n):
+        sigma, sigma_next = sched[i], sched[i + 1]
+        ts = (sigma * 1000.0).reshape(1)
+        x = latents.to(torch.bfloat16)
+        if audio is None:
+            pred = model(x, ts, pos_embeds, pos_mask, fps=fps).float()
+            if guided:
+                un = model(x, ts, neg_embeds, neg_mask, fps=fps).float()
+                pred = un + cfg * (pred - un)
+            latents = euler_step(latents, pred, sigma, sigma_next)
+        else:
+            a = audio.to(torch.bfloat16)
+            pred, pred_a = model(x, ts, pos_embeds, pos_mask, audio=a, fps=fps)
+            pred, pred_a = pred.float(), pred_a.float()
+            if guided:
+                un, un_a = model(x, ts, neg_embeds, neg_mask, audio=a, fps=fps)
+                pred = un.float() + cfg * (pred - un.float())
+                pred_a = un_a.float() + a_cfg * (pred_a - un_a.float())
+            latents = euler_step(latents, pred, sigma, sigma_next)
+            audio = euler_step(audio, pred_a, sigma, sigma_next)
+        if progress:
+            progress(i + 1, n)
+    if with_audio and audio is not None:
+        return latents, audio
+    return latents
