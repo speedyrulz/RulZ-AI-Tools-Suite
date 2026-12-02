@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -275,8 +276,8 @@ def _plan_inputs(job_path, job):
             local = local.resolve()
             if not local.is_file():
                 raise FileNotFoundError("Input file not found: " + local.name)
-        ext = local.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", local.suffix) else ""
-        remote_path = f"{REMOTE}/inputs/{index}{ext}"
+        filename = _segment(item["name"] if item.get("name") is not None else local.name, "input name")
+        remote_path = f"{REMOTE}/inputs/{index}/{filename}"
         item["source"] = remote_path
         uploads.append((local, remote_path))
     specs = sources.input_file_specs(job)
@@ -295,6 +296,28 @@ def _plan_inputs(job_path, job):
         item["source"] = remote_path
         uploads.append((local, remote_path))
     return remote_job, workflow, uploads
+
+
+def _check_remote_sources(job):
+    """Before renting: every hf:/civitai: source the instance will download must exist and be fetchable there."""
+    wanted = []
+    if isinstance(job.get("model"), dict):
+        wanted.append(job["model"].get("source"))
+    wanted.extend(item.get("source") for item in job.get("extra_files") or [] if isinstance(item, dict))
+    wanted.extend(source for source, _ in sources.input_file_specs(job) if source.startswith("hf:"))
+    wanted = [s for s in dict.fromkeys(wanted) if isinstance(s, str)]
+    tokens = _send_tokens(job)  # what the rental will have
+    bad = []
+    for result in sources.probe_sources(wanted, use_tokens=tokens):
+        status, detail, source = result["status"], result["detail"], sources.shown_source(result["source"])
+        if status == "unreachable":
+            print(f"Source not checked: {source} ({detail})")
+        elif status in ("not-found", "denied", "invalid"):
+            if status == "denied" and not tokens:
+                detail += "; the rental gets no tokens (send tokens is off)"
+            bad.append(f"{source} ({status.replace('-', ' ')}: {detail})")
+    if bad:
+        raise ValueError("Remote sources not usable: " + "; ".join(bad))
 
 
 def _check_bucket(remote_job):
@@ -443,6 +466,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     if not math.isfinite(max_cost) or not math.isfinite(max_hours) or max_cost <= 0 or max_hours <= 0:
         raise ValueError("Positive finite max_total_usd and max_hours are required")
     remote_job, workflow, uploads = _plan_inputs(job_path, job)
+    _check_remote_sources(job)
     offer = _offer(job, key)
     rate, estimate = float(offer["dph_total"]), _hours(job)
     print(f"Offer {offer['id']}: {offer['gpu_name']}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f})")
@@ -656,8 +680,14 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         remote("mkdir -p " + REMOTE + "/inputs " + REMOTE + "/packs")
                         copy_file(Path(__file__).resolve().parents[1], f"root@{host}:{REMOTE}/", recursive=True)
                         copy_file(workflow, f"root@{host}:{REMOTE}/workflow.json")
-                        for local, remote_path in uploads:
-                            copy_file(local, f"root@{host}:{remote_path}")
+                        for n, (local, remote_path) in enumerate(uploads):
+                            # scp may hand the remote path to the rental's shell, so a file name with spaces, quotes
+                            # or $ would break the copy (or run something). Copy to a plain name, then rename it
+                            # with a quoted mv.
+                            plain = f"{REMOTE}/inputs/.upload-{n}"
+                            remote("mkdir -p " + shlex.quote(remote_path.rsplit("/", 1)[0]))
+                            copy_file(local, f"root@{host}:{plain}")
+                            remote(f"mv -f -- {shlex.quote(plain)} {shlex.quote(remote_path)}")
                         from mqo import packs
                         total = 0
                         for entry, remote_pack in zip(job.get("custom_node_packs", []), remote_job.get("custom_node_packs", [])):

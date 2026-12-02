@@ -3,6 +3,7 @@ import hashlib
 import os
 import re
 import shutil
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -20,7 +21,24 @@ def _hash(path):
     return digest.hexdigest()
 
 
-def _download(url, path, token, expected=None):
+def _reason(exc):
+    """A fixed phrase for a download failure, from the exception type and status code only (never its text)."""
+    names = {c.__name__ for c in type(exc).__mro__}
+    if "LocalEntryNotFoundError" in names or isinstance(exc, (requests.ConnectionError, requests.Timeout, OSError)) and not isinstance(exc, requests.HTTPError):
+        return "network error"
+    for name, text in (("GatedRepoError", "gated repo (accept the licence and send your token)"),
+                       ("RevisionNotFoundError", "revision not found"),
+                       ("EntryNotFoundError", "no such file in the repo"),
+                       ("RepoNotFoundError", "repo not found, or private")):
+        if name in names:
+            return text
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if ("HfHubHTTPError" in names or isinstance(exc, requests.HTTPError)) and isinstance(status, int):
+        return f"HTTP {status}"
+    return "download error"
+
+
+def _download(url, path, token, expected=None, label=None):
     part = path.with_name(path.name + ".part")
     headers = {"Authorization": "Bearer " + token} if token else {}
     try:
@@ -37,8 +55,10 @@ def _download(url, path, token, expected=None):
     except ValueError:
         part.unlink(missing_ok=True)
         raise
-    except Exception:
+    except Exception as exc:
         part.unlink(missing_ok=True)
+        if label:
+            raise RuntimeError(f"Hugging Face download failed for {label}: {_reason(exc)}") from None
         raise RuntimeError("Model download failed") from None
     return path
 
@@ -76,6 +96,153 @@ def _version(source):
     if not version.isdecimal():
         raise ValueError("Civitai model version ID must be numeric")
     return version
+
+
+def shown_source(source):
+    """``source`` as safe to print: an http(s) URL loses its userinfo, query and fragment; anything else is unchanged."""
+    if not isinstance(source, str):
+        return source
+    try:
+        parsed = urlparse(source)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return source
+        host = parsed.hostname or ""
+        if ":" in host:
+            host = "[" + host + "]"
+        port = parsed.port
+        return f"{parsed.scheme}://{host}{':' + str(port) if port else ''}{parsed.path}"
+    except ValueError:
+        return "(unreadable URL)"
+
+
+def _civitai_pick(info):
+    """``(selected_file, expected_sha256, download_url)`` of a Civitai model version, or ``ValueError``; shared by download and probe."""
+    files = [f for f in info["files"] if f["name"].lower().endswith(".safetensors")]
+    selected = next((f for f in files if f.get("primary")), files[0] if files else None)
+    if not selected:
+        raise ValueError("No safetensors file in model version")
+    expected = selected.get("hashes", {}).get("SHA256")
+    if not expected or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        raise ValueError("Civitai file has no valid SHA256")
+    url = selected.get("downloadUrl") or info["downloadUrl"]
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in ("civitai.com", "www.civitai.com") or parsed.query:
+        raise ValueError("Unsafe Civitai download URL")
+    return selected, expected, url
+
+
+def _parse_hf(source):
+    """``(owner, repo, revision, path)`` of ``hf:<owner>/<repo>[@revision]/<path>``; shared by download and probe."""
+    parts = source[3:].split("/", 2)
+    if len(parts) != 3 or not all(parts):
+        raise ValueError("Invalid Hugging Face source")
+    repo, sep, rev = parts[1].partition("@")
+    if not repo or (sep and not rev) or any(p in ("", ".", "..") for p in parts[2].split("/")):
+        raise ValueError("Invalid Hugging Face source")
+    return parts[0], repo, rev if sep else "main", parts[2]
+
+
+def _hf_url(owner, repo, revision, path):
+    return ("https://huggingface.co/" + quote(owner, safe="") + "/" + quote(repo, safe="") + "/resolve/"
+            + quote(revision, safe="") + "/" + quote(path, safe="/"))
+
+
+def _result(source, status, detail):
+    return {"source": source, "status": status, "detail": detail}
+
+
+def _probe_hf(source, use_tokens):
+    try:
+        owner, repo, revision, path = _parse_hf(source)
+    except ValueError:
+        return _result(source, "invalid", "not a valid hf:<owner>/<repo>[@revision]/<path> source")
+    token = load_secrets()["HF_TOKEN"] if use_tokens else ""
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    try:
+        response = requests.head(_hf_url(owner, repo, revision, path), headers=headers, allow_redirects=False, timeout=10)
+        status = int(response.status_code)
+        code = str(response.headers.get("X-Error-Code", "") or "")
+    except Exception:
+        return _result(source, "unreachable", "network error or timeout")
+    if 200 <= status < 400:
+        return _result(source, "ok", "file found")
+    if code == "EntryNotFound":
+        return _result(source, "not-found", "no such file in the repo")
+    if code == "RevisionNotFound":
+        return _result(source, "not-found", "revision not found")
+    if code == "RepoNotFound":
+        return _result(source, "not-found", "repo not found, or private" + ("" if token else " (checked without a token)"))
+    if code == "GatedRepo":
+        return _result(source, "denied", "gated: accept the licence on Hugging Face and send your token to the rental")
+    if status == 404:
+        return _result(source, "not-found", "no such file or repo (HTTP 404)")
+    if status in (401, 403):
+        if token:
+            return _result(source, "denied", f"access refused (HTTP {status}): the token has no access; accept the licence or check the token")
+        if status == 401:  # anonymous: HF answers 401 for a repo that does not exist as well as for a private one
+            return _result(source, "not-found", "repo not found, or private (HTTP 401; checked without a token)")
+        return _result(source, "denied", f"access refused (HTTP {status}); no token was used")
+    return _result(source, "unreachable", f"unexpected answer (HTTP {status})")
+
+
+def _probe_civitai(source, version, use_tokens):
+    token = load_secrets()["CIVITAI_TOKEN"] if use_tokens else ""
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    try:
+        response = requests.get("https://civitai.com/api/v1/model-versions/" + version, headers=headers,
+                                allow_redirects=False, timeout=10)
+        status = int(response.status_code)
+    except Exception:
+        return _result(source, "unreachable", "network error or timeout")
+    if status == 404:
+        return _result(source, "not-found", "no such model version (HTTP 404)")
+    if status in (401, 403):
+        return _result(source, "denied", f"access refused (HTTP {status}): " + (
+            "the token has no access" if token else "log in needed; send your Civitai token to the rental"))
+    if status != 200:
+        return _result(source, "unreachable", f"unexpected answer (HTTP {status})")
+    try:
+        info = response.json()
+    except Exception:
+        return _result(source, "unreachable", "unreadable answer (HTTP 200)")
+    try:
+        _civitai_pick(info)
+    except ValueError as exc:
+        if str(exc) == "No safetensors file in model version":
+            return _result(source, "not-found", "the model version has no .safetensors file")
+        return _result(source, "invalid", "the model version cannot be downloaded (no valid SHA256, or an unsafe download URL)")
+    except Exception:
+        return _result(source, "unreachable", "unreadable answer (HTTP 200)")
+    return _result(source, "ok", "model version found")
+
+
+def probe_source(source, *, use_tokens):
+    """Check that a remote source exists and can be fetched; no download. Never raises, never echoes a token."""
+    try:
+        if not isinstance(source, str) or not source.strip() or source == "local":
+            return _result(source, "skipped", "not a remote source")
+        if source.startswith(BUCKET_PREFIX):
+            return _result(source, "skipped", "bucket sources are not checked")
+        if source.startswith("hf:"):
+            return _probe_hf(source, use_tokens)
+        try:
+            version = _version(source)
+        except ValueError:
+            return _result(source, "invalid", "not a valid Civitai source")
+        if version:
+            return _probe_civitai(source, version, use_tokens)
+        return _result(source, "skipped", "not checked (local path or URL)")
+    except Exception:
+        return _result(source, "unreachable", "check failed")
+
+
+def probe_sources(items, *, use_tokens):
+    """``probe_source`` for several sources at once, results in input order."""
+    items = list(items)
+    if not items:
+        return []
+    with ThreadPoolExecutor(min(8, len(items))) as pool:
+        return list(pool.map(lambda s: probe_source(s, use_tokens=use_tokens), items))
 
 
 BUCKET_PREFIX = "hf-bucket:"
@@ -163,17 +330,7 @@ def resolve_source(source, dest_dir, name=None, *, models_root=None):
                                     headers={"Authorization": "Bearer " + token} if token else {}, timeout=60)
             response.raise_for_status()
             info = response.json()
-            files = [f for f in info["files"] if f["name"].lower().endswith(".safetensors")]
-            selected = next((f for f in files if f.get("primary")), files[0] if files else None)
-            if not selected:
-                raise ValueError("No safetensors file in model version")
-            expected = selected.get("hashes", {}).get("SHA256")
-            if not expected or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
-                raise ValueError("Civitai file has no valid SHA256")
-            url = selected.get("downloadUrl") or info["downloadUrl"]
-            parsed = urlparse(url)
-            if parsed.scheme != "https" or parsed.hostname not in ("civitai.com", "www.civitai.com") or parsed.query:
-                raise ValueError("Unsafe Civitai download URL")
+            selected, expected, url = _civitai_pick(info)
             filename = name or selected["name"]
             if Path(filename).name != filename:
                 raise ValueError("Invalid destination filename")
@@ -189,14 +346,9 @@ def resolve_source(source, dest_dir, name=None, *, models_root=None):
     if source.startswith(BUCKET_PREFIX):
         return _download_bucket(source, dest, name, load_secrets()["HF_TOKEN"])
     if source.startswith("hf:"):
-        parts = source[3:].split("/", 2)
-        if len(parts) != 3 or not all(parts):
-            raise ValueError("Invalid Hugging Face source")
-        repo, sep, rev = parts[1].partition("@")
-        if not repo or (sep and not rev) or any(p in ("", ".", "..") for p in parts[2].split("/")):
-            raise ValueError("Invalid Hugging Face source")
-        revision = rev if sep else "main"
-        filename = name or Path(parts[2]).name
+        owner, repo, revision, remote_path = _parse_hf(source)
+        label = f"{owner}/{repo}/{remote_path}"
+        filename = name or Path(remote_path).name
         if Path(filename).name != filename:
             raise ValueError("Invalid destination filename")
         dest.mkdir(parents=True, exist_ok=True)
@@ -204,16 +356,15 @@ def resolve_source(source, dest_dir, name=None, *, models_root=None):
         try:
             from huggingface_hub import hf_hub_download
         except ImportError:
-            url = "https://huggingface.co/" + quote(parts[0], safe="") + "/" + quote(repo, safe="") + "/resolve/" + quote(revision, safe="") + "/" + quote(parts[2], safe="/")
-            return _download(url, dest / filename, token)
+            return _download(_hf_url(owner, repo, revision, remote_path), dest / filename, token, label=label)
         try:
-            downloaded = Path(hf_hub_download(repo_id=parts[0] + "/" + repo, filename=parts[2], revision=revision, token=token or None, local_dir=dest))
+            downloaded = Path(hf_hub_download(repo_id=owner + "/" + repo, filename=remote_path, revision=revision, token=token or None, local_dir=dest))
             target = dest / filename
             if downloaded != target:
                 _place(downloaded, target)
             return target
-        except Exception:
-            raise RuntimeError("Hugging Face download failed") from None
+        except Exception as exc:
+            raise RuntimeError(f"Hugging Face download failed for {label}: {_reason(exc)}") from None
     path = Path(source).expanduser()
     if not path.is_file():
         raise FileNotFoundError("Model file not found")
@@ -241,6 +392,20 @@ def resolve_job_files(job, models_root):
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             raise
+    for index, (item, path) in enumerate(zip(extras, paths[1:]), 1):
+        name = item.get("name")
+        if name and path.name != name and item["source"] not in ("local",) and not item["source"].startswith(("hf:", "hf-bucket:", "civitai:", "http://", "https://")):
+            if not isinstance(name, str) or name in (".", "..") or Path(name).name != name or "\\" in name:
+                raise ValueError("Invalid destination filename")
+            link = Path(tempfile.mkdtemp(prefix="mqo-file-")) / name
+            try:
+                link.symlink_to(path.resolve())
+            except (OSError, NotImplementedError):
+                try:
+                    os.link(path, link)
+                except (OSError, NotImplementedError):
+                    shutil.copy2(path, link)
+            paths[index] = link
     return {"model": paths[0], "extra_files": [
         {"comfy_folder": item["comfy_folder"], "name": item.get("name") or path.name, "path": path}
         for item, path in zip(extras, paths[1:])]}

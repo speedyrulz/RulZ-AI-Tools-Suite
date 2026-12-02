@@ -3,6 +3,7 @@
 // `<models>/diffusion_models/quantized/` with `mv -n` (never overwrites). The service only ever deletes its own run's
 // `<stem>.safetensors.partial` and built `<stem>.safetensors`; it never touches the models folder except for the move.
 // It never talks to a ComfyUI server.
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -81,6 +82,7 @@ import {
   buildJobJson,
   buildMeasureScript,
   buildNodePacksScript,
+  buildSourceCheckScript,
   deviceIssues,
   flattenLoaderNames,
   flattenInputNames,
@@ -99,11 +101,13 @@ import {
   parseFoundInputFiles,
   parseMeasureLine,
   parseNodePacks,
+  parseSourceCheck,
   safeModelName,
   validateMeasureRequest,
   workflowFiles,
   workflowInputFiles,
   type CustomNodePackSpec,
+  type SourceCheckEntry,
   type WorkflowFile
 } from './measure'
 import {
@@ -282,6 +286,8 @@ export interface QuantOptimizerApi {
 const WORKFLOW_MAX_BYTES = 5 * 1024 * 1024
 const REPORT_MAX_BYTES = 64 * 1024 * 1024
 const ENV_CACHE_MS = 60000
+const SOURCE_OK_MS = 10 * 60000
+const SOURCE_BAD_MS = 45000
 
 type AnyJob = QuantJob | QuantMeasureJob | QuantVerifyJob
 
@@ -921,11 +927,14 @@ export class QuantService extends EventEmitter {
   //          ssh-add missing in WSL), python-requests (requests missing in the ComfyUI venv), hf-hub-missing
   //          (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it), node-missing
   //          (workflow uses a node not installed locally), pack-problem (a node pack cannot be sent), packs-too-large
-  //          (node packs exceed 800 MB), node-packs-failed (custom node pack check failed)
+  //          (node packs exceed 800 MB), node-packs-failed (custom node pack check failed),
+  //          source-not-found (an hf: or civitai: source does not exist), source-denied (it exists but cannot be
+  //          downloaded), source-invalid (mqo cannot read the source text)
   //   confirm  vast-tokens-sent (HF_TOKEN / CIVITAI_TOKEN go to the rented machine), node-packs (custom node packs that
   //          will be uploaded and installed on the rental)
-  //   info   upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap), hf-hub-old (no
-  //          bucket support on this PC: mqo skips its bucket check before renting), hf-token-unset, civitai-token-unset
+  //   info   source-unchecked (a source could not be looked up now, or WSL could not run the lookup; mqo checks it again
+  //          before renting), upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap),
+  //          hf-hub-old (no bucket support on this PC: mqo skips its bucket check before renting), hf-token-unset, civitai-token-unset
 
   private keysApi(): QuantKeysApi {
     if (!this.d.keys) throw new Error('The key store is not available.')
@@ -949,6 +958,70 @@ export class QuantService extends EventEmitter {
     const out = { VAST_API_KEY: k.get('VAST_API_KEY'), HF_TOKEN: k.get('HF_TOKEN'), CIVITAI_TOKEN: k.get('CIVITAI_TOKEN') }
     if (!out.VAST_API_KEY) throw new Error('Set the vast.ai API key first.')
     return out
+  }
+
+  /** Lookups of hf:/civitai: sources: "<source>\n<tokens>" -> answer. ok/skipped stay 10 minutes, the rest 45 seconds. */
+  private sourceCache = new Map<string, { at: number; entry: SourceCheckEntry }>()
+  private sourceInflight = new Map<string, Promise<SourceCheckEntry[]>>()
+
+  private sourceFresh(key: string): SourceCheckEntry | null {
+    const hit = this.sourceCache.get(key)
+    if (!hit) return null
+    const ttl = hit.entry.status === 'ok' || hit.entry.status === 'skipped' ? SOURCE_OK_MS : SOURCE_BAD_MS
+    if (this.now() - hit.at >= ttl) {
+      this.sourceCache.delete(key)
+      return null
+    }
+    return hit.entry
+  }
+
+  /**
+   * Looks the sources up with `mqo check-sources` in WSL (anonymous unless `tokens`; then HF_TOKEN / CIVITAI_TOKEN go in
+   * the environment only). Throws with an exit code only (no stderr) when WSL cannot answer.
+   */
+  private async lookUpSources(s: OwnServerSettings, sources: string[], tokens: boolean): Promise<Map<string, SourceCheckEntry>> {
+    const found = new Map<string, SourceCheckEntry>()
+    const todo: string[] = []
+    // The token values this lookup will use, read once: they are part of the cache keys, so a changed or removed key
+    // never reuses an answer made with the old one. Only a short digest is kept, and it is never shown.
+    let hf: string | null = null
+    let civitai: string | null = null
+    if (tokens) {
+      try {
+        const k = this.keysApi()
+        hf = k.get('HF_TOKEN')
+        civitai = k.get('CIVITAI_TOKEN')
+      } catch {
+        // No key store: the lookup runs anonymously.
+      }
+    }
+    const who = tokens ? createHash('sha256').update(hf ?? '').update('\0').update(civitai ?? '').digest('hex').slice(0, 16) : 'anon'
+    for (const src of new Set(sources)) {
+      const hit = this.sourceFresh(`${src}\n${who}`)
+      if (hit) found.set(src, hit)
+      else todo.push(src)
+    }
+    if (todo.length) {
+      const flightKey = `${who}\n${[...todo].sort().join('\n')}`
+      let flight = this.sourceInflight.get(flightKey)
+      if (!flight) {
+        flight = (async () => {
+          const { dir: installDir } = await this.ensureInstalled()
+          const env: WslOptions = tokens ? rentalEnv({ HF_TOKEN: hf, CIVITAI_TOKEN: civitai }) : {}
+          const r = await this.d.wsl.run(s.distro, buildSourceCheckScript(s, { installDir, sources: todo, tokens }), { ...env, timeoutMs: 45000 })
+          if (r.code !== 0) throw new Error(`mqo check-sources stopped with exit code ${r.code ?? 'unknown (it did not answer in time)'}.`)
+          const entries = parseSourceCheck(r.stdout)
+          const at = this.now()
+          for (const e of entries) if (todo.includes(e.source)) this.sourceCache.set(`${e.source}\n${who}`, { at, entry: e })
+          return entries
+        })().finally(() => {
+          this.sourceInflight.delete(flightKey)
+        })
+        this.sourceInflight.set(flightKey, flight)
+      }
+      for (const e of await flight) if (todo.includes(e.source)) found.set(e.source, e)
+    }
+    return found
   }
 
   private async checkVast(
@@ -1096,6 +1169,44 @@ export class QuantService extends EventEmitter {
           await this.d.wsl
             .run(s.distro, `rm -f -- ${shellQuote(`${scratchDir}/workflow.json`)} && rmdir -- ${shellQuote(scratchDir)} 2>/dev/null || true\n`, { timeoutMs: 10000 })
             .catch(() => undefined)
+        }
+      }
+    }
+
+    // hf: and civitai: sources: look every one up before renting (a typo costs a rental otherwise)
+    if (!invalid) {
+      const labelled: Array<{ label: string; source: string }> = []
+      if (remoteModel) labelled.push({ label: 'the model', source: req.remoteSource as string })
+      for (const [name, src] of Object.entries(remoteExtras)) labelled.push({ label: name, source: src })
+      const remote = labelled.filter((x) => typeof x.source === 'string' && (x.source.startsWith('hf:') || x.source.startsWith('civitai:')))
+      if (remote.length) {
+        const mask = this.storedKeysMasker()
+        const tokens = !!req.vast?.sendTokens
+        const clean = (text: string): string => mask(text).replace(/\s+/g, ' ').trim()
+        const one = (text: string): string => clean(text).slice(0, 300)
+        // The whole message is masked, not just the detail: a stored key can sit in a path the user typed.
+        const addClean: typeof add = (level, code, message) => add(level, code, clean(message))
+        try {
+          const found = await this.lookUpSources(s, remote.map((x) => x.source), tokens)
+          for (const { label, source } of remote) {
+            const e = found.get(source)
+            if (!e) {
+              addClean('info', 'source-unchecked', `${label}: ${source} could not be checked (no answer for it); it is checked again before renting.`)
+            } else if (e.status === 'not-found') {
+              addClean('block', 'source-not-found', `${label}: ${source} was not found (${one(e.detail)}). Check the path.`)
+            } else if (e.status === 'denied') {
+              const needs = source.startsWith('hf:') ? keys?.set.HF_TOKEN : keys?.set.CIVITAI_TOKEN
+              const hint = !tokens && needs ? ' The rental gets no tokens: tick the box that sends your Hugging Face and Civitai tokens.' : ''
+              addClean('block', 'source-denied', `${label}: ${source} cannot be downloaded (${one(e.detail)}).${hint}`)
+            } else if (e.status === 'invalid') {
+              addClean('block', 'source-invalid', `${label}: ${source} is not a source mqo can read (${one(e.detail)}).`)
+            } else if (e.status === 'unreachable') {
+              addClean('info', 'source-unchecked', `${label}: ${source} could not be checked (${one(e.detail)}); it is checked again before renting.`)
+            }
+          }
+        } catch (e) {
+          // Exit code only: stderr is never shown.
+          addClean('info', 'source-unchecked', `The Hugging Face and Civitai sources could not be checked now (${one((e as Error).message)}); they are checked again before renting.`)
         }
       }
     }

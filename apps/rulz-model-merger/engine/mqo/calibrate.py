@@ -185,26 +185,27 @@ def rejection_message(error, node_errors, custom_nodes_loaded: bool) -> str:
                     "and measure again, or remove that node from the workflow.")
         return (f"workflow rejected by ComfyUI: node {nid} ({title}, class {cls}) is not installed in this ComfyUI "
                 "(or its node pack failed to load). Install the node pack, or remove that node from the workflow.")
+    if isinstance(error, dict) and error.get("type") == "prompt_outputs_failed_validation" and isinstance(node_errors, dict):
+        messages = []
+        file_inputs = {"lora_name", "unet_name", "vae_name", "clip_name", "ckpt_name", "tiny_vae", "model_name", "image"}
+        for nid in sorted(node_errors, key=str):
+            node = node_errors[nid]
+            if not isinstance(node, dict):
+                continue
+            for problem in node.get("errors", []):
+                extra = problem.get("extra_info") or {}
+                name = extra.get("input_name") or "?"
+                prefix = f"node {nid} ({node.get('class_type') or '?'}): "
+                if problem.get("type") == "value_not_in_list" and (name.endswith("_name") or name in file_inputs):
+                    messages.append(prefix + f"{name} '{extra.get('received_value')}' is not on this machine")
+                else:
+                    messages.append(prefix + f"{name}: {problem.get('details') or problem.get('message') or ''}")
+        if messages:
+            return "workflow rejected by ComfyUI: " + "; ".join(messages)
     return f"workflow rejected by ComfyUI: {error} {node_errors}"
 
 
 # --- running a workflow in-process ---------------------------------------------------------------
-class _StubServer:
-    """Stands in for ComfyUI's PromptServer: swallows every message."""
-
-    client_id = None
-    last_node_id = None
-    last_prompt_id = None
-
-    def send_sync(self, *a, **k):
-        pass
-
-    def __getattr__(self, name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return lambda *a, **k: None
-
-
 class WorkflowRunner:
     """Runs API-format prompts with ComfyUI's own executor, without a server."""
 
@@ -220,7 +221,7 @@ class WorkflowRunner:
         folder_paths.set_temp_directory(str(self.work_dir / "temp"))
         self._execution = execution
         self.executor = execution.PromptExecutor(
-            _StubServer(), cache_type=execution.CacheType.CLASSIC,
+            comfy_env._server, cache_type=execution.CacheType.CLASSIC,
             cache_args={"lru": 0, "ram": 0, "ram_inactive": 0},
         )
 

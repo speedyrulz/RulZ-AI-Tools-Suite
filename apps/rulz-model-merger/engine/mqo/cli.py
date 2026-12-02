@@ -1,6 +1,6 @@
 """Command line: ``python -m mqo <command> ...``.
 
-Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``.
+Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``check-sources``.
 Paths inside a job.json are relative to the job file.
 """
 
@@ -43,6 +43,14 @@ def cmd_node_packs(args) -> int:
     if args.check and result["missing"]:
         print("missing node types: " + ", ".join(result["missing"]), file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_check_sources(args) -> int:
+    from . import sources  # nothing heavy: this command must start fast
+
+    results = sources.probe_sources(args.sources, use_tokens=args.tokens)
+    _print_json({"schema": "mqo/1", "kind": "source-check", "sources": results})
     return 0
 
 
@@ -156,6 +164,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--check", action="store_true")
     s.set_defaults(fn=cmd_node_packs)
 
+    s = sub.add_parser("check-sources", help="check that hf:/civitai: sources exist and can be fetched (no download)")
+    s.add_argument("--tokens", action="store_true", help="send HF_TOKEN / CIVITAI_TOKEN with the checks (as a rental with send_tokens would)")
+    s.add_argument("sources", nargs="+", metavar="SOURCE")
+    s.set_defaults(fn=cmd_check_sources)
+
     s = sub.add_parser("inspect", help="list the quantizable layers of a safetensors model")
     s.add_argument("model")
     s.add_argument("--json", action="store_true", help="print the full result as JSON")
@@ -215,6 +228,24 @@ def _start_ram_guard(args) -> None:
     from . import ramguard
 
     ramguard.start(local)
+
+
+def end_stdout() -> None:
+    """Point stdout (the Python object and fd 1) at stderr once a command has printed its result.
+
+    Node packs can leave background threads that keep printing after a command returns (ComfyUI-Manager fetches its
+    node list and logs while the interpreter shuts down). Callers read some results, such as ``node-packs``, as the
+    last thing on stdout, so nothing may follow them there. Only the process entry point calls this.
+    """
+    try:
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+    try:
+        os.dup2(2, 1)
+    except OSError:
+        pass
+    sys.stdout = sys.stderr
 
 
 def main(argv=None) -> int:

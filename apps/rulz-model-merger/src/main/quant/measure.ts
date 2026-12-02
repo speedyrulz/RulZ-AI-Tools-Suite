@@ -145,9 +145,11 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
           })
         }
       }
-    } else if (/loader/i.test(n.class_type)) {
-      for (const [k, v] of Object.entries(n.inputs)) {
-        if (/_name\d*$/.test(k) && typeof v === 'string' && MODEL_EXT.test(v)) unknown.add(n.class_type)
+    } else {
+      // Any other node that names a model file (a loader of a node pack, or a patch with its own file such as a
+      // preview VAE): the file is neither checked nor sent, so say so.
+      for (const v of Object.values(n.inputs)) {
+        if (typeof v === 'string' && !/[\r\n]/.test(v) && MODEL_EXT.test(v.trim())) unknown.add(n.class_type)
       }
     }
   }
@@ -384,6 +386,72 @@ export function buildNodePacksScript(s: OwnServerSettings, o: NodePacksScriptOpt
     'exit "$RULZ_RC"',
     ''
   ].join('\n')
+}
+
+export interface SourceCheckScriptOptions {
+  /** Absolute WSL folder holding the bundled mqo package. */
+  installDir: string
+  /** Remote sources (`hf:`, `civitai:`) to look up. */
+  sources: string[]
+  /** Pass --tokens: mqo reads HF_TOKEN / CIVITAI_TOKEN from the environment (never from the command line). */
+  tokens: boolean
+}
+
+const SOURCE_CHECK_START = 'RULZ_SOURCE_CHECK_START'
+const SOURCE_CHECK_END = 'RULZ_SOURCE_CHECK_END'
+
+/** Runs `mqo check-sources` (no torch, no ComfyUI) and wraps stdout in markers. */
+export function buildSourceCheckScript(s: OwnServerSettings, o: SourceCheckScriptOptions): string {
+  const args = ['-m mqo check-sources', ...(o.tokens ? ['--tokens'] : []), ...o.sources.map(shellQuote)].join(' ')
+  return [
+    // pythonExpr resolves a relative interpreter (the ComfyUI venv) against $RULZ_COMFY
+    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || RULZ_COMFY=""`,
+    'export PYTHONUNBUFFERED=1',
+    `export PYTHONPATH=${shellQuote(o.installDir)}`,
+    `echo ${SOURCE_CHECK_START}`,
+    `${pythonExpr(s)} ${args}`,
+    'RULZ_RC=$?',
+    'echo ""',
+    `echo ${SOURCE_CHECK_END}`,
+    'exit "$RULZ_RC"',
+    ''
+  ].join('\n')
+}
+
+export type SourceStatus = 'ok' | 'not-found' | 'denied' | 'unreachable' | 'invalid' | 'skipped'
+
+export interface SourceCheckEntry {
+  source: string
+  status: SourceStatus
+  detail: string
+}
+
+const SOURCE_STATUSES = new Set<string>(['ok', 'not-found', 'denied', 'unreachable', 'invalid', 'skipped'])
+
+/** Parses `mqo check-sources` stdout (markers optional, log lines before the JSON tolerated). */
+export function parseSourceCheck(stdout: string): SourceCheckEntry[] {
+  let slice = stdout
+  const startMatch = new RegExp(`^${SOURCE_CHECK_START}\\r?$`, 'm').exec(stdout)
+  if (startMatch) {
+    const afterStart = stdout.slice(startMatch.index + startMatch[0].length)
+    const endMatch = new RegExp(`^${SOURCE_CHECK_END}\\r?$`, 'm').exec(afterStart)
+    slice = endMatch ? afterStart.slice(0, endMatch.index) : afterStart
+  }
+  const raw = trailingJsonObject(slice)
+  if (!raw) throw new Error('mqo check-sources printed no valid JSON.')
+  if (raw.schema !== 'mqo/1' || raw.kind !== 'source-check' || !Array.isArray(raw.sources)) {
+    throw new Error('mqo check-sources returned an unexpected result.')
+  }
+  const out: SourceCheckEntry[] = []
+  for (const item of raw.sources) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('mqo check-sources returned an invalid entry.')
+    const e = item as Record<string, unknown>
+    if (typeof e.source !== 'string' || e.source === '') throw new Error('mqo check-sources returned an entry without a source.')
+    if (typeof e.status !== 'string' || !SOURCE_STATUSES.has(e.status)) throw new Error('mqo check-sources returned an unknown status.')
+    if (typeof e.detail !== 'string') throw new Error('mqo check-sources returned an entry without a detail.')
+    out.push({ source: e.source, status: e.status as SourceStatus, detail: e.detail })
+  }
+  return out
 }
 
 function extractBalancedObject(text: string, start: number): { json: string; end: number } | null {

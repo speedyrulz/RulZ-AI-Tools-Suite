@@ -164,7 +164,9 @@ result is a report the **Mixes** section uses.
   (or its output or temp folder when specified). A video workflow works too: its decoded frames are used instead of the video.
 - **Custom nodes:** a workflow that uses nodes from a node pack needs **Load my custom nodes** on the Server page;
   without it the measure stops and names the missing node. The model-device nodes (Select Model, CLIP and VAE Device)
-  are bypassed, because the measure runs on the device you pick here.
+  are bypassed, because the measure runs on the device you pick here, and so is KJNodes' **Model Preview Override**,
+  because it only changes the live preview. A node the app does not know that names a model file is listed in the
+  check: that file is neither checked nor sent to a rented machine.
 - **Device:** pick a GPU or the CPU; no device is chosen for you. GPU numbers are the ones `nvidia-smi` shows. nvfp4
   speed can only be timed on an RTX 50-series card; on other cards its error is still measured. The CPU works but
   takes hours and gives no speed numbers.

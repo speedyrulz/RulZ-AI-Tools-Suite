@@ -81,8 +81,17 @@ function toPreview(out: Nodes, id: string): void {
   out[id] = { class_type: 'PreviewImage', inputs: { images: [...link] } }
 }
 
-/** ComfyUI's device pickers (input name passed through): a measure runs on the GPU mqo picks, so they are bypassed. */
-const DEVICE_NODES: Record<string, string> = { SelectModelDevice: 'model', SelectCLIPDevice: 'clip', SelectVAEDevice: 'vae' }
+/**
+ * Nodes a measure bypasses (input name passed through): ComfyUI's device pickers, because a measure runs on the GPU
+ * mqo picks, and preview-only model patches, because nobody sees previews during a measure and they can name files
+ * (a tiny preview VAE) a rented machine does not have.
+ */
+const DEVICE_NODES: Record<string, string> = {
+  SelectModelDevice: 'model',
+  SelectCLIPDevice: 'clip',
+  SelectVAEDevice: 'vae',
+  ModelPreviewOverrideKJ: 'model'
+}
 
 /** Removes device-picker nodes, pointing what read them at their input. */
 function bypassDeviceNodes(out: Nodes): void {
