@@ -379,18 +379,15 @@ def test_idle_expert_untouched_by_the_optimizer(opt_name):
     idle = snapshot(low)
     trained = snapshot(high)
     train("high", 6)
-    # Automagic 4 and Keel keep ONE sensitivity reference for the whole optimizer (a quantile over every tensor that
-    # had a gradient in the step) and copy it into each parameter's state as "sens_ref" so a resume restores it: that
-    # copy follows the optimizer-wide value, which the training expert's steps move. Everything that is the idle
-    # expert's own (its weights, adapted lr, sign history, moments, step counts) must be bit-identical.
-    shared = {"sens_ref"} if hasattr(opt, "_ref") else set()
+    # Automagic 4 and Keel keep one sensitivity reference per expert (pair_param_groups' ref_domain), copied into
+    # each parameter's state as "sens_ref": the high expert's steps measure and write only its own. Everything that
+    # is the idle expert's (its weights, adapted lr, sign history, moments, step counts, reference) must be
+    # bit-identical.
+    if hasattr(opt, "_refs"):
+        assert all("sens_ref" in st for _, st in idle)  # (so the reference is compared below)
     for (w, st), p in zip(idle, low):
         assert torch.equal(w, p.detach()), "an idle low.* weight moved"
-        now = opt.state.get(p, {})
-        assert same({k: v for k, v in st.items() if k not in shared},
-                    {k: v for k, v in now.items() if k not in shared}), "an idle low.* optimizer state changed"
-        if "sens_ref" in shared and "sens_ref" in now:
-            assert torch.equal(now["sens_ref"].float(), opt._ref.float().to(now["sens_ref"].device))
+        assert same(st, opt.state.get(p, {})), "an idle low.* optimizer state changed"
     assert any(not torch.equal(w, p.detach()) for (w, _), p in zip(trained, high)), "the high expert did not train"
     if hasattr(opt, "get_avg_learning_rate"):  # the training expert's ceiling reset still fires (it reads no .grad)
         assert all(float(opt.state[p]["lr"]) < 1e-3 for p in high if "lr" in opt.state.get(p, {}))

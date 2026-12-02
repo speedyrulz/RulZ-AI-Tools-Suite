@@ -623,26 +623,23 @@ def test_replace_pair_says_what_it_could_not_restore(tmp_path, monkeypatch):
     assert (dst / pairs[1][1].name).read_bytes() == b"old-lo"
 
 
-def test_wizard_recommends_adamw8bit_and_review_warns_about_keel_on_a14b():
+def test_wizard_recommends_adamw8bit_and_review_does_not_warn_about_keel_on_a14b():
     for repo in (T2V_REPO, I2V_REPO):
         cfg = TrainConfig(model_path=repo)
         r = webui.wizard_recommendations(cfg, "character", [{"total": 24 * 1024}], None)
-        assert r["optimizer"][0] == "adamw8bit" and "ai-toolkit" in r["optimizer"][1]
-        assert "timestep_sampling" in r  # the wizard still lists it; the trainer ignores it
-        for opt in ("keel", "keel_fb", "keel3", "automagic4"):
+        assert r["optimizer"][0] == "adamw8bit" and "documented choice" in r["optimizer"][1]
+        assert "blend" not in r["optimizer"][1] and "per expert" in r["optimizer"][1]
+        assert not hasattr(webui, "WAN22_14B_BLEND_OPTIMIZERS")
+        for opt in ("keel", "keel_fb", "keel3", "automagic4", "adamw8bit"):
             both = TrainConfig(model_path=repo, optimizer=opt, wan_experts="both")
-            warn = [t for lvl, t in webui.review_issues(both, "character", None, 1)
-                    if lvl == "warning" and "sensitivity reference" in t]
-            assert warn and "blend" in warn[0] and "adamw8bit" in warn[0] and "ai-toolkit" in warn[0]
-        one = TrainConfig(model_path=repo, optimizer="keel", wan_experts="high")
-        assert not [t for _, t in webui.review_issues(one, "character", None, 1) if "sensitivity reference" in t]
-        plain = TrainConfig(model_path=repo, optimizer="adamw8bit", wan_experts="both")
-        assert not [t for _, t in webui.review_issues(plain, "character", None, 1) if "sensitivity reference" in t]
+            issues = [t for lvl, t in webui.review_issues(both, "character", None, 1)]
+            assert not [t for t in issues if "sensitivity reference" in t or "blend" in t]
 
 
 def test_help_and_cards_cover_the_fix_rounds():
     section = " ".join(webui.HELP.split("## Wan 2.2 A14B", 1)[1].split("\n## ", 1)[0].split())
     for needle in ("both expert files or neither", "57 GB", "sigma bounds are ignored", "Keel and Automagic 4",
+                   "separate sensitivity reference per expert", "first step only measures",
                    "content fingerprint", "resume_force", "LoRA Isolation"):
         assert needle in section, needle
     for preset in (T2V_PRESET, I2V_PRESET):
