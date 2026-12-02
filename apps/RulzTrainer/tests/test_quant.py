@@ -903,7 +903,10 @@ def test_nvfp4_weight_t_kernel_matches_unfused(dtype):
             assert _same_wt(Q._nvfp4_weight_t_triton(qw, dtype, got[2].clone()), want)
             if n * k < 2 ** 22:
                 cpu = Q.QuantWeight("nvfp4", qw.qdata.cpu(), qw.scale.cpu(), qw.scale2.cpu(), qw.orig_shape)
-                assert _same_wt(tuple(t.cpu() for t in got), Q._nvfp4_weight_t_eager(cpu, dtype))
+                # the eager reference is checked against the unfused path on the same device: CUDA and the CPU can
+                # round the per-tensor scale (amax / 2688) a float bit apart, which flips a few codes on both paths
+                # alike (seen on an RTX 5090: fused == unfused everywhere, CPU eager one bit off in the scale)
+                assert _same_wt(Q._nvfp4_weight_t_eager(cpu, dtype), Q._nvfp4_weight_t_unfused(cpu, dtype))
 
 
 @fp4_cuda
