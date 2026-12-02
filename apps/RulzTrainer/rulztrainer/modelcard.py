@@ -276,8 +276,9 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
         return None
 
     put("ss_network_dim", pick(size_key))
-    folded = "alpha = rank" in str(header.get("rulztrainer_alpha") or "")  # folded into lora_B: read at alpha = rank
-    put("ss_network_alpha", ("same as rank" if folded else None) or (pick("lora_alpha") if kind == "lora" else None))
+    own = str(header.get("rulztrainer_alpha") or "")  # lora.py writes "folded into lora_B: read at alpha = rank"
+    own = "same as rank" if "alpha = rank" in own else own if re.fullmatch(r"[0-9.eE+-]+", own) else ""
+    put("ss_network_alpha", own or (pick("lora_alpha") if kind == "lora" else None))
     put("ss_optimizer", pick("optimizer"))
     put("ss_learning_rate", pick("learning_rate"))
     put("ss_lr_scheduler", pick("lr_scheduler"))
