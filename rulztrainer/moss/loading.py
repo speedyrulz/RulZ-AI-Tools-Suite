@@ -45,6 +45,16 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", download: boo
     return local.resolve()
 
 
+def shard_path(directory: Path, filename: str) -> Path:
+    """directory / filename for a shard name read from a repo's *.index.json: refused when it is absolute or leaves the
+    folder (an index from an untrusted repo must not point at files elsewhere)."""
+    root = Path(directory).resolve()
+    path = (root / filename).resolve()
+    if Path(filename).is_absolute() or root != path and root not in path.parents:
+        raise ValueError(f"{directory}: the index names a shard outside this folder ({filename!r}); refusing to read it")
+    return Path(directory) / filename
+
+
 def _read_sharded(directory: Path, stem: str, device="cpu") -> dict[str, torch.Tensor]:
     index = directory / f"{stem}.safetensors.index.json"
     if not index.exists():
@@ -52,7 +62,7 @@ def _read_sharded(directory: Path, stem: str, device="cpu") -> dict[str, torch.T
     mapping = json.loads(index.read_text())["weight_map"]
     state = {}
     for filename in sorted(set(mapping.values())):
-        state.update(load_file(str(directory / filename), device=device))
+        state.update(load_file(str(shard_path(directory, filename)), device=device))
     return state
 
 

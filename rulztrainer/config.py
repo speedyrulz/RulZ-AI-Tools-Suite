@@ -296,7 +296,7 @@ def family_named_in(text: str) -> str | None:
     if re.search(r"(^|[^a-z0-9])pan[-_ ]?2", hint):  # IFM/PAN2, PAN2_nvfp4.safetensors, pan2_int8.safetensors
         return "pan2"
     # Lightricks/LTX-2.5-Diffusers, ltx-2.5-22b-distilled-lora-450-bf16.safetensors, ltx25 (before LTX-2.3's ltx2)
-    if re.search(r"(?<![a-z0-9])ltx[-_ .]?2[-_ .]?5", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
+    if re.search(r"(?<![a-z0-9])ltx[-_ .]?2[-_ .]?5(?![0-9])", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
         return "ltx25"
     # Lightricks/LTX-2.3, ltx-2.3-22b-dev.safetensors, ltx2: the last path part only (a word "ltx" with 2)
     if re.search(r"(?<![a-z0-9])ltx[-_ .]?2", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):

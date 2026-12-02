@@ -51,6 +51,9 @@ TRAIN_PARTS = (TRAIN_DIR, "connectors", "vae", "audio_vae", "vocoder", "text_enc
 HF_PATTERNS = ["model_index.json", f"{TRAIN_DIR}/*", "connectors/*", "vae/*", "audio_vae/*", "vocoder/*",
                "text_encoder/*", "tokenizer/*", "scheduler/*"]
 SAMPLE_PATTERNS = ["model_index.json", f"{TRAIN_DIR}/*"]  # a sampling model needs its transformer alone
+# diffusers' from_pretrained for a downloaded folder: safetensors only (a repo shipping a pickled .bin is refused, never
+# torch.load-ed) and no network
+SAFE_LOAD = dict(use_safetensors=True, local_files_only=True)
 MIN_TRANSFORMERS = "5.14.1"  # the first version that writes (and reads) Gemma4Unified: the repo's text_encoder/
 
 DISTILLED_MESSAGE = ("The distilled LTX-2.5 transformer (transformer/) is not trainable (its few-step schedule is "
@@ -107,7 +110,8 @@ def check_model_setting(cfg: TrainConfig) -> None:
 def check_folder(folder: Path) -> None:
     """Refuse a folder that is the distilled transformer/ itself, or a repo folder that holds only that."""
     folder = Path(folder)
-    if folder.name == DISTILLED_DIR or "distilled" in folder.name.lower() and (folder / "config.json").is_file():
+    name = folder.resolve().name  # ("." inside transformer/ is that folder too)
+    if name == DISTILLED_DIR or "distilled" in name.lower() and (folder / "config.json").is_file():
         raise ValueError(DISTILLED_MESSAGE)
     if (folder / DISTILLED_DIR).is_dir() and not (folder / TRAIN_DIR).is_dir():
         raise ValueError(f"{folder} holds the distilled transformer/ only, with no {TRAIN_DIR}/: " + DISTILLED_MESSAGE)
@@ -138,6 +142,15 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
             raise gated from e
         raise
     return local.resolve()
+
+
+def missing_parts(folder: Path) -> list[str]:
+    """What a run reads that this folder does not wholly hold: the TRAIN_PARTS components and the tokenizer files."""
+    folder = Path(folder)
+    missing = [d for d in TRAIN_PARTS if not component_ready(folder / d)]
+    missing += [f"tokenizer/{f}" for f in ("tokenizer.json", "tokenizer_config.json")
+                if not (folder / "tokenizer" / f).is_file()]
+    return missing
 
 
 def repo_of(cfg: TrainConfig) -> str:
@@ -263,7 +276,7 @@ def load_vae_dir(model_dir: Path, device="cpu") -> LtxVae:
     for d in ("vae", "audio_vae", "vocoder"):
         if not (model_dir / d / "config.json").is_file():
             raise FileNotFoundError(f"LTX-2.5: no {d}/ in {model_dir}")
-    kw = dict(torch_dtype=torch.float32)
+    kw = SAFE_LOAD | dict(torch_dtype=torch.float32)
     video = AutoencoderKLLTX2Video.from_pretrained(str(model_dir / "vae"), **kw)
     audio = AutoencoderKLLTX2Audio.from_pretrained(str(model_dir / "audio_vae"), **kw)
     vocoder = LTX2VocoderWithBWE.from_pretrained(str(model_dir / "vocoder"), **kw)
@@ -282,7 +295,7 @@ def load_connectors_dir(model_dir: Path):
     folder = Path(model_dir) / "connectors"
     if not (folder / "config.json").is_file():
         raise FileNotFoundError(f"LTX-2.5: no connectors/ in {model_dir}")
-    return LTX2TextConnectors.from_pretrained(str(folder), torch_dtype=torch.float32).eval().requires_grad_(False)
+    return LTX2TextConnectors.from_pretrained(str(folder), torch_dtype=torch.float32, **SAFE_LOAD).eval().requires_grad_(False)
 
 
 # ---------------------------------------------------------------- text: Gemma 4 Unified and its tokenizer
@@ -318,7 +331,7 @@ def read_text_state(folder: Path, dtype=torch.bfloat16) -> dict[str, torch.Tenso
         files = ["model.safetensors"]
     state: dict[str, torch.Tensor] = {}
     for name in files:
-        with safe_open(str(folder / name), "pt") as f:
+        with safe_open(str(moss_loading.shard_path(folder, name)), "pt") as f:
             for k in f.keys():
                 for prefix in GEMMA4_PREFIXES:
                     if k.startswith(prefix):

@@ -97,6 +97,7 @@ def test_download_model_uses_loading25(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(loading25, "resolve_model_dir",
                         lambda path, models_dir="models": (calls.append((path, models_dir)), tmp_path)[1])
+    monkeypatch.setattr(loading25, "missing_parts", lambda folder: [])
     out = webui.download_model(LTX25_REPO)
     assert out == f"Ready: {tmp_path}"
     assert calls == [(LTX25_REPO, "models")]
@@ -230,3 +231,85 @@ def test_help_mentions_ltx25():
     assert "long single-paragraph" in section
     assert "ltx25_stills" in section
     assert "Never run on the real model" in section
+
+
+def test_loading_a_files_config_of_ltx25_shows_the_hf_source(monkeypatch):
+    class Box:
+        def __init__(self, value=None):
+            self.value = value
+
+    class DatasetBox(Box):
+        selected: list = []
+
+    notes = []
+    monkeypatch.setattr(webui.ui, "notify", lambda msg, **kw: notes.append(msg))
+    loaded = TrainConfig(model_path=LTX25_REPO, model_source="files", datasets=[{"path": "a"}])
+    keys = set(loaded.to_dict()) | {"model_preset", "soup_run", "noise_run", "race_paired", "sample_aspect",
+                                    "sample_mp", "turbo_mode", "sample_lora_mode", "adapter_mode"}
+    keys |= {f"target_{t}" for t in webui.TARGETS + list(webui.EXTRA_TARGETS)}
+    f = webui.Form()
+    f.w = {k: Box() for k in keys}
+    f.w["datasets"] = DatasetBox()
+    f.set_quant_options = lambda *a: None
+    f.apply_family_support = lambda *a, **kw: []
+    f.from_config(loaded)
+    assert f.w["model_source"].value == webui.HF_SOURCE
+    assert len(notes) == 1 and "Hugging Face" in notes[0]
+    f.w["datasets"].value = loaded.datasets
+    assert f.to_config().model_source == "hf"
+    # a family that reads single files keeps the files source, silently
+    notes.clear()
+    f.from_config(TrainConfig(model_path="Lightricks/LTX-2.3", model_source="files", datasets=[{"path": "a"}]))
+    assert f.w["model_source"].value == webui.FILE_SOURCE and not notes
+
+
+def test_download_model_routes_by_the_chosen_family_and_applies_the_refusals(monkeypatch, tmp_path):
+    from rulztrainer.ltx2 import loading25
+    from rulztrainer.moss import loading as moss_loading
+
+    seen = []
+    monkeypatch.setattr(loading25, "resolve_model_dir",
+                        lambda path, models_dir="models": (seen.append(("25", path)), tmp_path)[1])
+    monkeypatch.setattr(moss_loading, "resolve_model_dir",
+                        lambda path, models_dir="models": (seen.append(("moss", path)), tmp_path)[1])
+    monkeypatch.setattr(loading25, "missing_parts", lambda folder: [])
+    # a renamed mirror: the form's family says ltx25, so the 2.5 patterns are used, never the whole-repo download
+    assert webui.download_model("someone/mirror-of-the-model", "ltx25") == f"Ready: {tmp_path}"
+    assert seen == [("25", "someone/mirror-of-the-model")]
+    # the split pack and single files are refused, nothing is downloaded
+    seen.clear()
+    for bad in ("Lightricks/LTX-2.5", "C:/m/ltx-2.5-22b-dev.safetensors"):
+        out = webui.download_model(bad, "ltx25")
+        assert out.startswith("Failed:") and "diffusers" in out.lower(), out
+    assert not seen
+    # another family is not routed to LTX-2.5
+    webui.download_model("Lightricks/LTX-2.3", "ltx2")
+    assert seen == [("moss", "Lightricks/LTX-2.3")]
+
+
+def test_download_model_says_ready_only_for_a_complete_folder(monkeypatch, tmp_path):
+    from rulztrainer.ltx2 import loading25
+
+    monkeypatch.setattr(loading25, "resolve_model_dir", lambda path, models_dir="models": tmp_path)
+    out = webui.download_model(LTX25_REPO, "ltx25")
+    assert out.startswith("Failed:") and "transformer_full" in out and "tokenizer/tokenizer.json" in out
+    for d in loading25.TRAIN_PARTS:
+        (tmp_path / d).mkdir()
+    monkeypatch.setattr(loading25, "component_ready", lambda folder: True)
+    (tmp_path / "tokenizer").mkdir()
+    for name in ("tokenizer.json", "tokenizer_config.json"):
+        (tmp_path / "tokenizer" / name).write_text("{}", encoding="utf-8")
+    assert webui.download_model(LTX25_REPO, "ltx25") == f"Ready: {tmp_path}"
+
+
+def test_the_source_radio_follows_the_effective_family_preset_or_typed_path():
+    assert not webui.model_files_allowed(LTX25_PRESET)
+    assert not webui.model_files_allowed(webui.CUSTOM, LTX25_REPO)  # Custom with a typed LTX-2.5 path
+    assert webui.model_files_allowed(webui.CUSTOM, "")
+    assert webui.model_files_allowed(webui.CUSTOM, "Lightricks/LTX-2.3")
+    assert webui.model_files_allowed("MOSS-Image-Base")
+    # the page re-evaluates it when the path changes too, not only the preset (the radio would stay visible)
+    import inspect
+
+    src = inspect.getsource(webui.build_page)
+    assert 'for vis_key in ("model_preset", "model_path"):' in src and src.count("files_allowed") >= 3
