@@ -202,11 +202,15 @@ def presets_of(kind: str) -> list[Preset]:
 
 
 def subject_of(cfg) -> str:
-    """What the presets call the person: probe_subject, else the first dataset's subject_class (LoRA Isolation's,
-    "a woman"), else "a person"."""
+    """What the presets call the person: probe_subject, else the datasets' subject_class (LoRA Isolation's, "a
+    woman") when they all agree, else "a person" (datasets of a man and a woman: one preset prompt is copied to each
+    person with per-person likeness, so it must not say "a man" for the woman)."""
     values = [getattr(cfg, "probe_subject", "")]
     try:
-        values += [getattr(spec, "subject_class", "") for spec in cfg.dataset_specs()]
+        classes = [" ".join(str(getattr(spec, "subject_class", "") or "").split()) for spec in cfg.dataset_specs()]
+        classes = [c for c in classes if c]
+        if classes and len({c.lower() for c in classes}) == 1:
+            values.append(classes[0])
     except Exception:  # noqa: BLE001  (a config without datasets yet, or a plain namespace in a test)
         pass
     for value in values:

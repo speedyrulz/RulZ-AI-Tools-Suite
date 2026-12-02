@@ -311,3 +311,12 @@ def test_keel_lookahead_lr_to_goes_to_the_page_and_back():
     f.w["keel_lookahead_lock"].value = False
     out2 = f.to_config()
     assert (out2.keel_lookahead_lr_to, out2.keel_lookahead_lock) == (0.0, False)
+
+
+def test_an_emptied_number_box_takes_its_default_and_is_named():
+    # an emptied number box (None) used to fail the start with "float() argument must be ... not 'NoneType'"
+    f = _form(isolation_pair_weight=Box(None), dop_weight=Box(None), lora_rank=Box(16))
+    assert f.value("isolation_pair_weight") == webui.TrainConfig().isolation_pair_weight
+    assert f.value("dop_weight") == webui.TrainConfig().dop_weight
+    assert f.value("lora_rank") == 16
+    assert f.emptied == ["isolation_pair_weight", "dop_weight"]

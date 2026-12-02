@@ -589,6 +589,25 @@ def test_a_dataset_prompt_must_name_its_own_person_alone(tmp_path):
     assert PL.plan(_cfg(roots), bd, _rules(bd), [])[0].face_prompt == "zwxwoman, a portrait"
 
 
+def test_a_preset_prompt_without_a_run_trigger_names_each_person(tmp_path):
+    # the WebUI fills a preset in without a run trigger word as "the character, ..." (Isolation's triggers are per
+    # dataset): that slot becomes each person's fused word instead of a "names no person" start error
+    roots = _datasets(tmp_path)
+    bd = _by_ds(roots)
+    face = "the character, a close-up headshot of a person looking straight at the camera"
+    body = "The Character, a full-body photo of a person walking"
+    people = PL.plan(_cfg(roots, probe_face_prompt=face, probe_body_prompt=body), bd, _rules(bd), [])
+    by = {p.fused: p for p in people}
+    assert by["zwxwoman"].face_prompt == "zwxwoman, a close-up headshot of a person looking straight at the camera"
+    assert by["gweltman"].face_prompt == "gweltman, a close-up headshot of a person looking straight at the camera"
+    for p in people:
+        assert "character" not in p.face_prompt.lower()
+        assert p.body_prompt in ("", f"{p.fused}, a full-body photo of a person walking")
+    # a prompt that names nobody and has no such slot is still a start error
+    with pytest.raises(ValueError, match="names no person"):
+        PL.plan(_cfg(roots, probe_face_prompt="a close-up headshot of a person"), bd, _rules(bd), [])
+
+
 def test_key_collisions_are_checked_only_once_the_mode_is_on(tmp_path):
     from rulztrainer.trainer import Trainer
 

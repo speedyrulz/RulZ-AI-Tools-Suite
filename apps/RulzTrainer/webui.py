@@ -153,7 +153,6 @@ def is_wan22_14b_arch(family: str) -> bool:
     return family in WAN22_14B_FAMILIES
 
 
-WAN22_14B_BLEND_OPTIMIZERS = ("keel", "keel_fb", "keel3", "keel3_fb", "automagic4")  # one sensitivity reference
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
 
 
@@ -2572,9 +2571,22 @@ class Form:
         self.preset_sync = False  # True while from_config moves the preset switch (its on_change must not re-apply)
         self.loading = False  # True while from_config fills the widgets
         self.target_family = TrainConfig().arch_name()  # the family whose default LoRA targets the boxes started from
+        self.emptied: list[str] = []  # the number boxes the last to_config read empty (each took its default)
 
     def value(self, key):
-        return self.w[key].value
+        """A widget's value. An emptied number box (None) of a setting whose default is a number reads as that
+        default, as num() does, and its key is noted in `emptied` (to_config resets it), so the start can say which
+        box was empty instead of failing with float(None)."""
+        val = self.w[key].value
+        if val is None:
+            field = TrainConfig.__dataclass_fields__.get(key)
+            default = getattr(field, "default", None) if field is not None else None
+            if isinstance(default, (int, float)) and not isinstance(default, bool):
+                emptied = self.__dict__.setdefault("emptied", [])
+                if key not in emptied:
+                    emptied.append(key)
+                return default
+        return val
 
     def ticked_targets(self) -> set[str]:
         return {t for t in TARGETS + list(EXTRA_TARGETS)
@@ -2857,6 +2869,7 @@ class Form:
         return reset
 
     def to_config(self) -> TrainConfig:
+        self.emptied = []
         v = self.value
         preset = v("model_preset")
         model_path = (v("model_path") or "").strip() if preset == CUSTOM else MODEL_PRESETS[preset]
@@ -3074,6 +3087,7 @@ class Form:
             isolation_kind=v("isolation_kind") or "auto", dop_weight=float(v("dop_weight")),
             dop_every=int(v("dop_every") or 2), isolation_pairs=num("isolation_pairs", int),
             isolation_pair_weight=float(v("isolation_pair_weight")), isolation_balance=bool(v("isolation_balance")),
+            isolation_keep_optimizer=bool(v("isolation_keep_optimizer")),
             reg_dir=s("reg_dir"), reg_weight=num("reg_weight", float), reg_per_epoch=num("reg_per_epoch", int),
             look_warmup=bool(v("look_warmup")), look_warmup_start=float(v("look_warmup_start")),
             look_warmup_epochs=float(v("look_warmup_epochs")),
@@ -9159,10 +9173,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif cfg.arch_name() == "minimax_h3_image":
         h3image_recommendations(cfg, r, goal, gpus, vram, character)
     if wan22_14b:
-        r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's choice for Wan 2.2 A14B. Keel and Automagic 4 keep "
-                                       "one sensitivity reference for the whole optimizer, which with both experts "
-                                       "(switching every few steps) becomes a permanent blend of the two (effect "
-                                       "unmeasured)")
+        r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is "
+                                       "allowed and keeps a sensitivity reference per expert, but is untested on "
+                                       "A14B")
     return r
 
 
@@ -9572,12 +9585,6 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             "half the run's steps. Suggested starting points (not set automatically): rank 32, alpha "
                             "32, lr 1e-4, 512 px, samples 832x480 with 33 frames. Not yet tested on the real model or "
                             "in ComfyUI: check the first samples."))
-        if cfg.optimizer in WAN22_14B_BLEND_OPTIMIZERS and cfg.wan_experts == "both":
-            out.append(("warning", f"{cfg.optimizer} keeps one sensitivity reference for the whole optimizer, so with "
-                                   "Experts to train = both (switching every "
-                                   f"{cfg.expert_switch_every} steps) the reference is a permanent blend of the two "
-                                   "experts; the effect is unmeasured. adamw8bit is ai-toolkit's choice for Wan 2.2 "
-                                   "A14B."))
     elif cfg.arch_name() == "ltx2":
         out.append(("info", "LTX-2.3 is under the LTX-2 Community License Agreement: free under $10M yearly revenue "
                             "(companies with $10M or more need a paid licence); LoRAs are derivatives and must be "
@@ -18042,11 +18049,15 @@ def build_page(local: bool = True):
 
     def form_config() -> TrainConfig | None:
         try:
-            return validated_config(f.to_config())  # a race's own checks before a model loads
+            cfg = validated_config(f.to_config())  # a race's own checks before a model loads
         except (TypeError, ValueError) as e:
             status_msg.text = f"A setting is invalid: {e}"
             ui.notify(status_msg.text, type="negative")
             return None
+        if f.emptied:  # empty number boxes: each took the trainer's default
+            ui.notify("Empty boxes use their defaults: " + ", ".join(
+                f"{k} = {getattr(cfg, k)}" for k in f.emptied if hasattr(cfg, k)), type="warning", multi_line=True)
+        return cfg
 
     def queue_job() -> bool:
         cfg = form_config()
@@ -20474,12 +20485,20 @@ def build_page(local: bool = True):
                             w["isolation_balance"] = ui.switch("Balance the subjects", value=d.isolation_balance) \
                                 .tooltip("Smaller subject datasets repeat so each trains about as often as the "
                                          "largest.")
+                            w["isolation_keep_optimizer"] = ui.switch(
+                                "Keep Automagic / Keel", value=d.isolation_keep_optimizer) \
+                                .tooltip("Experimental, untested. Off: an Automagic or Keel pick trains with AdamW "
+                                         "under Isolation (at the learning rate when it is 1e-3 or less, else 2e-4), "
+                                         "and its min and max lr do nothing. On: it trains as picked, within its min "
+                                         "and max lr. On Automagic the pull-back every other step drove the rate to "
+                                         "its floor; Keel has not been measured, so watch the lr in the log.")
                         iso_fields.bind_visibility_from(w["isolation"], "value")
                         if isinstance(w.get("datasets"), DatasetPicker):  # the per-person probe prompts need isolation
                             w["datasets"].set_probe_visible(bool(w["isolation"].value))
                             w["isolation"].on_value_change(
                                 lambda e: w["datasets"].set_probe_visible(bool(e.value)))
-                        for key in ("isolation", "dop_weight"):  # (isolation trains Automagic / Keel with AdamW)
+                        for key in ("isolation", "dop_weight", "isolation_keep_optimizer"):  # (isolation trains
+                            # Automagic / Keel with AdamW, unless it keeps the pick)
                             w[key].on_value_change(show_alpha_note)
                             w[key].on_value_change(show_schedule_why)
 
@@ -23734,10 +23753,9 @@ from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM bes
 **Experts to train** (`wan_experts`) defaults to `both` (trains a LoRA for each expert, alternating every
 **Switch experts every** / `expert_switch_every` optimizer steps, default 10, so each expert gets about half the run's
 steps); `high` or `low` trains one expert alone. Noise levels are drawn evenly inside each expert's range (ai-toolkit's
-method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The optimizer should be
-`adamw8bit` (ai-toolkit's choice): Keel and Automagic 4 keep ONE sensitivity reference for the whole optimizer, so
-with `both` (switching every 10 steps) it is a permanent blend of the two experts (effect unmeasured), and the review
-step warns about it. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
+method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The recommended optimizer
+is `adamw8bit` (ai-toolkit's documented choice). Keel and Automagic 4 are allowed: they keep a separate sensitivity
+reference per expert, and each expert's first step only measures. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
 and stills train with themselves as the start picture; **Sample start pictures** (`sample_start_images`) sets a start
 picture per sample prompt (empty uses the first frames of the first 3 training clips or pictures). Suggested starting
 points (not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with 33 frames.
