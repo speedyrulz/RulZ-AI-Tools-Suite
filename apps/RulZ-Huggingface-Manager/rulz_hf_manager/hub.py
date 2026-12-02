@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import glob
 import itertools
+import json
 import os
 import posixpath
 import re
@@ -18,7 +19,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, unquote, urlparse
 
@@ -481,7 +482,165 @@ def local_items_to_uploads(local_paths: list[str | Path], dest_folder: str) -> l
     return pairs
 
 
-def local_relative_files(folder: Path, ignore_patterns: list[str]) -> set[str]:
+# ---------------------------------------------------------------- RulZ AI Trainer model cards
+# A card is a folder named "card" that the trainer builds next to a run's LoRAs: card.json (the manifest), README.md,
+# the LoRA copy, images/, civitai.txt. The manifest's "upload" list is exactly what goes to the repo root.
+
+CARD_FORMAT = 'rulz-model-card'
+CARD_NEVER_UPLOADED = ('card.json', 'civitai.txt')
+
+
+def _card_dir_of(p: Path) -> Path | None:
+    """The card folder ``p`` belongs to: p itself or one of its parents is a folder named "card" with a card.json."""
+    for cand in [p, *p.parents]:
+        if cand.name == 'card' and (cand / 'card.json').is_file():
+            return cand
+    return None
+
+
+def find_model_card(paths: list[str | Path]) -> Path | None:
+    """The card folder when what was picked is one RulZ AI Trainer model card, else None: the card folder itself,
+    a file inside it, or a .safetensors file whose folder has card/card.json naming that file as source_lora.
+    A pick that mixes a card with anything else is not a card pick (the normal upload applies)."""
+    found: set[Path] = set()
+    for raw in paths:
+        p = Path(raw)
+        card: Path | None = None
+        if p.is_dir() or p.is_file():
+            card = _card_dir_of(p)
+        if card is None and p.is_file() and p.suffix.lower() == '.safetensors':
+            cand = p.parent / 'card'
+            try:
+                data = json.loads((cand / 'card.json').read_text(encoding='utf-8'))
+                if isinstance(data, dict) and data.get('source_lora') == p.name:
+                    card = cand
+            except (OSError, ValueError):
+                card = None
+        if card is None:
+            return None
+        found.add(card.resolve())
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def read_card_manifest(card_dir: str | Path) -> dict[str, Any]:
+    """The validated card.json of ``card_dir``. Raises ValueError (plain message) when the card must not be uploaded."""
+    card = Path(card_dir)
+    try:
+        data = json.loads((card / 'card.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError) as e:
+        raise ValueError(f'card.json is missing or unreadable ({e}).') from e
+    if not isinstance(data, dict) or data.get('format') != CARD_FORMAT:
+        raise ValueError(f'card.json is not a RulZ model card (format must be "{CARD_FORMAT}").')
+    if data.get('version') != 1 or isinstance(data.get('version'), bool):
+        raise ValueError(f'This model card has version {data.get("version")!r}; this app only reads version 1.')
+    listed = data.get('upload')
+    if not isinstance(listed, list) or not listed or not all(isinstance(x, str) and x for x in listed):
+        raise ValueError('card.json has no list of files to upload.')
+    root = card.resolve()
+    for rel in listed:
+        if '\\' in rel:
+            raise ValueError(f'"{rel}" in card.json contains a backslash.')
+        parts = rel.split('/')
+        if rel.startswith('/') or ':' in parts[0] or PureWindowsPath(rel).is_absolute():
+            raise ValueError(f'"{rel}" in card.json is an absolute path.')
+        if any(part in {'', '.', '..'} for part in parts):
+            raise ValueError(f'"{rel}" in card.json is not a plain path inside the card folder.')
+        if not _CARD_ALLOWED.fullmatch(rel):
+            raise ValueError(f'"{rel}" in card.json is not a file a model card may contain (only README.md, one '
+                             '.safetensors file and images/sample_NN.png).')
+        target = card.joinpath(*parts)
+        if not target.is_file():
+            raise ValueError(f'"{rel}" is listed in card.json but is not in the card folder.')
+        try:
+            target.resolve().relative_to(root)
+        except ValueError as e:
+            raise ValueError(f'"{rel}" in card.json points outside the card folder.') from e
+    if sum(1 for rel in listed if rel.lower().endswith('.safetensors')) != 1:
+        raise ValueError('card.json must list exactly one .safetensors file.')
+    return data
+
+
+_CARD_ALLOWED = re.compile(r'README\.md|[^/]+\.safetensors|images/sample_\d{2,}\.png')
+_CARD_TEXT_CHECKS = (
+    ('a file path on this computer (drive letter or network path)',
+     re.compile(r'(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[^\s\\]')),
+    ('a file path on this computer (/home/, /Users/, /mnt/ or /root/)',
+     re.compile(r'(?<![\w.:])/(?:home|Users|mnt|root)/')),
+    ('an e-mail address', re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')),
+    ('a Hugging Face token (hf_...)', re.compile(r'(?<![A-Za-z0-9])hf_[A-Za-z0-9]{8,}')),
+)
+_PNG_METADATA_CHUNKS = {b'tEXt', b'iTXt', b'zTXt', b'eXIf'}
+
+
+def png_metadata_chunks(path: Path) -> list[str]:
+    """Names of the text / EXIF chunks a PNG file carries (empty for a clean PNG or a file that is not a PNG)."""
+    found: list[str] = []
+    try:
+        with open(path, 'rb') as f:
+            if f.read(8) != b'\x89PNG\r\n\x1a\n':
+                return found
+            while True:
+                head = f.read(8)
+                if len(head) < 8:
+                    break
+                length, kind = int.from_bytes(head[:4], 'big'), head[4:]
+                if kind in _PNG_METADATA_CHUNKS:
+                    found.append(kind.decode('ascii'))
+                f.seek(length + 4, 1)  # data + CRC
+    except OSError:
+        pass
+    return found
+
+
+def card_warnings(card_dir: str | Path, manifest: dict[str, Any]) -> list[str]:
+    """Plain-language warnings about private details left in a card's README.md or sample images."""
+    card = Path(card_dir)
+    warnings: list[str] = []
+    readme = card / 'README.md'
+    if 'README.md' in manifest.get('upload', []) and readme.is_file():
+        text = readme.read_text(encoding='utf-8', errors='replace')
+        for label, pattern in _CARD_TEXT_CHECKS:
+            if pattern.search(text):
+                warnings.append(f'README.md contains {label}.')
+    for rel in manifest.get('upload', []):
+        if rel.startswith('images/') and (card / rel).is_file():
+            chunks = png_metadata_chunks(card / rel)
+            if chunks:
+                warnings.append(f'{rel} carries hidden metadata ({", ".join(sorted(set(chunks)))}).')
+    return warnings
+
+
+def drop_card_files(card_dir: str | Path, pairs: list[tuple[Path, str]]) -> tuple[list[tuple[Path, str]], list[str]]:
+    """For a normal upload of a card folder: the pairs without the card's card.json and civitai.txt, and the names
+    left out."""
+    skip = {(Path(card_dir) / n).resolve(): n for n in CARD_NEVER_UPLOADED}
+    kept: list[tuple[Path, str]] = []
+    dropped: list[str] = []
+    for local, dest in pairs:
+        name = skip.get(Path(local).resolve())
+        if name:
+            if name not in dropped:
+                dropped.append(name)
+        else:
+            kept.append((local, dest))
+    return kept, dropped
+
+
+def card_upload_pairs(card_dir: str | Path, manifest: dict[str, Any]) -> list[tuple[Path, str]]:
+    """(local file, repo path) for a validated card: each listed file from the card folder to the same path at the
+    repo root, whatever folder is open. card.json and civitai.txt are never included."""
+    card = Path(card_dir)
+    pairs: list[tuple[Path, str]] = []
+    seen: set[str] = set()
+    for rel in manifest['upload']:
+        if rel in CARD_NEVER_UPLOADED or rel in seen:
+            continue
+        seen.add(rel)
+        pairs.append((card.joinpath(*rel.split('/')), rel))
+    return pairs
+
+
+def local_relative_files(folder: Path,ignore_patterns: list[str]) -> set[str]:
     """The files an upload_folder of ``folder`` sends, as paths relative to it (same filter as huggingface_hub)."""
     rel = [p.relative_to(folder).as_posix() for p in folder.glob('**/*') if p.is_file()]
     return set(filter_repo_objects(rel, ignore_patterns=[*ignore_patterns, *DEFAULT_IGNORE_PATTERNS]))
