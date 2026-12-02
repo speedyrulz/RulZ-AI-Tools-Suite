@@ -396,6 +396,42 @@ def test_end_pictures_left_over_on_another_family_are_ignored(caplog):
     assert not cfg.h3_keyframes_on()
 
 
+def test_start_pictures_left_over_on_another_family_are_ignored(caplog):
+    cfg = TrainConfig(model_arch="krea2", sample_start_images=["a.png"])
+    with caplog.at_level("WARNING", logger="rulztrainer"):
+        cfg.validate_h3_keyframes()
+    assert any("sample_start_images are ignored" in r.message and "krea2" in r.message for r in caplog.records)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="rulztrainer"):  # Wan I2V's own start pictures: no warning
+        TrainConfig(model_arch="wan22_14b_i2v", sample_start_images=["a.png"]).validate_h3_keyframes()
+    assert not [r for r in caplog.records if "ignored" in r.message]
+
+
+def test_a_clip_sample_after_a_tapped_still_step_runs(tmp_path):
+    """Alignment taps (attn_localize) leave each attention's still grid set after a still step; a clip forward after
+    it (a plain clip sample, a keyframe clip sample) must not read that grid (it crashed in unflatten before)."""
+    from rulztrainer import alignment as A
+
+    model = tiny(std=0.1)
+    clip, enc, audio, first, _ = inputs()
+    kf = [(0, K.condition_rows(first, 0))]
+    with torch.no_grad():
+        want_plain = model(clip, 500.0, enc, None, audio_states=audio)
+        want_kf = K.forward_keyframes(model, clip, 500.0, enc, None, kf, audio_states=audio)
+    taps = A.Taps([0], [1])
+    model._rz_taps = taps
+    A.attention_module(model.layers[1])._rz_tap = A.AttnTap(taps, 1)
+    still = torch.randn(1, 24, 4, 6)
+    taps.begin([[0]])  # a still training step with the taps armed: they record, the grid is set
+    model(still, 600.0, enc, None).pow(2).mean().backward()
+    taps.stop()
+    assert taps.attn and model.layers[1].attn.rz_grid is not None
+    with torch.no_grad():
+        assert torch.equal(model(clip, 500.0, enc, None, audio_states=audio), want_plain)
+        assert torch.equal(K.forward_keyframes(model, clip, 500.0, enc, None, kf, audio_states=audio), want_kf)
+        model(still, 600.0, enc, None)  # and a still after them still reads its grid
+
+
 def test_the_base_is_the_model_the_samples_render():
     def base(**kw):
         return TrainConfig(model_path=kw.pop("model_path", "MiniMaxAI/MiniMax-H3"), **kw).h3_fl2va_base()
@@ -434,8 +470,22 @@ def test_webui_visibility_follows_the_sampling_model():
     w["sample_model_path"].value, w["model_source"].value, w["transformer_file"].value = \
         "MiniMaxAI/MiniMax-H3", webui.FILE_SOURCE, "/m/x.safetensors"
     assert webui.form_keyframe_args(w) == {"sample_model_path": "MiniMaxAI/MiniMax-H3",
-                                           "transformer_file": "/m/x.safetensors", "files": True}
-    assert webui.form_keyframe_args({}) == {"sample_model_path": "", "transformer_file": "", "files": False}
+                                           "transformer_file": "/m/x.safetensors", "files": True, "finetune": False}
+    assert webui.form_keyframe_args({}) == {"sample_model_path": "", "transformer_file": "", "files": False,
+                                            "finetune": False}
+    # a fine-tune renders the fine-tuned model: its sampling model does not count
+    ref_file = "/m/minimax_h3_ref2va_bf16.safetensors"
+    assert webui.h3_keyframes_visible("MiniMax-H3-FL2VA", sample_model_path=ref_file, finetune=True) is True
+    assert webui.h3_keyframes_visible("MiniMax-H3-Ref2VA", sample_model_path="MiniMaxAI/MiniMax-H3",
+                                      finetune=True) is False
+    # a Custom single-file Ref2VA run, and other models: no start pictures (Wan I2V keeps its own)
+    assert webui.sample_start_images_visible(webui.CUSTOM, "MiniMaxAI/MiniMax-H3", transformer_file=ref_file,
+                                             files=True) is False
+    assert webui.sample_start_images_visible(webui.CUSTOM, "MiniMaxAI/MiniMax-H3", transformer_file=ref_file,
+                                             files=False) is True  # (a kept file of the hf source does not count)
+    # the Wan I2V experts' files name no family: the preset decides, as everywhere in the form
+    assert webui.sample_start_images_visible("Wan 2.2 I2V-A14B", transformer_file="/m/high.safetensors", files=True)
+    assert webui.sample_start_images_visible("Wan 2.2 T2V-A14B") is False
 
 
 def test_settings_refuse_only_what_never_worked():
@@ -567,11 +617,16 @@ def test_webui_form_round_trip_keeps_the_pictures_where_they_act():
     f.w["sample_model_path"].value = "MiniMaxAI/MiniMax-H3"  # ...unless its samples render the FL2VA model
     out = f.to_config()
     assert out.sample_start_images == ["/d/a.png"] and out.h3_keyframes_on()
+    f.w["finetune"].value = True  # ...but not on a fine-tune, which renders the fine-tuned Ref2VA model
+    assert f.to_config().sample_start_images == []
+    f.w["finetune"].value = False
     f.w["sample_model_path"].value = ""
     f.w["model_preset"].value = "Wan 2.2 I2V-A14B"
     out = f.to_config()
     assert out.sample_start_images == ["/d/a.png"] and out.sample_end_images == []  # (Wan's own start pictures)
     assert webui.h3_keyframes_visible("Wan 2.2 I2V-A14B") is False
+    f.w["model_preset"].value = "Wan 2.2 T2V-A14B"  # a model that reads no start pictures: dropped as hidden
+    assert f.to_config().sample_start_images == []
 
 
 def test_keyframes_in_bf16_follow_fp32():
@@ -586,7 +641,7 @@ def test_keyframes_in_bf16_follow_fp32():
     assert (got - want).abs().max() < 0.05 * want.abs().max()
 
 
-def test_check_script_imports_quietly(capsys):
+def test_check_script_imports_quietly(capsys, tmp_path):
     import importlib.util
 
     path = Path(__file__).resolve().parents[1] / "scripts" / "check_h3_keyframes.py"
@@ -605,3 +660,20 @@ def test_check_script_imports_quietly(capsys):
     cfg = mod.build_config(args)
     assert cfg.arch_name() == "minimax_h3" and cfg.sample_start_images == ["a.png"]
     assert cfg.sample_end_images == ["b.png"] and cfg.sample_frames == 39 and cfg.transformer_file == "m.safetensors"
+    assert mod.build_config(mod.parse_args(["m.safetensors", "--start", "a.png", "--prompt", "x", "--frames",
+                                            "30"])).sample_frames == 39  # one value: snapped once, 17n + 5
+    for bad, why in ((["m.safetensors", "--frames", "1"], "above 1"),
+                     (["m.safetensors", "--model-path", "MiniMaxAI/MiniMax-H3"], "not both"),
+                     (["--model-path", "MiniMaxAI/MiniMax-H3#ref2va"], "Ref2VA")):
+        with pytest.raises(SystemExit, match=why):
+            mod.build_config(mod.parse_args(bad + ["--start", "a.png", "--prompt", "x"]))
+    # --model-path over a single-file run's config: the folder / repo is the model
+    import json
+
+    conf = tmp_path / "run.json"
+    conf.write_text(json.dumps({"model_source": "files", "transformer_file": "/m/old.safetensors"}), "utf-8")
+    cfg = mod.build_config(mod.parse_args(["--config", str(conf), "--model-path", "MiniMaxAI/MiniMax-H3",
+                                           "--start", "a.png", "--prompt", "x"]))
+    assert (cfg.model_source, cfg.transformer_file, cfg.model_path) == ("hf", "", "MiniMaxAI/MiniMax-H3")
+    src = path.read_text("utf-8")  # the extra LoRAs are switched on before rendering (else they do nothing)
+    assert src.index("set_extras_enabled(model, True)") > src.index("attach_extra_lora")

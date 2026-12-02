@@ -89,14 +89,20 @@ def parse_args(argv=None):
 def build_config(args):
     from rulztrainer.config import TrainConfig
 
+    from rulztrainer.h3.model import snap_frames
+
+    if int(args.frames) <= 1:
+        raise SystemExit("--frames must be above 1: keyframes condition a clip (it is snapped up to 17n + 5)")
+    if args.model and args.model_path:
+        raise SystemExit("Name the model once: a diffusion model file, or --model-path, not both")
     base = json.loads(Path(args.config).read_text("utf-8")) if args.config else {}
     base.update(model_arch="minimax_h3", device=args.device, text_encoder_device=args.device,
-                sample_frames=max(2, int(args.frames)), sample_start_images=[str(args.start)],
+                sample_frames=snap_frames(args.frames), sample_start_images=[str(args.start)],
                 sample_end_images=[str(args.end)] if args.end else [])
     if args.model:
         base.update(model_source="files", transformer_file=str(args.model))
-    if args.model_path:
-        base["model_path"] = args.model_path
+    if args.model_path:  # (over a single-file --config too: the folder / repo is the model)
+        base.update(model_path=args.model_path, model_source="hf", transformer_file="")
     for key, value in (("text_encoder_file", args.text_encoder_file), ("vae_file", args.vae_file),
                        ("tokenizer_path", args.tokenizer_path)):
         if value:
@@ -115,7 +121,6 @@ def main(argv=None) -> int:
 
     from rulztrainer import clips, lora as lora_mod
     from rulztrainer.archs import get_arch
-    from rulztrainer.h3.model import snap_frames
 
     if not torch.cuda.is_available():
         print("No CUDA GPU is visible: the model needs one.", file=sys.stderr)
@@ -129,7 +134,7 @@ def main(argv=None) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     device = args.device
-    frames = snap_frames(args.frames)
+    frames = cfg.sample_frames  # (17n + 5, from build_config)
 
     with torch.no_grad():
         print("Encoding the prompt (text only) ...", flush=True)
@@ -151,6 +156,7 @@ def main(argv=None) -> int:
             if not n:
                 print("The LoRA matches no layer of this model.", file=sys.stderr)
                 return 2
+        lora_mod.set_extras_enabled(model, True)  # extra LoRAs act only when switched on (as the trainer's renders)
         model.eval()
         vae = arch.get_vae(cfg, mdir)
         keyframes = [(0, arch.encode_keyframe(vae, args.start, args.width, args.height))]
