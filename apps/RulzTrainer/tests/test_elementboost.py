@@ -46,16 +46,16 @@ def test_fizgig_defaults():
 
 def test_window_is_the_sooner_of_epochs_and_steps():
     cfg = _cfg()
-    assert EB.window_steps(62, cfg) == 600  # 12 epochs = 744 steps: 600 comes first
-    assert EB.window_steps(40, cfg) == 480  # 12 epochs = 480 steps: the epochs come first
-    assert EB.window_steps(62, _cfg(element_boost_until_steps=0)) == 744
-    assert EB.window_steps(62, _cfg(element_boost_until_epochs=0)) == 600
-    assert EB.window_steps(62, _cfg(element_boost_until_epochs=0, element_boost_until_steps=0)) is None
+    assert EB.window_batches(62, cfg) == 600  # 12 epochs = 744 steps: 600 comes first
+    assert EB.window_batches(40, cfg) == 480  # 12 epochs = 480 steps: the epochs come first
+    assert EB.window_batches(62, _cfg(element_boost_until_steps=0)) == 744
+    assert EB.window_batches(62, _cfg(element_boost_until_epochs=0)) == 600
+    assert EB.window_batches(62, _cfg(element_boost_until_epochs=0, element_boost_until_steps=0)) is None
 
 
 def test_stretches_in_a_window_are_blocks_of_the_window():
     cfg = _cfg()  # window 600, 12 blocks: 50 steps each, 3 on then 1 off
-    assert EB.stretch_steps(SPE, cfg) == 50
+    assert EB.stretch_batches(SPE, cfg) == 50
     assert _states(cfg, SPE, (0, 49, 50, 99, 100, 149, 150, 199, 200)) == [
         "on", "on", "on", "on", "on", "on", "normal", "normal", "on"]
     assert EB.boost_factor(0, SPE, cfg) == 9.0 and EB.boost_factor(150, SPE, cfg) == 1.0
@@ -63,10 +63,10 @@ def test_stretches_in_a_window_are_blocks_of_the_window():
 
 def test_a_stretch_is_an_epoch_at_most():
     cfg = _cfg()  # 10 steps an epoch: the window (120 steps, 12 blocks of 10) gives one epoch a block
-    assert EB.stretch_steps(10, cfg) == 10
+    assert EB.stretch_batches(10, cfg) == 10
     assert _states(cfg, 10, (0, 29, 30, 39, 40)) == ["on", "on", "normal", "normal", "on"]
     big = _cfg(element_boost_until_steps=600)  # 1000 steps an epoch: 600 / 12 = 50 (not 1000)
-    assert EB.stretch_steps(1000, big) == 50
+    assert EB.stretch_batches(1000, big) == 50
 
 
 def test_window_end():
@@ -120,39 +120,92 @@ def _rm(face=True, parts=True, h=8, w=8):
                      True, _parts(h, w) if parts else None)
 
 
-def _batch(items, maps, h=8, w=8):
-    return RegionBatch(torch.ones(len(maps), 1, h, w), torch.zeros(len(maps), 1, h, w, dtype=torch.bool), maps, [])
-
-
 def _item(reg=False, pair_side="", side=1024):
     return SimpleNamespace(reg=reg, pair_side=pair_side, side=side, width=side, height=side)
 
 
-def test_only_buckets_of_075_mp_or_more_are_boosted():
-    from rulztrainer.config import mp_to_side
+def _batch(items, maps, h=8, w=8):
+    return RegionBatch(torch.ones(len(maps), 1, h, w), torch.zeros(len(maps), 1, h, w, dtype=torch.bool), maps, [])
 
-    like = torch.zeros(5, 1, 8, 8)
-    sides = [mp_to_side(m) for m in (0.25, 0.5, 0.75, 1.0)] + [0]  # the last: no side, its bucket's area is read
-    items = [_item(side=s) for s in sides[:4]] + [SimpleNamespace(reg=False, pair_side="", side=0, width=1024, height=1024)]
+
+def _bucket(w, h):
+    return SimpleNamespace(reg=False, pair_side="", side=round((w * h) ** 0.5), width=w, height=h)
+
+
+def test_only_buckets_of_075_mp_or_more_are_boosted():
+    """Measured on the bucket's actual width x height, in megapixels of 1e6 pixels (Fizgig's unit)."""
+    like = torch.zeros(7, 1, 8, 8)
+    items = [_bucket(512, 512), _bucket(704, 704), _bucket(864, 864), _bucket(880, 880), _bucket(1024, 1024),
+             _bucket(1280, 576), _bucket(1280, 592)]  # 0.262, 0.495, 0.746, 0.774, 1.05, 0.737, 0.758 MP
     m = EB.weight_map(items, _batch(None, [_rm() for _ in items]), _cfg(), 9.0, like)
-    boosted = [float(m[i].max()) > 1.5 for i in range(5)]
-    assert boosted == [False, False, True, True, True]
-    assert EB.weight_map(items[:2], _batch(None, [_rm(), _rm()]), _cfg(), 9.0, torch.zeros(2, 1, 8, 8)) is None
-    assert not EB.item_big_enough(_item(side=mp_to_side(0.74)))
+    boosted = [float(m[i].max()) > 1.5 for i in range(7)]
+    assert boosted == [False, False, False, True, True, False, True]
+    assert EB.weight_map(items[:3], _batch(None, [_rm()] * 3), _cfg(), 9.0, torch.zeros(3, 1, 8, 8)) is None
+    assert not EB.item_big_enough(_bucket(866, 866))  # 749,956 px: under 0.75e6
+    assert EB.item_big_enough(_bucket(867, 867))
+    assert EB.item_big_enough(SimpleNamespace(side=1024))  # no width / height: the side's square
 
 
 def test_the_schedule_counts_batches_as_fizgig_does():
-    """Fizgig's step is one batch (global_step, 0-based, steps_per_epoch = len(loader)): with accumulation 4 its 600
-    step limit is 150 optimizer steps here, and a stretch 50 batches."""
+    """Fizgig's step is one batch (global_step, 0-based, steps_per_epoch = len(loader)): the window and stretches are
+    in batches whatever the accumulation, so with accumulation 4 its 600 step limit is 150 optimizer steps."""
     cfg = _cfg()
-    assert EB.window_steps(62 * 4, cfg) == 600  # in batches
-    assert EB.phase(149, 62, cfg, per_step=4) == "on" or EB.phase(149, 62, cfg, per_step=4) == "normal"
-    assert EB.phase(150, 62, cfg, per_step=4) == "ended" and EB.phase(149, 62, cfg, per_step=4) != "ended"
-    # step s, accum 4 == Fizgig's batch 4*s
-    for s in range(0, 160):
-        assert EB.phase(s, 62, cfg, per_step=4) == EB.phase(4 * s, 62 * 4, cfg, per_step=1)
-    assert EB.stretch_steps(62, cfg, per_step=4) == 50
-    assert EB.phase(37, 62, cfg) == EB.phase(37, 62, cfg, per_step=1)  # the default is the plain count
+    assert EB.window_batches(62, cfg) == 600
+    assert EB.phase(599, 62, cfg) != "ended" and EB.phase(600, 62, cfg) == "ended"
+    assert EB.stretch_batches(62, cfg) == 50
+
+
+def test_each_batch_of_an_update_has_its_own_phase():
+    """accum 4, the 'on' to 'normal' boundary at batch 150: batches 148, 149 are on, 150, 151 are normal."""
+    cfg = _cfg()
+    assert [EB.phase(b, 62, cfg) for b in (148, 149, 150, 151)] == ["on", "on", "normal", "normal"]
+    like = torch.zeros(1, 1, 8, 8)
+    items, regions = [_item()], _batch(None, [_rm()])
+    got = [float(EB.apply(torch.ones(1, 1, 8, 8), items, regions, cfg, b, 62).max()) > 1.5 for b in (148, 149, 150, 151)]
+    assert got == [True, True, False, False]
+    assert like is not None
+
+
+def test_batches_per_epoch_counts_partial_batches():
+    from rulztrainer.dataset import BucketBatcher, Item
+
+    def item(i, w):
+        return Item(image=Path(f"i{i}.png"), caption="c", width=w, height=w, latent_path=Path("l"),
+                    latent_flip_path=None, text_path=Path("t"))
+
+    items = [item(0, 512), item(1, 640), item(2, 768)]  # three buckets of one picture
+    b = BucketBatcher(items, 2, 1)
+    assert b.batches_per_epoch() == 3 == len(b.epoch())  # not 3 pictures / 2 = 2
+    more = BucketBatcher(items + [item(3, 512), item(4, 512), item(5, 512)], 2, 1)
+    assert more.batches_per_epoch() == 4 == len(more.epoch())  # 4 in one bucket (2), then 1 and 1
+
+
+def test_the_epoch_length_is_fixed_for_the_run():
+    """The schedule's epoch is the first stage's, counted once per configuration, not read again from a later batcher."""
+    from rulztrainer.trainer import Trainer
+
+    cfg = _cfg()
+    calls = []
+    me = SimpleNamespace(batcher=SimpleNamespace(batches_per_epoch=lambda: calls.append(1) or 62 + 10 * len(calls)),
+                         res_stage=0, sides=[512], boost_bpe={}, boost_per_step=1, boost_phase={},
+                         region_watch_off="", replicas=[0])
+    first = Trainer._boost_epoch_batches(me, cfg)
+    me.boost_bpe[id(cfg)] = first
+    me.batcher = SimpleNamespace(batches_per_epoch=lambda: 999)  # a later stage's batcher: ignored
+    Trainer._note_element_boost(me, cfg, 5)
+    Trainer._note_element_boost(me, cfg, 200)
+    assert me.boost_bpe[id(cfg)] == first == 72 and len(calls) == 1
+
+
+def test_a_race_row_with_the_boost_is_refused_in_a_parallel_race():
+    from rulztrainer import race as R
+
+    base = TrainConfig(race=True, race_parallel=True, multi_gpu="data_parallel", devices="cuda:0,cuda:1",
+                       probe_every=10, face_refs=["x.png"],
+                       race_configs=[{"name": "a"}, {"name": "b", "element_boost": True}])
+    assert base.element_boost is False
+    with pytest.raises(ValueError, match="element_boost does not run in a race_parallel"):
+        R.validate(base)
 
 
 def test_the_trainers_loss_branch_reaches_the_loss():
@@ -180,7 +233,8 @@ def test_the_trainers_loss_branch_reaches_the_loss():
 
 def test_the_trainer_calls_it():
     src = (Path(__file__).resolve().parents[1] / "rulztrainer" / "trainer.py").read_text(encoding="utf-8")
-    assert "sq = elementboost.apply(sq, batch, regions, cfg, cur_step - 1, self.boost_spe, self.boost_per_step)" in src
+    assert "sq = elementboost.apply(sq, batch, regions, cfg, at, self.boost_bpe.get(id(cfg), 1))" in src
+    assert "regions.batch_index = step * self.boost_per_step + bk" in src
 
 
 def test_the_map_is_mean_one_and_boosts_face_and_hair():
@@ -291,11 +345,11 @@ def test_start_warning_under_the_minimum_size():
 
     assert not mine(TrainConfig(resolutions=[0.5]))  # off: nothing said
     assert mine(_cfg(resolutions=[0.5]))
-    assert "0.5 MP" in mine(_cfg(resolutions=[0.5]))[0]
+    assert "0.52 MP" in mine(_cfg(resolutions=[0.5]))[0]
     assert "never act" in mine(_cfg(resolutions=[0.25, 0.5]))[0]
     assert not mine(_cfg(resolutions=[0.25, 0.5, 0.75, 1.0]))  # some sizes reach it: those pictures are boosted
     assert not mine(_cfg(resolutions=[1.0, 0.5]))
     assert not mine(_cfg(resolutions=[0.75]))  # the limit itself is allowed
     assert not mine(_cfg(resolutions=[1.0]))
     assert not mine(_cfg())  # the default 1024 px
-    assert EB.too_small_mp(_cfg(resolutions=[0.25])) == 0.25
+    assert EB.too_small_mp(_cfg(resolutions=[0.25])) == 0.26  # (the setting is in 2^20 pixels, the gate in 1e6)
