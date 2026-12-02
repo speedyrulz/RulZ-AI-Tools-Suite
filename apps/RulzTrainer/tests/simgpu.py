@@ -36,6 +36,9 @@ class SimEvent:
 
 class SimStream:
     def __init__(self, device=None, priority=0):
+        # a bare index means a CUDA card; torch.device(1) asks for the current accelerator, which a CPU-only torch lacks
+        if isinstance(device, int):
+            device = torch.device("cuda", device)
         self.device = torch.device(device) if device is not None else None
 
     def synchronize(self):
