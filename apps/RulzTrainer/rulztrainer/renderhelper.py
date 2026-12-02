@@ -920,6 +920,8 @@ class Helper:
         for j in jobs:
             still = Path(j.out_path)
             files = ([still.with_suffix(".webp")] if getattr(j, "frames", 1) > 1 else []) + [still]
+            if getattr(j, "audio", False):  # a clip with its sound (LTX-2.3): its MP4, when one was written
+                files.insert(0, still.with_suffix(".mp4"))
             for f in files:
                 if not f.is_file():
                     if f == still:

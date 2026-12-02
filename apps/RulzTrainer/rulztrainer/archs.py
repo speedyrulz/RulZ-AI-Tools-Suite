@@ -39,6 +39,8 @@ ARCH_NAMES += ("pan2",)
 ARCH_NAMES += ("sdxl",)
 ARCH_NAMES += ("zimage",)
 ARCH_NAMES += ("wan22_5b",)
+ARCH_NAMES += ("ltx2",)
+ARCH_NAMES += ("ltx25",)
 
 
 def _match_suffix(name: str, suffixes: Iterable[str]) -> bool:
@@ -1711,6 +1713,267 @@ class Wan22Arch(Pan2Arch):
 _ARCHS["wan22_5b"] = Wan22Arch
 
 
+class LtxArch(Arch):
+    """LTX-2.3 (Lightricks), the 22B audio-video model (rulztrainer.ltx2): 48 dual-stream blocks (video 32 x 128,
+    audio 32 x 64, cross attention between the streams). Its video VAE is 32x spatial and 8x temporal with 128
+    channels, read unpatched [B, 128, T, H/32, W/32] on a 32 px grid: the one family whose latent cell is 32 px, so the
+    region maps (16 px cells) and the features built on them are off for it (capabilities.py).
+
+    Sound: a clip with a sound stream (and a stills or spread clip without) is cached with its audio latents [t, 128]
+    beside the video ones; batches are all with sound or all without (has_audio is in the bucket key). A batch with
+    sound passes its noised audio to the model (model_kwargs) and adds the audio loss; without it the audio stream does
+    not run, as Lightricks' trainer skips it.
+
+    LoRA targets: the video attentions (self and text: attn1 / attn2), the video feed-forward, the audio attentions,
+    the audio feed-forward, the cross attention between the streams (audio_to_video_attn / video_to_audio_attn) and
+    the attentions' per-head gate logits. The default is Lightricks' t2v LoRA: to_q, to_k, to_v and to_out.0 of every
+    attention, video and audio. Saved as Lightricks' (and ComfyUI's) diffusion_model.<module>.lora_A / lora_B."""
+    name = modelspec = "ltx2"
+    label = "LTX-2.3"
+    lora_format = "comfy_ab"
+    n_blocks = 48
+    VIDEO_ATTN = ("attn1", "attn2")
+    AUDIO_ATTN = ("audio_attn1", "audio_attn2")
+    CROSS_ATTN = ("audio_to_video_attn", "video_to_audio_attn")
+    ALL_ATTN = VIDEO_ATTN + AUDIO_ATTN + CROSS_ATTN
+
+    GROUPS = {
+        "q": tuple(f"{a}.to_q" for a in ("attn1", "attn2")),
+        "k": tuple(f"{a}.to_k" for a in ("attn1", "attn2")),
+        "v": tuple(f"{a}.to_v" for a in ("attn1", "attn2")),
+        "o": tuple(f"{a}.to_out.0" for a in ("attn1", "attn2")),
+        "ffn_up_gate": ("ff.net.0.proj",),
+        "ffn_down": ("ff.net.2",),
+        "audio_q": tuple(f"{a}.to_q" for a in ("audio_attn1", "audio_attn2")),
+        "audio_k": tuple(f"{a}.to_k" for a in ("audio_attn1", "audio_attn2")),
+        "audio_v": tuple(f"{a}.to_v" for a in ("audio_attn1", "audio_attn2")),
+        "audio_o": tuple(f"{a}.to_out.0" for a in ("audio_attn1", "audio_attn2")),
+        "audio_ffn_up": ("audio_ff.net.0.proj",),
+        "audio_ffn_down": ("audio_ff.net.2",),
+        "av_q": tuple(f"{a}.to_q" for a in ("audio_to_video_attn", "video_to_audio_attn")),
+        "av_k": tuple(f"{a}.to_k" for a in ("audio_to_video_attn", "video_to_audio_attn")),
+        "av_v": tuple(f"{a}.to_v" for a in ("audio_to_video_attn", "video_to_audio_attn")),
+        "av_o": tuple(f"{a}.to_out.0" for a in ("audio_to_video_attn", "video_to_audio_attn")),
+        "gate": tuple(f"{a}.to_gate_logits" for a in ("attn1", "attn2", "audio_attn1", "audio_attn2",
+                                                       "audio_to_video_attn", "video_to_audio_attn")),
+    }
+    target_groups = {"q": "video attention q (self and text)", "k": "video attention k (self and text)",
+                     "v": "video attention v (self and text)", "o": "video attention out (self and text)",
+                     "ffn_up_gate": "video feed-forward in", "ffn_down": "video feed-forward out",
+                     "audio_q": "audio attention q (self and text)", "audio_k": "audio attention k (self and text)",
+                     "audio_v": "audio attention v (self and text)", "audio_o": "audio attention out (self and text)",
+                     "audio_ffn_up": "audio feed-forward in", "audio_ffn_down": "audio feed-forward out",
+                     "av_q": "audio-video cross attention q (both directions)",
+                     "av_k": "audio-video cross attention k (both directions)",
+                     "av_v": "audio-video cross attention v (both directions)",
+                     "av_o": "audio-video cross attention out (both directions)",
+                     "gate": "the attentions' per-head gate logits"}
+    default_targets = ARCH_DEFAULT_TARGETS["ltx2"]
+    supports_single_files = True
+    supports_video = True
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["ltx2"]
+    latent_tag = "_ltx2vae"
+    size_multiple = 32
+    block_token_px = 32
+    region_maps = False  # 32 px latent cells: the 16 px region maps do not fit them
+    trains_audio = True  # clips carry their sound (dataset: has_audio, LoadedBatch.audio)
+    sigma_tokens_all_frames = True  # the training sigma's shift reads every video token, not one frame's
+    # the modules that see sound only: the audio stream and the cross attention between the streams. A batch without
+    # sound does not run them (no gradient), so they are kept off its optimizer step (Trainer._audio_mask)
+    AUDIO_ONLY = re.compile(r"(^|\.)(audio_attn1|audio_attn2|audio_ff|audio_to_video_attn|video_to_audio_attn)\.")
+
+    def __init__(self):
+        from .ltx2 import loading
+
+        self._loading = loading
+
+    def audio_module(self, name: str) -> bool:
+        """A LoRA module that only a batch with sound trains."""
+        return self.AUDIO_ONLY.search(name) is not None
+
+    # ---- loading / encoding
+    def resolve_for_config(self, cfg):
+        return self._loading.resolve_for_config(cfg)
+
+    def get_transformer(self, cfg, model_dir, device=None):
+        return self._loading.get_transformer(cfg, model_dir, device)
+
+    def get_vae(self, cfg, model_dir):
+        return self._loading.get_vae(cfg, model_dir)
+
+    def get_text_encoder(self, cfg, model_dir):
+        return self._loading.get_text_encoder(cfg, model_dir)
+
+    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
+        return self._loading.load_any_transformer(path, device, quant, models_dir)
+
+    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
+        return self._loading.encode_prompt(text_encoder, tokenizer, prompt)
+
+    def encode_prompts(self, text_encoder, tokenizer, prompts, max_length, images=None):
+        if images is not None and any(image is not None for image in images):
+            raise ValueError("edit training is only supported for FIBO 2.0")
+        return self._loading.encode_prompts(text_encoder, tokenizer, prompts)
+
+    def prompt_tokens(self, tokenizer, prompt, max_length=None):
+        return self._loading.prompt_tokens(tokenizer, prompt)
+
+    def pad_embeds(self, rows):
+        return self._loading.pad_embeds(rows)
+
+    def model_kwargs(self, ref_latents, audio=None):
+        """The model call's extra arguments: a batch's noised audio latents [B, t, 128] (the text for the audio stream
+        is the second part of the cached features, which the model splits off)."""
+        if ref_latents is not None:
+            raise ValueError("reference latents are only supported for FIBO 2.0")
+        return {} if audio is None else {"audio": audio}
+
+    def encode_images(self, vae, images):
+        return self._loading.encode_images(vae, images)
+
+    def decode_latents(self, vae, latents):
+        return self._loading.decode_latents(vae, latents)
+
+    def decode_latents_grad(self, vae, latents):
+        return self._loading.decode_latents_grad(vae, latents)
+
+    def grad_vae(self, vae):
+        return self._loading.grad_vae(vae)
+
+    def encode_video(self, vae, frames):
+        return self._loading.encode_video(vae, frames)
+
+    def decode_video(self, vae, latents):
+        return self._loading.decode_video(vae, latents)
+
+    def encode_audio(self, vae, wave, frames=None):
+        """A clip's sound [2, n] at 16 kHz -> its audio latents [frames, 128]."""
+        return self._loading.encode_audio(vae, wave, frames)
+
+    def decode_audio(self, vae, latents):
+        """Audio latents [t, 128] -> the waveform [2, n] at 48 kHz."""
+        return self._loading.decode_audio(vae, latents)
+
+    audio_rate = 48000  # what decode_audio returns
+
+    def snap_frames(self, frames):
+        from .ltx2.sampler import snap_frames
+
+        return snap_frames(frames)
+
+    def latent_frames(self, frames):
+        from .ltx2.sampler import latent_frames
+
+        return latent_frames(frames)
+
+    def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
+        from .ltx2.sampler import sample
+
+        return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def sample_sigmas(self, model, steps, height, width, shift):
+        from .ltx2.sampler import sample_sigmas
+
+        return sample_sigmas(model, steps, height, width)
+
+    def distilled_sample_model(self, path: str) -> bool:
+        """A distilled LTX full model (Lightricks' ltx-2.3-22b-distilled file), by its file or folder name (the last
+        path part: single_file.is_distilled's rule, LoRAs aside). Never loaded: TrainConfig.validate_ltx2 refuses it
+        as sample_model_path (the distilled LoRA on the dev model samples the distilled way) and the loader refuses it
+        as the trained model, so no valid run samples on one."""
+        name = Path(path or "").name.lower()
+        return "distilled" in name and "lora" not in name
+
+    # ---- LoRA
+    def lora_module_names(self, model, targets, blocks, include_text_embedder=False):
+        from .lora import _is_linear_like
+
+        suffixes = tuple(s for t in targets for s in self.GROUPS.get(t, ()))
+        block_set = None if blocks is None else {int(b) for b in blocks}
+        return [name for name, module in model.named_modules()
+                if name.startswith("transformer_blocks.") and _is_linear_like(module)
+                and (block_set is None or int(name.split(".")[1]) in block_set)
+                and _match_suffix(name, suffixes)]
+
+    def param_group_of(self, name):
+        parts = name.split(".")
+        if {"ff", "audio_ff"} & set(parts):
+            return "mlp"
+        if any(p in self.ALL_ATTN for p in parts):
+            return "attn"
+        return super().param_group_of(name)
+
+    def compile_blocks(self, model):
+        return list(model.transformer_blocks)
+
+    def reference_sigmas(self, n, gen, tokens):
+        # Lightricks' trainer (ltx-trainer t2v config: shifted_logit_normal): sigmoid of N(mu, 1) with mu from the
+        # clip's video tokens (all latent frames: the trainer passes them, sigma_tokens_all_frames), stretched, 10%
+        # uniform; the audio shares the sigma
+        from .ltx2.sampler import training_sigmas
+
+        return training_sigmas(n, gen, max(1, int(tokens)))
+
+    def lora_metadata(self):
+        """modelspec, plus the base file's licence text and model_version: Lightricks' licence asks that a
+        derivative (a LoRA) is distributed under it with a full copy."""
+        out = {"modelspec.architecture": self.modelspec}
+        for key, value in self._loading.BASE_META.items():
+            out[key] = value
+        return out
+
+    supports_kept_blocks = True
+    supports_compile = True
+
+
+_ARCHS["ltx2"] = LtxArch
+
+
+class Ltx25Arch(LtxArch):
+    """LTX-2.5 (Lightricks): LtxArch's model, groups, targets, sound handling and sigmas on the 2.5 weights, read from
+    the gated diffusers repo `Lightricks/LTX-2.5-Diffusers` (rulztrainer.ltx2.loading25; model_source hf only).
+    transformer_full/ is the trainable full model; the distilled transformer/ is refused. Its latents get their own
+    cache tag (the 2.5 VAE's weights may differ from 2.3's). Samples use the distilled LoRA of the repo's root (rank
+    450) with diffusers' DISTILLED_SIGMA_VALUES and CFG 1, applied for samples only; a file in diffusers' LoRA names
+    (`transformer_blocks.N...`, `proj_in`, `time_embed...`) or in the original ones (`diffusion_model.<module>`, as
+    LtxArch saves) loads. A saved LoRA names the LTX-2.x Community License Agreement in its metadata."""
+    name = modelspec = "ltx25"
+    label = "LTX-2.5"
+    default_targets = ARCH_DEFAULT_TARGETS["ltx25"]
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["ltx25"]
+    latent_tag = "_ltx25vae"
+
+    def __init__(self):
+        from .ltx2 import loading25
+
+        self._loading = loading25
+
+    @staticmethod
+    def lora_module_name(name: str) -> str:
+        """A diffusers-style module name of a LoRA file (`proj_in`, `time_embed.linear`, `norm_q`...) -> the port's
+        original name; called for the names the model does not have as they are (the transformer blocks' linears carry
+        the same name in both styles)."""
+        from .ltx2.single_file import orig_name
+
+        for prefix in ("base_model.model.", "diffusion_model.", "transformer."):
+            if name.startswith(prefix):
+                name = name[len(prefix):]
+        return orig_name(name)
+
+    def distilled_sample_model(self, path: str) -> bool:
+        """The distilled DiT: the repo's transformer/ folder, or a file / folder named distilled (LoRAs aside)."""
+        name = Path(path or "").name.lower()
+        return name == "transformer" or ("distilled" in name and "lora" not in name)
+
+    def lora_metadata(self):
+        """modelspec, plus the LTX-2.x Community License Agreement's name, link and the plain written notice its
+        section 3.5 asks to travel with a LoRA (the files carry no licence text, and none is made up)."""
+        return {"modelspec.architecture": self.modelspec, **self._loading.license_metadata()}
+
+
+_ARCHS["ltx25"] = Ltx25Arch
+
+
 class SdxlArch(Arch):
     """SDXL (Stability AI): a DDPM UNet with two CLIP text encoders, trained here as a LoRA (rulztrainer.sdxl). The
     trainer's convention (flow matching, velocity target, `model(latents, sigma * 1000, embeds, mask)`, 2x2-patchified
@@ -2134,6 +2397,8 @@ def arch_from_transformer_file(path: str) -> str | None:
                 found = klein2
             elif "embed_image_indicator.weight" in names and "llm_cond_proj.weight" in names:
                 found = "ideogram4"
+            elif "patchify_proj.weight" in names and "audio_patchify_proj.weight" in names:
+                found = "ltx2"  # LTX-2 (2.3; ltx2.loading refuses 2.0 and 2.5 by name and keys: ltx_family_problem)
             elif "video_patch_proj.weight" in names and "audio_patch_proj.weight" in names:
                 found = "p_h3_image" if _is_ph3_dit(p) else "minimax_h3"
             elif "video_patch_proj.weight" in names and "condition_proj.weight" in names:
@@ -2184,6 +2449,26 @@ def get_arch(cfg: TrainConfig) -> Arch:
     return arch_by_name(guess_arch_name(cfg))
 
 
+def is_ltx25_dir(model_dir: Path) -> bool:
+    """A diffusers LTX-2.5 folder, whatever it is called: transformer_full/ with the LTX-2 transformer class and one of
+    LTX-2.5's settings (no ff bias, prompt AdaLN, keyframe position embedding, perturbed attention), or a pipeline
+    index that names Gemma 4 Unified."""
+    try:
+        tconf = json.loads((model_dir / "transformer_full" / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(tconf, dict) or tconf.get("_class_name") != "LTX2VideoTransformer3DModel":
+        return False
+    if tconf.get("ff_bias") is False or any(tconf.get(k) for k in (
+            "use_prompt_adaln_single", "use_keyframes_abs_pos_embedding", "perturbed_attn")):
+        return True
+    try:
+        index = (model_dir / "model_index.json").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "Gemma4UnifiedForConditionalGeneration" in index
+
+
 def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
     """The Arch for a resolved model directory (its transformer/config.json), falling back to the config's."""
     guessed = guess_arch_name(cfg)
@@ -2223,6 +2508,8 @@ def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
                  "MiniMaxH3ImageTransformer2DModel": "minimax_h3_image",
                  "PAN2Transformer3DModel": "pan2", "UNet2DConditionModel": "sdxl",
                  "ZImageTransformer2DModel": "zimage"}.get(cls)
+        if is_ltx25_dir(Path(model_dir)):
+            found = "ltx25"  # transformer/ is the distilled DiT (LTX-2.3's class too): the trainable one is transformer_full/
         if found == "flux2_klein" and tconf.get("joint_attention_dim") == 7680:
             found = "flux2_klein4b"  # Klein 4B reads Qwen3-4B's 3 x 2560 features; the 9B's are 12288
         if found in (None, "minimax_h3"):

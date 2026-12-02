@@ -35,7 +35,7 @@ def test_every_table_key_is_a_train_config_field():
 
 
 def test_video_families_are_the_one_list():
-    assert tuple(VIDEO_ARCHS) == caps.VIDEO_FAMILIES == ("pan2", "minimax_h3", "wan22_5b")
+    assert tuple(VIDEO_ARCHS) == caps.VIDEO_FAMILIES == ("pan2", "minimax_h3", "wan22_5b", "ltx2", "ltx25")
     assert not set(caps.FRAME_KEYS) & set(caps.rules_for("pan2"))
     assert set(caps.FRAME_KEYS) <= set(caps.rules_for("moss_image"))
 
@@ -167,7 +167,8 @@ def test_video_frames_need_a_video_model():
             with pytest.raises(ValueError, match="video model"):
                 cfg.validate()
     for arch in VIDEO_ARCHS:
-        TrainConfig(model_arch=arch, sample_frames=5, probe_frames=5).validate()
+        hf = dict(model_source="hf", model_path="Lightricks/LTX-2.5-Diffusers") if arch == "ltx25" else {}
+        TrainConfig(model_arch=arch, sample_frames=5, probe_frames=5, **hf).validate()  # (LTX-2.5 reads no files)
     TrainConfig(model_arch="moss_image").validate()
 
 

@@ -48,15 +48,31 @@ def forward_backward(job):
     from .archs import get_arch
     from .losses import elementwise_loss
 
-    (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, ctx = job
+    (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, ctx = job[:11]
+    sound = job[11] if len(job) > 11 else None  # a batch with sound (LTX-2.3): (audio latents, their noise)
     cfg = ctx.cfg
+    from .trainer import audio_trains
+
+    if sound is not None and not audio_trains(cfg):  # audio_loss_weight 0: a silent batch (the step leaves it out too)
+        sound = None
     latents = latents.to(rdev, torch.float32)
     embeds, mask, sigma, noise = embeds.to(rdev), mask.to(rdev), sigma.to(rdev), noise.to(rdev)
     s = sigma.view(-1, *([1] * (latents.ndim - 1)))  # a still [B, C, h, w] or a clip [B, C, T, h, w]
     noisy = (1 - s) * latents + s * noise
     target = noise - latents
     noisy_in = noisy.to(torch.bfloat16)
-    pred = rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
+    audio_per = None
+    if sound is not None:  # noised to the batch's sigmas with its own noise, as the single-copy step does
+        a_lat, a_noise = sound[0].to(rdev, torch.float32), sound[1].to(rdev, torch.float32)
+        sa = sigma.view(-1, 1, 1)
+        arch = getattr(ctx, "arch", None) or get_arch(cfg)
+        pred, pred_audio = rmodel(noisy_in, sigma * 1000.0, embeds, mask, **arch.model_kwargs(
+            None, audio=((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16)))
+        pred = pred.float()
+        audio_per = (pred_audio.float() - (a_noise - a_lat)).pow(2).mean(dim=(1, 2))
+        del pred_audio
+    else:
+        pred = rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
     sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
     if regions is not None and cfg.region_weights:
         sq = sq * regions.weight.to(rdev)
@@ -78,6 +94,8 @@ def forward_backward(job):
         pm = regions.prior.to(rdev).float()
         prior = ((pred - base_pred).pow(2) * pm).sum(dim=(1, 2, 3)) / (pm.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
         per = per + cfg.region_prior_weight * prior
+    if audio_per is not None:
+        per = per + float(cfg.audio_loss_weight) * audio_per
     weights = (getattr(ctx, "arch", None) or get_arch(cfg)).loss_weight(cfg, sigma)
     look = ctx.look(batch, cur_step) if getattr(ctx, "look", None) else None
     if look is not None:  # look_warmup: the look filter's outliers ease in
@@ -254,12 +272,14 @@ class RaceParallelMixin:
         """One optimizer step for every lane at the same moment: the batches of each, one model copy per GPU in
         threads, then each configuration's own optimizer step."""
         from .dataset import load_batch
-        from .trainer import bad_gradients, current_lr, draw_sigmas, free_cuda, step_grad_norm
+        from .trainer import (audio_trains, bad_gradients, current_lr, draw_sigmas, free_cuda, sigma_tokens,
+                              step_grad_norm)
 
         t_step = time.perf_counter()
         while True:
             entries, owners, step_images = [], [], {}
             sigmas: dict[int, list] = {}  # lane -> its micro-batches' sigmas (Keel's observe)
+            sounding: set[int] = set()  # the lanes whose step has a batch with sound (its audio layers train)
             for v, reps in lanes:
                 st, cfg = v.state, v.cfg
                 counts = self._rp_counts(reps)
@@ -274,17 +294,26 @@ class RaceParallelMixin:
                 for k in job_order(counts):
                     batch = next(st["batch_iter"])
                     step_images[v.idx] = step_images.get(v.idx, 0) + len(batch)
-                    latents, embeds, mask, regions = load_batch(batch, cfg, st["rng"])
+                    loaded = load_batch(batch, cfg, st["rng"])
+                    latents, embeds, mask, regions = loaded
                     tok = latents.shape[-2] * latents.shape[-1]
                     shift = st["ts_logit_shift"] + (self._clean_offset(  # clean_share: the epoch's share
                         cfg, st["step"], tok, st.get("batcher"), cfg.batch_size * cfg.gradient_accumulation)
                         if cfg.clean_share else 0.0)
-                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], st["gen"], shift, tok, self.arch, step_sigma,
+                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], st["gen"], shift,
+                                                    sigma_tokens(self.arch, latents), self.arch, step_sigma,
                                                     st.get("ts_strata"))
                     sigmas.setdefault(v.idx, []).append(sigma)
                     noise = torch.randn(latents.shape, generator=st["gen"])
-                    per_rep[k].append((self.replicas[reps[k]], batch, latents, embeds, mask, sigma, noise, regions,
-                                       st["step"] + 1, n_total, ctx))
+                    audio = getattr(loaded, "audio", None)
+                    job = (self.replicas[reps[k]], batch, latents, embeds, mask, sigma, noise, regions,
+                           st["step"] + 1, n_total, ctx)
+                    if audio is not None:  # (its noise drawn at any weight: the lane's later noise stays the same)
+                        sound = (audio, torch.randn(audio.shape, generator=st["gen"]))
+                        if audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch
+                            job += (sound,)
+                            sounding.add(v.idx)
+                    per_rep[k].append(job)
                 for k, r in enumerate(reps):
                     entries.append((r, per_rep[k]))
                     owners.append(v.idx)
@@ -339,7 +368,9 @@ class RaceParallelMixin:
                 if st["ema"] is not None:
                     st["ema"].update(step_images[v.idx])
                 if cfg.weight_noise > 0:  # on the configuration's own LoRA, before attach hands it to the replicas
-                    self._apply_weight_noise(cfg, st["injected"], st["step"], False)
+                    self._apply_weight_noise(cfg, st["injected"], st["step"], False,  # (not on the audio layers
+                                             skip=() if v.idx in sounding  # of a step without sound)
+                                             else getattr(self, "audio_gradless_names", ()))
             st["optimizer"].zero_grad(set_to_none=True)
             st["scheduler"].step()
             for r in reps:

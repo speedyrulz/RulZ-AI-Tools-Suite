@@ -214,6 +214,46 @@ CASES: tuple[Case, ...] = (
          expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames"]},
          note="Needs video files (.mp4, .webm, ...) in the base config's dataset: with pictures alone it would train "
               "stills only, so it fails on the missing clips line. The sample is a 5-frame clip."),
+    Case("ltx23_stills", "LTX-2.3 short still-image LoRA run, the first run of the LTX family on real weights (the "
+                         "audio stream off on every batch, the distilled LoRA for the sample)",
+         overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora", "turbo_lora": "auto"},
+         families=("ltx2",),
+         note="Needs an LTX-2.3 base config (Lightricks/LTX-2.3: the dev file and Comfy-Org's Gemma 3 12B). Read "
+              "train.log for the line saying how many LoRA modules belong to the audio stream (they never train "
+              "here) and the sample for an 8-step still."),
+    Case("ltx23_clips_audio", "LTX-2.3 short video LoRA run on clips with sound: the audio latents cached, the audio "
+                              "loss trained, the sample clip saved as an MP4 with sound",
+         overrides={"train_frames": 9, "sample_frames": 9, "train_video_mode": "fps", "network_type": "lora",
+                    "turbo_lora": "auto"},
+         families=("ltx2",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames",
+                         r"Clips with sound: [1-9]\d* of \d+"]},
+         note="Needs video files with a sound stream in the base config's dataset (at least 9 frames at 24 fps "
+              "read in real time); a dataset of silent clips fails on the clips-with-sound line. The sample is a "
+              "9-frame clip: its .mp4 beside the .webp carries the sound (needs PyAV with an H.264 and AAC "
+              "encoder; without one the log says so once and the .webp stays)."),
+    Case("ltx25_stills", "LTX-2.5 short still-image LoRA run, the first run of LTX-2.5 on real weights (read from "
+                         "its diffusers repo; the audio stream off on every batch, the distilled LoRA for the sample)",
+         overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora", "turbo_lora": "auto"},
+         families=("ltx25",),
+         note="Needs an LTX-2.5 base config (model_source hf, model_path Lightricks/LTX-2.5-Diffusers: a gated repo, "
+              "so accept its licence on Hugging Face and run hf auth login first; Gemma 4 needs transformers 5.14.1 "
+              "or later). Nothing of it has run on the real files: read train.log for a transformer or Gemma 4 "
+              "tensor-name mismatch first, then for the line saying how many LoRA modules belong to the audio stream "
+              "(they never train here), and the sample for an 8-step still. The distilled LoRA's key names were "
+              "never seen either: the 'matched N modules' line says whether it fitted."),
+    Case("ltx25_clips_audio", "LTX-2.5 short video LoRA run on clips with sound: the audio latents cached, the audio "
+                              "loss trained, the sample clip saved as an MP4 with sound",
+         overrides={"train_frames": 9, "sample_frames": 9, "train_video_mode": "fps", "network_type": "lora",
+                    "turbo_lora": "auto"},
+         families=("ltx25",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames",
+                         r"Clips with sound: [1-9]\d* of \d+"]},
+         note="Needs video files with a sound stream in the base config's dataset (at least 9 frames at 24 fps "
+              "read in real time); a dataset of silent clips fails on the clips-with-sound line. LTX-2.5 was trained "
+              "on long single-paragraph audio-visual captions: short captions give weaker samples. The sample is a "
+              "9-frame clip: its .mp4 beside the .webp carries the sound (needs PyAV with an H.264 and AAC "
+              "encoder)."),
     Case("run_report", "The run report written when a training ends (run_report, 3.5.0); needs matplotlib",
          overrides={"run_report": True},
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),
