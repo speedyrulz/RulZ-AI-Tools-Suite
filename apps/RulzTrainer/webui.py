@@ -3073,6 +3073,7 @@ class Form:
             isolation_kind=v("isolation_kind") or "auto", dop_weight=float(v("dop_weight")),
             dop_every=int(v("dop_every") or 2), isolation_pairs=num("isolation_pairs", int),
             isolation_pair_weight=float(v("isolation_pair_weight")), isolation_balance=bool(v("isolation_balance")),
+            isolation_keep_optimizer=bool(v("isolation_keep_optimizer")),
             reg_dir=s("reg_dir"), reg_weight=num("reg_weight", float), reg_per_epoch=num("reg_per_epoch", int),
             look_warmup=bool(v("look_warmup")), look_warmup_start=float(v("look_warmup_start")),
             look_warmup_epochs=float(v("look_warmup_epochs")),
@@ -20466,12 +20467,20 @@ def build_page(local: bool = True):
                             w["isolation_balance"] = ui.switch("Balance the subjects", value=d.isolation_balance) \
                                 .tooltip("Smaller subject datasets repeat so each trains about as often as the "
                                          "largest.")
+                            w["isolation_keep_optimizer"] = ui.switch(
+                                "Keep Automagic / Keel", value=d.isolation_keep_optimizer) \
+                                .tooltip("Experimental, untested. Off: an Automagic or Keel pick trains with AdamW "
+                                         "under Isolation (at the learning rate when it is 1e-3 or less, else 2e-4), "
+                                         "and its min and max lr do nothing. On: it trains as picked, within its min "
+                                         "and max lr. On Automagic the pull-back every other step drove the rate to "
+                                         "its floor; Keel has not been measured, so watch the lr in the log.")
                         iso_fields.bind_visibility_from(w["isolation"], "value")
                         if isinstance(w.get("datasets"), DatasetPicker):  # the per-person probe prompts need isolation
                             w["datasets"].set_probe_visible(bool(w["isolation"].value))
                             w["isolation"].on_value_change(
                                 lambda e: w["datasets"].set_probe_visible(bool(e.value)))
-                        for key in ("isolation", "dop_weight"):  # (isolation trains Automagic / Keel with AdamW)
+                        for key in ("isolation", "dop_weight", "isolation_keep_optimizer"):  # (isolation trains
+                            # Automagic / Keel with AdamW, unless it keeps the pick)
                             w[key].on_value_change(show_alpha_note)
                             w[key].on_value_change(show_schedule_why)
 
