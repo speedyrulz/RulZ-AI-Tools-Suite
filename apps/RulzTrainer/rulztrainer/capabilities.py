@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 # families that train on video clips (train_frames) and render samples and probes as clips (sample_frames,
 # probe_frames). MiniMax H3 is the video + audio model, not MiniMax-H3-Image or P-H3-Image (stills only).
-VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b")
+VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b", "ltx2")
 # families that train edit LoRAs from control + target picture pairs (DatasetSpec.control_dir)
 EDIT_FAMILIES = ("fibo2",)
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
@@ -161,11 +161,43 @@ _SDXL.append(_only("resolution_shift", "SDXL trains on the model's own timesteps
 _WAN22 = [_only("max_token_length", "Wan 2.2 always encodes 512 UMT5 tokens, the length it was trained with", 1024,
                 ignored=True)]
 
+# LTX-2.3 (rulztrainer.ltx2): its video VAE's latent cell is 32 px, where every region map (face cells, parts, the
+# subject's cells) is cut in 16 px cells, and the model sets no token layout for the attention taps, so the features
+# built on them are refused; its text projection (the connectors) runs only while captions are cached, and Gemma always
+# encodes 1024 tokens (the connectors' registers need them all).
+_LTX_CELLS = "LTX-2.3's latent cells are 32 px and the region maps are cut in 16 px cells"
+_LTX_TAPS = "it reads the attention taps' token layout, which LTX-2.3 does not set"
+_LTX2 = [
+    _only("attn_localize", _LTX_TAPS, False),
+    _only("id_align", _LTX_TAPS, False),
+    _only("body_align", _LTX_TAPS, False),
+    _only("training_maps", _LTX_TAPS, False),
+    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which LTX-2.3 does not "
+                         "have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
+            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _only("keel_face_gain", "the face-token gain needs the taps' token layout, which LTX-2.3 does not set", 0.0,
+          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+    _only("id_loss_weight", f"the identity loss needs a face region map and a differentiable decode: {_LTX_CELLS}",
+          0.0),
+    _only("region_weights", _LTX_CELLS, False),
+    _only("region_class_weights", _LTX_CELLS, ""),
+    _only("region_watch", _LTX_CELLS, False),
+    _only("region_steer", _LTX_CELLS, False),
+    _only("region_sweep_every", f"the region sweeps read the parts maps: {_LTX_CELLS}", 0),
+    _only("holdout_images", f"held-out pictures are read by the region sweeps: {_LTX_CELLS}", 0),
+    _only("reward_steps", "reward fine-tuning renders on a 16 px latent grid; LTX-2.3's is 32 px", 0),
+    _only("train_text_embedder", "LTX-2.3's text projection (its connectors) runs while the captions are cached, "
+                                 "outside the transformer", False),
+    _only("max_token_length", "LTX-2.3 always encodes 1024 Gemma tokens (its connectors' registers need them all)",
+          1024, ignored=True),
+]
+
 _TABLES: dict[str, list[Rule]] = {
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
                                                    "which no shift moves", False, ignored=True)],
     "wan22_5b": _WAN22,
+    "ltx2": _LTX2,
 }
 
 # What a video family's clip batches (train_frames above 1) train without: the model turns its attention taps off on a

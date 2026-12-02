@@ -93,6 +93,20 @@ EXTRA_TARGETS["token_refiner"] = (("minimax_h3", "p_h3_image", "minimax_h3_image
                                   EXTRA_TARGETS["token_refiner"][1])
 N_BLOCKS["pan2"] = 44  # PAN 2: 44 joint blocks; its 4 text-refiner blocks are a LoRA target of their own
 N_BLOCKS["wan22_5b"] = 30  # Wan 2.2 TI2V-5B: 30 transformer blocks
+N_BLOCKS["ltx2"] = 48  # LTX-2.3: 48 dual-stream audio-video blocks
+EXTRA_TARGETS.update({
+    "audio_q": (("ltx2",), "audio attention q (self and text)"),
+    "audio_k": (("ltx2",), "audio attention k (self and text)"),
+    "audio_v": (("ltx2",), "audio attention v (self and text)"),
+    "audio_o": (("ltx2",), "audio attention out (self and text)"),
+    "audio_ffn_up": (("ltx2",), "audio feed-forward in"),
+    "audio_ffn_down": (("ltx2",), "audio feed-forward out"),
+    "av_q": (("ltx2",), "audio-video cross attention q (both directions)"),
+    "av_k": (("ltx2",), "audio-video cross attention k (both directions)"),
+    "av_v": (("ltx2",), "audio-video cross attention v (both directions)"),
+    "av_o": (("ltx2",), "audio-video cross attention out (both directions)"),
+    "gate": (("ltx2",), "the attentions' per-head gate logits"),
+})
 EXTRA_TARGETS["token_refiner"] = (EXTRA_TARGETS["token_refiner"][0] + ("pan2",),
                                   "the token-refiner blocks over the text (MiniMax H3: 2, which musubi-tuner leaves "
                                   "out and the training adapters train; PAN 2: 4)")
@@ -141,6 +155,9 @@ FILE_QUANT_LABELS.update({"pruned_int8_convrot": "pruned int8 ConvRot (21.0 GB, 
                           "pruned_bf16": "pruned bf16 (40.2 GB)", "nvfp4_awq": "NVFP4 AWQ (15.7 GB)"})
 # MiniMax-H3-Image's 4-bit file (ComfyUI's asym_w4a8_int8): decoded on read to the int8 weight it stands for
 FILE_QUANT_LABELS["w4a8"] = "w4a8 (4-bit file, 12.5 GB to download; int8 in memory)"
+# LTX-2.3's fp8 all-in-one file (29.1 GB) and Gemma 3 12B fp4_mixed text encoder (9.4 GB)
+FILE_QUANT_LABELS["fp8"] = "fp8 (about half of bf16)"
+FILE_QUANT_LABELS["fp4_mixed"] = "fp4 mixed (about a third of bf16)"
 SAMPLE_ASPECTS = {"1:1": "1:1 square", "4:5": "4:5 portrait", "3:4": "3:4 portrait", "2:3": "2:3 portrait",
                   "9:16": "9:16 portrait", "5:4": "5:4 landscape", "4:3": "4:3 landscape", "3:2": "3:2 landscape",
                   "16:9": "16:9 landscape", "21:9": "21:9 wide"}
@@ -2547,7 +2564,7 @@ class Form:
             sample_walk_seed=bool(v("sample_walk_seed")), sample_before_training=bool(v("sample_before_training")),
             sample_frames=int(v("sample_frames") or 1), probe_frames=int(v("probe_frames") or 1),
             train_frames=int(v("train_frames") or 1), train_video_mode=v("train_video_mode") or "fps",
-            video_resolution=num("video_resolution", int),
+            video_resolution=num("video_resolution", int), audio_loss_weight=num("audio_loss_weight", float),
             steps=0 if v("soup_run") or v("noise_run") else int(v("steps")), batch_size=int(v("batch_size")),
             gradient_accumulation=int(v("gradient_accumulation")), learning_rate=float(v("learning_rate")),
             optimizer=v("optimizer"), lr_scheduler=v("lr_scheduler"), warmup_steps=int(v("warmup_steps")),
@@ -4409,6 +4426,21 @@ def _serve_image(path: str):
     return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
 
 
+VIDEO_SAMPLE_EXTS = {".mp4"}
+
+
+@app.get("/rz-video")
+def _serve_video(path: str):
+    """A sample video file (MP4 with sound) for the Samples tab (video_url). MP4 files only."""
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+
+    p = Path(path)
+    if p.suffix.lower() not in VIDEO_SAMPLE_EXTS or not p.is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(p, media_type="video/mp4", headers={"Cache-Control": "max-age=86400"})
+
+
 class BlindTokens:
     """Opaque tokens for the Blind compare dialogs' pictures: /rz-image?path= shows the file path, which names the run,
     so the blind dialog gets a random token that maps to the path only here, in memory. A token expires after `ttl`
@@ -5388,6 +5420,17 @@ def clip_or_still(path) -> Path:
     return clip if Path(path).suffix.lower() == ".png" and clip.is_file() else Path(path)
 
 
+def sample_media(path) -> tuple[str, Path]:
+    """What the Samples tab shows for a sample: ("video", mp4) when an .mp4 sits beside its .webp (a clip with sound,
+    e.g. LTX-2.3), else ("image", clip_or_still(path)) (the animated WebP or still PNG)."""
+    p = Path(path)
+    if p.suffix.lower() in (".png", ".webp"):
+        webp, mp4 = p.with_suffix(".webp"), p.with_suffix(".mp4")
+        if webp.is_file() and mp4.is_file():
+            return "video", mp4
+    return "image", clip_or_still(p)
+
+
 def image_url(path) -> str:
     """The page's URL for an image file on this machine, served by one fixed route (/rz-image) and versioned by the
     file's modification time. NiceGUI's own route for a local file is shared by every element and page showing that
@@ -5400,6 +5443,18 @@ def image_url(path) -> str:
     except OSError:
         version = 0
     return f"/rz-image?path={quote(str(p))}&v={version}"
+
+
+def video_url(path) -> str:
+    """The page's URL for a sample MP4 clip on this machine (/rz-video), versioned by modification time."""
+    from urllib.parse import quote
+
+    p = Path(path).resolve()
+    try:
+        version = p.stat().st_mtime_ns
+    except OSError:
+        version = 0
+    return f"/rz-video?path={quote(str(p))}&v={version}"
 
 
 def resolve_control_dir(folder, control_dir: str = "") -> tuple[Path | None, str]:
@@ -7091,10 +7146,22 @@ def build_samples_tab(f: Form):
         p = Path(folder.value)
         return p if p.name == "samples" else p / "samples"
 
+    def render_sample(p: Path):
+        kind, shown = sample_media(p)  # MP4 with sound beside its WebP, else WebP clip or still PNG
+        if kind == "video":
+            ui.video(video_url(shown), controls=True).props('playsinline preload="metadata"') \
+                .classes("w-full h-64 rz-imgbg object-contain")
+        else:
+            ui.image(image_url(shown)).props("fit=contain").classes("w-full h-64 rz-imgbg cursor-pointer") \
+                .on("click", lambda _, q=shown: show_full(q)).tooltip("Click to view full size")
+
     def refresh():
         sd = samples_dir()
         files = sorted(sd.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True) if sd and sd.is_dir() else []
-        sig = [(str(p), p.stat().st_mtime) for p in files]
+        sig = []
+        for p in files:
+            kind, shown = sample_media(p)
+            sig.append((str(p), p.stat().st_mtime, kind, shown.stat().st_mtime if shown != p else 0))
         fs_file = (sd.parent / "face_scores.jsonl") if sd else None
         if fs_file is not None and fs_file.exists():
             sig.append(("face_scores", fs_file.stat().st_mtime))
@@ -7116,10 +7183,7 @@ def build_samples_tab(f: Form):
                     with ui.row().classes("w-full gap-3 no-wrap"):
                         for who, path in members:
                             with ui.card().tight().classes("rz-thumb").style("flex: 1 1 0; min-width: 0"):
-                                ui.image(image_url(path)).props("fit=contain") \
-                                    .classes("w-full h-64 rz-imgbg cursor-pointer") \
-                                    .on("click", lambda _, q=Path(path): show_full(q)) \
-                                    .tooltip("Click to view full size")
+                                render_sample(Path(path))
                                 sc = scores.get(Path(path).name)
                                 ui.label((who or "winner") + (score_caption(sc) if sc is not None else "")) \
                                     .classes("text-xs px-2 py-1")
@@ -7127,9 +7191,7 @@ def build_samples_tab(f: Form):
         with grid:
             for p in files[:SAMPLES_SHOWN]:
                 with ui.card().tight().classes("w-full rz-thumb"):
-                    shown = clip_or_still(p)  # a video model's sample: its clip plays in place of the still
-                    ui.image(image_url(shown)).props("fit=contain").classes("w-full h-64 rz-imgbg cursor-pointer") \
-                        .on("click", lambda _, q=shown: show_full(q)).tooltip("Click to view full size")
+                    render_sample(p)
                     sc = scores.get(p.name)
                     label = p.name + (score_caption(sc) if sc is not None else "")
                     ui.label(label).classes("text-xs px-2 py-1")
@@ -7581,6 +7643,10 @@ MODEL_GB["pan2"] = {"bf16": 67.6, "int8": 29.4, "nvfp4": 16.6}
 # Wan 2.2 TI2V-5B (5B weights, 30 blocks): estimates, not yet measured on hardware. Transformer bf16 ~10 GB, int8
 # ~5 GB, nvfp4 ~3 GB (Comfy-Org fp16 file 10.0 GB; UMT5-XXL fp16 11.4 / fp8 6.7 / int8 5.7 GB; Wan 2.2 VAE 1.4 GB)
 MODEL_GB["wan22_5b"] = {"bf16": 10.0, "int8": 5.0, "nvfp4": 3.0}
+# LTX-2.3 (22B weights, 48 dual-stream blocks): estimates, not yet measured on hardware. All-in-one dev file 46.1 GB
+# (bf16; transformer 42.0 GB, fp8 file 29.1 GB / transformer 25.0 GB); quantized on load: int8 ~22 GB, nvfp4 ~12 GB;
+# Gemma 3 12B text encoder fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed 9.4 GB (runs only during caching)
+MODEL_GB["ltx2"] = {"bf16": 42.0, "int8": 22.0, "nvfp4": 12.0}
 STEP_HEADROOM_GB = 4.5  # set for the default run's adapter; a bigger one adds runplan.adapter_extra_gb on top
 H3_PLAN_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")  # planned by h3_recommendations (21 GB, 50 blocks)
 # Adapter keys of the wizard's picks that change what the adapter holds (runplan.adapter_gb reads them)
@@ -7630,7 +7696,7 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
     if fam == "sdxl":
         return "int8" if quant in ("int8", "int8_convrot") else "bf16"
     if quant == "auto":
-        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b"):  # their float files are quantized for the memory
+        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", "ltx2"):  # their float files are quantized for the memory
             quant = "bf16" if model_file_quant == "bf16" else "int8"
             quant = "nvfp4" if model_file_quant == "nvfp4_mixed" else quant  # Ideogram 4's 5.5 GB file
         elif vram is None:
@@ -7645,6 +7711,7 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      # nf4 10.1 GB -> bf16 from 22 GB, int8 from 10 GB, else nvfp4 (zimage/loading.py's auto)
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
                      "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
+                     "ltx2": "bf16" if vram >= 64 else "int8" if vram >= 32 else "nvfp4",  # ltx2/loading.py (estimates)
                      "ideogram4": "bf16" if vram >= 30 else "int8" if vram >= 15 else "nvfp4"}.get(fam, "bf16")
     return {"int8_convrot": "int8", "none": "bf16"}.get(quant, quant)
 
@@ -7662,7 +7729,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "sdxl", "zimage", "wan22_5b")
+                      "sdxl", "zimage", "wan22_5b", "ltx2")
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -7673,7 +7740,7 @@ def measured_quant(fam: str, model_source: str, model_file_quant: str, vram: flo
     it must not be taken for the same model. Unknown: auto on a repo of a family with no rule by card size, and
     auto on a bf16 file of a family that quantizes it for the card."""
     if quant == "auto":
-        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b")
+        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", "ltx2")
         if from_file and model_file_quant == "bf16" and fam in QUANTIZED_FROM_BF16:
             return None
         if not from_file and fam not in AUTO_QUANT_BY_CARD:
@@ -7908,6 +7975,18 @@ MODEL_NOTES["Wan 2.2 TI2V-5B"] = (
                     "(fp16 11.4 GB, fp8 6.7 GB, or int8 5.7 GB; 512 tokens), and the Wan 2.2 VAE (1.4 GB, shared "
                     "with PAN 2). LoRAs are saved in ComfyUI's format. Not yet tested on the real model or in "
                     "ComfyUI.")
+MODEL_NOTES["LTX-2.3"] = (
+    "Experimental", "Lightricks' LTX-2.3 (22B, 48 dual-stream audio-video blocks): text-to-video LoRAs with sound, "
+                    "trained on stills and on clips (8k + 1 frames at 24 fps, sizes multiples of 32; clips with sound "
+                    "learn video and audio together, stills and silent or spread clips train video only). Single "
+                    "files: all-in-one ltx-2.3-22b-dev.safetensors (46.1 GB bf16; transformer 42.0 GB) or "
+                    "Lightricks/LTX-2.3-fp8 (29.1 GB; transformer 25.0 GB; nvfp4 file refused), holding transformer, "
+                    "video VAE, audio VAE and vocoder (estimates on load: int8 ~21-22 GB, nvfp4 ~12 GB), plus Gemma 3 "
+                    "12B from Comfy-Org/ltx-2 (fp8_scaled 13.2 GB default, bf16 24.4 GB, fp4_mixed 9.4 GB; 1024 "
+                    "tokens, runs only while caching). Suggested starting points (not set automatically): 512 px, "
+                    "samples 768x512 with 49 frames, rank 32, lr 1e-4. Licence: LTX-2 Community License Agreement "
+                    "(free under $10M yearly revenue; LoRAs are derivatives and carry the licence text in metadata). "
+                    "Saved in Lightricks / ComfyUI format. Not yet tested on the real model or in ComfyUI.")
 
 
 def zimage_variant_of(variant: str, model_path: str) -> str:
@@ -7965,6 +8044,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     sdxl = cfg.arch_name() == "sdxl"
     zimage = cfg.arch_name() == "zimage"
     wan22 = cfg.arch_name() == "wan22_5b"
+    ltx2 = cfg.arch_name() == "ltx2"
     zi_turbo = zimage and zimage_variant_of(getattr(cfg, "zimage_variant", "auto"),
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
@@ -8041,6 +8121,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                           "for the memory it runs in: bf16 from 20 GB, int8 from 10 GB, else nvfp4")
         r["text_encoder_quant"] = ("auto", "UMT5-XXL (fp16 11.4 GB, fp8 6.7 GB, int8 5.7 GB; estimates) runs in bf16 "
                                            "from 20 GB, else int8 ConvRot")
+    elif ltx2:
+        r["transformer_quant"] = ("auto", "LTX-2.3 (estimates: bf16 42.0 GB, fp8 file 25.0 GB, int8 ~21-22 GB, "
+                                          "nvfp4 ~12 GB) picks for the memory it runs in: bf16 from 64 GB, int8 from "
+                                          "32 GB, else nvfp4")
+        r["text_encoder_quant"] = ("auto", "Gemma 3 12B (fp8_scaled 13.2 GB default, bf16 24.4 GB, fp4_mixed 9.4 GB; "
+                                           "runs only during caption caching) runs in bf16 from 32 GB, else int8 ConvRot")
     elif klein2:
         r["transformer_quant"] = ("auto", "FLUX.2 Klein (bf16 17 GB) picks for the memory it runs in: bf16 from 30 GB, "
                                           "int8 (9.6 GB) from 18 GB, else nvfp4 (5.6 GB)")
@@ -8277,6 +8363,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["timestep_sampling"] = ("reference", "ai-toolkit's Wan 2.2 training draws: sigmoid of a normal draw, centred "
                                                "on the middle noise levels (the shift of 5 is the sampler's only)")
         r["timestep_shift"] = (1.0, "leave it at 1, as ai-toolkit trains Wan 2.2")
+    elif ltx2:
+        r["timestep_sampling"] = ("reference", "Lightricks' shifted logit-normal timesteps: shifted by the clip's "
+                                               "video token count and shared with audio")
+        r["timestep_shift"] = (1.0, "leave it at 1: the reference timesteps already carry LTX-2.3's token-count shift")
     elif moss and character:  # over the identity recipe's logit_normal (the wizard applies it: MODEL_WIZARD_AUTO)
         r["timestep_sampling"] = ("reference", "MOSS-Image's own high-noise training curve (sigma = 1 - sigmoid(Z), Z "
                                                "~ N(-1.09, 0.95), median sigma about 0.75). Community: the best posted "
@@ -8317,7 +8407,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["target_text_fusion"] = (True, "the attention + feed-forward recipe leaves Krea's text fusion under-trained: "
                                          "Fizgig measured 2-7 likeness points from boosting it on finished LoRAs")
         r["target_attn_gate"] = (True, "Krea's own LoRAs train the attention output gate too")
-    if character:
+    if character and "region_weights" not in capabilities.rules_for(cfg.arch_name()):
         r["region_weights"] = (True, "the best measured single setting for face likeness")
     # saving and samples
     total = int(cfg.steps or 2000)
@@ -8396,6 +8486,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_steps"] = (20, "Ideogram's V4_DEFAULT_20 preset (V4_QUALITY_48 for its best). Samples only approximate "
                                  "Ideogram's pipeline: judge final checkpoints in ComfyUI")
         r["sample_cfg"] = (7.0, "Ideogram's guidance 7 (the last steps drop to 3 by themselves, as in its presets)")
+    elif ltx2:
+        r["sample_steps"] = (30, "LTX-2.3 full dev schedule (without Lightricks' distilled turbo LoRA)")
+        r["sample_cfg"] = (3.0, "LTX-2.3 video guidance scale 3.0 (audio guidance is 7.0)")
     elif moss:
         steps, guidance = ARCH_FULL_SAMPLE["moss_image"]
         r["sample_steps"] = (steps, "community: about 25 steps for MOSS-Image Base (the turbo LoRA's 12 render faster)")
@@ -8853,6 +8946,14 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             "Wan-AI's diffusers repo or Comfy-Org's single files. Trains text-to-video LoRAs only "
                             "(image-to-video is not supported). Not yet tested on the real model or in ComfyUI: "
                             "check the first samples."))
+    elif cfg.arch_name() == "ltx2":
+        out.append(("info", "LTX-2.3 is under the LTX-2 Community License Agreement: free under $10M yearly revenue "
+                            "(companies with $10M or more need a paid licence); LoRAs are derivatives and must be "
+                            "shared under the same licence with a full copy and its use restrictions (saved LoRAs "
+                            "carry the licence text in metadata). Trains text-to-video LoRAs with sound on stills and "
+                            "8k + 1 clips (suggested starting points, not set automatically: 512 px, samples 768x512 "
+                            "with 49 frames, rank 32, lr 1e-4). Not yet tested on the real model or in ComfyUI: check "
+                            "the first samples."))
     if cfg.multi_gpu != "off" and n_gpus < 2:
         out.append(("error", "Multi-GPU is on, but only one GPU was found."))
     no_likeness = goal in NO_LIKENESS_GOALS  # a style or an object: nothing scores the look, so no probes
@@ -10051,14 +10152,16 @@ class Wizard:
             ui.button("Download now", icon="download", on_click=download_now).props("outline")
         for key, title, text, kind in (
                 ("transformer_file", "Diffusion model file", "A ComfyUI models/diffusion_models file you already "
-                                                             "have (SDXL: its all-in-one checkpoint).", "file"),
+                                                             "have (SDXL and LTX-2.3: their all-in-one checkpoint; "
+                                                             "LTX-2.3 nvfp4 file is refused).", "file"),
                 ("text_encoder_file", "Text encoder file", "Qwen3.5-9B for MOSS-Image, Qwen3-VL-4B for Krea 2, FIBO 2.0 "
                                                            "and FLUX 3 Klein, Qwen3-8B for FLUX.2 Klein 9B, Qwen3-4B for FLUX.2 Klein 4B and Z-Image, "
                                                            "Qwen3-VL-8B for Qwen-Image 2.1 and "
                                                            "Ideogram 4, Qwen3-VL-32B (cut to 50 layers) for MiniMax "
                                                            "H3 and MiniMax-H3-Image (the same file), P-H3-Image's "
                                                            "Qwen3-VL-4B with its text connector for P-H3-Image, "
-                                                           "UMT5-XXL for Wan 2.2 TI2V-5B. "
+                                                           "UMT5-XXL for Wan 2.2 TI2V-5B, Gemma 3 12B (with its "
+                                                           "tokenizer inside) for LTX-2.3. "
                                                            "SDXL: leave it empty and both CLIP text encoders are "
                                                            "read from the checkpoint above.",
                  "file"),
@@ -10067,7 +10170,7 @@ class Wizard:
                                          "MiniMax H3 (its audio VAE is found next to it or downloaded), its own "
                                          "single-frame VAE for P-H3-Image, its own image VAE for MiniMax-H3-Image, "
                                          "the Wan 2.2 VAE for PAN 2 and Wan 2.2 TI2V-5B. "
-                                         "SDXL: leave it empty and the VAE in the checkpoint is used.",
+                                         "SDXL and LTX-2.3: leave it empty and the VAE(s) in the checkpoint are used.",
                  "file"),
                 ("tokenizer_path", "Tokenizer folder", "Left empty, the tokenizer is downloaded once (a few MB).",
                  "dir")):
@@ -17559,25 +17662,29 @@ def build_page(local: bool = True):
                                  "H3-Image, Z-Image, FLUX.2 Klein 4B, Wan 2.2 TI2V-5B). Exceptions: FLUX 3 Klein comes from "
                                  "black-forest-labs/flux-3-image-klein-comfy (gated); FLUX.2 Klein 9B's diffusion "
                                  "file from BFL (gated), its text encoder and VAE from Comfy-Org; P-H3-Image from "
-                                 "PrunaAI; SDXL is one stabilityai checkpoint; PAN 2 has none (make them with "
+                                 "PrunaAI; LTX-2.3's all-in-one file from Lightricks/LTX-2.3 (bf16 46.1 GB) or "
+                                 "Lightricks/LTX-2.3-fp8 (29.1 GB; nvfp4 file refused) and Gemma 3 12B from "
+                                 "Comfy-Org/ltx-2; SDXL is one stabilityai checkpoint; PAN 2 has none (make them with "
                                  "scripts/pan2/convert_pan2.py). To use files you already have, set them below.")
                             path_input(f, "transformer_file", "Diffusion model file (optional)", "file", "",
-                                       "w-[40rem]").tooltip("Empty: downloaded in the format picked above. SDXL: "
-                                                            "its one all-in-one .safetensors checkpoint "
-                                                            "(Comfy-Org has no SDXL files to download).")
+                                       "w-[40rem]").tooltip("Empty: downloaded in the format picked above. SDXL and "
+                                                            "LTX-2.3: their all-in-one .safetensors checkpoint "
+                                                            "(LTX-2.3 holds transformer, video VAE, audio VAE and "
+                                                            "vocoder; the nvfp4 file is refused; Comfy-Org has no "
+                                                            "SDXL files to download).")
                             path_input(f, "text_encoder_file", "Text encoder file (optional)", "file", "",
                                        "w-[40rem]").tooltip("Empty: downloaded. Qwen3.5-9B: MOSS-Image. Qwen3-VL-4B: "
                                                             "Krea 2, FIBO 2.0, FLUX 3 Klein, P-H3-Image. Qwen3-VL-8B: "
                                                             "Qwen-Image 2.1, Ideogram 4. Qwen3-8B: FLUX.2 Klein 9B. "
                                                             "Qwen3-4B: Klein 4B, Z-Image. Qwen3-VL-32B: MiniMax H3 and "
-                                                            "H3-Image. UMT5-XXL: Wan 2.2 TI2V-5B. SDXL: the "
-                                                            "checkpoint's own.")
+                                                            "H3-Image. UMT5-XXL: Wan 2.2 TI2V-5B. Gemma 3 12B (with "
+                                                            "tokenizer inside): LTX-2.3. SDXL: the checkpoint's own.")
                             path_input(f, "vae_file", "VAE file (optional)", "file", "", "w-[40rem]") \
                                 .tooltip("Empty: downloaded. Flux2 VAE: FIBO 2.0, FLUX 3 Klein, both FLUX.2 Kleins, "
                                          "Ideogram 4 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2. "
                                          "FLUX.1 VAE (ae.safetensors): Z-Image. Wan 2.2 VAE: PAN 2, Wan 2.2 TI2V-5B. "
-                                         "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL: the "
-                                         "checkpoint's own (nothing is downloaded).")
+                                         "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL and "
+                                         "LTX-2.3: the checkpoint's own (nothing is downloaded).")
                             path_input(f, "tokenizer_path", "Tokenizer folder (optional)", "dir", "", "w-[40rem]") \
                                 .tooltip("Empty: downloaded with the model.")
                         with fields().bind_visibility_from(
@@ -17924,22 +18031,32 @@ def build_page(local: bool = True):
                                          "the dataset as a clip of that many frames at 24 frames per second, with "
                                          "its caption file beside it, as for a picture; pictures in the same "
                                          "dataset still train as stills. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 "
-                                         "(49 is 2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region "
-                                         "weights and the identity loss work on pictures only.")
+                                         "(49 is 2 seconds), LTX-2.3 down to 8k + 1 (49 is 2 seconds; clips with sound "
+                                         "train video and audio together), MiniMax H3 up to 17n + 5 (39, 56, ...). "
+                                         "Face crops, region weights and the identity loss work on pictures only.")
                             w["train_video_mode"] = ui.select(
                                 {"fps": "Real time from the start", "spread": "Spread over the whole video"},
                                 value=d.train_video_mode, label="Clip frames").classes("w-64") \
                                 .tooltip("Real time keeps motion at its speed: the clip is the first seconds of "
                                          "the video at 24 fps (a video too short for it is spread instead). Spread "
-                                         "squeezes the whole video onto the clip's frames, which speeds motion up. "
+                                         "squeezes the whole video onto the clip's frames, which speeds motion up "
+                                         "(on LTX-2.3, Spread clips train video only without sound). "
                                          "Trim your videos to the part you want for real time.")
                             w["video_resolution"] = ui.number("Clip size (px, 0 = training resolution)",
                                                               value=d.video_resolution, min=0, step=64,
                                                               precision=0).classes("w-64") \
                                 .tooltip("A clip's square-equivalent side (its aspect ratio kept). A clip costs "
                                          "about a picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 "
-                                         "frames, MiniMax H3: 5 per 17), so 512 keeps a 2 second clip near a 4 MP "
-                                         "picture's memory.")
+                                         "frames, LTX-2.3: one per 8 frames, MiniMax H3: 5 per 17), so 512 keeps a "
+                                         "2 second clip near a 4 MP picture's memory.")
+                            w["audio_loss_weight"] = ui.number("Audio loss weight", value=d.audio_loss_weight,
+                                                               min=0.0, step=0.1).classes("w-44") \
+                                .tooltip("LTX-2.3 only. Weight of the audio loss on clips with sound "
+                                         "(loss = video + audio_loss_weight x audio, default 1.0; 0 trains video "
+                                         "only). Clips without a sound track, clips in Spread over the whole video "
+                                         "mode, and pictures train video only and leave the audio layers untouched.") \
+                                .bind_visibility_from(w["model_preset"], "value",
+                                                      lambda p: preset_arch(p, w["model_path"].value) == "ltx2")
                         video_row.bind_visibility_from(w["model_preset"], "value",
                                                        lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS)
                         with advanced("Captions and cache"):
@@ -18935,6 +19052,14 @@ def build_page(local: bool = True):
                              "turbo LoRA. Clips are 4k + 1 frames at 24 fps; sizes are multiples of 32."
                              ).bind_visibility_from(w["model_preset"], "value",
                                                     lambda p: preset_arch(p, w["model_path"].value) == "wan22_5b")
+                        hint("LTX-2.3: with Turbo LoRA on auto, samples use Lightricks' distilled LoRA "
+                             "(ltx-2.3-22b-distilled-lora-384.safetensors, 7.6 GB, downloaded once) at 8 steps, "
+                             "CFG 1 (samples only, not merged into the trained LoRA). Off: 30 steps, CFG 3 (audio 7). "
+                             "Clip samples are saved as <name>.mp4 with sound beside the animated WebP. Clips are "
+                             "8k + 1 frames at 24 fps; sizes are multiples of 32. Suggested starting points (not set "
+                             "automatically): 512 px, samples 768x512 with 49 frames, rank 32, lr 1e-4."
+                             ).bind_visibility_from(w["model_preset"], "value",
+                                                    lambda p: preset_arch(p, w["model_path"].value) == "ltx2")
                         hint("SDXL: samples use a DDIM-equivalent sampler, 30 steps at CFG 6, and no sampling LoRA "
                              "or turbo LoRA applies. An empty negative prompt is the encoded empty text, which is "
                              "what the model was trained against. Prompts are cut at 77 tokens; Shift is ignored."
@@ -18997,11 +19122,13 @@ def build_page(local: bool = True):
                                                                         value=d.sample_before_training)
                                 w["sample_frames"] = ui.number("Frames per sample", value=d.sample_frames, min=1,
                                                                max=481, precision=0).classes("w-40") \
-                                    .tooltip("PAN 2, Wan 2.2 TI2V-5B and MiniMax H3 only. 1 renders a still. More "
-                                             "renders a clip at 24 frames per second, saved as an animated WebP beside "
-                                             "its middle frame. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is "
-                                             "2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). A clip takes many "
-                                             "times a still's time and memory: use a small size, about 0.35 MP.") \
+                                    .tooltip("PAN 2, Wan 2.2 TI2V-5B, LTX-2.3 and MiniMax H3 only. 1 renders a still. "
+                                             "More renders a clip at 24 frames per second, saved as an animated WebP "
+                                             "beside its middle frame (LTX-2.3 also saves an .mp4 with sound beside "
+                                             "it). PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 seconds), "
+                                             "LTX-2.3 down to 8k + 1 (49 is 2 seconds), MiniMax H3 up to 17n + 5 "
+                                             "(39, 56, ...). A clip takes many times a still's time and memory: use a "
+                                             "small size, about 0.35 MP.") \
                                     .bind_visibility_from(w["model_preset"], "value",
                                                           lambda p: preset_arch(p, w["model_path"].value)
                                                           in VIDEO_ARCHS)
@@ -19978,10 +20105,11 @@ def build_page(local: bool = True):
                             with fields():
                                 w["probe_frames"] = ui.number("Frames per probe", value=d.probe_frames, min=1,
                                                               max=481, precision=0).classes("w-40") \
-                                    .tooltip("PAN 2, Wan 2.2 TI2V-5B and MiniMax H3 only. 1 scores a still. More "
-                                             "renders each probe as a clip (24 frames per second; PAN 2 and Wan 2.2 "
-                                             "TI2V-5B 4k + 1 frames, MiniMax H3 17n + 5) and scores its middle frame, "
-                                             "so the score tells how the likeness holds in motion. Much slower.") \
+                                    .tooltip("PAN 2, Wan 2.2 TI2V-5B, LTX-2.3 and MiniMax H3 only. 1 scores a still. "
+                                             "More renders each probe as a clip (24 frames per second; PAN 2 and Wan "
+                                             "2.2 TI2V-5B 4k + 1 frames, LTX-2.3 8k + 1 frames, MiniMax H3 17n + 5) "
+                                             "and scores its middle frame, so the score tells how the likeness holds "
+                                             "in motion. Much slower.") \
                                     .bind_visibility_from(w["model_preset"], "value",
                                                           lambda p: preset_arch(p, w["model_path"].value)
                                                           in VIDEO_ARCHS)
@@ -22688,6 +22816,40 @@ measured): transformer bf16 ~10 GB, int8 ~5 GB, nvfp4 ~3 GB.
 Samples render with flow-match Euler at shift 5.0 (40 steps, CFG 5.0), rather than the UniPC sampler Wan's own
 pipeline uses: fine for previews. LoRAs are saved in ComfyUI's format and load in ComfyUI's Wan 2.2 5B model with
 **Load LoRA**. Not yet tested on the real model or in ComfyUI.
+
+## LTX-2.3
+
+LTX-2.3 (`Lightricks/LTX-2.3`, 22B, 48 dual-stream audio-video blocks) trains text-to-video LoRAs with sound on stills
+and video clips (8k + 1 frames at 24 fps, 49 is 2 seconds; sizes multiples of 32). Experimental.
+Not yet tested on the real model or in ComfyUI (checkrun cases `ltx23_stills` and `ltx23_clips_audio`).
+
+Single files only: the all-in-one `ltx-2.3-22b-dev.safetensors` (46.1 GB bf16; holds the transformer, video VAE, audio
+VAE and vocoder) or `ltx-2.3-22b-dev-fp8.safetensors` (29.1 GB, from `Lightricks/LTX-2.3-fp8`); the nvfp4 file is
+refused (unsupported format). `transformer_quant` quantizes on load (int8 / nvfp4) as for other families. Text encoder:
+Gemma 3 12B from `Comfy-Org/ltx-2` `split_files/text_encoders/` as `fp8_scaled` (13.2 GB, default), `bf16` (24.4 GB) or
+`fp4_mixed` (9.4 GB); it runs only while captions are cached, the tokenizer comes from that file, and
+`max_token_length` is fixed at 1024. Memory estimates (not yet measured): transformer bf16 42.0 GB, fp8 25.0 GB, int8
+on load ~21-22 GB, nvfp4 ~12 GB.
+
+Clips with sound train video and audio together (`loss = video + audio_loss_weight x audio`, default 1.0; set under
+Dataset / video as **Audio loss weight**). Clips without a sound track, clips in *Spread over the whole video* mode,
+and pictures train video only, leaving the audio layers untouched on those batches. The dataset log reports
+`Clips with sound: N of M`. Suggested starting points (not set automatically): 512 px, samples 768x512 with 49 frames,
+rank 32, lr 1e-4.
+
+With **Turbo LoRA** on auto, samples use Lightricks' distilled LoRA (`ltx-2.3-22b-distilled-lora-384.safetensors`,
+7.6 GB, downloaded once) at 8 steps, CFG 1 (samples only, not merged into the trained LoRA). Off: 30 steps, CFG 3
+(audio 7). Clip samples save `<name>.mp4` with sound beside the animated `.webp`, and the **Samples** tab plays the MP4
+with sound where present. LoRAs are saved in Lightricks' format (`diffusion_model.<name>.lora_A/B`) for ComfyUI's
+LTX-2 workflows (not yet tested in ComfyUI).
+
+Not available for LTX-2.3 (32 px latent cells, no attention token layout): region weights / region watch / steer /
+sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and
+`keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training.
+
+Licence: **LTX-2 Community License Agreement** — free under $10M yearly revenue (companies with $10M or more need a
+paid licence). LoRAs are derivatives and must be shared under the same licence with a full copy and its use
+restrictions; saved LoRAs carry the licence text in their metadata.
 """
 
 

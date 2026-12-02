@@ -24,6 +24,30 @@ def _file_quant(fam: str, quant: str) -> str:
     return COMFY_DEFAULT_QUANT.get(fam, quant) if quant == "int8_convrot" else quant
 
 
+def _ltx2_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
+    """LTX-2.3's files: Lightricks' all-in-one model file (bf16 or fp8; it holds both VAEs and the vocoder, so
+    vae_file stays empty and means the same file) and Comfy-Org's Gemma 3 12B. The defaults (int8_convrot) name no
+    LTX file: bf16 for the model (quantized on load as transformer_quant says), fp8_scaled for Gemma."""
+    from .config import LTX2_DEFAULT_QUANTS, LTX2_MODEL_FILES, LTX2_TEXT_ENCODER_REPO
+
+    out = []
+    if not cfg.transformer_file:
+        quant = cfg.model_file_quant
+        quant = LTX2_DEFAULT_QUANTS["model"] if quant == "int8_convrot" else "fp8" if quant == "fp8_scaled" else quant
+        if quant not in LTX2_MODEL_FILES:
+            raise ValueError(f"model_file_quant {cfg.model_file_quant!r}: LTX-2.3 has {', '.join(LTX2_MODEL_FILES)} "
+                             "files (Lightricks' nvfp4 file is not read: set transformer_quant nvfp4 instead)")
+        out.append(("transformer_file", *LTX2_MODEL_FILES[quant]))
+    if not cfg.text_encoder_file:
+        quant = cfg.text_encoder_file_quant
+        quant = LTX2_DEFAULT_QUANTS["text_encoder"] if quant == "int8_convrot" else quant
+        if quant not in COMFY_TEXT_ENCODER_QUANTS["ltx2"]:
+            raise ValueError(f"text_encoder_file_quant {cfg.text_encoder_file_quant!r}: {LTX2_TEXT_ENCODER_REPO} has "
+                             f"{', '.join(COMFY_TEXT_ENCODER_QUANTS['ltx2'])}")
+        out.append(("text_encoder_file", LTX2_TEXT_ENCODER_REPO, COMFY_TEXT_ENCODER_FILES["ltx2"][quant]))
+    return out
+
+
 def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     """(config field, repo, file) for every file the config leaves to a download."""
     from .archs import guess_arch_name
@@ -36,6 +60,8 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         # checkpoint is downloaded
         if not cfg.transformer_file:
             out.append(("transformer_file", *SDXL_SINGLE_FILE))
+    elif cfg.model_source == "files" and fam == "ltx2":
+        out += _ltx2_downloads(cfg)
     elif cfg.model_source == "files" and fam not in COMFY_REPOS:
         # a family nobody publishes single files of (PAN 2): every file has to be set
         missing = [f for f in ("transformer_file", "text_encoder_file", "vae_file") if not getattr(cfg, f)]

@@ -214,6 +214,24 @@ CASES: tuple[Case, ...] = (
          expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames"]},
          note="Needs video files (.mp4, .webm, ...) in the base config's dataset: with pictures alone it would train "
               "stills only, so it fails on the missing clips line. The sample is a 5-frame clip."),
+    Case("ltx23_stills", "LTX-2.3 short still-image LoRA run, the first run of the LTX family on real weights (the "
+                         "audio stream off on every batch, the distilled LoRA for the sample)",
+         overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora", "turbo_lora": "auto"},
+         families=("ltx2",),
+         note="Needs an LTX-2.3 base config (Lightricks/LTX-2.3: the dev file and Comfy-Org's Gemma 3 12B). Read "
+              "train.log for the line saying how many LoRA modules belong to the audio stream (they never train "
+              "here) and the sample for an 8-step still."),
+    Case("ltx23_clips_audio", "LTX-2.3 short video LoRA run on clips with sound: the audio latents cached, the audio "
+                              "loss trained, the sample clip saved as an MP4 with sound",
+         overrides={"train_frames": 9, "sample_frames": 9, "train_video_mode": "fps", "network_type": "lora",
+                    "turbo_lora": "auto"},
+         families=("ltx2",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames",
+                         r"Clips with sound: [1-9]\d* of \d+"]},
+         note="Needs video files with a sound stream in the base config's dataset (at least 9 frames at 24 fps "
+              "read in real time); a dataset of silent clips fails on the clips-with-sound line. The sample is a "
+              "9-frame clip: its .mp4 beside the .webp carries the sound (needs PyAV with an H.264 and AAC "
+              "encoder; without one the log says so once and the .webp stays)."),
     Case("run_report", "The run report written when a training ends (run_report, 3.5.0); needs matplotlib",
          overrides={"run_report": True},
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),

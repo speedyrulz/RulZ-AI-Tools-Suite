@@ -101,10 +101,13 @@ class RenderJob:
     # picture) and the control picture's cached latent, passed to the model as context_latents
     text_path: Path | None = None
     context_path: Path | None = None
+    # a clip rendered with its sound (a family that makes sound: LTX-2.3), saved as an MP4 beside the animated WebP
+    audio: bool = False
 
     @property
     def shape_key(self):
-        return (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
+        key = (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
+        return key + (True,) if self.audio else key
 
 
 EDIT_SAMPLES = 3  # edit runs: the first N pairs rendered at each sample point
@@ -514,6 +517,28 @@ def sample_sigmas(cfg: TrainConfig, n: int, gen: torch.Generator, logit_shift: f
 def pairs_sigma(cfg: TrainConfig) -> bool:
     """Whether a step's micro-batches share one sigma (Keel's keel_pair_sigma)."""
     return effective_optimizer(cfg)[0] in KEEL and bool(cfg.keel_pair_sigma)
+
+
+def audio_trains(cfg: TrainConfig) -> bool:
+    """A batch with sound runs its audio stream and trains the audio LoRA layers (audio_loss_weight above 0). At 0 it
+    trains as a silent batch: no audio stream, the audio layers masked (Trainer._still_mask), no weight noise on
+    them."""
+    return float(getattr(cfg, "audio_loss_weight", 1.0)) > 0.0
+
+
+def jobs_with_sound(per_rep, at: int = 12) -> bool:
+    """Does one of a step's jobs (per model copy, its batches) carry sound (the job's entry `at`: 12 in the trainer's
+    jobs, 11 in race_parallel's; left out when audio_trains is false)?"""
+    return any(len(job) > at for jobs in per_rep for job in jobs)
+
+
+def sigma_tokens(arch, latents: torch.Tensor) -> int:
+    """The token count a batch's sigma draw reads: one frame's latent cells (the shifts are per picture), or every
+    latent frame's for a family whose recipe shifts by the clip's whole video (Arch.sigma_tokens_all_frames:
+    LTX-2.3)."""
+    if getattr(arch, "sigma_tokens_all_frames", False):
+        return int(latents[0, 0].numel())
+    return latents.shape[-2] * latents.shape[-1]
 
 
 def draw_sigmas(cfg: TrainConfig, n: int, gen: torch.Generator, shift: float, tokens: int, arch,
@@ -1569,14 +1594,35 @@ class Trainer(RaceParallelMixin):
                  "other %d learn from the clips alone. Clips train all of them", len(clips), trained, len(injected),
                  ", ".join(targets), spec or "all", len(self.still_gradless_names))
 
-    def _still_mask(self, rinj: dict, batch):
+    def _still_mask(self, rinj: dict, batch, sound: bool | None = None):
         """The gradless block for one batch: a mixed run's batch of stills leaves still_gradless_names alone
-        (lora.gradless); anything else trains the whole LoRA. A bucket holds one frame count, so a batch is all
-        stills or all clips."""
-        names = getattr(self, "still_gradless_names", None)
-        if not names or any(getattr(it, "frames", 1) > 1 for it in batch):
+        (lora.gradless); a batch without sound (stills, silent clips) of a family that trains sound leaves
+        audio_gradless_names alone (the audio stream does not run, so they get no gradient; gradless keeps their
+        .grad None, so the optimizer moves no weight decay or momentum on them); anything else trains the whole LoRA.
+        A bucket holds one frame count and one has_audio, so a batch is all stills or all clips, all with sound or
+        all without. sound: whether the batch's sound runs (its job carries it; audio_loss_weight 0 drops it, and the
+        batch trains as a silent one); None: the items' has_audio."""
+        names = []
+        still = getattr(self, "still_gradless_names", None)
+        if still and not any(getattr(it, "frames", 1) > 1 for it in batch):
+            names += still
+        silent = getattr(self, "audio_gradless_names", None)
+        if sound is None:
+            sound = any(getattr(it, "has_audio", False) for it in batch)
+        if silent and not sound:
+            names += silent
+        if not names:
             return contextlib.nullcontext()
-        return lora_mod.gradless([rinj[nm] for nm in names if nm in rinj])
+        return lora_mod.gradless([rinj[nm] for nm in dict.fromkeys(names) if nm in rinj])
+
+    def _audio_gradless(self, injected: dict) -> None:
+        """audio_gradless_names: the LoRA modules of a family that trains sound (Arch.audio_module: its audio stream
+        and the cross attention between the streams) that only a batch with sound trains."""
+        audio_module = getattr(self.arch, "audio_module", None)
+        self.audio_gradless_names = [nm for nm in injected if audio_module(nm)] if audio_module else []
+        if self.audio_gradless_names:
+            log.info("%d of the LoRA's %d modules belong to the audio stream (or its cross attention): only batches "
+                     "of clips with sound train them", len(self.audio_gradless_names), len(injected))
 
     def run(self):
         try:
@@ -1591,9 +1637,13 @@ class Trainer(RaceParallelMixin):
             self._close_probe_worker()
             self._close_remote()
 
-    def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True):
+    def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None):
+        """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the
+        model then returns (video, audio) predictions; without it, the video prediction alone."""
         if self.cfg.has_edit_data() and edit_batch and refs is None:
             raise RuntimeError("edit batch is missing reference latents")
+        if audio is not None:
+            return model(noisy, t, embeds, mask, **self.arch.model_kwargs(refs, audio=audio))
         return model(noisy, t, embeds, mask, **self.arch.model_kwargs(refs))
 
     def _run(self):
@@ -1728,6 +1778,7 @@ class Trainer(RaceParallelMixin):
             # backward always runs through all of them
             backprop = (lora_mod.backprop_blocks(model, injected, blocks) if self.arch.linear_blocks else None)
             self._still_gradless(injected, still_keep, cfg, clips)
+            self._audio_gradless(injected)
         if blocks is not None:
             log.info("LoRA blocks: %s (%d of %d); %s", lora_mod.format_blocks(blocks), len(blocks), len(model.layers),
                      f"backward skips blocks before {min(blocks) if blocks else 'n/a'}" if backprop is not None else
@@ -2024,11 +2075,12 @@ class Trainer(RaceParallelMixin):
         def work(job):
             """Forward + backward for one model copy on its device (a mixed run's batch of stills inside _still_mask).
             Returns (loss value, per-image multipliers, (identity loss value, samples, seconds) or None)."""
-            with self._still_mask(job[0][1], job[1]):
+            with self._still_mask(job[0][1], job[1], sound=len(job) > 12):
                 return work_batch(job)
 
         def work_batch(job):
-            (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, dop, refs = job
+            (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, dop, refs = job[:12]
+            sound = job[12] if len(job) > 12 else None  # (audio latents [B, t, 128], their noise) or None
             observe = getattr(optimizer, "observe", None)
             if observe is not None:  # Keel: this micro-batch's noise level (the CPU tensor: no sync); a replica's
                 observe(sigma, hook=rmodel is model)  # gradient reaches take_replica, not the hook
@@ -2060,8 +2112,19 @@ class Trainer(RaceParallelMixin):
                                       if use_face and use_body else None)
             if use_hull:
                 lora_mod.arm_hull(rinj, hull_arm)
-            pred = self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
-                                 edit_batch=any(it.ref is not None for it in batch)).float()
+            audio_in = audio_target = None
+            if sound is not None:  # a batch with sound: its audio noised to the batch's sigmas, its own noise
+                a_lat, a_noise = sound[0].to(rdev, torch.float32), sound[1].to(rdev, torch.float32)
+                sa = sigma.view(-1, 1, 1)
+                audio_in = ((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16)
+                audio_target = a_noise - a_lat
+            out = self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
+                                edit_batch=any(it.ref is not None for it in batch), audio=audio_in)
+            pred_audio = None
+            if isinstance(out, tuple):
+                out, pred_audio = out
+            pred = out.float()
+            del out
             aux = None
             if use_attn or use_align:
                 taps.stop()  # later forwards (the prior pass, the backward's recompute) record nothing
@@ -2113,6 +2176,11 @@ class Trainer(RaceParallelMixin):
                     base_pred = lora_off_pred() if base_pred is None else base_pred
                     prior = ((pred - base_pred).pow(2) * bg).sum(dim=(1, 2, 3)) / (bg.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
                     per = per + watch.prior_weight * prior
+            if pred_audio is not None:  # the sound's loss (Lightricks: mean over its sequence and channels per item),
+                # added to the video's before the per-item weights, which then apply to both
+                audio_per = (pred_audio.float() - audio_target).pow(2).mean(dim=(1, 2))
+                per = per + float(cfg.audio_loss_weight) * audio_per
+                del pred_audio
             weights = self.arch.loss_weight(cfg, sigma)
             look = self._look_factors(batch, cur_step, cfg, self.batcher,
                                       cfg.batch_size * cfg.gradient_accumulation * len(self.replicas))
@@ -2264,12 +2332,17 @@ class Trainer(RaceParallelMixin):
                     tok = latents.shape[-2] * latents.shape[-1]  # one frame's cells (the shifts are per picture)
                     shift = self.ts_logit_shift + self._clean_offset(
                         cfg, step, tok, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
-                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], gen, shift, tok, self.arch, step_sigma,
-                                                    self.ts_strata)
+                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], gen, shift, sigma_tokens(self.arch, latents),
+                                                    self.arch, step_sigma, self.ts_strata)
                     noise = torch.randn(latents.shape, generator=gen)
+                    audio = getattr(loaded, "audio", None)  # a batch with sound: its own noise, drawn after the video's
+                    sound = (audio, torch.randn(audio.shape, generator=gen)) if audio is not None else None
+                    if not audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch (the noise is still
+                        sound = None  # drawn, so the video noise of later batches stays the same at any weight)
                     dop = self._dop_job(cfg, batch, latents, step + 1, gen, shift, tok, step_sigma)  # LoRA Isolation
-                    per_rep[r].append((self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1,
-                                       n_total, dop, refs))
+                    job = (self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1, n_total,
+                           dop, refs)
+                    per_rep[r].append(job if sound is None else job + (sound,))
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -2392,7 +2465,9 @@ class Trainer(RaceParallelMixin):
                 if self.ema is not None:
                     self.ema.update(step_images)
                 if cfg.weight_noise > 0:  # after the average, on the primary LoRA; sync_weights below copies it on
-                    wn_stats = self._apply_weight_noise(cfg, injected, step, (step + 1) % 5 == 0 or compute_done == 0)
+                    wn_stats = self._apply_weight_noise(  # (not on the audio layers a step without sound masked)
+                        cfg, injected, step, (step + 1) % 5 == 0 or compute_done == 0,
+                        skip=() if jobs_with_sound(per_rep) else getattr(self, "audio_gradless_names", ()))
             scheduler.step()
             scheduler_done = True
             if retries0 is not None:
@@ -3014,11 +3089,15 @@ class Trainer(RaceParallelMixin):
         self.status.write()
         return state_dir
 
-    def _apply_weight_noise(self, cfg, injected, step: int, want_stats: bool) -> dict | None:
+    def _apply_weight_noise(self, cfg, injected, step: int, want_stats: bool, skip=()) -> dict | None:
         """weight_noise after one optimizer step of the configuration `cfg` (never called for a skipped bad step):
         noise on its LoRA / LoKr tensors, the norms when `want_stats`. The first call per configuration says in the
         log whether the noise is on or why it is not (a fine-tune, OFT). Seeded from (the configuration's seed, step)
-        on a generator of its own, so no other random stream moves."""
+        on a generator of its own, so no other random stream moves. skip: modules this step did not train (the audio
+        layers on a step without sound), left as they are."""
+        if skip:
+            skip = set(skip)
+            injected = {n: m for n, m in injected.items() if n not in skip}
         first = id(cfg) not in self._wn_logged
         self._wn_logged.add(id(cfg))
         why = weight_noise_reason(cfg)
@@ -4305,15 +4384,22 @@ class Trainer(RaceParallelMixin):
                 board.set(_slot.device, f"{_job.label} | step {k}/{total}")
 
             clip = {"frames": job.frames} if job.frames > 1 else {}
+            if clip and job.audio:  # (only a family that makes sound gets such a job: LTX-2.3)
+                clip["with_audio"] = True
             lat = self.arch.sample(slot.model, pos_e, pos_m, neg_e, neg_m, width=job.width, height=job.height,
                                    steps=job.steps, cfg=job.cfg_scale, shift=cfg.sample_shift, seed=job.seed,
                                    skip_layer=cfg.sample_skip_layer, device=slot.device, progress=on_progress, **clip,
                                    **edit)
+            sound = None
+            if isinstance(lat, tuple):
+                lat, sound = lat
             if clip:  # the clip beside its middle frame, which is the picture everything else reads
                 from . import clips
 
                 frames = clips.to_uint8(self.arch.decode_video(slot.vae, lat))
                 clips.save_clip(clips.clip_path(job.out_path), frames, self.arch.video_fps)  # first: the gallery
+                if sound is not None:
+                    self._save_sound_clip(slot, job, frames, sound)
                 Image.fromarray(frames[clips.still_index(len(frames))]).save(job.out_path)  # watches the stills
             else:
                 img = self.arch.decode_latents(slot.vae, lat)[0]
@@ -4334,6 +4420,21 @@ class Trainer(RaceParallelMixin):
             with (no_recompile_stance() or contextlib.nullcontext()):
                 return run_queue(slots, jobs, render, on_done=on_done)
         return run_queue(slots, jobs, render, on_done=on_done)
+
+    def _save_sound_clip(self, slot, job, frames, sound) -> None:
+        """The clip with its sound as an MP4 beside the animated WebP (the same name, .mp4). A sound or encoder
+        problem is logged once per run and the WebP stays: the sample is not lost for it."""
+        try:
+            from .ltx2.audio import write_mp4
+
+            wave = self.arch.decode_audio(slot.vae, sound[0])
+            write_mp4(Path(job.out_path).with_suffix(".mp4"), frames.transpose(0, 3, 1, 2), self.arch.video_fps,
+                      wave, getattr(self.arch, "audio_rate", 48000))
+        except Exception as e:  # noqa: BLE001
+            if not getattr(self, "_mp4_warned", False):
+                self._mp4_warned = True
+                log.warning("Sample clips are saved without sound (the MP4 could not be written: %s: %s); the "
+                            "animated WebP is there", type(e).__name__, str(e)[:200])
 
     @torch.no_grad()
     def _free_for_rendering(self) -> None:
@@ -7476,7 +7577,8 @@ class Trainer(RaceParallelMixin):
                           cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed + (i if cfg.sample_walk_seed else 0),
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
-                          else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt)
+                          else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
+                          audio=frames > 1 and getattr(self.arch, "trains_audio", False))
                 for i, prompt in enumerate(cfg.sample_prompts)]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture

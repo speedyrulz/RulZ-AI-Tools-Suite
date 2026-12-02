@@ -139,16 +139,22 @@ def _decode(path: str | Path, need: list[int], transform=None) -> tuple[dict, in
     return got, k
 
 
-def read_frames(path: str | Path, frames: int, fps: float, mode: str = "fps", transform=None) -> list:
+def read_frames(path: str | Path, frames: int, fps: float, mode: str = "fps", transform=None,
+                exact: bool = False) -> list:
     """A clip of `frames` frames (PIL RGB pictures, upright) from a video file. A container that holds fewer frames
     than its header said (a WebM or MKV without a frame count, whose duration includes a longer audio track) is read
     again with the frames picked from the ones it has: else every index past its end was its last frame, a frozen
     tail in "spread" mode. transform: applied to each upright frame as it is decoded (the result is returned in its
-    place)."""
+    place). exact: such a short video raises instead (a clip trained with its sound: frames picked again would be
+    stretched against the real-time sound window decided from the header's count)."""
     _, _, total, src_fps = video_info(path)
     want = pick_frames(total, src_fps, frames, fps, mode)
     need = sorted(set(want))
     got, decoded = _decode(path, need, transform)
+    if exact and decoded <= need[-1]:
+        raise ValueError(f"{Path(path).name} holds {decoded} video frames, fewer than its header says ({total}), so "
+                         f"its {frames} frames cannot be read in real time beside its sound: re-encode the video "
+                         "(e.g. ffmpeg -i in.mkv -c:v libx264 -c:a aac out.mp4) or trim it to its video length")
     if got and 1 < decoded <= need[-1]:  # the video ended before the last frame asked for
         want = pick_frames(decoded, src_fps, frames, fps, mode)
         need = sorted(set(want))

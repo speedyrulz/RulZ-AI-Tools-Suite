@@ -400,7 +400,13 @@ class LtxTransformer(nn.Module):
         video_embeds [B, S, 4096] and video_mask [B, S] (bool or 0 / 1: the connector's mask, used for the audio
         text too), audio [B, t, 128] patchified audio latents or None, audio_embeds [B, S, 2048].
         Returns the video velocity like `video` (fp32); with audio (or return_audio) the tuple (video, audio
-        [B, t, 128] or None)."""
+        [B, t, 128] or None).
+
+        video_embeds may also be the trainer's cached concatenation [B, S, 4096 + 2048] (the video connector's output,
+        then the audio connector's) with audio_embeds None: it is split here, so every caller that passes the cached
+        features as they are (the training step, probes, sweeps, the sampler) reaches both streams' texts."""
+        if audio_embeds is None and video_embeds.shape[-1] == self.text_dim + self.audio_text_dim:
+            video_embeds, audio_embeds = video_embeds.split([self.text_dim, self.audio_text_dim], dim=-1)
         still = video.ndim == 4
         if still:
             video = video.unsqueeze(2)
