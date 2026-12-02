@@ -14285,7 +14285,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
 
     def refresh_again_buttons(count: int) -> None:
         for key, (button, _) in again_btns.items():
-            ok = (count == 1 if key == "open" else 2 <= count <= 4 if key == "compare" else
+            ok = (count == 1 if key in ("open", "card") else 2 <= count <= 4 if key == "compare" else
                   1 <= count <= 2 if key == "blind" else count >= 1)
             button.set_enabled(ok and (key != "open" or (f is not None and goto is not None)))
 
@@ -14784,6 +14784,11 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                                    .tooltip("Compare the kept probe images of two ticked runs (or two steps of one) "
                                             "with the order shuffled and the names hidden, and vote for the better "
                                             "one. Your votes are tallied under Your votes."), 1)
+            again_btns["card"] = (ui.button("Model card", icon="badge", on_click=lambda: make_model_card())
+                                  .props("flat dense")
+                                  .tooltip("Writes a Hugging Face model card, Civitai text and a cleaned copy of one "
+                                           "of the ticked run's LoRAs, and can upload it to Hugging Face after you "
+                                           "confirm. Needs the run's job folder to still hold a LoRA."), 1)
             refresh_again_buttons(0)
             ui.button("Keep newest N...", icon="content_cut", on_click=trim_run).props("flat dense") \
                 .tooltip("Moves the older step checkpoints of the one ticked run into a _trimmed_<time> folder in its "
@@ -14998,6 +15003,15 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 ui.download(path)
             ui.notify(f"Report of {name} written to {next(iter(done.values())).parent}", type="positive")
         refresh_files()
+
+    async def make_model_card():
+        from rulztrainer import modelcard_ui
+
+        picked = selected_runs()
+        if len(picked) != 1:
+            ui.notify("Tick one run first.", type="warning")
+            return
+        await modelcard_ui.open_for_job(history_job_dir(picked[0], state["runs"]), history_label(picked[0]), image_url)
 
     exp = {"seq": 0, "loading": False, "shown": None, "name": None}
     with section("Experiments", "Several runs of each configuration, compared", "science"):
