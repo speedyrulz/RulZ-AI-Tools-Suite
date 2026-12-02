@@ -2571,9 +2571,22 @@ class Form:
         self.preset_sync = False  # True while from_config moves the preset switch (its on_change must not re-apply)
         self.loading = False  # True while from_config fills the widgets
         self.target_family = TrainConfig().arch_name()  # the family whose default LoRA targets the boxes started from
+        self.emptied: list[str] = []  # the number boxes the last to_config read empty (each took its default)
 
     def value(self, key):
-        return self.w[key].value
+        """A widget's value. An emptied number box (None) of a setting whose default is a number reads as that
+        default, as num() does, and its key is noted in `emptied` (to_config resets it), so the start can say which
+        box was empty instead of failing with float(None)."""
+        val = self.w[key].value
+        if val is None:
+            field = TrainConfig.__dataclass_fields__.get(key)
+            default = getattr(field, "default", None) if field is not None else None
+            if isinstance(default, (int, float)) and not isinstance(default, bool):
+                emptied = self.__dict__.setdefault("emptied", [])
+                if key not in emptied:
+                    emptied.append(key)
+                return default
+        return val
 
     def ticked_targets(self) -> set[str]:
         return {t for t in TARGETS + list(EXTRA_TARGETS)
@@ -2856,6 +2869,7 @@ class Form:
         return reset
 
     def to_config(self) -> TrainConfig:
+        self.emptied = []
         v = self.value
         preset = v("model_preset")
         model_path = (v("model_path") or "").strip() if preset == CUSTOM else MODEL_PRESETS[preset]
@@ -18035,11 +18049,15 @@ def build_page(local: bool = True):
 
     def form_config() -> TrainConfig | None:
         try:
-            return validated_config(f.to_config())  # a race's own checks before a model loads
+            cfg = validated_config(f.to_config())  # a race's own checks before a model loads
         except (TypeError, ValueError) as e:
             status_msg.text = f"A setting is invalid: {e}"
             ui.notify(status_msg.text, type="negative")
             return None
+        if f.emptied:  # empty number boxes: each took the trainer's default
+            ui.notify("Empty boxes use their defaults: " + ", ".join(
+                f"{k} = {getattr(cfg, k)}" for k in f.emptied if hasattr(cfg, k)), type="warning", multi_line=True)
+        return cfg
 
     def queue_job() -> bool:
         cfg = form_config()
