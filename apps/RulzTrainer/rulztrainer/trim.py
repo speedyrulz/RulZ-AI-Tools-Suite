@@ -86,6 +86,8 @@ def trim_checkpoints(job_dir, keep: int, busy=(), dry_run: bool = True, now: flo
         c = ckptnames.parse(p.name)
         if c is None or c.kind != "step" or c.step is None:
             continue  # the final file, the best files and everything else stay
+        if c.stem == job_dir.name:
+            continue  # the final file of a job whose own name ends in _<6 digits> (e.g. portrait_000001)
         prefix = c.stem[: c.stem.rfind("_%06d" % c.step)]
         by_prefix.setdefault(prefix, {}).setdefault(c.step, []).append(p)
     for prefix, steps in sorted(by_prefix.items()):

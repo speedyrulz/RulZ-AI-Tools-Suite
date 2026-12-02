@@ -297,3 +297,26 @@ def test_check_script_imports_quietly_and_computes_psnr(capsys):
     assert (args.seed, args.width, args.steps, args.lora, args.comfy_image) == (7, 1024, 6, "", "c.png")
     cfg = mod.build_config(args)
     assert cfg.arch_name() == "minimax_h3_image" and cfg.sample_int8_attention is False
+
+
+def test_a_failure_outside_attend_drops_the_kernel_and_renders_again_plainly(monkeypatch, caplog):
+    # In a compiled block the kernel runs inside the graph, outside attend()'s try: here a kernel that "succeeds" with
+    # a wrong-shaped result makes the block fail after attend() returned, as such an error would surface.
+    def bad_shape(q, k, v, scale=None, attn_mask=None):
+        return q[..., :1]
+
+    with_kernel(monkeypatch, bad_shape)
+    model = int8_model()
+    plain = render(model)
+    I8.configure(True)
+    with caplog.at_level(logging.WARNING, logger="rulztrainer"):
+        assert render(model).equal(plain)  # the same start noise, normal attention
+    assert I8._STATE["broken"] is True and flags(model) == [False] * 3
+    assert len([r for r in caplog.records if "kernel failed" in r.getMessage()]) == 1
+
+
+def test_an_error_with_the_setting_off_is_not_swallowed(monkeypatch):
+    model = int8_model()
+    monkeypatch.setattr(model, "forward", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("model broke")))
+    with pytest.raises(RuntimeError, match="model broke"):
+        render(model)

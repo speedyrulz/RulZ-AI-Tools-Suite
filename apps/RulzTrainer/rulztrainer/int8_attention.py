@@ -98,6 +98,18 @@ def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tensor
         return None
 
 
+def drop_after_failure(exc: BaseException) -> bool:
+    """A render that ran with the kernel raised: inside a compiled block the kernel runs as part of the graph, outside
+    attend()'s try, so the caller catches it here. True (the kernel is dropped for the process, the caller renders
+    again with normal attention) when a kernel was in use; False (re-raise) otherwise."""
+    if _STATE["fn"] is None or _STATE["broken"]:
+        return False
+    _STATE["fn"], _STATE["broken"] = None, True
+    _warn_once("run", "sample_int8_attention: the INT8 attention kernel failed (%s: %s); normal attention for the "
+                      "rest of this run", type(exc).__name__, str(exc)[:200])
+    return True
+
+
 def _attentions(model, names):
     """The model's attention layers named in `names` ("blocks.N.attn", the file's own list)."""
     return [m for n, m in model.named_modules()
