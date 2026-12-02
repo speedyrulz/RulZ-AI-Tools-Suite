@@ -38,7 +38,7 @@ BLUE, ORANGE, AQUA, YELLOW, GOLD, RED = "#2a78d6", "#eb6834", "#1baf7a", "#eda10
 IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 SWEEP_COLORS = {"face": "#FF3B30", "hair": "#b87400", "skin": "#d64570", "clothes": "#357ac2",
                 "background": "#16865d", "subject": INK}
-PROBE_RE = re.compile(r"^(?:(?P<racer>.+)_)?step(?P<step>\d{6})_(?P<kind>face|body|check-[^_]+)_(?P<seed>\d+)\.(?:png|jpg|jpeg|webp)$")
+PROBE_RE = re.compile(r"^(?:(?P<racer>.+)_)?step(?P<step>\d{6})_(?:(?P<person>[A-Za-z0-9]+)_)?(?P<kind>face|body|check-[^_]+)_(?P<seed>\d+)\.(?:png|jpg|jpeg|webp)$")
 # the settings the summary lists, in this order: (label, config key or a function of the config)
 SUMMARY_KEYS = (
     ("Network", lambda c: _network(c)), ("Optimizer", "optimizer"), ("Learning rate", lambda c: _learning_rate(c)),
@@ -71,6 +71,7 @@ class Run:
     status: dict = field(default_factory=dict)
     probes: list = field(default_factory=list)  # likeness.jsonl's records, oldest first
     images: dict = field(default_factory=dict)  # (racer, step, kind) -> {seed: Path}
+    person_images: dict = field(default_factory=dict)  # per-person likeness: (person, step, kind) -> {seed: Path}
     sweeps: list = field(default_factory=list)
     race_sweeps: list = field(default_factory=list)
     watch: dict = field(default_factory=dict)
@@ -127,7 +128,10 @@ def dataset_images(root: Path, cfg: dict, limit: int = 4000) -> list[Path]:
     return out
 
 
-def probe_images(folder: Path) -> dict:
+def probe_images(folder: Path, per_person: bool = False) -> dict:
+    """The probe renders of a folder: {(racer, step, kind): {seed: path}}; with per_person the renders of a per-person
+    run instead, {(person, step, kind): {seed: path}} (the ordinary ones leave those out, so a report of an old run
+    reads exactly as before)."""
     out: dict = {}
     try:
         names = sorted(p.name for p in folder.iterdir())
@@ -135,8 +139,9 @@ def probe_images(folder: Path) -> dict:
         return out
     for name in names:
         m = PROBE_RE.match(name)
-        if m:
-            out.setdefault((m["racer"] or "", int(m["step"]), m["kind"]), {})[int(m["seed"])] = folder / name
+        if m and bool(m["person"]) == per_person:
+            out.setdefault(((m["person"] if per_person else m["racer"]) or "", int(m["step"]), m["kind"]),
+                           {})[int(m["seed"])] = folder / name
     return out
 
 
@@ -157,6 +162,7 @@ def load(job_dir, root=None) -> Run:
     run.status = _json(job_dir / "status.json", {})
     run.probes = _jsonl(job_dir / "likeness.jsonl") or list(run.status.get("probes") or [])
     run.images = probe_images(job_dir / "probes")
+    run.person_images = probe_images(job_dir / "probes", per_person=True)
     run.sweeps = [r for r in _jsonl(job_dir / "region_sweep.jsonl") if isinstance(r, dict) and not r.get("first")]
     configs = (run.status.get("region_sweep_race") or {}).get("configs") or []
     races = []
@@ -378,6 +384,71 @@ def racers(run: Run) -> list[str]:
     return sorted({r for (r, _s, _k) in run.images if r})
 
 
+def people(run: Run) -> list[str]:
+    """The people of a per-person likeness run (LoRA Isolation with two or more people), in the order its latest probe
+    lists them; [] for every other run (its records carry no `people`)."""
+    keys: dict[str, None] = {}
+    for rec in run.probes:  # every key any row held (a round can lack a person with no usable score), first seen first
+        if isinstance(rec.get("people"), dict):
+            keys.update((str(k), None) for k in rec["people"])
+    if keys:
+        keys.update((str(k), None) for k in (((run.status.get("likeness") or {}).get("people")) or {}))
+    return list(keys)
+
+
+def person_record(run: Run, step: int, person: str) -> dict:
+    """One person's own probe record at `step` (its scores and seed lists), {} when it has none."""
+    for r in run.probes:
+        if r.get("step") == step and isinstance(r.get("people"), dict):
+            return r["people"].get(person) or {}
+    return {}
+
+
+def person_best(run: Run, person: str) -> tuple:
+    """(score, step) of one person's best smoothed combined score: from the status's per-person state, else the latest
+    probe's own record of them."""
+    state = ((run.status.get("likeness") or {}).get("people") or {}).get(person) or {}
+    if state.get("best") is not None:
+        return state.get("best"), state.get("best_step")
+    for rec in reversed(run.probes):
+        own = (rec.get("people") or {}).get(person) if isinstance(rec.get("people"), dict) else None
+        if own and own.get("best") is not None:
+            return own.get("best"), own.get("best_step")
+    return None, None
+
+
+def bleed_lines(run: Run) -> list[tuple[str, str, str]]:
+    """[(pair "A > B", the latest raw percent, change since step 0 in points)] of the latest probe that has a bleed
+    reading: one person's face renders scored against another's face references. Report only."""
+    rec = next((r for r in reversed(run.probes) if r.get("bleed")), None)
+    out = []
+    for pair, v in ((rec or {}).get("bleed") or {}).items():
+        v = v if isinstance(v, dict) else {"raw": v}
+        raw, step0 = v.get("raw"), v.get("step0")
+        a, _, b = str(pair).partition(">")
+        out.append((f"{a} > {b}", "n/a" if raw is None else f"{raw:.1f}%",
+                    "-" if raw is None or step0 is None else f"{raw - step0:+.1f}"))
+    return out
+
+
+def person_steps(run: Run, person: str, n: int) -> list[int]:
+    """Up to n probe steps with this person's renders: the first, the last, their best checkpoint's, then spread."""
+    have = sorted({s for (p, s, _k) in run.person_images if p == person})
+    if len(have) <= n:
+        return have
+    if n <= 1:
+        return have[-1:]
+    keep = {have[0], have[-1]}
+    b = person_best(run, person)[1]
+    if b in have:
+        keep.add(b)
+    for s in [have[round(i * (len(have) - 1) / max(1, n - 1))] for i in range(n)] + have:
+        if len(keep) >= n:
+            break
+        keep.add(s)
+    return sorted(keep)
+
+
 def sweep_series(rows: list, region: str, key: str) -> list[tuple[int, float]]:
     """Sweep points in percent; omit missing or invalid readings."""
     points = []
@@ -507,6 +578,13 @@ def verdict(run: Run) -> list[tuple[str, str]]:
     total = run.status.get("total") or run.cfg.get("steps")
     if b is not None and bs is not None:
         out.append(("good", f"Best checkpoint at step {bs} of {total}, smoothed score {_num(b)}."))
+    if people(run):
+        weak = next((r.get("weakest") for r in reversed(run.probes) if r.get("weakest")), "")
+        parts = [f"{n} {_num(person_best(run, n)[0])}" + (f" @ {person_best(run, n)[1]}" if person_best(run, n)[1]
+                                                          is not None else "") for n in people(run)]
+        out.append(("note", "Per-person likeness: each person is scored against their own references; the run follows "
+                            "the weakest" + (f" ({weak})" if weak else "") + ". Best per person: " + ", ".join(parts)
+                            + "."))
     lost = [(r.get("step"), r.get("body_missing"), r.get("body_probes")) for r in run.probes if r.get("body_missing")]
     if lost:
         first = lost[0]
@@ -675,6 +753,15 @@ def likeness_chart(ax, run: Run, legend=True):
     gold_name = "AdaFace" if any(r.get("gold_name") == "adaface" for r in pr) else "FaceNet"
     series = [("Face" + (f" ({gold_name})" if gold else ""), "gold_norm_ema" if gold else "face_norm_ema", BLUE, "o"),
               ("Body", "body_norm_ema", ORANGE, "s"), ("Combined", "combined_ema", AQUA, "D")]
+    names = people(run)
+    if names:  # per-person likeness: the run's line is the weakest person's; one smoothed combined line per person
+        series = [("Run (weakest)", "combined_ema", AQUA, "D")]
+        for key_i, name in enumerate(names):
+            pts = [(r["step"], v) for r in pr
+                   if (v := ((r.get("people") or {}).get(name) or {}).get("combined_ema")) is not None]
+            if pts:
+                ax.plot(*zip(*pts), color=(BLUE, ORANGE, YELLOW, RED, INK, FAINT)[key_i % 6], lw=1.4, marker="o",
+                        ms=3, label=name)
     for label, key, color, marker in series:
         ys = [r.get(key) if r.get(key) is not None else (r.get(key.replace("_norm", "")) if "_norm" in key else None)
               for r in pr]
@@ -814,15 +901,15 @@ def audit_note(rows: list, kind: str = "face") -> str:
 
 
 def probe_grid(page: Page, x, y, run: Run, steps, kind: str, seeds: int, cell_h: float, racer: str = "",
-               gap: float = 0.06, scores: bool = True):
+               gap: float = 0.06, scores: bool = True, person: str = ""):
     """Rows of probe renders, one row a step. The best checkpoint's row sits on a gold band and the top-scoring
     render of each row is outlined. Returns (width, height) used."""
     aspect = 1.0 if kind == "face" else 2 / 3
     cell_w = cell_h * aspect
     pitch = cell_h + (0.3 if scores else 0.08)
     for r, step in enumerate(steps):
-        files = run.images.get((racer, step, kind)) or {}
-        rec = record_at(run, step, racer)
+        files = (run.person_images.get((person, step, kind)) if person else run.images.get((racer, step, kind))) or {}
+        rec = person_record(run, step, person) if person else record_at(run, step, racer)
         sc = seed_scores(rec, kind)
         # a render without a body reads "no body", also where likeness_framing counted it as the scale's zero
         lost = [v is None for v in rec.get("body_seeds") or []] if kind == "body" else []
@@ -838,18 +925,19 @@ def probe_grid(page: Page, x, y, run: Run, steps, kind: str, seeds: int, cell_h:
                 gone = kind == "body" and (sc[k] is None or (k < len(lost) and lost[k]))
                 page.text(cx + cell_w / 2, cy + cell_h + 0.03, "no body" if gone else _num(sc[k], 0),
                           size=6.5, color=AQUA if top == k else MUTED, ha="center", weight="bold" if top == k else "normal")
-        if is_best(run, racer, step):
+        if (step == person_best(run, person)[1]) if person else is_best(run, racer, step):
             page.box(x - 0.07, y + r * pitch - 0.07, seeds * (cell_w + gap) - gap + 0.14,
                      cell_h + (0.3 if scores else 0.14), color="none",
                      edge=GOLD, lw=2.2, radius=0.03, z=4)
     return seeds * (cell_w + gap) - gap, len(steps) * pitch
 
 
-def step_labels(page: Page, x, y, run: Run, steps, cell_h: float, pitch: float, width: float, racer: str = ""):
+def step_labels(page: Page, x, y, run: Run, steps, cell_h: float, pitch: float, width: float, racer: str = "",
+                person: str = ""):
     for r, step in enumerate(steps):
-        rec = record_at(run, step, racer)
+        rec = person_record(run, step, person) if person else record_at(run, step, racer)
         cy = y + r * pitch
-        if is_best(run, racer, step):
+        if (step == person_best(run, person)[1]) if person else is_best(run, racer, step):
             page.box(x - 0.08, cy - 0.07, width, cell_h + 0.3, color="#fbf3dc", edge="none", radius=0.03)
             page.text(x, cy + cell_h - 0.24, "★ BEST CHECKPOINT", size=6.5, color=GOLD, weight="bold")
         page.text(x, cy + 0.02, f"Step {step}", size=10, weight="bold")
@@ -942,7 +1030,28 @@ def summary(run: Run, path: Path, dpi: int = 150) -> Path:
         if not (plain and (not win or "" in best_racers(run))):
             racer = win if win in named else ("" if plain else named[0])
         face_steps = steps_shown(run, 6, racer)
-    if face_steps and kinds:
+    persons = [p for p in people(run) if any(pp == p for (pp, _s, _k) in run.person_images)]
+    more = max(0, len(persons) - 5)  # the fixed-height card holds five people at one step each; the PDF has them all
+    persons = persons[:5]
+    if persons and not (face_steps and kinds):  # a per-person run: each person's renders, a few steps each
+        per = max(1, 6 // len(persons))
+        cell_h, pitch = 1.14, 1.44
+        yy = y + 0.12
+        for person in persons:
+            steps = person_steps(run, person, per)
+            page.text(x + 0.08, yy - 0.12, person, size=8, color=MUTED, weight="bold")
+            step_labels(page, x + 0.08, yy, run, steps, cell_h, pitch, 2.35, person=person)
+            gx = x + 2.5
+            for kind, seeds in (("face", 5), ("body", 6)):
+                if not any((person, s_, kind) in run.person_images for s_ in steps):
+                    continue
+                gw, _gh = probe_grid(page, gx, yy, run, steps, kind, seeds, cell_h, person=person)
+                gx += gw + 0.45
+            yy += len(steps) * pitch + 0.3
+        page.text(x + w, top + 0.16, "gold frame: the person's best checkpoint   ·   green outline: the top-scoring "
+                  "render of the row" + (f"   ·   {more} more in the PDF" if more else ""), size=7.2, color=MUTED,
+                  ha="right")
+    elif face_steps and kinds:
         cell_h, pitch = 1.14, 1.44
         step_labels(page, x + 0.08, y + 0.12, run, face_steps, cell_h, pitch, 2.35, racer)
         gx = x + 2.5
@@ -1140,6 +1249,69 @@ def pdf(run: Run, path: Path) -> Path:
                     page.text(x + dx, yy, v, size=7.8, weight="bold" if best_row else "normal")
             done(out, page)
 
+        # 3b: per person (LoRA Isolation with two or more people); both tables paginate by the height left
+        if people(run):
+            names = people(run)
+            last = next(r for r in reversed(run.probes) if isinstance(r.get("people"), dict) and r["people"])
+            cols = [("person", 0.0), ("best", 2.0), ("best step", 2.8), ("combined now", 3.8), ("face now", 5.0),
+                    ("body now", 5.9)]
+            floor_y = A4[1] - 0.8  # the footer's top
+            top, rest, first, cont = 0.9, list(names), True, False
+            while rest:
+                page = new("Per person" + (", continued" if cont else ""))
+                fit = max(1, int((floor_y - top - 0.85) / 0.42))
+                chunk, rest = rest[:fit], rest[fit:]
+                x, y, w, h = page.card(0.5, top, W - 1.0, 0.85 + 0.42 * len(chunk),
+                                       "Each person's own check (the run follows the weakest)" + (" (continued)" if cont else ""))
+                for label, dx in cols:
+                    page.text(x + dx, y, label, size=7.5, color=MUTED, weight="bold")
+                for i, name in enumerate(chunk):
+                    yy = y + 0.27 + i * 0.42
+                    rec = (last.get("people") or {}).get(name) or {}
+                    score, step = person_best(run, name)
+                    weakest = name == last.get("weakest")
+                    face = rec.get("gold_norm_ema") if rec.get("gold_select") else rec.get("face_norm_ema", rec.get("face_ema"))
+                    dash = lambda v: "-" if v is None else _num(v)  # noqa: E731  (no score from the latest probe)
+                    vals = [_short(name, 16) + (" (weakest)" if weakest else ""), _num(score),
+                            "-" if step is None else str(step), dash(rec.get("combined_ema")), dash(face),
+                            dash(rec.get("body_norm_ema", rec.get("body_ema")))]
+                    for (label, dx), v in zip(cols, vals):
+                        page.text(x + dx, yy, v, size=7.8, weight="bold" if weakest else "normal")
+                    if score is not None:
+                        page.text(x, yy + 0.17, f"best file: {run.job}_best_{name}.safetensors (when the best "
+                                  "checkpoint is kept)", size=6.8, color=MUTED)
+                top = top + 0.85 + 0.42 * len(chunk) + 0.3
+                cont = True
+                if rest:
+                    done(out, page)
+                    top = 0.9
+            bleed = bleed_lines(run) or [("none recorded", "", "")]
+            first_b = True
+            while bleed:
+                if floor_y - top < 1.2 + 3 * 0.24:  # too little room left on this page: a fresh one
+                    done(out, page)
+                    page = new("Per person, bleed")
+                    top = 0.9
+                fit = max(1, int((floor_y - top - 1.2) / 0.24))
+                chunk, bleed = bleed[:fit], bleed[fit:]
+                x, y, w, h = page.card(0.5, top, W - 1.0, 1.2 + 0.24 * len(chunk),
+                                       "Bleed: one person's face renders scored against another's face references"
+                                       + ("" if first_b else " (continued)"))
+                page.text(x, y, "Report only: it decides nothing. Change is in points since the step-0 probe.", size=7.5,
+                          color=MUTED)
+                for label, dx in (("renders of > references of", 0.0), ("face match now", 3.0), ("change", 4.4)):
+                    page.text(x + dx, y + 0.28, label, size=7.5, color=MUTED, weight="bold")
+                for i, (pair, raw, change) in enumerate(chunk):
+                    for dx, v in ((0.0, pair), (3.0, raw), (4.4, change)):
+                        page.text(x + dx, y + 0.55 + i * 0.24, v, size=7.8)
+                first_b = False
+                top = top + 1.2 + 0.24 * len(chunk) + 0.3
+                if bleed:
+                    done(out, page)
+                    page = new("Per person, bleed, continued")
+                    top = 0.9
+            done(out, page)
+
         # 4: sweeps
         if run.sweeps:
             if run.race_sweeps:
@@ -1273,6 +1445,32 @@ def pdf(run: Run, path: Path) -> Path:
                     for kind, seeds, ch in (("face", 8, 0.8), ("body", 8, 1.2)):
                         if (racer, step, kind) in run.images:
                             probe_grid(page, x + 0.02, gy, run, [step], kind, seeds, ch, racer, gap=0.05)
+                            gy += ch + 0.26
+                    yy += 3.5
+                done(out, page)
+
+        # 6b: every probe step's renders, per person
+        for person in people(run):
+            steps = sorted({s_ for (p_, s_, _k) in run.person_images if p_ == person})
+            for i in range(0, len(steps), 3):
+                page = new(f"Probe renders: {person}")
+                yy = 0.9
+                for step in steps[i:i + 3]:
+                    rec = person_record(run, step, person)
+                    best_row = step == person_best(run, person)[1]
+                    x, y, w, h = page.card(0.5, yy, W - 1.0, 3.3, "")
+                    if best_row:
+                        page.box(0.5, yy, W - 1.0, 3.3, color="none", edge=GOLD, lw=2, z=3)
+                    face = rec.get("gold_norm") if rec.get("gold_select") else rec.get("face_norm", rec.get("face"))
+                    page.text(x, y - 0.02, f"{person}, step {step}" + ("   ★ best checkpoint" if best_row else ""),
+                              size=10.5, weight="bold", color=GOLD if best_row else INK)
+                    page.text(x + w, y, f"face {_num(face)}   body {_num(rec.get('body_norm', rec.get('body')))}   "
+                              f"score {_num(rec.get('combined'))}   smoothed {_num(rec.get('combined_ema'))}",
+                              size=8, color=MUTED, ha="right")
+                    gy = y + 0.34
+                    for kind, seeds, ch in (("face", 8, 0.8), ("body", 8, 1.2)):
+                        if (person, step, kind) in run.person_images:
+                            probe_grid(page, x + 0.02, gy, run, [step], kind, seeds, ch, gap=0.05, person=person)
                             gy += ch + 0.26
                     yy += 3.5
                 done(out, page)

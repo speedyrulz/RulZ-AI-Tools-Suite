@@ -469,9 +469,11 @@ class LikenessController:
         return [lost if v is None else v for v in capped]
 
     def update(self, step: int, face: float | None, body: float | None, images: list[str] | None = None,
-               seeds: dict | None = None):
+               seeds: dict | None = None, hold: bool = False):
         """Feed one probe result (seeds: its per-seed raw scores, {"face": [...], "body": [...]} and "gold" with the
-        held-out recognizer, kept in the record and in last_seeds). Returns (record, actions) where actions may contain
+        held-out recognizer, kept in the record and in last_seeds). hold: this probe cannot set a new best, as when its
+        own prompt check is under likeness_best_min_kept (per-person likeness: some person's is). Returns (record,
+        actions) where actions may contain
         save_best (bool), save_best_face / save_best_body (bool: the smoothed face / body score beat its best by
         the noise band and its checkpoint is kept), stop (bool), lr_ratio (float, new/old), face_bias (float),
         step_up (int),
@@ -521,7 +523,7 @@ class LikenessController:
         # (likeness_best_min_kept), so a best never rests on a body score from the few renders that still show one
         check = self.prompt_check(step, seeds)
         min_kept = float(getattr(cfg, "likeness_best_min_kept", 0.0) or 0.0)
-        held = min_kept > 0 and self.last_kept is not None and self.last_kept < min_kept
+        held = bool(hold) or (min_kept > 0 and self.last_kept is not None and self.last_kept < min_kept)
         # a new best must beat the old one by the noise band, or with likeness_best_any_rise by any amount
         best_margin = 0.0 if getattr(cfg, "likeness_best_any_rise", False) else band
         best_held = False
