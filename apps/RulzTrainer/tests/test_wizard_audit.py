@@ -196,6 +196,26 @@ def test_zimage_finetune_rate_is_not_warned_about(tmp_path):
     assert lr_warnings(MOSS, 5e-5)  # another family's fine-tune at that rate is outside its usual range
 
 
+def test_h3_image_finetune_rate_is_5e5_with_adafactor_and_not_warned_about(tmp_path):
+    """After Fizgig's MiniMax H3 Image Fine-tune preset: 5e-5 with Adafactor. Full fine-tunes only, never a LoRA."""
+    h3 = MODEL_PRESETS["MiniMax-H3-Image"]
+
+    def lr_warnings(model, lr, **kw):
+        cfg = TrainConfig(model_path=model, finetune=True, learning_rate=lr, datasets=[{"path": str(tmp_path)}], **kw)
+        return [w for w in webui.start_warnings(cfg) if "Learning rate" in w]
+
+    assert webui.H3_IMAGE_FINETUNE_LR == 5e-5
+    r = webui.wizard_recommendations(TrainConfig(model_path=h3, finetune=True), "character", [], None)
+    assert r["learning_rate"][0] == webui.H3_IMAGE_FINETUNE_LR and r["optimizer"][0] == "adafactor"
+    assert "3e-5" in r["learning_rate"][1] and "Not tested" in r["learning_rate"][1]
+    assert not lr_warnings(h3, 5e-5)
+    assert lr_warnings(h3, 5e-4)  # still checked
+    assert lr_warnings(MOSS, 5e-5)  # another family's fine-tune is still outside its usual range
+    lora = webui.wizard_recommendations(TrainConfig(model_path=h3), "character", [], None)
+    assert lora["learning_rate"][0] != 5e-5 or lora["optimizer"][0] != "adafactor"  # a LoRA keeps its own advice
+    assert lora["optimizer"][0] == "adamw8bit"
+
+
 # ---- W20 / W16: wording
 
 def test_compile_reason_names_what_was_measured():

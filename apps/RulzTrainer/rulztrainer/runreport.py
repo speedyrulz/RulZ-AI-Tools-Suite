@@ -52,7 +52,7 @@ SWITCHES = (  # settings worth naming on the summary when they are on
     ("region_class_weights", "region class weights"), ("holdout_images", "held-out photos"),
     ("training_maps", "training maps"), ("likeness_curriculum", "face / body curriculum"),
     ("likeness_lr_control", "likeness lr control"), ("likeness_track_best", "best checkpoint kept"),
-    ("region_weights", "region-weighted loss"), ("loss_watch", "loss watch"), ("per_image_lr", "per-image lr"),
+    ("region_weights", "region-weighted loss"), ("element_boost", "element boost"), ("loss_watch", "loss watch"), ("per_image_lr", "per-image lr"),
     ("isolation", "LoRA Isolation"), ("finetune", "full fine-tune"), ("dora", "DoRA"),
     ("block_audit_every", "block audit"), ("resolution_shift", "resolution shift"),
     ("weight_noise", "weight noise"), ("automagic_lr_reset", "LR reset at Max lr"),

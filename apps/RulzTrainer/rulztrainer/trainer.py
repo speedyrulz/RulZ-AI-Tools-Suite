@@ -26,6 +26,7 @@ from . import attention
 from . import checkpointing as ckpt
 from . import compiling
 from . import history
+from . import int8_attention
 from . import lora as lora_mod
 from . import profiling
 from . import race as race_mod
@@ -44,7 +45,7 @@ from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, d
 from .archs import detect_arch, get_arch
 from .idloss import effective_weight as idloss_weight
 from .losses import elementwise_loss
-from . import blockaudit, regionsweep, regionwatch
+from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
@@ -1137,6 +1138,9 @@ class Trainer(RaceParallelMixin):
         self.holdout_items: list = []  # the photos kept out of training (holdout_images)
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
+        self.boost_per_step = 1  # batches in one optimizer step (accumulation x copies): Fizgig counts batches
+        self.boost_bpe: dict = {}  # configuration -> batches in an epoch, fixed once for Element boost's schedule
+        self.boost_phase: dict = {}  # configuration -> its Element boost phase last logged
         self.curriculum_w: dict[str, float] | None = None
         self.all_items: list = []
         self.edit_pairs: list = []  # an edit run: the pairs every sample round also renders (edit_sample_pairs)
@@ -1416,8 +1420,9 @@ class Trainer(RaceParallelMixin):
                     parts_fn = R.PartsParser(cfg.models_dir, progress=self._stage_progress)
                 except Exception as e:  # noqa: BLE001
                     self.region_watch_off = f"{type(e).__name__}: {str(e)[:200]}"
-                    log.warning("The region watch, region steering and region_class_weights are off: the picture "
-                                "parser could not start (%s); training goes on without them", self.region_watch_off)
+                    log.warning("The region watch, region steering, region_class_weights and element boost are off: the "
+                                "picture parser could not start (%s); training goes on without them",
+                                self.region_watch_off)
             self.status.update(stage="building region weight maps")
             fns = None
             side = self.side_devices()
@@ -1782,6 +1787,7 @@ class Trainer(RaceParallelMixin):
         log.info("Attention backend: %s%s", attention.backend_name(),
                  " (auto: cuDNN on a Blackwell GPU)" if cfg.attention_backend == "auto"
                  and attention.backend_name() == "cudnn" else "")
+        int8_attention.configure(cfg.sample_int8_attention)
         alloc = os.environ.get("PYTORCH_ALLOC_CONF") or os.environ.get("PYTORCH_CUDA_ALLOC_CONF")
         if alloc:
             log.info("CUDA allocator: %s", alloc)
@@ -2256,6 +2262,10 @@ class Trainer(RaceParallelMixin):
                 sq = sq * wmap
             elif class_w is not None:
                 sq = sq * class_w
+            if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
+                at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
+                    else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)
+                sq = elementboost.apply(sq, batch, regions, cfg, at, self.boost_bpe.get(id(cfg), 1))
             per = sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
@@ -2423,6 +2433,8 @@ class Trainer(RaceParallelMixin):
             # batches per model copy this step: gradient_accumulation each in lockstep, split by speed with dp_balance
             counts = self.balancer.counts if self.balancer is not None else [cfg.gradient_accumulation] * n_dev
             n_total = sum(counts)
+            if cfg.element_boost:
+                self._note_element_boost(cfg, step)
             compiled_now = False
             if retry_jobs is not None:  # an out-of-memory retry trains the same batches with the same noise
                 per_rep, step_images = retry_jobs
@@ -2430,11 +2442,13 @@ class Trainer(RaceParallelMixin):
             else:
                 per_rep: list[list] = [[] for _ in self.replicas]
                 step_sigma = None  # keel_pair_sigma: the step's one sigma once drawn
-                for r in job_order(counts):  # every batch and its noise drawn in the main thread (shared RNG), in
+                for bk, r in enumerate(job_order(counts)):  # every batch and its noise drawn in the main thread (shared RNG), in
                     batch = next(self.batch_iter)  # lockstep order: copy 0, copy 1, copy 0, ...
                     step_images += len(batch)
                     loaded = load_batch(batch, cfg, rng)
                     latents, embeds, mask, regions = loaded
+                    if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
+                        regions.batch_index = step * self.boost_per_step + bk
                     refs = loaded.ref_latents
                     if getattr(loaded, "condition", None) is not None:
                         # an image-to-video family (Wan 2.2 I2V-A14B; no edit data): the first-frame condition rides
@@ -5324,6 +5338,55 @@ class Trainer(RaceParallelMixin):
         log.info("New best held-out subject score %.1f%% at step %d -> %s", 100 * score, step,
                  self._shown_files(path))
         self._note_saved(path)
+
+    def _boost_epoch_batches(self, cfg) -> int:
+        """Batches in an epoch for Element boost's schedule, fixed for the whole run as Fizgig's len(loader) is: the
+        first resolution stage's batcher, built the same way on a resume (nothing is stored; the dataset and the
+        settings give it again). A resume into a later step-up stage builds the first stage's batcher aside."""
+        if cfg.resolution_step_up and self.res_stage != 0 and self.sides:
+            items = items_for_side(self.all_items, self.sides[0])
+            reg = items_for_side(list(getattr(self, "reg_items", None) or []), self.sides[0])
+            lg = logging.getLogger(BucketBatcher.__module__)  # (the batcher says its buckets: not twice)
+            level = lg.level
+            lg.setLevel(logging.WARNING)
+            try:
+                first = BucketBatcher(items + reg, cfg.batch_size, cfg.seed, reg_per_epoch=cfg.reg_per_epoch,
+                                      dataset_samples={str(Path(sp.path)): sp.samples for sp in cfg.dataset_specs()
+                                                       if sp.samples > 0})
+            finally:
+                lg.setLevel(level)
+            n = first.batches_per_epoch()
+        else:
+            n = self.batcher.batches_per_epoch() if self.batcher is not None else 1
+        log.info("Element boost: an epoch is %d batches (counted once, at the start of the run)", n)
+        return n
+
+    def _note_element_boost(self, cfg, step: int) -> None:
+        """Element boost, once per step in the main loop: the batches in an epoch for the schedule (work_batch reads
+        it), and one log line when the boost turns on or off, ends, or (the first step, a resume too) where it stands."""
+        if self.region_watch_off:
+            return
+        self.boost_per_step = per = max(1, cfg.gradient_accumulation * len(self.replicas))
+        bpe = self.boost_bpe.get(id(cfg))
+        if bpe is None:
+            bpe = self.boost_bpe[id(cfg)] = self._boost_epoch_batches(cfg)
+        batch = step * per
+        ph = elementboost.phase(batch, bpe, cfg)
+        key = id(cfg)
+        if self.boost_phase.get(key) == ph:
+            return
+        first = key not in self.boost_phase
+        self.boost_phase[key] = ph
+        where = f"step {step + 1} (batch {batch + 1}, epoch {batch // bpe + 1})"
+        if ph == "on":
+            log.info("Element boost: on at %s, %s x%g, %d batches%s", where, "+".join(elementboost.parse_areas(
+                cfg.element_boost_areas)), cfg.element_boost_weight, elementboost.stretch_batches(bpe, cfg),
+                " (a resumed run carries on its schedule)" if first and step else "")
+        elif ph == "normal":
+            log.info("Element boost: off at %s for %d batches (a normal stretch)", where,
+                     elementboost.stretch_batches(bpe, cfg))
+        else:
+            log.info("Element boost: ended at %s, the rest of the run trains without it", where)
 
     def _make_region_watch(self, items, step: int):
         """The region watch (observe only), or None: off, a race, or no parser for the parts maps."""
