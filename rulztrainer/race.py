@@ -256,6 +256,11 @@ def validate(cfg) -> None:
         if cfg.selftrain or any(_value(str(r.get("selftrain", ""))) is True for r in rows if isinstance(r, dict)):
             raise ValueError("race_parallel does not support self-training: turn selftrain off or race_parallel "
                              "off")
+        # (each row is validated with race off, so the check in validate_element_boost misses a row's own setting)
+        if cfg.element_boost or any(_value(str(r.get("element_boost", ""))) is True for r in rows
+                                    if isinstance(r, dict)):
+            raise ValueError("element_boost does not run in a race_parallel race: turn race_parallel off, or "
+                             "element_boost off in the base settings and the rows")
     names = []
     for i, row in enumerate(rows):
         if not isinstance(row, dict):

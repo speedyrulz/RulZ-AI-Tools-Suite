@@ -1642,8 +1642,11 @@ can set it per row. Only pictures in buckets of 0.75 MP or more are boosted, as 
 two wide below that, and boosting it teaches pixelation): a run mixing 0.25, 0.5, 0.75 and 1 MP boosts only its 0.75 and
 1 MP batches. If no training size reaches 0.75 MP the start check warns that the boost will never act.
 
-Like Fizgig, the schedule counts batches (its `global_step`, 0 at the first), not optimizer steps: with gradient
-accumulation 4 the 600 step limit is 150 optimizer steps.
+Like Fizgig, the schedule counts batches (its `global_step`, 0 at the first), not optimizer steps, and each batch has
+its own place in it: with gradient accumulation 4 the 600 step limit is 150 optimizer steps. An epoch is the number of
+batches the first stage's queue emits (a size bucket's last batch can be partial), counted once at the start of the run
+and worked out again the same way on a resume; nothing is stored. The size gate measures the bucket's width x height
+against 750,000 pixels (Fizgig's megapixel is 1e6 pixels; this app's 0.75 MP setting is 0.79e6 pixels).
 
 Differences from Fizgig: it boosts the largest detected face's soft oval (its "head" is that oval grown over the hair);
 this boosts the parser's classes of every person in the picture. **Not tested on a real run**: the schedule, the map
