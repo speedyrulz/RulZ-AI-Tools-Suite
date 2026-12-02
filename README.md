@@ -5233,6 +5233,26 @@ layout (its audio rows denoised alongside and never decoded) and decoded by the 
 LoRA was distilled on video, so 8-step clip samples are what it was made for. The released H3 makes 5-15 s clips
 (121-360 frames); shorter ones are what samples can afford.
 
+**MiniMax H3 clip samples on a first and last frame** (FL2VA, `sample_start_images` / `sample_end_images`; off by
+default). Give *Sample start pictures* (one path per line, by sample prompt, repeated when there are fewer) and each
+sample clip starts on that picture; *Sample end pictures* (optional, the same way) makes it end on one too. They need
+`sample_frames` above 1 and the FL2VA base (on stills or the Ref2VA base they are ignored, with a warning in the log,
+and the clips render text-only as before), and an end picture needs a start picture. The
+pictures (or a video's first frame) are centre-cropped to the sample's size, encoded by the H3 VAE and ride as
+condition rows, the way the FL2VA checkpoint was built for (diffusers' fl2va layout, ComfyUI's keyframes): their
+own rows right after the text on the clip's grid, at the clip's first and last frame on its rotary clock, a trace of
+noise blended in at 0.999 (seeded by the sample seed, as ComfyUI does), held at time 0.999 for every step with the
+video tag, and never denoised. The clip's own noise is the text-only sample's (the same seed gives the same starting
+noise). Samples only: likeness probes, prompt checks and training never see the pictures (Fizgig does not train with
+keyframes either: its training loss packs none, only its previews do), and such samples render on this machine, never
+on a remote render helper. Not the same as ComfyUI's *MiniMax H3 Image to Video* node: that node also shows the
+pictures to the text encoder ("<Picture 1>: " vision blocks of Qwen3-VL), which RulZ AI Trainer does not load; the
+text-only equivalent in ComfyUI is a plain text encode with *Add Guide for MiniMax H3* at frame 0 and -1 (Fizgig's
+previews do the same). Checked without weights against diffusers' `MiniMaxH3Transformer3DModel` on its fl2va layout
+and against Fizgig's H3 port (tests/test_h3_keyframes.py, tiny random models in fp32: at most 1.4e-6 on outputs up to
+4.6 against diffusers, 1.2e-7 against Fizgig); **not yet run on the real weights**.
+`scripts/check_h3_keyframes.py` renders one such clip on a GPU and compares it with ComfyUI's frames.
+
 **Run on the real models** (one RTX 5090, 32 GB, November 2026). The test set was 16 short clips made from 16
 pictures of one fictional character (slow camera push-ins, pull-backs and tilts, 3 s at 24 fps, the picture's caption
 plus a sentence for the camera move) and 16 other pictures of her as stills: a check that the path works, not a
