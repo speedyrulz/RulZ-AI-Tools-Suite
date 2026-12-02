@@ -1,0 +1,97 @@
+# LTX-2.5: unmeasured character LoRA starting recipe.
+id: ltx25
+name: LTX-2.5
+kind: video
+updated: 2026-12-01
+summary: >-
+  LTX-2.5 is Lightricks' 22B audio-video model supported for text-to-video LoRAs with sound on stills and clips
+  from its gated Hugging Face diffusers repo (Lightricks/LTX-2.5-Diffusers, model_source: hf only). It has never
+  been run on the real model in RulZ AI Trainer (real 2.5 tensor names have not been seen). Character likeness,
+  step counts and resolution are guesses; the recipe is an untested starting point based on Lightricks' LTX-2.x
+  trainer example, not measured results.
+model_preset: LTX-2.5
+model_path: Lightricks/LTX-2.5-Diffusers
+facts:
+  - text: "LTX-2.5 has 22B parameters and 48 dual-stream audio-video blocks, using Gemma 4 Unified (~24 GB, fixed at 1024 tokens, requires transformers 5.14.1+) and a 32x spatial, 8x temporal, 128-channel video VAE. Clips run at 24 fps with 8k+1 frames (49 is 2 s) and sizes multiples of 32."
+    confidence: DOC
+    sources: [ltx25_official, trainer_ltx25]
+  - text: "LTX-2.5 trains from Lightricks/LTX-2.5-Diffusers with model_source: hf only (the default files is refused; split ComfyUI and single files are not supported yet). The repo is gated: accept the licence on Hugging Face and run hf auth login before the first download. Only transformer_full (~38 GB bf16), connectors, vae, audio_vae, vocoder, text_encoder, tokenizer and scheduler are downloaded — never the distilled transformer/, diffusion decoder or upsamplers."
+    confidence: DOC
+    sources: [ltx25_official, trainer_ltx25]
+  - text: "LTX-2.5 was trained on long single-paragraph audio-visual captions and does worse on short captions or prompts."
+    confidence: DOC
+    sources: [ltx25_official, trainer_ltx25]
+  - text: "Lightricks' LTX-2.x t2v LoRA example uses rank 32, learning rate 1e-4, about 2000 steps, LoRA targets to_q/to_k/to_v/to_out.0 on all attentions (video, audio and audio-video cross attention), and shifted logit-normal timesteps over the clip's video tokens."
+    confidence: DOC
+    sources: [ltx_trainer, trainer_ltx25]
+  - text: "Clips with sound train video and audio together (loss = video + audio_loss_weight x audio, default 1.0); stills, silent clips and Spread clips train video only, leaving audio layers untouched."
+    confidence: DOC
+    sources: [trainer_ltx25]
+  - text: "Samples default to Lightricks' 2.5 distilled LoRA (ltx-2.5-22b-distilled-lora-450-bf16.safetensors, 9.7 GB, from the same repo) at 8 steps, CFG 1 (samples only, not merged); off uses 30 steps, CFG 3 (audio 7). Clip samples save an .mp4 with sound beside the animated .webp."
+    confidence: DOC
+    sources: [ltx25_official, trainer_ltx25]
+  - text: "LTX-2.5's 32 px latent cells and lack of attention token layout disable region weights/watch/steer/sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and keel_fb/keel3_fb/hull, reward steps and text-embedder training."
+    confidence: DOC
+    sources: [trainer_ltx25]
+  - text: "LTX-2.5 is under the LTX-2.x Community License Agreement (https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x; free under $10M yearly revenue; sharing a 2.5 LoRA requires written notice that it is under this agreement; companies with $10M or more yearly revenue need a paid licence from Lightricks first and may not be given one without it; saved LoRAs carry license, license_link and license_notice in metadata)."
+    confidence: DOC
+    sources: [ltx25_official, trainer_ltx25]
+  - text: "Memory estimates (unmeasured): transformer_full bf16 ~38 GB, int8 ~19 GB, nvfp4 ~11 GB (auto: bf16 from 64 GB, int8 from 32 GB, else nvfp4). Character likeness, step counts and resolution are untested guesses; RulZ AI Trainer has never run this on the real model and real 2.5 tensor names have not been seen."
+    confidence: GUESS
+    sources: [trainer_ltx25]
+base:
+  model_source: {value: hf, why: "LTX-2.5 reads Lightricks/LTX-2.5-Diffusers only; single files and split ComfyUI files are refused.", confidence: DOC, sources: [trainer_ltx25]}
+  network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ltx_trainer]}
+  lora_rank: {value: 32, why: "Lightricks' ltx-trainer t2v LoRA example default; untested for character likeness here.", confidence: DOC, sources: [ltx_trainer]}
+  lora_alpha: {value: 32.0, why: "Alpha equal to rank keeps the adapter scale at 1; untested here.", confidence: GUESS, sources: [ltx_trainer, trainer_ltx25]}
+  learning_rate: {value: 1.0e-4, why: "Lightricks' ltx-trainer t2v LoRA example default; untested for character likeness here.", confidence: DOC, sources: [ltx_trainer]}
+  optimizer: {value: adamw8bit, why: "A memory-saving starting choice; untested on this model here.", confidence: GUESS, sources: [trainer_ltx25]}
+  timestep_sampling: {value: reference, why: "Lightricks' shifted logit-normal timesteps over the clip's video tokens, shared with audio.", confidence: DOC, sources: [ltx_trainer, trainer_ltx25]}
+  resolutions: {value: [0.25], why: "512 squared pixels (multiples of 32); an untested character training size.", confidence: GUESS, sources: [trainer_ltx25]}
+  train_frames: {value: 1, why: "A character LoRA from photos trains them as one-frame videos, as PAN 2, Wan 2.2 and LTX-2.3 do (LoRA Isolation takes photos only); clips with sound (49 frames, about 2 s at 24 fps) are for motion and audio and untested.", confidence: GUESS, sources: [trainer_ltx25]}
+  sample_frames: {value: 49, why: "About 2 s at 24 fps on the 8k+1 frame grid; untested here.", confidence: GUESS, sources: [trainer_ltx25]}
+  region_weights: {value: false, why: "LTX-2.5's 32 px latent cells do not support 16 px region maps (capabilities.py).", confidence: DOC, sources: [trainer_ltx25]}
+  turbo_lora: {value: auto, why: "Uses Lightricks' 2.5 distilled LoRA (9.7 GB) for fast 8-step, CFG 1 previews without merging it into the trained LoRA.", confidence: DOC, sources: [ltx25_official, trainer_ltx25]}
+  sample_steps: {value: 8, why: "Lightricks' distilled LoRA preview schedule (30 steps without it).", confidence: DOC, sources: [ltx25_official, trainer_ltx25]}
+  sample_cfg: {value: 1.0, why: "Lightricks' distilled LoRA samples without guidance (CFG 3, audio 7 without it).", confidence: DOC, sources: [ltx25_official, trainer_ltx25]}
+  probe_steps: {value: 8, why: "Match the distilled LoRA preview schedule.", confidence: DOC, sources: [ltx25_official, trainer_ltx25]}
+  probe_cfg: {value: 1.0, why: "Match the distilled LoRA preview guidance.", confidence: DOC, sources: [ltx25_official, trainer_ltx25]}
+  training_adapter: {value: "", why: "No training adapter is specified for this family; untested here.", confidence: GUESS, sources: [trainer_ltx25]}
+steps:
+  epochs: 20
+  min: 500
+  max: 2000
+  round_to: 50
+  why: "A tentative range up to Lightricks' ltx-trainer example's ~2000 steps; character training steps have never been measured on the real model."
+  confidence: GUESS
+  sources: [ltx_trainer, trainer_ltx25]
+adjust: []
+evaluate:
+  strength: "Start at 1.0; character likeness and audio fidelity are untested."
+  sampler: "Trainer previews use Lightricks' 2.5 distilled LoRA (8 steps, CFG 1) by default, or 30 steps, CFG 3 (audio 7) with Turbo LoRA off."
+  steps: "8 with distilled turbo LoRA (30 without)."
+  cfg: "1.0 with distilled turbo LoRA (3.0 video / 7.0 audio without)."
+  notes:
+    - "Use long single-paragraph audio-visual captions and prompts (LTX-2.5 does worse on short ones)."
+    - "Compare checkpoints and clips (with sound) by eye and ear; likeness, motion and audio have not been measured."
+flaws: []
+open_questions:
+  - "Do the real Lightricks/LTX-2.5-Diffusers transformer_full tensor names match diffusers' LTX2VideoTransformer3DModel mapping?"
+  - "What rank, learning rate, resolution and number of steps produce good character likeness?"
+  - "How well do joint audio-video clips and still images balance likeness, motion and voice on the real model?"
+sources:
+  ltx25_official:
+    kind: official
+    where: "Lightricks LTX-2.5 diffusers repo, distilled LoRA and LTX-2.x Community License Agreement"
+    date: "2026-12"
+    url: https://huggingface.co/Lightricks/LTX-2.5-Diffusers
+  ltx_trainer:
+    kind: official
+    where: "Lightricks ltx-trainer t2v LoRA example configuration"
+    date: "2026-12"
+    url: https://github.com/Lightricks/LTX-2
+  trainer_ltx25:
+    kind: official
+    where: "RulZ AI Trainer LTX-2.5 documentation and configuration"
+    date: "2026-12"
+    url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite
