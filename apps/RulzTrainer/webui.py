@@ -2906,6 +2906,8 @@ class Form:
             checkpoint_keep_blocks=int(v("checkpoint_keep_blocks")),
             int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"),
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
+            # (a hidden switch keeps its value: only with the FP4 backward picked, where it shows)
+            nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
             attention_backend=v("attention_backend"),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
             **({"zimage_variant": v("zimage_variant") or "auto"}
@@ -18681,6 +18683,14 @@ def build_page(local: bool = True):
                                              "9% faster per step, LoRA gradients at cosine 0.93-0.99 to the exact "
                                              "ones, same loss over 20 steps. Noisier gradients: compare samples before "
                                              "a final run.")
+                                w["nvfp4_backward_cache"] = ui.switch("Keep FP4 backward weights",
+                                                                      value=d.nvfp4_backward_cache) \
+                                    .bind_visibility_from(w["nvfp4_backward"], "value", lambda x: x == "fp4") \
+                                    .tooltip("FP4 backward only. Keeps every nvfp4 layer's weight requantized along the "
+                                             "other axis on the GPU instead of making it again in every backward: "
+                                             "about half a byte more per weight (about 6.8 GB for Krea 2), built before "
+                                             "the kept-block memory is measured. Not with full fine-tune or block "
+                                             "swap; off for Wan 2.2 A14B expert pairs. Untested on a GPU so far.")
                                 w["attention_backend"] = ui.select({"auto": "auto (cuDNN on RTX 40 and 50, else "
                                                                             "PyTorch's pick)",
                                                                     "torch": "PyTorch picks", "cudnn": "cuDNN",

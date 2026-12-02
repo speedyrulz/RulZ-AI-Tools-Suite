@@ -383,7 +383,7 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
 
 
 # What a resume must share with the state it continues. oom_recovery.plan changes only gradient_checkpointing,
-# checkpoint_keep_blocks, block_swap and resume_state, and none of those are here: a recovery restart still resumes.
+# checkpoint_keep_blocks, nvfp4_backward_cache, block_swap and resume_state, and none of those are here: a recovery restart still resumes.
 _RESUME_REFUSE = (
     ("arch", "model"),
     ("network_type", "network type"),

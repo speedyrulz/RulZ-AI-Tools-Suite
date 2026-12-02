@@ -1076,6 +1076,30 @@ samples on your own data before using it for a final run, or race it: `int8_back
 keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its own `seed=` for the
 seed spread) shows whether FP4 keeps the likeness.
 
+**Requantized weight from the stored codes (fp4 backward).** The weight the fp4 backward multiplies with, W^T in
+16-blocks along the output axis, is made by one fused triton kernel straight from the stored FP4 codes and block
+scales: each tile is decoded, rounded to the gradient's dtype, transposed in registers and requantized to nearest.
+Before, every backward dequantized the whole weight to bf16, copied it transposed, reduced its largest value over the
+whole tensor and then quantized it (on an RTX 5090, Krea 2 at 1 MP: about 0.15-0.2 s of a 1.19 s step). W^T's
+per-tensor scale depends on the weight alone, so it is reduced once per layer and kept (a few bytes; made again when the
+layer's tensors change, as with block swap, which copies them in every step). The result is meant to be bit-identical to
+the previous path: the maths are checked against it on the CPU (tests/test_quant.py); the kernel itself has not yet run
+on a GPU. `RULZ_NVFP4_WT_TRITON=0` turns just this kernel off; a kernel failure falls back to the previous path by
+itself. `scripts/bench_i8_grad.py` times it against the previous path on a GPU and checks every result bit for bit (it
+also sweeps tile configurations for the int8 backward GEMM).
+
+Where the fp4 backward's grad_x error comes from (`scripts/fp4_backward_error.py`, CPU, synthetic Student-t weights
+quantized to NVFP4 and synthetic gradients, Krea 2 layer shapes, 4096 tokens): grad_out's stochastic FP4 rounding alone
+gives 14.9-15.5%, W^T's requantization alone 9.0%, both together 17.3-17.9%, close to the root of the summed squares
+(the two are independent). Exact W^T would leave about 15%.
+
+**Keep the requantized weights (`nvfp4_backward_cache`, opt-in, off by default).** With `nvfp4_backward: fp4`, keeps
+each nvfp4 layer's requantized W^T on the GPU instead of making it again in every backward: about another half byte per
+weight (Krea 2's 12.2 billion block weights: about 6.8 GB). The copies are built before the kept-block memory is measured
+(`checkpoint_keep_blocks: -1`), so the measurement counts them; if they do not fit, the run goes on without them. A
+fine-tune (it trains the base weights) and block swap (the copies would stay on the GPU) refuse the setting; for a Wan
+2.2 A14B expert pair it is switched off with a warning. Not measured on a GPU yet: what it saves per step is open.
+
 ### Attention kernel (`attention_backend`)
 
 The DiT blocks run PyTorch's scaled-dot-product attention. `torch` lets PyTorch pick the kernel (flash where it
