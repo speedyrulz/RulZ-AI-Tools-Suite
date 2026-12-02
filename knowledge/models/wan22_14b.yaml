@@ -23,7 +23,13 @@ facts:
   - text: "Checkpoints are saved as <name>_high_noise.safetensors and <name>_low_noise.safetensors in ComfyUI format (a one-expert run saves only its file). Memory estimates per expert on the GPU: bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB, plus about 15 GB of free system RAM for the parked expert at int8."
     confidence: DOC
     sources: [trainer_wan14b]
-  - text: "Wan 2.2 A14B refuses block swap, compile, kept blocks, model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights/watch/steer/sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain, keel_fb/keel3_fb/hull, reward steps and text-embedder training."
+  - text: "Wan 2.2 A14B refuses block swap, compile, kept blocks, model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights/watch/steer/sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain, keel_fb/keel3_fb/hull, LoRA Isolation, block audit, activation offload, self-training, region and identity features, reward steps and text-embedder training; Test LoRAs, soup, post-hoc EMA and the noise check do not take A14B LoRAs yet."
+    confidence: DOC
+    sources: [trainer_wan14b]
+  - text: "Timestep sampling, shift and sigma bounds are ignored for Wan 2.2 A14B (noise levels are drawn uniformly inside each expert's range; the run logs it). Keel and Automagic 4 keep one sensitivity reference for the whole optimizer, so with both experts it is a permanent blend of the two (effect unmeasured); adamw8bit is ai-toolkit's choice."
+    confidence: DOC
+    sources: [ai_toolkit, trainer_wan14b]
+  - text: "In files mode give both expert files or neither (the untrained expert still renders its half of each sample). The diffusers experts are fp32 on disk, about 57 GB each. Resume checks each expert's content fingerprint: a state moves between this PC and vast.ai, but another expert file is refused even with resume_force."
     confidence: DOC
     sources: [trainer_wan14b]
   - text: "Character likeness, step counts and resolution are untested guesses; RulZ AI Trainer has never run this on the real models."
@@ -34,8 +40,7 @@ base:
   lora_rank: {value: 32, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
   lora_alpha: {value: 32.0, why: "ai-toolkit's Wan 2.2 A14B example default (equals rank); untested here.", confidence: DOC, sources: [ai_toolkit]}
   learning_rate: {value: 1.0e-4, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
-  optimizer: {value: adamw8bit, why: "A memory-saving starting choice; untested on this model here.", confidence: GUESS, sources: [ai_toolkit]}
-  timestep_sampling: {value: reference, why: "Draws noise levels evenly inside each expert's noise range (ai-toolkit's method).", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
+  optimizer: {value: adamw8bit, why: "ai-toolkit's choice for Wan 2.2 A14B. Keel and Automagic 4 keep one sensitivity reference for the whole optimizer, so with both experts (switching every 10 steps) it would be a permanent blend of the two (effect unmeasured). Untested on this model here.", confidence: GUESS, sources: [ai_toolkit, trainer_wan14b]}
   wan_experts: {value: both, why: "Trains a LoRA for both the high-noise and low-noise experts, alternating.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
   expert_switch_every: {value: 10, why: "ai-toolkit's default: 10 optimizer steps on one expert before switching to the other.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
   resolutions: {value: [0.25], why: "512 squared pixels (multiples of 16), matching ai-toolkit's example; untested here.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
