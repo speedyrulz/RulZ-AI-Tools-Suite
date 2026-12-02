@@ -409,7 +409,7 @@ class Renderer:
     @torch.no_grad()
     def __init__(self, cfg_dict: dict, model_dir: str | None, device: str, probes: bool = True,
                  analysis: dict | None = None):
-        from . import attention
+        from . import attention, int8_attention
         from . import lora as lora_mod
         from . import quant as Q
         from .archs import detect_arch
@@ -427,6 +427,7 @@ class Renderer:
         tr.ft = None
         tr.arch = detect_arch(cfg, mdir)
         attention.set_backend(cfg.attention_backend, device)
+        int8_attention.configure(cfg.sample_int8_attention)
         self.tr, self.mdir, self.device = tr, mdir, device
         self.slot = self.injected = None  # the rendering model
         self.model = self.train_injected = None  # the analysis model
