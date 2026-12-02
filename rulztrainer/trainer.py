@@ -237,8 +237,8 @@ def free_cuda():
 
 def optimizer_carry(opt):
     """What a fine-tune's next window takes over from the last window's optimizer (Automagic's adapted lr, Automagic
-    4's sensitivity reference), without the optimizer itself: holding that would keep the old window's weights,
-    gradients and state on the GPU. None for no optimizer."""
+    4's sensitivity reference: the default domain's as _ref, every domain's as _refs), without the optimizer itself:
+    holding that would keep the old window's weights, gradients and state on the GPU. None for no optimizer."""
     if opt is None:
         return None
     carry = SimpleNamespace()
@@ -248,6 +248,9 @@ def optimizer_carry(opt):
     ref = getattr(opt, "_ref", None)
     if ref is not None:
         carry._ref = ref
+    refs = getattr(opt, "_refs", None)
+    if isinstance(refs, dict) and refs:
+        carry._refs = {d: t.detach().clone() for d, t in refs.items()}  # (copies: not the live mirrors)
     return carry
 
 
@@ -268,6 +271,10 @@ def release_optimizer(opt) -> None:
     opt.state.clear()     # read) must not hold the old window's fp32 weights through the next window's first step
     if hasattr(opt, "_param_group_index"):  # torch's own parameter -> group map (the Optimizers built on its base)
         opt._param_group_index = {}
+    if hasattr(opt, "_param_domain"):  # Automagic 4's parameter -> reference domain map
+        opt._param_domain = {}
+    if isinstance(getattr(opt, "_refs", None), dict):  # its references (optimizer_carry took its own copy first)
+        opt._refs.clear()
 
 
 def unload_model(model) -> None:
@@ -673,8 +680,10 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                 if len(params) > 1:  # the LoRA+ groups
                     log.warning("lora_plus_ratio is ignored with %s (it adapts each group's lr itself)", name)
                 params = [p for g in params for p in g["params"]]
-            else:  # automagic_groups: by_type, each layer type adapts its own lr from the shared start
-                params = [{"params": g["params"]} for g in params]
+            else:  # automagic_groups: by_type, each layer type adapts its own lr from the shared start (Wan
+                # 2.2 A14B: each expert's groups keep their sensitivity reference domain, pair_param_groups)
+                params = [{"params": g["params"], **({"ref_domain": g["ref_domain"]} if "ref_domain" in g else {})}
+                          for g in params]
         floor = automagic_floor(cfg)
         if cfg.automagic_lr_reset:
             reset_target = float(cfg.automagic_lr_reset_to) if cfg.automagic_lr_reset_to > 0 else float(cfg.learning_rate)
@@ -729,7 +738,10 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
     "<expert>.<group>", so nothing an optimizer keeps per group (Automagic's and Keel's adapted lr, which
     reset_lr_at_ceiling writes into every parameter of a group) is shared by the expert that trains and the idle one.
     The groups within an expert are the ones a single model gets: one group with Automagic / Keel (by_type: one per
-    layer type), LoRA+'s down / up pair, scaled OFT's block sizes otherwise. `name`: the optimizer (trained_optimizer)."""
+    layer type), LoRA+'s down / up pair, scaled OFT's block sizes otherwise. `name`: the optimizer (trained_optimizer).
+    With any Automagic / Keel optimizer each group also carries "ref_domain": <expert>. Automagic 4 and Keel use it:
+    their sensitivity reference is one per expert, so the idle expert's is not re-measured on, or carried into, the
+    other's steps. Automagic 3 and Keel3 have no sensitivity reference and ignore the key."""
     from .wan22.pair import split_adapter
 
     groups = []
@@ -741,7 +753,8 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
             own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
-        groups += [{**g, "name": f"{expert}.{g['name']}"} for g in own if g["params"]]
+        domain = {"ref_domain": expert} if name in AUTOMAGIC else {}
+        groups += [{**g, "name": f"{expert}.{g['name']}", **domain} for g in own if g["params"]]
     return groups
 
 
