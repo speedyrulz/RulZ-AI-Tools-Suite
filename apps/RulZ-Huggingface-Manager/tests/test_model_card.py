@@ -175,14 +175,15 @@ def test_symlink_outside_card_refused(tmp_path):
     job = make_job(tmp_path)
     secret = tmp_path / 'secret.txt'
     secret.write_text('secret', encoding='utf-8')
-    link = job / 'card' / 'images' / 'link.png'
+    link = job / 'card' / 'images' / 'sample_03.png'
     try:
         link.symlink_to(secret)
     except (OSError, NotImplementedError):
         pytest.skip('symlinks are not available here')
-    job2 = make_job(tmp_path / 'j2', upload=[*UPLOAD, 'images/link.png'])
+    # an allowed name, so the outside-the-card check (not the name check) is what refuses it
+    job2 = make_job(tmp_path / 'j2', upload=[*UPLOAD, 'images/sample_03.png'])
     try:
-        (job2 / 'card' / 'images' / 'link.png').symlink_to(secret)
+        (job2 / 'card' / 'images' / 'sample_03.png').symlink_to(secret)
     except (OSError, NotImplementedError):
         pytest.skip('symlinks are not available here')
     with pytest.raises(ValueError, match='outside'):
