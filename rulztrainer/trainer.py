@@ -44,7 +44,7 @@ from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, d
 from .archs import detect_arch, get_arch
 from .idloss import effective_weight as idloss_weight
 from .losses import elementwise_loss
-from . import blockaudit, regionsweep, regionwatch
+from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
@@ -1137,6 +1137,8 @@ class Trainer(RaceParallelMixin):
         self.holdout_items: list = []  # the photos kept out of training (holdout_images)
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
+        self.boost_spe = 1  # steps in an epoch, for Element boost's schedule (set each step in the loop)
+        self.boost_phase: dict = {}  # configuration -> its Element boost phase last logged
         self.curriculum_w: dict[str, float] | None = None
         self.all_items: list = []
         self.edit_pairs: list = []  # an edit run: the pairs every sample round also renders (edit_sample_pairs)
@@ -1416,8 +1418,9 @@ class Trainer(RaceParallelMixin):
                     parts_fn = R.PartsParser(cfg.models_dir, progress=self._stage_progress)
                 except Exception as e:  # noqa: BLE001
                     self.region_watch_off = f"{type(e).__name__}: {str(e)[:200]}"
-                    log.warning("The region watch, region steering and region_class_weights are off: the picture "
-                                "parser could not start (%s); training goes on without them", self.region_watch_off)
+                    log.warning("The region watch, region steering, region_class_weights and element boost are off: the "
+                                "picture parser could not start (%s); training goes on without them",
+                                self.region_watch_off)
             self.status.update(stage="building region weight maps")
             fns = None
             side = self.side_devices()
@@ -2256,6 +2259,11 @@ class Trainer(RaceParallelMixin):
                 sq = sq * wmap
             elif class_w is not None:
                 sq = sq * class_w
+            if cfg.element_boost and regions is not None and not self.region_watch_off:  # Element boost (it is refused
+                boost = elementboost.weight_map(  # with the weightings above): this step's stretch, mean 1 per picture
+                    batch, regions, cfg, elementboost.boost_factor(cur_step - 1, self.boost_spe, cfg), sq)
+                if boost is not None:
+                    sq = sq * boost
             per = sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
@@ -2423,6 +2431,8 @@ class Trainer(RaceParallelMixin):
             # batches per model copy this step: gradient_accumulation each in lockstep, split by speed with dp_balance
             counts = self.balancer.counts if self.balancer is not None else [cfg.gradient_accumulation] * n_dev
             n_total = sum(counts)
+            if cfg.element_boost:
+                self._note_element_boost(cfg, step)
             compiled_now = False
             if retry_jobs is not None:  # an out-of-memory retry trains the same batches with the same noise
                 per_rep, step_images = retry_jobs
@@ -5324,6 +5334,29 @@ class Trainer(RaceParallelMixin):
         log.info("New best held-out subject score %.1f%% at step %d -> %s", 100 * score, step,
                  self._shown_files(path))
         self._note_saved(path)
+
+    def _note_element_boost(self, cfg, step: int) -> None:
+        """Element boost, once per step in the main loop: the steps in an epoch for the schedule (work_batch reads
+        it), and one log line when the boost turns on or off, ends, or (the first step, a resume too) where it stands."""
+        if self.region_watch_off:
+            return
+        self.boost_spe = spe = self._maps_epoch_steps()[0]
+        ph = elementboost.phase(step, spe, cfg)
+        key = id(cfg)
+        if self.boost_phase.get(key) == ph:
+            return
+        first = key not in self.boost_phase
+        self.boost_phase[key] = ph
+        where = f"step {step + 1} (epoch {step // spe + 1})"
+        if ph == "on":
+            log.info("Element boost: on at %s, %s x%g, %d steps%s", where, "+".join(elementboost.parse_areas(
+                cfg.element_boost_areas)), cfg.element_boost_weight, elementboost.stretch_steps(spe, cfg),
+                " (a resumed run carries on its schedule)" if first and step else "")
+        elif ph == "normal":
+            log.info("Element boost: off at %s for %d steps (a normal stretch)", where,
+                     elementboost.stretch_steps(spe, cfg))
+        else:
+            log.info("Element boost: ended at %s, the rest of the run trains without it", where)
 
     def _make_region_watch(self, items, step: int):
         """The region watch (observe only), or None: off, a race, or no parser for the parts maps."""

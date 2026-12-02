@@ -1582,6 +1582,36 @@ shows each picture's steered weights, and the log line says how many pictures ar
 What to compare it against: the same run with `region_class_weights`, and the same run with neither. Runs with the
 same settings and seed have differed by up to 15 points here, so one run of each shows little.
 
+## Element boost (experimental, off by default)
+
+After Fizgig's Element boost. Early in the run the chosen areas of each picture count `element_boost_weight` times as
+much in the loss. The boost comes in stretches (several boosted ones, then a normal one) and ends at a limit; the rest of
+the run trains as normal. Set `element_boost: true` (WebUI: Train tab, next to the region class weights). It is off in
+every existing config.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `element_boost_weight` | 9 | the boosted areas' loss weight (Fizgig's 9); each picture's weights are then rescaled to mean 1, so the loss scale is unchanged |
+| `element_boost_areas` | `face,hair` | any of `face`, `hair`, `skin` (the parts parser's face skin, hair and body skin) |
+| `element_boost_cycle_on` / `_off` | 3 / 1 | boosted stretches in a row, then normal ones (`_off: 0` = boosted until the limit) |
+| `element_boost_until_epochs` / `_steps` | 12 / 600 | the boost ends after this epoch or step, whichever comes first (0 = no limit) |
+
+With a limit, a stretch is the limit cut into 12 equal blocks of steps (never longer than an epoch): 50 steps each at
+the defaults on a 62 picture set, so the boost runs 150 steps, rests 50, runs 150, rests 50, and ends at step 600. With
+no limit a stretch is an epoch. The schedule is worked out from the completed step count alone, so a resumed run
+carries on where it was. The log has one line when the boost turns on, off or ends.
+
+What it leaves alone: regularisation pictures (`reg_dir`), LoRA Isolation's side-by-side pairs, a picture in which no
+face was found, and clips. It needs the parts maps (MediaPipe, built once, as for the region watch); if the parser
+cannot start the boost is off for the run and the log says so. It is refused together with `region_weights`,
+`region_class_weights`, `region_steer`, Hull's `hull_regions: parts` and a `race_parallel` race; a configuration race
+can set it per row. Below 0.75 MP (the smallest size the run trains at) the start check warns: as in Fizgig, a small
+face is a patch or two wide and boosting it teaches pixelation. Unlike Fizgig, which switches it off there, it still runs.
+
+Differences from Fizgig: it boosts the largest detected face's soft oval (its "head" is that oval grown over the hair);
+this boosts the parser's classes of every person in the picture. **Not tested on a real run**: the schedule, the map
+and the refusals have unit tests (`tests/test_elementboost.py`), nothing has trained with it.
+
 ## Region sweeps and held-out photos (experimental)
 
 Sweeps pause training for a few seconds each; with `sweep_async` (3.43.0, never run on real GPUs) they run on the second GPU while training goes on and act up to one interval late, see [More jobs on the second GPU](#more-jobs-on-the-second-gpu-sample_async-maps_async-sweep_async-since-3430).
