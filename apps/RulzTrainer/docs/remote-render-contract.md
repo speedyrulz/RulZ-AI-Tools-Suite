@@ -79,6 +79,9 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
   deadline to give, so that round renders on the instance. In practice step 0 supplies the timing.
 - Remote render is off on a Windows-hosted trainer (`supported_host()` is false on win32): such a run is the user's
   own PC, with no helper to find.
+- MiniMax H3 sample clips on a first / last frame (`sample_start_images`, `RenderJob.start_image` / `end_image`) are
+  never delegated: the pictures are files on the instance. Their sample rounds render on the instance; probes may still
+  go to the helper (probes never carry the pictures).
 - Shadow round: the first probe round after the helper becomes ready is rendered on BOTH: the helper's copy is
   taken when in, the instance renders its own inline (training pauses as today); the instance's scores drive the
   decisions; the helper's pictures go to `remote_render/shadow/`, not the real out_paths. Compare face scores, and if the mean difference exceeds `likeness_noise_band` (scores in percent

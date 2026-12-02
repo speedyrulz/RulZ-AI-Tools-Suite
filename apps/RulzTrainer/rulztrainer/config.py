@@ -1297,7 +1297,8 @@ class TrainConfig:
     keep_checkpoints: int = 0  # rolling number of the step checkpoints (LoRA / LoKr files) to keep; 0 = keep all
     sample_every: int = 250
     sample_prompts: list[str] = field(default_factory=list)
-    sample_start_images: list[str] = field(default_factory=list)  # Wan 2.2 I2V-A14B: the start picture of each sample prompt (by index)
+    sample_start_images: list[str] = field(default_factory=list)  # Wan 2.2 I2V-A14B: the start picture of each sample prompt (by index); MiniMax H3 (FL2VA): the first frame of each sample clip (empty = none)
+    sample_end_images: list[str] = field(default_factory=list)  # MiniMax H3 (FL2VA): the last frame of each sample clip (by index; needs sample_start_images)
     sample_width: int = 1024
     sample_height: int = 1024
     sample_steps: int = 12  # the default MOSS-Image turbo LoRA's (ARCH_TURBO); each family has its own
@@ -1994,6 +1995,7 @@ class TrainConfig:
             self.validate_ltx2()
         if self.family() in WAN22_14B_FAMILIES:
             self.validate_wan22_14b()
+        self.validate_h3_keyframes()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
         self.validate_region_actions()
@@ -2305,6 +2307,56 @@ class TrainConfig:
             value = getattr(self, key)
             if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
                 raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
+
+    def h3_fl2va_base(self) -> bool:
+        """MiniMax H3's FL2VA checkpoint (first / last frame to video) renders the samples: not the Ref2VA one
+        (model_path "...#ref2va", or a diffusion model or sampling model file named *ref2va*)."""
+        if str(self.model_path or "").strip().lower().endswith("#ref2va"):
+            return False
+        files = [self.transformer_file if self.model_source == "files" else "", self.sample_model_path]
+        return not any(f and "ref2va" in Path(str(f)).name.lower() for f in files)
+
+    def validate_h3_keyframes(self) -> None:
+        """MiniMax H3 clip samples that start / end on a picture (rulztrainer.h3.keyframes): sample_start_images (the
+        first frames) and sample_end_images (the last frames, optional), each by sample prompt index. Off while
+        sample_start_images is empty; samples only (probes and training never see them). Refuses only what never
+        worked (end pictures without start pictures, or on another family); start pictures on stills or the Ref2VA
+        base are left out with a warning, so an older config with left-over pictures runs as it did."""
+        for key in ("sample_start_images", "sample_end_images"):
+            value = getattr(self, key)
+            if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+                raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
+        if self.family() != "minimax_h3":
+            if self.sample_end_images:
+                raise ValueError("sample_end_images (the last frame of each sample clip) is for MiniMax H3 (FL2VA) "
+                                 "only: clear it")
+            return
+        if not self.sample_start_images:
+            if self.sample_end_images:
+                raise ValueError("sample_end_images needs sample_start_images: a MiniMax H3 sample clip ends on a "
+                                 "picture only when it also starts on one")
+            return
+        why = self.h3_keyframes_ignored()
+        if why:  # (a config from before 4.31 may carry them, e.g. left from Wan I2V: it runs as it did, text-only)
+            import logging
+
+            logging.getLogger("rulztrainer").warning(
+                "sample_start_images / sample_end_images are ignored on this MiniMax H3 run: %s. The sample clips "
+                "render text-only, as before", why)
+
+    def h3_keyframes_ignored(self) -> str:
+        """Why a MiniMax H3 run with sample_start_images leaves them out ("" when its sample clips use them): stills
+        have no first / last frame, and the Ref2VA base takes reference pictures (not supported yet)."""
+        if self.sample_frames <= 1:
+            return "sample_frames is 1 (a still has no first and last frame; set it above 1 to use them)"
+        if not self.h3_fl2va_base():
+            return "the Ref2VA base takes reference pictures, not first / last frames (pick the FL2VA base to use them)"
+        return ""
+
+    def h3_keyframes_on(self) -> bool:
+        """MiniMax H3 sample clips start (and maybe end) on the given pictures."""
+        return (self.family() == "minimax_h3" and bool(self.sample_start_images)
+                and not self.h3_keyframes_ignored())
 
     def validate_ltx2(self) -> None:
         """LTX-2.3 and LTX-2.5: audio_loss_weight's range, LTX-2.5's model setting (its diffusers repo only), and the
