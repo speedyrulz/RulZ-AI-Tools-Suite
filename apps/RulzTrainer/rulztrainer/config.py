@@ -1299,6 +1299,7 @@ class TrainConfig:
     sample_prompts: list[str] = field(default_factory=list)
     sample_start_images: list[str] = field(default_factory=list)  # Wan 2.2 I2V-A14B: the start picture of each sample prompt (by index); MiniMax H3 (FL2VA): the first frame of each sample clip (empty = none)
     sample_end_images: list[str] = field(default_factory=list)  # MiniMax H3 (FL2VA): the last frame of each sample clip (by index; needs sample_start_images)
+    sample_reference_images: list[str] = field(default_factory=list)  # MiniMax H3 (Ref2VA): each sample clip's reference pictures (by index; one entry per prompt, up to 2 paths separated by ";", "" = none)
     sample_width: int = 1024
     sample_height: int = 1024
     sample_steps: int = 12  # the default MOSS-Image turbo LoRA's (ARCH_TURBO); each family has its own
@@ -1996,6 +1997,7 @@ class TrainConfig:
         if self.family() in WAN22_14B_FAMILIES:
             self.validate_wan22_14b()
         self.validate_h3_keyframes()
+        self.validate_h3_references()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
         self.validate_region_actions()
@@ -2366,8 +2368,57 @@ class TrainConfig:
         if self.sample_frames <= 1:
             return "sample_frames is 1 (a still has no first and last frame; set it above 1 to use them)"
         if not self.h3_fl2va_base():
-            return "the Ref2VA base takes reference pictures, not first / last frames (pick the FL2VA base to use them)"
+            return ("the Ref2VA base takes reference pictures (sample_reference_images), not first / last frames (pick "
+                    "the FL2VA base to use them)")
         return ""
+
+    def h3_reference_lists(self) -> list[list[str]]:
+        """sample_reference_images parsed: per sample prompt (by index) its reference picture paths."""
+        from .h3.reference import parse_reference_entry
+
+        return [parse_reference_entry(e) for e in self.sample_reference_images]
+
+    def validate_h3_references(self) -> None:
+        """MiniMax H3 Ref2VA clip samples on reference pictures (rulztrainer.h3.reference): sample_reference_images,
+        one entry per sample prompt (by index), up to 2 paths separated by ";". Off while empty; samples only.
+        Refuses what never worked (not a list of strings, more than 2 pictures in an entry); entries on stills, on
+        the FL2VA base or on another family are left out with a warning, so a config with left-overs runs as it did."""
+        from .h3.reference import MAX_REFERENCES
+
+        value = self.sample_reference_images
+        if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+            raise ValueError(f"sample_reference_images must be a list of strings (one per sample prompt, paths "
+                             f"separated by ';'), got {value!r}")
+        lists = self.h3_reference_lists()
+        for i, refs in enumerate(lists):
+            if len(refs) > MAX_REFERENCES:
+                raise ValueError(f"sample_reference_images entry {i + 1} names {len(refs)} pictures: at most "
+                                 f"{MAX_REFERENCES} per sample prompt")
+        if not any(lists):
+            return
+        why = self.h3_references_ignored()
+        if why:
+            import logging
+
+            logging.getLogger("rulztrainer").warning(
+                "sample_reference_images are ignored on this run: %s. The samples render as they would without them",
+                why)
+
+    def h3_references_ignored(self) -> str:
+        """Why a run with sample_reference_images leaves them out ("" when its sample clips use them)."""
+        if self.family() != "minimax_h3":
+            return f"they are reference pictures for MiniMax H3 (Ref2VA) sample clips, and this run is {self.family()}"
+        if self.sample_frames <= 1:
+            return ("sample_frames is 1 (the Ref2VA model renders clips: ComfyUI's Reference to Video node makes 5 "
+                    "frames or more; set sample_frames above 1 to use them)")
+        if self.h3_fl2va_base():
+            return ("the FL2VA base takes first / last frames, not reference pictures (pick the Ref2VA base, a model "
+                    "path ending #ref2va or a *ref2va* file, to use them)")
+        return ""
+
+    def h3_references_on(self) -> bool:
+        """MiniMax H3 Ref2VA sample clips render on the given reference pictures."""
+        return any(self.h3_reference_lists()) and not self.h3_references_ignored()
 
     def h3_keyframes_on(self) -> bool:
         """MiniMax H3 sample clips start (and maybe end) on the given pictures."""
