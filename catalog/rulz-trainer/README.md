@@ -3438,7 +3438,7 @@ resumed run stays in the mode it started with.
   person's fused word swapped in (so each person keeps their own class word). To override this, set **Face probe
   prompt** (`probe_face_prompt`) or **Body probe prompt** (`probe_body_prompt`) on the dataset row. Datasets of the
   same person must not set different prompts. A preset picked without a run trigger word reads "the character, ...":
-  since 4.28.1 that becomes each person's fused word. Keep the rest of the run's prompt generic ("a person"), because
+  since 4.29.1 that becomes each person's fused word. Keep the rest of the run's prompt generic ("a person"), because
   every person's copy gets the same words. If the run's prompt names no person and has no "the character", you must
   fill in each person's own prompt.
 - **Per-person tracking.** Each person gets their own 0-100 scale (own step-0 floor and reference ceiling), their own
@@ -4959,10 +4959,10 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
   expert gets about half the run's steps. Set `wan_experts` to `high` or `low` to train one expert alone. Noise levels
   are drawn evenly inside each expert's range (ai-toolkit's method), so `timestep_sampling`, `timestep_shift` and the
   sigma bounds are ignored (the run logs it).
-- **Optimizer.** Use `adamw8bit` (ai-toolkit's choice, and what the wizard and the Optimizer recommend). Keel and
-  Automagic 4 (`keel`, `keel_fb`, `keel3`, `automagic4`) keep ONE sensitivity reference for the whole optimizer, so
-  with `wan_experts: both` (switching every 10 steps) the reference is a permanent blend of the two experts; the effect
-  is unmeasured. The wizard's review step warns about it.
+- **Optimizer.** `adamw8bit` is recommended (ai-toolkit's documented choice; the wizard and the Optimizer suggest it).
+  Keel and Automagic 4 are allowed: each expert's parameter groups are their own reference domain, so they keep a
+  separate sensitivity reference per expert, the idle expert's reference stays untouched, and each expert's first step
+  only measures. Their effect on likeness is still unmeasured.
 - **Resume.** A saved state stores each expert's content fingerprint: it moves between this PC and vast.ai, but
   another expert file is refused, even with `resume_force`.
 - **Frames, I2V and starting points.** Clips run at 16 fps with 4k + 1 frames, and sizes are multiples of 16. For

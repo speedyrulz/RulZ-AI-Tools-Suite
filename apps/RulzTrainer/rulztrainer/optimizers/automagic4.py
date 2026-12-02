@@ -11,7 +11,8 @@ Departures from upstream (ai-toolkit commit 534d462, 2026-10-23), each explained
 1. The lr controller's vote is zero-mean on gradient noise (upstream's climbs 1.6% per step on noise, the
    runaway of ai-toolkit issues #1084 and #1091), and the lr moves at most `max_vote` per step.
 2. Tensors whose gradient is exactly zero (a LoRA down while its up is still zero) do not enter the sensitivity
-   reference, and the reference is one quantile over the whole optimizer, not per param group.
+   reference, and the reference is one quantile over the whole optimizer, not per param group (or one per
+   reference domain: param groups may carry a "ref_domain", e.g. Wan 2.2 A14B's two experts).
 3. A parameter that receives its first gradient late starts at the group's adapted lr, not the start lr.
 4. Execution: parameters of a group that share a shape are updated as one stacked tensor, the sign flips come
    from XORed packed planes and the counts are unpacked one bucket or slab at a time (bounded by
@@ -22,7 +23,7 @@ Departures from upstream (ai-toolkit commit 534d462, 2026-10-23), each explained
 
 import logging
 import math
-from typing import List, Optional
+from typing import Dict, Hashable, List, Optional
 
 import torch
 
@@ -65,8 +66,14 @@ class Automagic4(Automagic3):
     and modulation projections sit in a small group of their own, where a per-group reference would be their
     own sensitivity and the balance would do nothing for exactly the tensors it is meant for.
 
+    Reference domains: a param group may carry ``"ref_domain"`` (any hashable). The groups of one domain share a
+    reference measured over that domain's tensors only and written only into their state; groups without one form
+    the default domain (``_ref``), which is the whole optimizer when no group names a domain. Wan 2.2 A14B puts each
+    expert in a domain of its own, so the idle expert keeps its reference while the other trains. The domains come
+    from the groups the optimizer was built with, also after load_state_dict.
+
     The first step only measures (second moments and the reference): without a reference the sensitive tensors
-    would take a full v3 step.
+    would take a full v3 step. Per domain: a domain's first step only measures, whatever the others do.
 
     lr controller
     -------------
@@ -142,6 +149,9 @@ class Automagic4(Automagic3):
         # A multiplier on this step's update (not on the weight decay), set per step by a subclass (Keel's noise-band
         # weight) and None otherwise; applied after the vote, which a positive gain leaves unchanged.
         self.update_gain: Optional[float] = None
+        # param -> its reference domain, from the groups the caller passed (torch's constructor adds them through
+        # add_param_group, which fills this): it outlives load_state_dict, which replaces the group dicts.
+        self._param_domain: Dict[torch.Tensor, Hashable] = {}
         super().__init__(params, *args, **kwargs)
 
     # ------------------------------------------------------------------ bookkeeping
@@ -153,38 +163,74 @@ class Automagic4(Automagic3):
         # value; they are re-read every step so anything that rewrote them -- the likeness controller, a race
         # moving the state, a relay copying a winner's state -- is seen).
         self._group_lr: List[Optional[torch.Tensor]] = [None] * n
-        # One sensitivity reference for the whole optimizer (0-dim fp32), from the previous step's quantile.
-        self._ref: Optional[torch.Tensor] = None
-        # This step's per-tensor log sensitivities and their quantile weights (numel x alive), [n] tensors.
-        self._sens_log: list = []
-        self._sens_weight: list = []
+        # Each group's reference domain: its "ref_domain" (None, the default domain, without one). The constructor's
+        # grouping wins: the key is put back from _param_domain here, so after load_state_dict (whose group dicts
+        # come from the saved state, which may lack the key -- one saved by 4.27.0 -- or name another domain) the
+        # domains are still the ones the caller built the optimizer with.
+        pd = getattr(self, "_param_domain", None) or {}
+        self._group_domain: List[Hashable] = []
+        for group in self.param_groups:
+            d = next((pd[p] for p in group["params"] if p in pd), None)
+            if d is None:
+                group.pop("ref_domain", None)
+            else:
+                group["ref_domain"] = d
+            self._group_domain.append(d)
+        # One sensitivity reference per domain (0-dim fp32), from the previous step's quantile over that domain's
+        # tensors; _ref (a property) is the default domain's. Domains are bookkept in Python only (no sync).
+        self._refs: Dict[Hashable, torch.Tensor] = {}
+        # This step's per-tensor log sensitivities and their quantile weights (numel x alive), [n] tensors, per domain.
+        self._sens_log: Dict[Hashable, list] = {}
+        self._sens_weight: Dict[Hashable, list] = {}
+        self._last_domain: Hashable = None  # the domain whose tensors stepped last (brake_stats' top-level reference)
+
+    @property
+    def _ref(self) -> Optional[torch.Tensor]:
+        """The default domain's sensitivity reference (the param groups without a ref_domain), None before one."""
+        refs = self.__dict__.get("_refs")
+        return refs.get(None) if refs else None
+
+    @_ref.setter
+    def _ref(self, value: Optional[torch.Tensor]) -> None:
+        if value is None:
+            self._refs.pop(None, None)
+        else:
+            self._refs[None] = value
 
     def _refresh_group_lrs(self) -> None:
-        # Re-read the group lrs and the reference from their per-param mirrors: anything that rewrote the state
+        # Re-read the group lrs and the references from their per-param mirrors: anything that rewrote the state
         # since the last step (the likeness controller, a race parking or moving it, a relay copying a winner's
-        # state) is seen, and a state without a reference (Automagic 3's) gets a measurement-only step. With no
-        # state at all (a fresh optimizer, a relay that started it over) a reference set by inherit_reference
-        # is kept.
-        ref = None
-        seen = False
+        # state) is seen, and a state without a reference (Automagic 3's) gets a measurement-only step. Per domain:
+        # a domain whose params have no state at all (a fresh optimizer, a relay that started it over, an expert
+        # that has not trained yet) keeps a reference set by inherit_reference; one with state but no reference
+        # (state made before its first step) has none and measures first.
+        found: dict = {}
+        seen: set = set()
         for gi, group in enumerate(self.param_groups):
+            d = self._group_domain[gi]
             cur = None
             for p in group["params"]:
                 st = self.state.get(p)
                 if not st:
                     continue
-                seen = True
+                seen.add(d)
                 if cur is None and "lr" in st:
                     cur = st["lr"]
-                if ref is None and isinstance(st.get("sens_ref"), torch.Tensor):
-                    ref = st["sens_ref"]
-                if cur is not None and ref is not None:
+                if d not in found and isinstance(st.get("sens_ref"), torch.Tensor):
+                    found[d] = st["sens_ref"]
+                if cur is not None and d in found:
                     break
             if cur is not None and cur is not self._group_lr[gi]:
                 self._unify_lrs(group, cur)
             self._group_lr[gi] = cur
-        if seen:
-            self._ref = ref
+        for d in seen:
+            if d in found:
+                self._refs[d] = found[d]
+            else:
+                self._refs.pop(d, None)
+        if seen:  # a domain without any state while others have some (its state replaced away, e.g. a race's
+            for d in [d for d in self._refs if d not in seen]:  # follow_leader): it measures first, not on a stale
+                del self._refs[d]  # reference (with no state at all, inherited references are kept)
 
     def _unify_lrs(self, group: dict, first: torch.Tensor) -> None:
         # The mirror tensors were replaced since the last step (a load, a race move, a relay): make the group's
@@ -205,17 +251,31 @@ class Automagic4(Automagic3):
     def inherit_reference(self, other) -> None:
         """Start from another Automagic 4's sensitivity reference (a fine-tune window taking over from the last)
         instead of a measurement-only first step. Safe because the balance only ever shrinks a step; the
-        reference is measured again on this optimizer's first step."""
-        ref = getattr(other, "_ref", None)
-        if ref is not None and not self.state:
-            self._ref = ref.detach().to(torch.float32, copy=True)
+        reference is measured again on this optimizer's first step. Every domain's reference is taken (`other`
+        may also be trainer.optimizer_carry's stand-in, or anything with only a `_ref`: the default domain's)."""
+        if self.state:
+            return
+        refs = getattr(other, "_refs", None)
+        if not isinstance(refs, dict):
+            ref = getattr(other, "_ref", None)
+            refs = {} if ref is None else {None: ref}
+        for d, ref in refs.items():
+            if ref is not None:
+                self._refs[d] = ref.detach().to(torch.float32, copy=True)
 
     def add_param_group(self, param_group: dict) -> None:
         super().add_param_group(param_group)
+        d = param_group.get("ref_domain")
+        for p in param_group["params"]:
+            if d is None:
+                self._param_domain.pop(p, None)
+            else:
+                self._param_domain[p] = d
         if hasattr(self, "_group_lr"):  # after construction: size the per-group lists for the new group
-            ref = self._ref
+            refs, last = dict(self._refs), self._last_domain
             self._rebuild_group_index()
-            self._ref = ref  # an inherited reference survives (the refresh re-reads it when there is state)
+            self._refs.update(refs)  # an inherited reference survives (the refresh re-reads it when there is state)
+            self._last_domain = last
             self._refresh_group_lrs()
 
     def _element_gain(self, p: torch.Tensor, i0: int = 0, i1: Optional[int] = None) -> Optional[torch.Tensor]:
@@ -235,8 +295,9 @@ class Automagic4(Automagic3):
             # parent seeds group["lr"], which never moves, and the two would then stay a fixed ratio apart.
             st["lr"] = cur.detach().to(p.device, torch.float32, copy=True).clamp_(min=group["min_lr"],
                                                                                 max=group["max_lr"])
-        if self._ref is not None:
-            st["sens_ref"] = self._ref.to(p.device, copy=True)
+        ref = self._refs.get(self._group_domain[gi]) if gi is not None else self._ref  # the param's domain's
+        if ref is not None:
+            st["sens_ref"] = ref.to(p.device, copy=True)
 
     # ------------------------------------------------------------------ helpers
 
@@ -376,15 +437,19 @@ class Automagic4(Automagic3):
         for st in states:
             st["step"] = step
         bias_corr = 1.0 - beta2 ** step
-        self._sens_log.append(log_v.mul_(0.5).sub_(0.5 * math.log(bias_corr)))
-        self._sens_weight.append(alive.to(torch.float64).mul_(float(numel)))
-        if self._ref is None:
-            if n == 1:  # measurement-only first step (no reference yet)
+        domain = self._group_domain[gi]
+        self._sens_log.setdefault(domain, []).append(log_v.mul_(0.5).sub_(0.5 * math.log(bias_corr)))
+        self._sens_weight.setdefault(domain, []).append(alive.to(torch.float64).mul_(float(numel)))
+        ref = self._refs.get(domain)
+        if ref is None:
+            # measurement-only first step of the domain (no reference yet): the second moments and the step count
+            # move; the sign history, the lr vote, the element gain and the weights do not
+            if n == 1:
                 p0.grad = None
             return
 
         # The v3 update (grad / sqrt(v), RMS clip, element clamp) times the balance, in place on the gradient.
-        kbal = self._ref.to(grad.device) * math.sqrt(bias_corr)
+        kbal = ref.to(grad.device) * math.sqrt(bias_corr)
         if v_eps is None:
             r = (row / row.mean(dim=-1, keepdim=True)).rsqrt_().unsqueeze(-1)
             c = col.unsqueeze(-2).rsqrt()
@@ -485,12 +550,14 @@ class Automagic4(Automagic3):
         log_v = row.log().mean() - row.mean().log() + col.log().mean()
         st["step"] += 1
         bias_corr = 1.0 - beta2 ** st["step"]
-        self._sens_log.append(log_v.mul_(0.5).sub_(0.5 * math.log(bias_corr)).reshape(1))
-        self._sens_weight.append(alive.to(torch.float64).mul_(float(numel)).reshape(1))
-        if self._ref is None:
+        domain = self._group_domain[gi]
+        self._sens_log.setdefault(domain, []).append(log_v.mul_(0.5).sub_(0.5 * math.log(bias_corr)).reshape(1))
+        self._sens_weight.setdefault(domain, []).append(alive.to(torch.float64).mul_(float(numel)).reshape(1))
+        ref = self._refs.get(domain)
+        if ref is None:  # the domain's measurement-only first step
             p.grad = None
             return
-        kbal = self._ref.to(grad.device) * math.sqrt(bias_corr)
+        kbal = ref.to(grad.device) * math.sqrt(bias_corr)
         r = (row / row.mean()).rsqrt_()
         c = col.rsqrt()
         # pass 1: the update's RMS over the whole tensor (the trust-region clip is per tensor)
@@ -622,45 +689,63 @@ class Automagic4(Automagic3):
                 torch._foreach_copy_(mirrors, [src] * len(mirrors))
 
     def _update_reference(self) -> None:
-        # Numel-weighted quantile of this step's per-tensor log sensitivities over the tensors that had a
-        # gradient; stays on the device (no sync). A step without any live tensor keeps the previous reference.
+        # Per reference domain that stepped: the numel-weighted quantile of this step's per-tensor log
+        # sensitivities over the domain's tensors that had a gradient; stays on the device (no sync). A step
+        # without any live tensor of the domain keeps its previous reference. Only the domain's own params get the
+        # new value as "sens_ref"; a domain that did not step keeps its reference and its mirrors as they were.
         if not self._sens_log:
             return
-        dev = self._sens_log[0].device
-        vals = torch.cat([t if t.device == dev else t.to(dev) for t in self._sens_log])
-        weights = torch.cat([w if w.device == dev else w.to(dev) for w in self._sens_weight])
-        self._sens_log = []
-        self._sens_weight = []
-        order = vals.argsort()
-        cum = weights[order].cumsum(0)
-        total = cum[-1:]
-        pos = torch.searchsorted(cum, total * self.sensitivity_quantile).clamp_(max=vals.numel() - 1)
-        new = vals[order][pos].squeeze(0).exp_()
-        if self._ref is None:
-            if not bool(total.squeeze(0) > 0):  # nothing alive yet: measure again (a sync only before a reference)
-                return
-        else:
-            new = torch.where(total.squeeze(0) > 0, new, self._ref.to(dev))
-        self._ref = new
-        by_dev: dict = {}
-        for group in self.param_groups:
-            for p in group["params"]:
-                st = self.state.get(p)
-                if not st:
+        logs, wts = self._sens_log, self._sens_weight
+        self._sens_log = {}
+        self._sens_weight = {}
+        for domain, sl in logs.items():
+            dev = sl[0].device
+            vals = torch.cat([t if t.device == dev else t.to(dev) for t in sl])
+            weights = torch.cat([w if w.device == dev else w.to(dev) for w in wts[domain]])
+            order = vals.argsort()
+            cum = weights[order].cumsum(0)
+            total = cum[-1:]
+            pos = torch.searchsorted(cum, total * self.sensitivity_quantile).clamp_(max=vals.numel() - 1)
+            new = vals[order][pos].squeeze(0).exp_()
+            prev = self._refs.get(domain)
+            if prev is None:
+                if not bool(total.squeeze(0) > 0):  # nothing alive yet: measure again (a sync only before a reference)
                     continue
-                cur = st.get("sens_ref")
-                if cur is None:
-                    st["sens_ref"] = new.to(p.device, copy=True)
-                else:
-                    by_dev.setdefault(cur.device, []).append(cur)
-        for d, mirrors in by_dev.items():
-            src = new if new.device == d else new.to(d)
-            torch._foreach_copy_(mirrors, [src] * len(mirrors))
+            else:
+                new = torch.where(total.squeeze(0) > 0, new, prev.to(dev))
+            self._refs[domain] = new
+            self._last_domain = domain  # (a domain that only measured nothing alive has no reference: not it)
+            by_dev: dict = {}
+            for gi, group in enumerate(self.param_groups):
+                if self._group_domain[gi] != domain:
+                    continue
+                for p in group["params"]:
+                    st = self.state.get(p)
+                    if not st:
+                        continue
+                    cur = st.get("sens_ref")
+                    if cur is None:
+                        st["sens_ref"] = new.to(p.device, copy=True)
+                    else:
+                        by_dev.setdefault(cur.device, []).append(cur)
+            for d, mirrors in by_dev.items():
+                src = new if new.device == d else new.to(d)
+                torch._foreach_copy_(mirrors, [src] * len(mirrors))
 
     def get_learning_rates(self) -> List[float]:
         self._refresh_group_lrs()  # the mirrors may have been replaced since the last step (a race relay)
         return [float(t) if t is not None else float(group["lr"])
                 for t, group in zip(self._group_lr, self.param_groups)]
+
+    def _top_reference(self) -> Optional[torch.Tensor]:
+        """brake_stats' top-level reference: the default domain's, else the last-stepped domain's, else the first
+        domain's (in group order) that has one; None when no domain has a reference."""
+        ref = self._refs.get(None)
+        if ref is None:
+            ref = self._refs.get(self._last_domain)
+        if ref is None:
+            ref = next((self._refs[d] for d in self._group_domain if d in self._refs), None)
+        return ref
 
     @torch.no_grad()
     def brake_stats(self) -> Optional[dict]:
@@ -669,10 +754,15 @@ class Automagic4(Automagic3):
         state_dict are untouched). The group lr alone sits at its cap while the weights move by lr x balance.
         Returns {"lr", "lr_working", "mean_balance", "braked_share", "reference", "groups": [per group: lr,
         lr_working, mean_balance, braked_share, reference]} (element-weighted; lr and lr_working are the means over
-        groups), or None before the first measured step. One GPU sync per group: call it every few steps."""
-        if self._ref is None:
+        groups), or None before the first measured step. One GPU sync per group: call it every few steps.
+
+        Each group's "reference" is its own params' (so its domain's). The top-level "reference" is the default
+        domain's (groups without a ref_domain) when it has one, else the reference of the domain that stepped last
+        (Wan 2.2 A14B: the expert training now), else the first domain's in group order that has one."""
+        lrs = self.get_learning_rates()  # (refreshes the references from the mirrors first: a relay may have moved them)
+        top = self._top_reference()
+        if top is None:
             return None
-        lrs = self.get_learning_rates()
         slab_elems = self.bucket_elems or (1 << 24)
         groups = []
         for group, lr in zip(self.param_groups, lrs):
@@ -715,7 +805,8 @@ class Automagic4(Automagic3):
         k = max(1, len(groups))
         total = sum(g.get("_n", 0) for g in groups)
         out = {"lr": sum(g["lr"] for g in groups) / k, "lr_working": sum(g["lr_working"] for g in groups) / k,
-               "reference": float(self._ref), "groups": [{a: v for a, v in g.items() if a != "_n"} for g in groups]}
+               "reference": float(top),
+               "groups": [{a: v for a, v in g.items() if a != "_n"} for g in groups]}
         out["mean_balance"] = (sum(g["mean_balance"] * g.get("_n", 0) for g in groups) / total) if total else 1.0
         out["braked_share"] = (sum(g["braked_share"] * g.get("_n", 0) for g in groups) / total) if total else 0.0
         return out

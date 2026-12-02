@@ -30,7 +30,7 @@ facts:
   - text: "Wan 2.2 A14B refuses block swap, compile, kept blocks, model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights/watch/steer/sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain, keel_fb/keel3_fb/hull, LoRA Isolation, block audit, activation offload, self-training, region and identity features, reward steps and text-embedder training; Test LoRAs, soup, post-hoc EMA and the noise check do not take A14B LoRAs yet."
     confidence: DOC
     sources: [trainer_wan14b]
-  - text: "Timestep sampling, shift and sigma bounds are ignored for Wan 2.2 A14B (noise levels are drawn uniformly inside each expert's range; the run logs it). Keel and Automagic 4 keep one sensitivity reference for the whole optimizer, so with both experts it is a permanent blend of the two (effect unmeasured); adamw8bit is ai-toolkit's choice."
+  - text: "Timestep sampling, shift and sigma bounds are ignored for Wan 2.2 A14B (noise levels are drawn uniformly inside each expert's range; the run logs it). Keel and Automagic 4 keep a separate sensitivity reference per expert and each expert's first step only measures (effect on likeness unmeasured); adamw8bit is ai-toolkit's documented choice."
     confidence: DOC
     sources: [ai_toolkit, trainer_wan14b]
   - text: "In files mode give both expert files or neither (the untrained expert still renders its half of each sample). The diffusers experts are fp32 on disk, about 57 GB each. Resume checks each expert's content fingerprint: a state moves between this PC and vast.ai, but another expert file is refused even with resume_force."
@@ -44,7 +44,7 @@ base:
   lora_rank: {value: 32, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
   lora_alpha: {value: 32.0, why: "ai-toolkit's Wan 2.2 A14B example default (equals rank); untested here.", confidence: DOC, sources: [ai_toolkit]}
   learning_rate: {value: 1.0e-4, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
-  optimizer: {value: adamw8bit, why: "ai-toolkit's choice for Wan 2.2 A14B. Keel and Automagic 4 keep one sensitivity reference for the whole optimizer, so with both experts (switching every 10 steps) it would be a permanent blend of the two (effect unmeasured). Untested on this model here.", confidence: GUESS, sources: [ai_toolkit, trainer_wan14b]}
+  optimizer: {value: adamw8bit, why: "ai-toolkit's documented choice for Wan 2.2 A14B. Keel is allowed and keeps a sensitivity reference per expert (each expert's first step only measures), but is untested on A14B.", confidence: GUESS, sources: [ai_toolkit, trainer_wan14b]}
   wan_experts: {value: both, why: "Trains a LoRA for both the high-noise and low-noise experts, alternating.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
   expert_switch_every: {value: 10, why: "ai-toolkit's default: 10 optimizer steps on one expert before switching to the other.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
   resolutions: {value: [0.25], why: "512 squared pixels (multiples of 16), matching ai-toolkit's example; untested here.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
