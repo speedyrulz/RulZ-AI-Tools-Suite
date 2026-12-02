@@ -1226,6 +1226,16 @@ files (and the ones it resumed from): a job name used again no longer makes each
 higher-numbered files, and a fresh run leaves an earlier run's files alone. The WebUI's *Checkpoints to keep* field is
 in Saving & samples.
 
+**Keep newest N for a finished run.** On the Previous Runs tab, tick one run and press *Keep newest N...*, give a number
+and confirm the dialog, which says how many files and GB will be moved. The step checkpoints beyond the newest N of each
+set (named as above, with a fine-tune's `_r<rank>` files and a Wan expert pair going together) are moved, not deleted,
+into `_trimmed_<YYYYmmdd-HHMMSS>/` inside the job folder: Linux, Docker and vast.ai have no Recycle Bin. Delete that
+folder to free the space, or move the files back. The final file, the best files (`_best`, `_best_face`, `_best_body`,
+`_holdout_best`), the state folders and every file that is not a step checkpoint stay. A job that is running or waiting
+in the queue is refused. The logic is `rulztrainer/trim.py` (`trim_checkpoints`, which also gives a dry-run plan). It
+counts every step file in the folder, so for a job name used again the older run's files are counted too. Not tried in the
+WebUI on a real run yet.
+
 **What a saved file's metadata says (since 4.7.0).** Every LoRA, LoKr and extracted fine-tune file carries the
 standard kohya `ss_*` training keys (`ss_seed`, `ss_learning_rate`, `ss_lr_scheduler`, `ss_optimizer`,
 `ss_max_train_steps`, `ss_batch_size_per_device`, `ss_gradient_accumulation_steps`, `ss_resolution`,
@@ -3520,6 +3530,12 @@ along with the likeness. `finetune: true` trains the target layers' own weights 
 Fizgig measured on Krea 2: a LoRA *extracted* from a fine-tune beat one *trained* at the same rank on the same
 dataset, and rank 64 was indistinguishable from the full 26 GB checkpoint at about 0.5 GB. The full-rank phase does
 the work; extraction is one SVD per layer. Unmeasured here.
+
+**Learning rate in the wizard.** A fine-tune is recommended 1e-5 with Adafactor, except Z-Image and MiniMax-H3-Image,
+which get 5e-5 with Adafactor (also after Fizgig; the Train tab's check does not warn about those two). For
+MiniMax-H3-Image, Fizgig's pod test (a 53-photo person set at 0.25 MP) found 3e-5 kept the pictures clean but barely
+moved the face in 6 epochs, and 5e-5 had the face by epoch 4: 5e-5 is its Fine-tune preset. Not tested in RulZ AI
+Trainer. A LoRA on that model is not changed.
 
 **How it fits one card.** The model stays as it was loaded (its int8 / nvfp4 trunk, or bf16). The target layers (the
 same `lora_targets` / `lora_blocks` / `train_text_embedder` as a LoRA's) are grouped into *components*, one Linear

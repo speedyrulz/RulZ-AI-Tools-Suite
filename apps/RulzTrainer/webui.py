@@ -8611,6 +8611,9 @@ def epochs_reason(steps: int, per_epoch: float, aim: int, per_step: int = 1) -> 
 
 # Fizgig's Z-Image fine-tune rate: the wizard recommends it, so the start check does not warn about it
 ZIMAGE_FINETUNE_LR = 5e-5
+# after Fizgig: MiniMax-H3-Image's fine-tune preset (families/minimax_image.py ft_learning_rate=5e-5, Adafactor): its pod
+# test (53-photo person set, 0.25 MP) found 3e-5 kept quality but barely moved the face by epoch 6. Untested here.
+H3_IMAGE_FINETUNE_LR = 5e-5
 
 
 def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict], data: dict | None,
@@ -8642,6 +8645,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
     zi_note = " (Fizgig's measurement, not RulZ's)"
+    h3_image = cfg.arch_name() == "minimax_h3_image"
     moss = cfg.arch_name() == "moss_image"
     character = goal == "character"
     ideo_character = ideo and character and not cfg.finetune  # Ideogram 4's community character setup
@@ -8867,6 +8871,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["optimizer"] = ("adafactor", "Adafactor, as Fizgig fine-tunes Z-Image: a much smaller state than AdamW"
                               + (". Train Z-Image (Base) for a fine-tune: a fine-tuned Turbo loses its 8-step "
                                  "behaviour" if zi_turbo else ""))
+        if h3_image:  # after Fizgig's MiniMax H3 Image Fine-tune preset
+            r["learning_rate"] = (H3_IMAGE_FINETUNE_LR, "Fizgig's pod test of an H3 Image fine-tune: 3e-5 kept the "
+                                  "pictures clean but barely moved a face in 6 epochs; 5e-5 had the face by epoch 4 "
+                                  "(its preset, with Adafactor). Not tested in RulZ AI Trainer yet")
+            r["optimizer"] = ("adafactor", "Adafactor, as Fizgig's MiniMax H3 Image Fine-tune preset: a much smaller "
+                                           "state than AdamW")
     else:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory")
         if cfg.optimizer not in AUTOMAGIC:  # it sets its own rate per layer type
@@ -9458,6 +9468,9 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         lo, hi = LR_USUAL[kind]
         if cfg.finetune and cfg.arch_name() == "zimage" and abs(cfg.learning_rate - ZIMAGE_FINETUNE_LR) < 1e-12:
             pass  # the wizard's own Z-Image fine-tune rate (Fizgig's), not a mistake
+        elif (cfg.finetune and cfg.arch_name() == "minimax_h3_image"
+              and abs(cfg.learning_rate - H3_IMAGE_FINETUNE_LR) < 1e-12):
+            pass  # the wizard's own H3 Image fine-tune rate (Fizgig's preset), not a mistake
         elif not lo / 3 <= cfg.learning_rate <= hi * 3:
             usual = f"{lo:g}" if lo == hi else f"{lo:g} to {hi:g}"
             out.append(f"Learning rate {cfg.learning_rate:g} is well outside the usual {usual} for "
@@ -14580,6 +14593,58 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             history.delete_runs([r["id"] for r in picked])
             reload(True)
 
+    async def trim_run():
+        """Keep newest N of the one ticked run's step checkpoints (rulztrainer/trim.py): the older ones are moved into
+        the job folder's _trimmed_<time>/ folder after a confirmation that says how many files and GB."""
+        from rulztrainer import trim
+
+        picked = selected_runs()
+        if len(picked) != 1:
+            ui.notify("Tick one run to trim its checkpoints.", type="warning")
+            return
+        rec = picked[0]
+        job_dir = history_job_dir(rec, state["runs"])
+        name = history_label(rec)
+        if job_dir is None:
+            ui.notify(f"{name}: its job folder is gone or holds a later run, so there is nothing to trim.",
+                      type="warning")
+            return
+        with ui.dialog() as ask, ui.card().classes("w-96"):
+            ui.label(f"Keep newest N checkpoints of {name}").classes("text-base")
+            hint("The step checkpoints (job_000250.safetensors and the files beside it) older than the newest N are "
+                 "moved, not deleted. The final file, the best files and the training states stay.")
+            keep_n = ui.number("Keep newest", value=5, min=1, precision=0).props("dense outlined").classes("w-full")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: ask.submit(None)).props("flat")
+                ui.button("Next", on_click=lambda: ask.submit(keep_n.value)).props("unelevated")
+        n = await ask
+        ask.delete()
+        if n is None:
+            return
+        plan = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(), True)
+        if plan.refused:
+            ui.notify(f"{name}: {plan.refused}", type="warning", multi_line=True)
+            return
+        if not plan.move:
+            ui.notify(f"{name}: {plan.summary()}", type="info")
+            return
+        with ui.dialog() as sure, ui.card().classes("w-96"):
+            ui.label(f"Move {plan.count} file(s), {plan.gb:.2f} GB?").classes("text-base")
+            ui.label(f"They go into {job_dir / plan.target.name}. Nothing is deleted: delete that folder when you "
+                     f"want the space back, or move the files back to undo. The newest {int(n)} checkpoint(s) of "
+                     "each set stay.").classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: sure.submit(False)).props("flat")
+                ui.button("Move", on_click=lambda: sure.submit(True)).props("unelevated")
+        ok = await sure
+        sure.delete()
+        if not ok:
+            return
+        # asked again at the moment of the move: a run may have started while the dialog was open
+        done = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(), False)
+        ui.notify(f"{name}: {done.summary()}", type="negative" if done.refused else "positive", multi_line=True)
+        refresh_files()
+
     with card():
         with ui.row().classes("w-full items-center gap-4"):
             with ui.column().classes("gap-1 flex-1 min-w-[16rem]"):
@@ -14705,6 +14770,10 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                                             "with the order shuffled and the names hidden, and vote for the better "
                                             "one. Your votes are tallied under Your votes."), 1)
             refresh_again_buttons(0)
+            ui.button("Keep newest N...", icon="content_cut", on_click=trim_run).props("flat dense") \
+                .tooltip("Moves the older step checkpoints of the one ticked run into a _trimmed_<time> folder in its "
+                         "job folder, after asking. Nothing is deleted; delete that folder to free the space. The "
+                         "final file, the best files and the training states stay. Not for a running or queued job.")
             ui.button("Remove from history", icon="delete", on_click=delete).props("flat dense color=negative")
             ui.button("Clear ticks", icon="deselect",
                       on_click=lambda: (setattr(table, "selected", []), table.update(), draw())).props("flat dense")
