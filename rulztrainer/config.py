@@ -291,6 +291,15 @@ def family_named_in(text: str) -> str | None:
     # Wan-AI/Wan2.2-TI2V-5B(-Diffusers), wan2.2_ti2v_5B_fp16.safetensors: the last path part only, with "ti2v" or a
     # word "5b" in it, so a 14B file (wan2.2_t2v_14B_a5b3) or a 5B folder's other files are not the 5B by name
     wan_name = re.split(r"[\\/]", hint.rstrip("\\/"))[-1]
+    # Wan-AI/Wan2.2-T2V-A14B-Diffusers, Wan2.2-I2V-A14B, wan2.2_t2v_high_noise_14B_fp16.safetensors, ..._low_noise_...:
+    # "a14b" or a "high_noise" / "low_noise" expert file, with t2v or i2v (the last path part only; a plain
+    # wan2.2_t2v_14B name says neither and names no family)
+    if re.search(r"wan[-_ ]?2[._-]?2", wan_name) and (
+            re.search(r"(?<![0-9a-z])a14b(?![0-9a-z])", wan_name) or re.search(r"(?:high|low)[-_ ]?noise", wan_name)):
+        if re.search(r"(?<![0-9a-z])i2v", wan_name):
+            return "wan22_14b_i2v"
+        if re.search(r"(?<![0-9a-z])t2v", wan_name):
+            return "wan22_14b"
     if re.search(r"wan[-_ ]?2[._-]?2", wan_name) and re.search(r"ti2v|(?<![0-9a-z])5b(?![0-9a-z])", wan_name):
         return "wan22_5b"
     if re.search(r"(^|[^a-z0-9])pan[-_ ]?2", hint):  # IFM/PAN2, PAN2_nvfp4.safetensors, pan2_int8.safetensors
@@ -322,6 +331,10 @@ def sampling_file_family(key: str, value: str) -> str | None:
     if value in ("", "auto"):
         return None
     name = family_named_in(Path(value).name)
+    if name is None and Path(value).name.lower() in ("high_noise_model.safetensors", "low_noise_model.safetensors"):
+        # lightx2v's Wan 2.2 Lightning LoRAs name only their expert; the model is in the folder
+        # (Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/low_noise_model.safetensors)
+        name = family_named_in(Path(value).parent.name)
     return name or (family_named_in(value) if key == "sample_model_path" else None)
 
 
@@ -604,6 +617,57 @@ COMFY_TEXT_ENCODER_QUANTS["wan22_5b"] = ("bf16", "fp8_scaled", "int8_convrot")
 COMFY_VAE_FILES["wan22_5b"] = "split_files/vae/wan2.2_vae.safetensors"
 COMFY_DEFAULT_QUANT["wan22_5b"] = "bf16"
 
+# Wan 2.2 A14B (Wan-AI, Apache-2.0, not gated; rulztrainer.wan22): text-to-video and image-to-video models of two 14B
+# experts, a high-noise one for sigma >= the boundary (0.875 T2V, 0.9 I2V) and a low-noise one below it, on the Wan 2.1
+# VAE (16 channels, 8x) with the 5B's UMT5-XXL. Both experts train in one run (a pair, one LoRA each; the trainer swaps
+# them) or one alone (wan_experts). Full sampling is Wan's own: 40 steps, T2V shift 12 and CFG 4 (high) / 3 (low), I2V
+# shift 5 and CFG 3.5 / 3.5; with lightx2v's Lightning LoRA pair (Apache-2.0, rank 64, a LoRA per expert) 4 steps at CFG 1
+# on shift 5, the high expert for the first two steps and the low one for the last two (the boundary does that).
+# Single files: Comfy-Org's wan2.2_{t2v,i2v}_{high,low}_noise_14B_{fp16,fp8_scaled}.safetensors (28.6 / 14.3 GB each),
+# wan_2.1_vae.safetensors (254 MB); the text encoder files are the 5B's.
+WAN22_14B_FAMILIES = ("wan22_14b", "wan22_14b_i2v")
+MODEL_PRESETS["Wan 2.2 T2V-A14B"] = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+MODEL_PRESETS["Wan 2.2 I2V-A14B"] = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+ARCH_NAMES += WAN22_14B_FAMILIES
+WAN_EXPERTS = ("both", "high", "low")
+WAN22_14B_BOUNDARY = {"wan22_14b": 0.875, "wan22_14b_i2v": 0.9}  # model_index.json boundary_ratio
+WAN22_14B_FULL_SHIFT = {"wan22_14b": 12.0, "wan22_14b_i2v": 5.0}
+WAN22_14B_FULL_CFG = {"wan22_14b": (4.0, 3.0), "wan22_14b_i2v": (3.5, 3.5)}  # (high, low)
+for _fam in WAN22_14B_FAMILIES:
+    ARCH_DEFAULT_TARGETS[_fam] = _CORE_TARGETS
+    ARCH_FULL_SAMPLE[_fam] = (40, WAN22_14B_FULL_CFG[_fam][0])
+    COMFY_REPOS[_fam] = "Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+    COMFY_DIFFUSION_QUANTS[_fam] = ("bf16", "fp8_scaled")
+    COMFY_QUANT_NAMES[_fam] = {"bf16": "fp16", "fp8_scaled": "fp8_scaled"}  # (Comfy-Org names its bf16 file fp16)
+    COMFY_TEXT_ENCODER_FILES[_fam] = COMFY_TEXT_ENCODER_FILES["wan22_5b"]
+    COMFY_TEXT_ENCODER_QUANTS[_fam] = COMFY_TEXT_ENCODER_QUANTS["wan22_5b"]
+    COMFY_VAE_FILES[_fam] = "split_files/vae/wan_2.1_vae.safetensors"
+    COMFY_DEFAULT_QUANT[_fam] = "fp8_scaled"  # the default model_file_quant (int8_convrot) has no file: the half-size one
+# the two files of each family, per expert ({expert} high | low, {quant} fp16 | fp8_scaled), for comfy_files
+WAN22_14B_FILES = {"wan22_14b": "split_files/diffusion_models/wan2.2_t2v_{expert}_noise_14B_{quant}.safetensors",
+                   "wan22_14b_i2v": "split_files/diffusion_models/wan2.2_i2v_{expert}_noise_14B_{quant}.safetensors"}
+for _repo, _fam in (("Wan-AI/Wan2.2-T2V-A14B-Diffusers", "wan22_14b"), ("Wan-AI/Wan2.2-I2V-A14B-Diffusers", "wan22_14b_i2v")):
+    COMFY_DIFFUSION_FILES[_repo] = WAN22_14B_FILES[_fam]
+# lightx2v/Wan2.2-Lightning (Apache-2.0): a 4-step LoRA per expert, rank 64, ComfyUI key names (diffusion_model.blocks...
+# .lora_down / .lora_up / .alpha), 1.23 GB each. turbo_lora is the high-noise file and turbo_lora_2 the low-noise one
+WAN22_LIGHTNING_REPO = "lightx2v/Wan2.2-Lightning"
+WAN22_LIGHTNING = {
+    "wan22_14b": {"high": "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/high_noise_model.safetensors",
+                  "low": "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/low_noise_model.safetensors"},
+    "wan22_14b_i2v": {"high": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors",
+                      "low": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"}}
+for _fam in WAN22_14B_FAMILIES:
+    ARCH_TURBO[_fam] = {"repo": WAN22_LIGHTNING_REPO, "file": WAN22_LIGHTNING[_fam]["high"],
+                        "file_2": WAN22_LIGHTNING[_fam]["low"], "strength": 1.0, "steps": 4, "cfg": 1.0,
+                        "shift": 5.0}
+    ARCH_SAMPLE_DEFAULTS[_fam] = (ARCH_TURBO[_fam]["steps"], ARCH_TURBO[_fam]["cfg"])
+# Weight sizes in GB, ESTIMATES (14.3 B parameters per expert, one expert on the GPU at a time: bf16 28.6, int8 14.3,
+# nvfp4 about 8 at 4.5 bits a weight); UMT5-XXL as the 5B's; the Wan 2.1 VAE 0.25
+WAN22_14B_PARAMS = 14.3e9
+WAN22_14B_MEMORY_GB = {"transformer": {"bf16": 28.6, "int8": 14.3, "nvfp4": 8.0},
+                       "text_encoder": {"bf16": 11.4, "fp8": 6.7, "int8": 5.7},
+                       "vae": 0.25}
+
 # LTX-2.3 (Lightricks, rulztrainer.ltx2): the 22B text-to-video + audio model. Lightricks/LTX-2.3's all-in-one file
 # (ltx-2.3-22b-dev.safetensors, bf16 46.1 GB; Lightricks/LTX-2.3-fp8's fp8 file 29.1 GB) holds the transformer, the
 # text connectors, the video and audio VAEs and the vocoder, so vae_file can stay empty (the same file). The Gemma 3 12B
@@ -687,6 +751,11 @@ ARCH_RUN_DEFAULTS: dict[str, dict] = {
              "timestep_sampling": "reference"},
 }
 ARCH_RUN_DEFAULTS["ltx25"] = ARCH_RUN_DEFAULTS["ltx2"]  # LTX-2.5: the same example (Lightricks' LTX-2.x trainer)
+# Wan 2.2 A14B: ai-toolkit's 14B example (train_lora_wan22_14b_24gb.yaml: rank 32, lr 1e-4, 33-frame clips at 16 fps on
+# the VAE's 4k + 1 grid); 512 px (a multiple of the 16 px bucket grid), samples 832 x 480 (Wan's own size)
+ARCH_RUN_DEFAULTS["wan22_14b"] = {"resolution": 512, "video_resolution": 0, "sample_width": 832, "sample_height": 480,
+                                  "sample_frames": 33, "lora_rank": 32, "lora_alpha": 32.0, "learning_rate": 1e-4}
+ARCH_RUN_DEFAULTS["wan22_14b_i2v"] = ARCH_RUN_DEFAULTS["wan22_14b"]
 
 # Weight sizes in GB, ESTIMATES (from the parameter counts, not measured on a run): Wan 2.2 TI2V-5B's DiT is 5.0B
 # parameters (bf16 about 10 GB, int8 about 5 GB, nvfp4 about 3 GB at about 4.5 bits a weight); UMT5-XXL's encoder about
@@ -713,7 +782,8 @@ VIDEO_ARCHS = VIDEO_FAMILIES  # (defined in capabilities.py, with the rest of wh
 # the whole LoRA, batches of photos its feed-forward layers only (still_lora_targets; his "very experimental" mixed
 # recipe). Video only: the whole LoRA on every block.
 STILL_FFN_TARGETS = ("ffn_up_gate", "ffn_down")
-VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49, "wan22_5b": 49, "ltx2": 49, "ltx25": 49}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1, 8k + 1)
+VIDEO_PRESET_FRAMES = {"minimax_h3": 39, "pan2": 49, "wan22_5b": 49, "ltx2": 49, "ltx25": 49,
+                       "wan22_14b": 33, "wan22_14b_i2v": 33}  # about 2 s at 24 fps, on each VAE's frame grid (17n + 5, 4k + 1, 8k + 1)
 VIDEO_DATA_PRESETS = {"video": "Video only", "photos": "Photos only", "mixed": "Photos + video (mixed)"}
 
 
@@ -944,6 +1014,9 @@ class TrainConfig:
     model_path: str = "OpenMOSS-Team/MOSS-Image-Base"  # HF repo id or local dir with transformer/ text_encoder/ vae/
     models_dir: str = "models"  # where HF repos are downloaded
     transformer_file: str = ""  # model_source=files: ComfyUI diffusion_models/*.safetensors (bf16, fp8, int8, nvfp4)
+    transformer_file_2: str = ""  # Wan 2.2 A14B, model_source=files: the LOW-noise expert (transformer_file is the high one)
+    wan_experts: str = "both"  # Wan 2.2 A14B: which expert(s) train: both (a LoRA each, alternating) | high | low
+    expert_switch_every: int = 10  # Wan 2.2 A14B, wan_experts both: optimizer steps on one expert before the other (ai-toolkit's)
     text_encoder_file: str = ""  # model_source=files: ComfyUI text_encoders/*.safetensors (Qwen3.5-9B)
     vae_file: str = ""  # model_source=files: ComfyUI vae/*.safetensors (Flux2 VAE)
     tokenizer_path: str = ""  # model_source=files: dir with tokenizer_config.json; empty = auto-download
@@ -1217,6 +1290,7 @@ class TrainConfig:
     keep_checkpoints: int = 0  # rolling number of the step checkpoints (LoRA / LoKr files) to keep; 0 = keep all
     sample_every: int = 250
     sample_prompts: list[str] = field(default_factory=list)
+    sample_start_images: list[str] = field(default_factory=list)  # Wan 2.2 I2V-A14B: the start picture of each sample prompt (by index)
     sample_width: int = 1024
     sample_height: int = 1024
     sample_steps: int = 12  # the default MOSS-Image turbo LoRA's (ARCH_TURBO); each family has its own
@@ -1230,6 +1304,8 @@ class TrainConfig:
     sample_skip_layer: int = 22  # negative-branch skip layer; -1 disables
     turbo_lora: str = "auto"  # a LoRA (e.g. an 8-step distill) applied only while sampling: auto = the model family's
     #                            turbo LoRA (ARCH_TURBO, downloaded), "" = none, or a .safetensors path
+    turbo_lora_2: str = "auto"  # Wan 2.2 A14B: the Lightning LoRA of the LOW-noise expert (turbo_lora is the high one's);
+    #                             auto = the family's (ARCH_TURBO file_2, downloaded), "" = none, or a .safetensors path
     turbo_lora_strength: float = 1.0
     sample_lora: str = "auto"  # a second ComfyUI-format LoRA applied only while sampling (with the turbo LoRA): auto =
     #   the family's (ARCH_SAMPLE_LORA, downloaded) while samples render its base checkpoint (MOSS-Image Base: the
@@ -1596,7 +1672,7 @@ class TrainConfig:
         "field: value" lines."""
         family = self.arch_name()
         out = []
-        for key in ("sample_model_path", "turbo_lora", "sample_lora", "training_adapter"):
+        for key in ("sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"):
             value = getattr(self, key) or ""
             named = sampling_file_family(key, value)
             if named is not None and named != family:
@@ -1874,6 +1950,8 @@ class TrainConfig:
             self.validate_sdxl()
         if self.family() in ("ltx2", "ltx25"):
             self.validate_ltx2()
+        if self.family() in WAN22_14B_FAMILIES:
+            self.validate_wan22_14b()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
         self.validate_region_actions()
@@ -2164,6 +2242,27 @@ class TrainConfig:
             log.warning("training_adapter %s is set on Z-Image Base: the Turbo training adapters de-distill Turbo and "
                         "do not belong on Base, which trains without one; set training_adapter to auto (none for "
                         "Base) unless you mean it", adapter)
+
+    def validate_wan22_14b(self) -> None:
+        """Wan 2.2 A14B (T2V and I2V): which expert(s) train, how often the pair alternates, and the single files (a pair
+        of them: the high-noise expert in transformer_file and the low-noise one in transformer_file_2). The settings the
+        pair cannot do are the table in capabilities.py."""
+        if self.wan_experts not in WAN_EXPERTS:
+            raise ValueError(f"wan_experts must be one of {', '.join(WAN_EXPERTS)}, got {self.wan_experts!r}")
+        if not (isinstance(self.expert_switch_every, int) and not isinstance(self.expert_switch_every, bool)
+                and self.expert_switch_every >= 1):
+            raise ValueError(f"expert_switch_every must be a whole number of optimizer steps, 1 or more, got "
+                             f"{self.expert_switch_every!r}")
+        if self.model_source == "files" and bool(self.transformer_file) != bool(self.transformer_file_2):
+            # both experts are always loaded (the one that is not trained still renders its half of every sample)
+            missing = "transformer_file_2" if self.transformer_file else "transformer_file"
+            raise ValueError(f"{missing} is not set: Wan 2.2 A14B needs both experts, the high-noise one in "
+                             "transformer_file and the low-noise one in transformer_file_2 (leave both empty to "
+                             "download them)")
+        for key in ("sample_start_images",):
+            value = getattr(self, key)
+            if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+                raise ValueError(f"{key} must be a list of picture paths, got {value!r}")
 
     def validate_ltx2(self) -> None:
         """LTX-2.3 and LTX-2.5: audio_loss_weight's range, LTX-2.5's model setting (its diffusers repo only), and the

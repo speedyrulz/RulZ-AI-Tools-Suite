@@ -214,6 +214,45 @@ CASES: tuple[Case, ...] = (
          expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames"]},
          note="Needs video files (.mp4, .webm, ...) in the base config's dataset: with pictures alone it would train "
               "stills only, so it fails on the missing clips line. The sample is a 5-frame clip."),
+    Case("wan22_14b_stills", "Wan 2.2 T2V-A14B short still-image LoRA run, the first run of the expert pair on real "
+                             "weights: both experts trained in turn (a LoRA each), swapped through the GPU, the "
+                             "Lightning pair for the 4-step sample",
+         overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora", "wan_experts": "both",
+                    "expert_switch_every": 5, "turbo_lora": "auto", "turbo_lora_2": "auto", "lora_ema": 0.0,
+                    "remote_render": "off", "multi_gpu": "off", "block_swap": 0, "compile_model": False},
+         families=("wan22_14b",),
+         expect={"log": [r"Wan 2\.2 A14B: both experts train",
+                         r"Expert pair: step \d+ trains the low-noise expert",
+                         r"Lightning LoRA \(high-noise expert\) .*: matched [1-9]\d* modules",
+                         r"Lightning LoRA \(low-noise expert\) .*: matched [1-9]\d* modules"],
+                 "experts": ["high", "low"]},
+         note="Needs a Wan 2.2 T2V-A14B base config (Wan-AI/Wan2.2-T2V-A14B-Diffusers, or Comfy-Org's high / low "
+              "expert files in transformer_file / transformer_file_2) and RAM for both experts (2 x 14-29 GB). The "
+              "final LoRA is two files, <job>_high_noise and <job>_low_noise.safetensors. Read train.log for the swap "
+              "times and the Lightning lines (400 modules each on the real files)."),
+    Case("wan22_14b_clips", "Wan 2.2 T2V-A14B short video LoRA run (both experts, clips on the Wan 2.1 VAE)",
+         overrides={"train_frames": 17, "sample_frames": 17, "network_type": "lora", "wan_experts": "both",
+                    "expert_switch_every": 5, "turbo_lora": "auto", "turbo_lora_2": "auto", "lora_ema": 0.0,
+                    "remote_render": "off", "multi_gpu": "off", "block_swap": 0, "compile_model": False},
+         families=("wan22_14b",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames",
+                         r"Expert pair: step \d+ trains the low-noise expert"],
+                 "experts": ["high", "low"]},
+         note="Needs video files in the base config's dataset (17 frames at 16 fps). The sample is a 17-frame clip "
+              "rendered by both experts (high for the first two Lightning steps, low for the last two)."),
+    Case("wan22_14b_i2v_clips", "Wan 2.2 I2V-A14B short video LoRA run: each clip's first-frame condition cached "
+                                "beside its latents and trained with it, samples started from the first frames",
+         overrides={"train_frames": 17, "sample_frames": 17, "network_type": "lora", "wan_experts": "both",
+                    "expert_switch_every": 5, "turbo_lora": "auto", "turbo_lora_2": "auto", "lora_ema": 0.0,
+                    "remote_render": "off", "multi_gpu": "off", "block_swap": 0, "compile_model": False},
+         families=("wan22_14b_i2v",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames",
+                         r"start pictures for samples",
+                         r"Expert pair: step \d+ trains the low-noise expert"],
+                 "experts": ["high", "low"]},
+         note="Needs a Wan 2.2 I2V-A14B base config and video files in its dataset. Each latent gets a "
+              "<stem>_i2vcond.safetensors beside it in the cache. The sample starts from the first training clip's "
+              "first frame (or sample_start_images): check that it moves away from that picture as prompted."),
     Case("ltx23_stills", "LTX-2.3 short still-image LoRA run, the first run of the LTX family on real weights (the "
                          "audio stream off on every batch, the distilled LoRA for the sample)",
          overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora", "turbo_lora": "auto"},
@@ -1005,11 +1044,27 @@ def evaluate(entry: dict, folder=None) -> dict:
     check("no step was left out for non-finite gradients", skipped == 0, f"{int(skipped)} step(s) skipped",
           feature=False)
     final = f"{name}.safetensors"
-    on_disk = (job["folder"] / final).is_file() and (job["folder"] / final).stat().st_size > 0
-    listed = any(Path(str(p).replace("\\", "/")).name == final for p in status.get("saved") or [])
+    from . import ckptnames
+
+    # (Wan 2.2 A14B saves one file per trained expert: <name>_high_noise / _low_noise.safetensors, one checkpoint)
+    files = [p for p in ckptnames.existing(job["folder"] / final) if p.stat().st_size > 0]
+    experts = sorted({c.expert for c in map(ckptnames.parse, files) if c is not None and c.expert})
+    on_disk = bool(files)
+    listed = any(ckptnames.is_named(p, final) for p in status.get("saved") or [])
+    shown = ", ".join(p.name for p in files) if files else final
     check("the final LoRA was saved", on_disk or listed,
-          final if on_disk else f"{final} is listed in status.json (the file is not in this folder)" if listed
+          shown if on_disk else f"{final} is listed in status.json (the file is not in this folder)" if listed
           else f"no {final}", feature=False)
+    if expect.get("experts"):  # an expert pair's run: every expert it trains has its file (on disk, or else an entry
+        # of its own in status.json's saved list)
+        want = sorted(expect["experts"])
+        if not on_disk:
+            names = [Path(str(p).replace("\\", "/")).name for p in status.get("saved") or []]
+            experts = sorted({c.expert for c in map(ckptnames.parse, names)
+                              if c is not None and c.expert and ckptnames.is_named(c.path, final)})
+        check("every trained expert's LoRA was saved", experts == want,
+              f"{', '.join(experts) or 'none'} (expected {', '.join(want)})"
+              + ("" if on_disk else " in status.json"), feature=False)
     last = f"step{int(expect.get('steps') or 0):06d}"
     shots = [f for f in job["files"] if f.startswith("samples/") and f.lower().endswith(PICTURES) and last in f]
     listed = [s for s in status.get("samples") or [] if last in str(s)]

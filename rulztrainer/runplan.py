@@ -89,10 +89,87 @@ def check_edit_settings(cfg) -> None:
         if enabled:
             raise ValueError(f"Edit training does not support {setting}")
 
+
+# Wan 2.2 A14B (the expert pair, wan22/pair.py): what the run switches off for itself (settings on by default that read
+# one model), and what it refuses. capabilities.py holds the same family's table for the WebUI and validate(); these
+# are checked again once the model's family is known for sure (a single file names its own), and cover the paths
+# that table leaves open.
+EXPERT_PAIR_OFF = {"lora_ema": 0.0, "remote_render": "off"}
+EXPERT_PAIR_OFF_NOTES = {
+    "lora_ema": "Wan 2.2 A14B: the weight average (lora_ema) is off; saves, samples and probes use the trained weights",
+    "remote_render": "Wan 2.2 A14B: remote_render is off (the render helper loads one model); samples and probes "
+                     "render here"}
+
+
+def is_expert_pair(cfg, arch=None) -> bool:
+    """Does this run train Wan 2.2 A14B's expert pair (the detected arch's expert_pair; before detection the family
+    the config names)?"""
+    if arch is not None:
+        return bool(getattr(arch, "expert_pair", False))
+    try:
+        from .config import WAN22_14B_FAMILIES
+
+        return cfg.family() in WAN22_14B_FAMILIES
+    except Exception:  # noqa: BLE001  (an older config module, a family that cannot be guessed)
+        return False
+
+
+def expert_pair_settings(cfg, arch=None) -> list[str]:
+    """Wan 2.2 A14B's own settings, set on cfg in place (EXPERT_PAIR_OFF: the weight average and the render helper,
+    both on by default), then the refusals (check_expert_pair_settings). Returns the log lines saying what changed;
+    nothing for another family."""
+    if not is_expert_pair(cfg, arch):
+        return []
+    notes = []
+    for key, value in EXPERT_PAIR_OFF.items():
+        if getattr(cfg, key, value) != value:
+            setattr(cfg, key, value)
+            notes.append(EXPERT_PAIR_OFF_NOTES[key])
+    check_expert_pair_settings(cfg)
+    return notes
+
+
+def check_expert_pair_settings(cfg) -> None:
+    """Refuse what the expert pair cannot do in this version: features that index one model's blocks, draw noise
+    levels of their own (which could fall in the idle expert's range), or read a LoRA as one file."""
+    g = lambda key, default=None: getattr(cfg, key, default)  # noqa: E731
+    checks = (
+        (int(g("block_swap", 0) or 0) > 0, "block_swap (the experts themselves swap through the GPU)"),
+        (g("compile_model", "auto") is True or str(g("compile_model", "")).lower() == "true",
+         "compile_model (the experts alternate; set it to auto or false)"),
+        (int(g("checkpoint_keep_blocks", -1)) > 0, "checkpoint_keep_blocks above 0 (no blocks keep activations here)"),
+        (g("multi_gpu", "off") != "off", "multi_gpu (data parallel and the model split read one model)"),
+        (bool(g("finetune", False)), "finetune"),
+        (bool(g("race", False)) or bool(g("race_follow", False)) or bool(g("race_configs", None)), "races"),
+        (any(bool(g(k, False)) for k in ("probe_async", "sample_async", "maps_async", "sweep_async")),
+         "probe_async / sample_async / maps_async / sweep_async (a second GPU would need its own pair)"),
+        (bool(g("sample_model_path", "")), "sample_model_path (the pair samples itself; the Lightning pair is "
+                                           "turbo_lora / turbo_lora_2)"),
+        (int(g("block_audit_every", 0) or 0) > 0, "block_audit_every (it switches one model's blocks off)"),
+        (bool(g("isolation", False)), "isolation (LoRA Isolation's trigger-free pass draws noise levels of its own)"),
+        (bool(g("selftrain", False)), "selftrain"),
+        (int(g("reward_steps", 0) or 0) > 0, "reward_steps"),
+        (bool(g("soup_files", None)), "soup_files (a seed soup reads each LoRA as one file)"),
+        (bool(g("noise_files", None)), "noise_files (the probe noise check reads each LoRA as one file)"),
+        (bool(g("activation_offload", False)), "activation_offload"),
+    )
+    refused = [setting for on, setting in checks if on]
+    if refused:
+        raise ValueError("Wan 2.2 A14B (two experts) does not support " + "; ".join(refused))
+
+
 # Klein 4B is the 9B's class at its own size (3072 wide, 24 heads, 5 double + 20 single blocks, 7680 text features)
 KLEIN_4B_CONFIG = dict(context_in_dim=7680, hidden_size=3072, num_heads=24, depth=5, depth_single_blocks=20)
 # LTX-2.5 is the same blocks with a bias-free video feed-forward (and the keyframe embedding, which holds no Linear)
 LTX25_CONFIG = dict(ff_bias=False, use_keyframes_abs_pos_embedding=True, perturbed_attn=True)
+# each Wan 2.2 A14B expert: 40 blocks, 40 heads x 128 (5120 wide), feed-forward 13824, 16 latent channels
+WAN14_CONFIG = dict(in_channels=16, out_channels=16, num_attention_heads=40, attention_head_dim=128, num_layers=40,
+                    ffn_dim=13824)
+
+
+def expert_count(family: str, experts: str = "both") -> int:
+    """Adapters a run holds: two for Wan 2.2 A14B training both experts (wan_experts both), else one."""
+    return 2 if family in ("wan22_14b", "wan22_14b_i2v") and str(experts or "both") == "both" else 1
 # The transformer class of each family: (module under rulztrainer, class[, constructor arguments]). The H3 image variants train the same
 # transformer blocks as MiniMax H3 (their differences are the audio stream and the AdaLN tables, which hold no LoRA).
 FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo", "FiboTransformer"),
@@ -104,7 +181,10 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
                 "pan2": ("pan2", "PAN2Transformer"), "sdxl": ("sdxl", "SdxlUNet"),
                 "zimage": ("zimage", "ZImageTransformer"), "wan22_5b": ("wan22", "Wan22Transformer"),
                 "ltx2": ("ltx2", "LtxTransformer"),
-                "ltx25": ("ltx2", "LtxTransformer", LTX25_CONFIG)}
+                "ltx25": ("ltx2", "LtxTransformer", LTX25_CONFIG),
+                # Wan 2.2 A14B: one expert's class (an adapter per trained expert: expert_count)
+                "wan22_14b": ("wan22", "Wan22Transformer", WAN14_CONFIG),
+                "wan22_14b_i2v": ("wan22", "Wan22Transformer", {**WAN14_CONFIG, "in_channels": 36})}
 
 # Optimizer state per trainable fp32 parameter, in bytes, from the buffers each one keeps (trainer.build_optimizer):
 #   adamw      torch AdamW: exp_avg + exp_avg_sq in fp32                                                    8
@@ -227,6 +307,7 @@ def _adapter_gb(cfg, o: dict) -> float:
     kind = str(get("network_type", "lora") or "lora")
     n = adapter_params(shapes, kind, int(get("lora_rank", 16) or 16), int(get("lokr_factor", 8) or 8),
                        int(get("oft_block_size", 32) or 32), bool(get("dora", False)))
+    n *= expert_count(fam, get("wan_experts", "both"))  # (both experts' adapters stay on the GPU)
     opt = str(get("optimizer", "adamw") or "adamw").lower()
     if get("isolation", False) and float(get("dop_weight", 0) or 0) > 0 and opt in _AUTOMAGIC:
         opt = "adamw"  # (config.effective_optimizer: isolation trains an Automagic pick with AdamW)
@@ -243,7 +324,8 @@ def base_adapter_gb(family: str) -> float:
         shapes = target_shapes(family, tuple(ARCH_DEFAULT_TARGETS[family]))
     except Exception:
         return 0.0
-    return adapter_params(shapes, "lora", BASE_RANK) * bytes_per_param(BASE_OPTIMIZER, BASE_EMA) / 1e9
+    return (adapter_params(shapes, "lora", BASE_RANK) * expert_count(family)
+            * bytes_per_param(BASE_OPTIMIZER, BASE_EMA) / 1e9)
 
 
 def adapter_extra_gb(cfg, overrides: dict | None = None) -> float:
@@ -360,6 +442,148 @@ def _file_size(path: str):
     return None
 
 
+def _expert_ref(cfg, field: str, folder: str) -> str:
+    """Which Wan 2.2 A14B expert a config trains, by name: its single file's name (transformer_file: high,
+    transformer_file_2: low) when the run trains from files and it is set, else <model folder or repo name>/transformer
+    or /transformer_2. Names, not paths: the same files on an instance and on this PC are one expert."""
+    value = str(getattr(cfg, field, "") or "").strip()
+    if str(cfg.model_source or "") == "files":  # ("" when it is left to the download: not known before it runs)
+        return os.path.normcase(os.path.basename(value.replace("\\", "/").rstrip("/"))) if value else ""
+    model = str(cfg.model_path or "").strip().replace("\\", "/").rstrip("/")
+    return f"{os.path.normcase(model.rsplit('/', 1)[-1])}/{folder}" if model else ""
+
+
+def _expert_pair_identity(saved_cfg, current_cfg) -> list[str]:
+    """Wan 2.2 A14B's refusals: another wan_experts, or another source for either expert (by file name: the same file
+    at another path, a state brought from an instance, passes)."""
+    families = ("wan22_14b", "wan22_14b_i2v")
+    try:
+        if saved_cfg.arch_name() not in families and current_cfg.arch_name() not in families:
+            return []
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    old_e, new_e = str(getattr(saved_cfg, "wan_experts", "both")), str(getattr(current_cfg, "wan_experts", "both"))
+    if old_e != new_e:
+        out.append(f"the state trained wan_experts {old_e}, this run trains {new_e}")
+    old_every = int(getattr(saved_cfg, "expert_switch_every", 10) or 10)
+    new_every = int(getattr(current_cfg, "expert_switch_every", 10) or 10)
+    if old_e == new_e == "both" and old_every != new_every:
+        out.append(f"the state switched experts every {old_every} steps, this run every {new_every}")
+    for field, folder, label in (("transformer_file", "transformer", "high-noise"),
+                                 ("transformer_file_2", "transformer_2", "low-noise")):
+        old, new = _expert_ref(saved_cfg, field, folder), _expert_ref(current_cfg, field, folder)
+        if old and new and old != new:
+            out.append(f"the state's {label} expert is {old}, this run's is {new}")
+    return out
+
+
+EXPERT_FIELDS = (("high", "transformer_file", "transformer"), ("low", "transformer_file_2", "transformer_2"))
+
+
+FINGERPRINT_EDGE = 8 * 2**20  # bytes of a weight file's data section read from each end
+_FINGERPRINTS: dict = {}  # (resolved path, size, mtime_ns) -> that file's digest: read once per run
+
+
+def _file_digest(path: Path) -> bytes:
+    """One weight file's part of a fingerprint: its size, its safetensors header (8-byte length + JSON: every tensor's
+    name, dtype, shape and offsets) and the first and last FINGERPRINT_EDGE bytes of its data section (the whole data
+    when it is shorter). A file that is no safetensors is read the same way from its start."""
+    import hashlib
+
+    st = path.stat()
+    key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+    if key in _FINGERPRINTS:
+        return _FINGERPRINTS[key]
+    h = hashlib.sha256(str(st.st_size).encode())
+    with open(path, "rb") as f:
+        raw = f.read(8)
+        n = int.from_bytes(raw, "little") if len(raw) == 8 else -1
+        start = 8 + n if 0 <= n and 8 + n <= st.st_size else 0
+        f.seek(0)
+        h.update(f.read(start))  # the header
+        data = st.st_size - start
+        if data <= 2 * FINGERPRINT_EDGE:
+            h.update(f.read(data))
+        else:
+            h.update(f.read(FINGERPRINT_EDGE))
+            f.seek(st.st_size - FINGERPRINT_EDGE)
+            h.update(f.read(FINGERPRINT_EDGE))
+    digest = h.digest()
+    _FINGERPRINTS[key] = digest
+    return digest
+
+
+def source_fingerprint(path) -> str | None:
+    """A content fingerprint of an expert's weights, the same on any machine for the same files: sha256 over each
+    weight file's _file_digest, the files in sorted relative-name order (a single file, or a diffusers folder's
+    *.safetensors shards). None when there is nothing to read. Names and paths are not part of it: every diffusers
+    high expert is called transformer/, and a file may be renamed or moved."""
+    import hashlib
+
+    path = Path(path)
+    try:
+        if path.is_file():
+            files = [path]
+        elif path.is_dir():
+            files = sorted(path.rglob("*.safetensors"), key=lambda f: f.relative_to(path).as_posix())
+        else:
+            return None
+        if not files:
+            return None
+        h = hashlib.sha256()
+        for f in files:
+            h.update(_file_digest(f))
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def expert_sources(cfg, model_dir=None) -> dict:
+    """Where each Wan 2.2 A14B expert of a resolved config comes from and what it holds: {"high": {"path",
+    "fingerprint"}, "low": ...}: the single file (transformer_file / transformer_file_2) when the run trains from
+    files and it is set, else the model folder's transformer/ or transformer_2/. "" / None when not known. Written into
+    a training state (its "experts") and compared by expert_source_problems on resume (by fingerprint; the path is
+    for the message)."""
+    out = {}
+    for expert, field, folder in EXPERT_FIELDS:
+        value = str(getattr(cfg, field, "") or "").strip()
+        if str(getattr(cfg, "model_source", "") or "") == "files" and value:
+            path = Path(value)
+        elif model_dir:
+            path = Path(model_dir) / folder
+        else:
+            path = None
+        if path is None:
+            out[expert] = {"path": "", "fingerprint": None}
+            continue
+        try:
+            shown = str(path.resolve())
+        except OSError:
+            shown = str(path)
+        out[expert] = {"path": shown, "fingerprint": source_fingerprint(path)}
+    return out
+
+
+def expert_source_problems(saved: dict | None, current: dict, experts=("high", "low")) -> list[str]:
+    """Refusals for resuming an expert pair on other base weights: per expert the state's fingerprint and this run's
+    (source_fingerprint) must both be known and equal; paths and names are not compared (they only name the files in
+    the message). Never turned into a warning (resume_force): a LoRA on another expert's weights is wrong, not risky."""
+    out = []
+    saved = saved or {}
+    for expert in experts:
+        old, new = saved.get(expert) or {}, current.get(expert) or {}
+        label = f"the {expert}-noise expert"
+        a, b = old.get("fingerprint"), new.get("fingerprint")
+        if not a or not b:
+            out.append(f"{label}'s weights are not known on {'the state' if not a else 'this run'}'s side (a state "
+                       "saved before A14B states recorded them, or a file not found), so they cannot be checked")
+        elif a != b:
+            out.append(f"{label} differs: the state trained on {old.get('path') or '?'}, this run uses "
+                       f"{new.get('path') or '?'} (other weights)")
+    return out
+
+
 def resume_identity(saved, current, force: bool = False, arch_only: bool = False, pulled: bool = False) -> tuple[list[str], list[str]]:
     """(refusals, warnings) for resuming `current` from a state's saved config.
 
@@ -426,10 +650,15 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
         if old_size is not None and new_size is not None and old_size != new_size:
             warnings.append(f"the state was trained on a transformer file of {old_size} bytes, "
                             f"this run's file is {new_size} bytes")
+    pair_refusals = _expert_pair_identity(saved_cfg, current_cfg)
+    if pair_refusals:
+        warnings = [w for w in warnings if not w.startswith("the state was trained on transformer file ")]
     if (force or bool(getattr(current_cfg, "resume_force", False))) and refusals:
         warnings = refusals + warnings
         refusals = []
-    return refusals, warnings
+    # Wan 2.2 A14B's experts stay refusals whatever resume_force says: an expert's adapter on another expert's
+    # weights (or another switch schedule) trains a mix, not a riskier copy of the same run
+    return refusals + pair_refusals, warnings
 
 
 def holds_output(folder) -> bool:
