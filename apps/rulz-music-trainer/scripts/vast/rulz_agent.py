@@ -630,6 +630,9 @@ def listing_row(d: Path, p: Path) -> dict | None:
     return {"path": p.relative_to(d.parent).as_posix(), "size": st.st_size, "mtime": int(st.st_mtime)}
 
 
+DELTA_FILE = "finetune-delta.safetensors"  # rulzmusic.core.loop.DELTA_FILE (this script runs without the package)
+
+
 def export_names(d: Path) -> tuple[str, list[str]]:
     """The run's export name (run_config.json's, else "lora") and the paths status.json's exports name (relative to d,
     safe ones only)."""
@@ -640,7 +643,7 @@ def export_names(d: Path) -> tuple[str, list[str]]:
     return name, rels
 
 
-# MT: files kinds are the Fleet's DOWNLOAD_KINDS (logs, samples, exports, checkpoints, tree)
+# MT: files kinds are the Fleet's DOWNLOAD_KINDS (logs, samples, exports, checkpoints, delta, tree)
 def kind_files(d: Path, kind: str, tag_step: int | None) -> list[Path]:
     """The files of one download kind of a job folder (see DOWNLOAD_KINDS of the Fleet)."""
     def tree(folder: Path) -> list[Path]:
@@ -656,8 +659,12 @@ def kind_files(d: Path, kind: str, tag_step: int | None) -> list[Path]:
         picked = [d / f"{name}.safetensors", d / f"{name}_sa3.safetensors", d / f"{name}.NOTICE.txt",
                   d / f"{name}.LICENSE.md", *tree(d / f"{name}_peft")]
         for rel in rels:
+            if PurePosixPath(rel.replace("\\", "/")).name == DELTA_FILE:
+                continue  # the multi-GB delta is status-visible but only the "delta" kind downloads it
             picked += tree(d / rel) if (d / rel).is_dir() else [d / rel]
-        return [p for p in picked if p.is_file()]
+        return [p for p in picked if p.is_file() and p.name != DELTA_FILE]
+    if kind == "delta":  # a full fine-tune's delta file (multi-GB; the LoRAs extracted from it are "exports")
+        return [p for p in (d / DELTA_FILE,) if p.is_file()]
     if kind == "checkpoints":
         picked = []
         for folder in sorted((d / "checkpoints").glob("checkpoint-*")):
@@ -684,8 +691,8 @@ def cmd_files(args) -> int:
             raise Refused("--what tree cannot be combined with other kinds")
         show({"base": str(d.parent.resolve()), "files": tree_listing(d)})
         return 0
-    kinds = ("logs", "samples", "exports", "checkpoints") if "all" in what else tuple(k for k in (
-        "logs", "samples", "exports", "checkpoints") if k in what)
+    kinds = ("logs", "samples", "exports", "checkpoints", "delta") if "all" in what else tuple(k for k in (
+        "logs", "samples", "exports", "checkpoints", "delta") if k in what)
     picked: list[Path] = []
     for kind in kinds:
         picked += kind_files(d, kind, args.step)
@@ -2675,7 +2682,7 @@ def parser() -> argparse.ArgumentParser:
     command("record", cmd_record, True)
     command("poll", cmd_poll, True)
     p = command("files", cmd_files, True)
-    p.add_argument("--what", action="append", choices=("logs", "samples", "exports", "checkpoints", "all", "tree"))
+    p.add_argument("--what", action="append", choices=("logs", "samples", "exports", "checkpoints", "delta", "all", "tree"))
     p.add_argument("--step", type=int, help="only this step's samples and checkpoint")
     p = command("start", cmd_start)
     p.add_argument("--entry", default="", help="the send's id for this run (written into the run folder before the start)")

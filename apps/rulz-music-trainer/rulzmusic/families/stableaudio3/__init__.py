@@ -25,6 +25,15 @@ def settings_from_model(model: dict) -> SA3Settings:
     return SA3Settings(**values)
 
 
+def build_offline(cfg: Any) -> tuple[StableAudio3Family, StableAudio3Stage]:
+    """A stage that can only export a fine-tune's factors: settings from the model section, no file resolved and no
+    download (the licence text comes from the delta file, see StableAudio3Stage.use_delta_metadata)."""
+    settings = settings_from_model(dict(getattr(cfg, "model", None) or {}))
+    family = StableAudio3Family(settings=settings)
+    family._make_stage()
+    return family, family.stages["acoustic"]
+
+
 def build(cfg: Any) -> tuple[StableAudio3Family, StableAudio3Stage]:
     """The family and its trainable stage for a run (`cfg` is a RunConfig): the settings are checked, then the files
     are resolved (refused without `license_accepted`)."""

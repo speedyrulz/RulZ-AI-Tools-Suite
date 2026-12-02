@@ -1,0 +1,56 @@
+# Stable Audio 3 full fine-tune (the DiT's Linear layers, not a LoRA).
+# Run: python -m rulzmusic.train configs/stableaudio3-finetune-example.yaml
+# The weights are under the Stability AI Community License (https://stability.ai/community-license) and the text
+# encoder under the Gemma Terms of Use (https://ai.google.dev/gemma/terms). Read them; set license_accepted to true
+# only if you accept them. Nothing is downloaded while it is false.
+# Writes finetune-delta.safetensors and <name>-ft-r<rank> LoRA files (ComfyUI and official) in output_dir; no checkpoints.
+family: stableaudio3
+dataset: D:/music/my-style        # audio files with a caption each: song.mp3 + song.caption.txt (lyrics are not used)
+output_dir: D:/runs/my-style-ft
+name: my-style
+
+model:
+  variant: small-music-base       # small-music-base, small-sfx-base or medium-base
+  max_seconds: null               # null = the variant's maximum (120.7 s Small, 380.4 s Medium)
+  audio_source: mix
+  license_accepted: false         # true only after you have read and accepted both licences
+  # no rank / alpha / adapter: a fine-tune trains the weights themselves (DoRA is refused)
+
+train:
+  steps: 600
+  lr: 1.0e-5                      # the fine-tune's rate (left out, it is 1e-5); unmeasured for music
+  lr_scheduler: cosine
+  warmup_steps: 30
+  batch_size: 1                   # must stay 1 for Stable Audio 3
+  grad_accum: 4
+  timestep_mode: reference
+  caption_dropout: 0.1
+  save_every: 200
+  seed: 0
+
+finetune:
+  enabled: true
+  window_gb: 0                    # 0: automatic (the GPU memory free after the model loads, less the reserve)
+  reserve_gb: 0                   # 0: the family's measured reserve
+  window_steps: 100               # steps per window before the next one (only with 2+ windows; at least 25)
+  extract_ranks: [64]
+  anchor: 0.01
+  save_delta: true
+  resume: ""
+  optimizer: adafactor
+
+samples:
+  every: 200
+  at_start: true
+  seconds: 30
+  steps: 50
+  guidance: 7.0
+  seed: 42
+  prompts: []
+
+probes:
+  seeds: [42, 7, 1234, 99]
+  held_out: null
+  neutral: acoustic folk song with a solo singer and guitar
+  scores: [clap, memorization, aesthetics]
+  device: auto

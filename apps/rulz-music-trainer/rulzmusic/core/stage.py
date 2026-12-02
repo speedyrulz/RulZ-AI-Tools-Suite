@@ -79,6 +79,33 @@ class Stage(ABC):
     def export(self, adapters: dict[str, torch.Tensor], fmt: str) -> Any:
         raise NotImplementedError
 
+    # full fine-tune (M10): a family that supports it overrides all four; the defaults say it does not
+    def _no_finetune(self):
+        from ..common.finetune import FineTuneError
+
+        name = getattr(self, "family_name", None) or type(self).__name__
+        return FineTuneError(f"{name} has no full fine-tune")
+
+    def finetune_supported(self) -> bool:
+        """Whether this stage can be fully fine-tuned (finetune_targets, finetune_reserve_bytes, finetune_export)."""
+        return False
+
+    def finetune_targets(self, nets: dict[str, torch.nn.Module]):
+        """(roots, ordered root-qualified slots, DeltaIdentity) of the bare target Linear layers of the loaded, frozen
+        model (load_trainable ran in fine-tune mode: no adapters)."""
+        raise self._no_finetune()
+
+    def finetune_reserve_bytes(self, cfg: Any) -> int:
+        """VRAM a fine-tune needs besides the trained window and the resident trunk (activations of the longest clip,
+        renders during training, a safety margin); always > 0."""
+        raise self._no_finetune()
+
+    def finetune_export(self, factors: dict, out_dir: Any, name: str, *, step: int, final: bool, partial: bool,
+                        meta: dict) -> list:
+        """Write one LoRA per rank through the family's own export path; returns the paths written. Works from a delta
+        file alone (no model loaded)."""
+        raise self._no_finetune()
+
 
 class Family(ABC):
     """One model family (ACE-Step 1.5, Stable Audio 3, ...)."""

@@ -82,5 +82,12 @@
     "source_version": "4.12.1",
     "status": "same",
     "source_sha256": "423ca6c981b655c52eacc2a5774e2daeb5b20eb6c4edfbeb8ab07ac07a156715"
+  },
+  {
+    "file": "rulzmusic/common/finetune.py",
+    "source": "apps/RulzTrainer/rulztrainer/finetune.py",
+    "source_version": "4.28.0",
+    "status": "adapted",
+    "source_sha256": "89eea5849e83134fe15897963e62938ceaee262f246b9640cd3f28051dd86ad6"
   }
 ]

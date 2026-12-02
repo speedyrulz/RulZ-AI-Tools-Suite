@@ -15,6 +15,8 @@ The config (YAML):
     name: my-style                        # exported file names
     model: {variant: base, rank: 8, alpha: 16, max_seconds: 30, dit_dir: null, ...}
     train: {steps: 1000, lr: 1e-4, timestep_mode: reference, caption_dropout: 0.1, ...}
+    finetune: {enabled: false, window_gb: 0, reserve_gb: 0, window_steps: 100, extract_ranks: [64], anchor: 0.01,
+               save_delta: true, resume: "", optimizer: adafactor}   # optional: full fine-tune instead of a LoRA (below)
     samples: {every: 250, at_start: true, seconds: 30, steps: 50, guidance: 7.0, seed: 42, prompts: []}
     probes: {seeds: [42, 7, 1234, 99], held_out: null, neutral: "...", scores: [clap, memorization, lyrics,
              aesthetics], device: auto}       # optional: probe sets and scores (needs samples; see rulzmusic.probes)
@@ -25,6 +27,14 @@ Without a `samples` section no audio is rendered. Without a `probes` section the
 "unknown" is recorded.
 
 Hidden files and folders (a name starting with ".") never train, as in RulZ AI Trainer.
+
+Full fine-tune (`finetune.enabled: true`): the selected Linear weights of the model itself are trained, one window of
+them at a time (rulzmusic.common.finetune), instead of a LoRA. The run writes `finetune-delta.safetensors` (the
+weights' change from the base, bf16) in the run folder, and from it one LoRA per rank in `finetune.extract_ranks`
+(`<name>-ft-r64...`): the usual export names with "-ft-r<rank>". No checkpoint folders are written (a delta file is
+continued with `finetune.resume`, with a fresh optimizer and schedule, not an exact resume). `python -m
+rulzmusic.extract_finetune <delta> --rank 32 64` extracts more ranks later. Not available with a race, `resume_from`,
+LoKr or DoRA; remote render is off for such a run.
 """
 from __future__ import annotations
 
@@ -47,8 +57,8 @@ import yaml
 
 from . import remoterender
 from .core.cache import CacheManifest, atomic_write_bytes, is_valid, read_manifest, write_manifest
-from .core.config import LoopConfig
-from .core.loop import eval_mode, train
+from .core.config import FINETUNE_LOOP_DEFAULTS, FinetuneConfig, LoopConfig
+from .core.loop import DELTA_FILE, FineTuneRun, eval_mode, train
 from .status import StatusWriter, by_step, rel_path, stop_requested
 
 log = logging.getLogger("rulzmusic")
@@ -177,6 +187,8 @@ class RunConfig:
     # auto: on a Linux instance the sample and probe sets may go to a helper on the user's PC (rulzmusic.remoterender;
     # nothing happens without one); off: they always render here
     remote_render: str = "auto"
+    # full fine-tune (M10): None or {enabled: false}: a LoRA run; see core.config.FinetuneConfig and check_finetune_config
+    finetune: dict | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunConfig":
@@ -199,11 +211,51 @@ class RunConfig:
             ProbeSettings.from_dict(d["probes"])
             if d.get("samples") is None:
                 raise ValueError("probes need the samples section (they use its cadence, seconds, steps and guidance)")
-        return cls(**d)
+        cfg = cls(**d)
+        check_finetune_config(cfg)  # refuse a fine-tune that cannot run now, not after the encoding
+        return cfg
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "RunConfig":
         return cls.from_dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
+
+
+def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneConfig | None:
+    """The run's FinetuneConfig when full fine-tune is on, else None. Raises ValueError (a sentence saying what to
+    change) for what a fine-tune cannot do: bad `finetune` settings, `resume_from` (use `finetune.resume`), a race
+    (`race=True`: the caller is a race), and the adapter options (LoKr, DoRA) that only mean something for a LoRA.
+    A family without a fine-tune is refused later, when its stage is known (`_run`). Remote render is not refused:
+    the run turns it off, since a PC would not have the fine-tuned weights."""
+    raw = cfg.finetune
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("finetune must be a mapping of settings")
+    ft = FinetuneConfig.from_dict(raw)
+    if not ft.enabled:
+        return None
+    ft.check_run(resume_from=cfg.resume_from)
+    if race:
+        raise ValueError("a race cannot run full fine-tunes (each run would rotate its own windows and write a "
+                         "multi-GB delta): turn the full fine-tune off, or start the fine-tune without a race")
+    model = cfg.model or {}
+    adapter = model.get("adapter", "lora")
+    if adapter != "lora":
+        raise ValueError(f"a full fine-tune trains the model's own weights, not a {adapter} adapter: set the adapter "
+                         "to lora (it is ignored) or turn the full fine-tune off")
+    if model.get("dora"):
+        raise ValueError("a full fine-tune has no DoRA (it trains the weights themselves): turn DoRA off or turn the "
+                         "full fine-tune off")
+    return ft
+
+
+def loop_settings(cfg: "RunConfig", ft: FinetuneConfig | None) -> dict[str, Any]:
+    """The dict `LoopConfig.from_dict` reads for a run: the family's official defaults, a fine-tune's own under the
+    run's `train` section (lr 1e-5 unless it sets one), and where the loop writes: `<output_dir>/checkpoints` for a
+    LoRA run, the run folder itself for a fine-tune (its delta file goes there; it writes no checkpoint folders)."""
+    out = Path(cfg.output_dir) if ft is not None else Path(cfg.output_dir) / "checkpoints"
+    return {**FAMILY_LOOP_DEFAULTS.get(cfg.family, {}), **(FINETUNE_LOOP_DEFAULTS if ft is not None else {}),
+            **cfg.train, "output_dir": str(out)}
 
 
 FILE_KEYS = ("dit_dir", "vae_dir", "text_encoder_dir", "hf_cache_dir")
@@ -411,14 +463,50 @@ def run(cfg: RunConfig, encode_only: bool = False,
     state `failed` (its message in `error`) and is raised again."""
     if status is None and job_dir is not None:
         status = StatusWriter(job_dir, Path(job_dir).name, 0)
+    delta_before = _delta_stamp(cfg)
     try:
         return _run(cfg, encode_only, family_factory, status)
     except StopRequested:
         return _stopped_untrained(status)
     except Exception as e:
         if status is not None and status.data["state"] != "failed":
+            _note_failed_delta(cfg, status, delta_before)
             status.finish("failed", str(e) or type(e).__name__)
         raise
+
+
+def _license_meta(stage: Any) -> dict[str, str]:
+    """The licence text a stage must ship with its exports, kept in the delta file so extraction needs no model files."""
+    get = getattr(stage, "finetune_license_text", None)
+    text = get() if callable(get) else None
+    return {"license_text": text} if text else {}
+
+
+def _delta_stamp(cfg: RunConfig) -> tuple[int, int] | None:
+    """(mtime_ns, size) of the run folder's fine-tune delta file, None when there is none (or no fine-tune)."""
+    if not isinstance(cfg.finetune, dict) or not cfg.finetune.get("enabled"):
+        return None
+    try:
+        st = (Path(cfg.output_dir) / DELTA_FILE).stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _note_failed_delta(cfg: RunConfig, status: StatusWriter, before: tuple[int, int] | None) -> None:
+    """A fine-tune that raised may still have a delta file (the loop writes one best-effort on an exception): say in
+    status.json whether this run saved one (`finetune.delta_saved`, `finetune.delta`) and list it under the exports
+    (the Monitor shows it; only the delta download kind fetches it). The file is only read here, never rewritten."""
+    if not isinstance(cfg.finetune, dict) or not cfg.finetune.get("enabled"):
+        return
+    now = _delta_stamp(cfg)
+    saved = now is not None and now != before  # a file left by an earlier run in the same folder is not this run's
+    info = dict(status.data.get("finetune") or {})
+    info.update(delta_saved=saved, delta=DELTA_FILE if saved else None)
+    fields: dict[str, Any] = {"finetune": info}
+    if saved:
+        fields["exports"] = {**(status.data.get("exports") or {}), "delta": DELTA_FILE}
+    status.update(force=True, **fields)
 
 
 def _stopped_untrained(status: StatusWriter | None) -> dict:
@@ -470,14 +558,15 @@ def _training_device(nets: dict) -> str:
     return "cpu"
 
 
-def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: list[str], state: dict | None):
+def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: list[str], state: dict | None,
+                 train_device: str | None = None):
     from .probes import Scorer, probe_prompts, prompts_from_state
 
     source = _audio_source(cfg, stage, family)
     root = Path(cfg.dataset)
     train_rels = [p.relative_to(root).as_posix() for p in scan_dataset(root)]
     train_rels = [r for r in train_rels if r not in set(held_out)]
-    device = "cpu" if settings.device == "cpu" else _training_device(nets)
+    device = "cpu" if settings.device == "cpu" else (train_device or _training_device(nets))
     scorer = Scorer(root, settings, train_rels=train_rels, held_out=held_out, audio_source=source, device=device,
                     hf_cache_dir=(cfg.model or {}).get("hf_cache_dir"),
                     baseline=dict((state or {}).get("baseline") or {}),
@@ -520,12 +609,54 @@ def _remote_sections(cfg: RunConfig, family, samples: SampleSettings, probe_cfg,
     return remoterender.recipe_model(model), sections, probes
 
 
+def _plan_finetune(stage, nets: dict, ft: FinetuneConfig, model_cfg: dict) -> tuple[Any, dict]:
+    """The fine-tune's controller on the loaded, frozen model, with its window plan, and the plan as a JSON-able dict
+    (the status file's `finetune` section). The window budget is the GPU memory free after the model has loaded less
+    the reserve (finetune.reserve_gb, else the stage's measured one), or finetune.window_gb. On the CPU (no GPU memory
+    to run out of) an automatic plan is one window holding every weight."""
+    from .common import finetune as F
+
+    roots, slots, identity = stage.finetune_targets(nets)
+    controller = F.FineTuneController(roots, slots, identity=identity, anchor=ft.anchor)
+    reserve = int(ft.reserve_gb * 2 ** 30) if ft.reserve_gb > 0 else int(stage.finetune_reserve_bytes(model_cfg))
+    if reserve <= 0:
+        raise F.FineTuneError("the stage's fine-tune reserve must be above 0 (set finetune.reserve_gb)")
+    per_weight = F.bytes_per_weight(ft.optimizer, anchored=ft.anchor > 0)
+    free_gb = None
+    if controller.device.type == "cuda":
+        torch.cuda.empty_cache()
+        free = int(torch.cuda.mem_get_info(controller.device)[0])
+        free_gb = round(free / 2 ** 30, 3)
+    else:
+        free = controller.n_params * per_weight + reserve
+    budget = F.window_budget(free, reserve_bytes=reserve, largest_layer_numel=controller.largest_layer_numel,
+                             bytes_per_weight=per_weight, window_gb=ft.window_gb)
+    windows = controller.plan(budget, per_weight)
+    weights = [controller.window_params(i) for i in range(len(windows))]
+    info = {"mode": "full fine-tune", "weights": controller.n_params, "layers": len(controller.slots),
+            "windows": len(windows), "window_layers": [len(w) for w in windows], "window_weights": weights,
+            "window_gb": [round(n * per_weight / 2 ** 30, 3) for n in weights],
+            "budget_gb": round(budget / 2 ** 30, 3), "reserve_gb": round(reserve / 2 ** 30, 3), "free_gb": free_gb,
+            "bytes_per_weight": per_weight, "optimizer": ft.optimizer, "anchor": ft.anchor,
+            "window_steps": ft.window_steps if len(windows) > 1 else None, "extract_ranks": list(ft.extract_ranks),
+            "active": None, "window_started_step": 0, "optimizer_resets": 0, "partial": False, "saves": 0,
+            "delta": None, "continued_from": None, "exports": []}
+    log.info("Fine-tune plan: %.1fM weights in %d layers, %d window(s) of %s weights (%s GiB each at %d bytes per "
+             "weight; budget %.2f GiB = %s less %.2f GiB reserve); %s", controller.n_params / 1e6,
+             len(controller.slots), len(windows), "/".join(f"{n / 1e6:.1f}M" for n in weights),
+             "/".join(f"{g:.3f}" for g in info["window_gb"]), per_weight, budget / 2 ** 30,
+             f"{free_gb:.2f} GiB free" if free_gb is not None else "no GPU limit", reserve / 2 ** 30,
+             f"each window trains {ft.window_steps} steps, then the next comes up with a fresh optimizer"
+             if len(windows) > 1 else "one window: nothing rotates")
+    return controller, info
+
+
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
          status: StatusWriter | None) -> dict:
+    ft = check_finetune_config(cfg)  # before anything is written: a refused fine-tune leaves no run folder
     atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
                        json.dumps(dataclasses.asdict(cfg), default=str, indent=2).encode("utf-8"))
-    loop_cfg = LoopConfig.from_dict({**FAMILY_LOOP_DEFAULTS.get(cfg.family, {}), **cfg.train,
-                                     "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
+    loop_cfg = LoopConfig.from_dict(loop_settings(cfg, ft))
     check_loop_for_family(cfg.family, loop_cfg)
     samples = None if cfg.samples is None else SampleSettings.from_dict(cfg.samples)
     rights = resolve_rights(cfg)
@@ -538,6 +669,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     family, stage = family_factory(cfg)
     if stop_seen():
         raise StopRequested("stopped while downloading")
+    if ft is not None and not (callable(getattr(stage, "finetune_supported", None)) and stage.finetune_supported()):
+        raise ValueError(f"{cfg.family} has no full fine-tune: turn finetune off to train a LoRA")
     probe_cfg = None
     held_out: list[str] = []
     resume_state: dict | None = None
@@ -559,7 +692,15 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     if stop_seen():
         raise StopRequested("stopped after encoding")
     torch.manual_seed(loop_cfg.seed)  # seeds the LoRA initialisation the stage draws while loading
-    nets = stage.load_trainable(cfg.model)
+    controller, ft_info, ft_model = None, {}, None
+    if ft is not None:
+        ft_model = {**(cfg.model or {}), "finetune": ft.to_dict()}  # the stage loads frozen, with no adapters
+        nets = stage.load_trainable(ft_model)
+        controller, ft_info = _plan_finetune(stage, nets, ft, ft_model)
+        if status is not None:
+            status.update(force=True, finetune=ft_info)
+    else:
+        nets = stage.load_trainable(cfg.model)
     out = Path(cfg.output_dir)
     job_root = status.job_dir if status is not None else out
 
@@ -569,7 +710,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     score_rows: list[dict] = []
     summaries: list[dict] = []
     if probe_cfg is not None:
-        scorer = _make_scorer(cfg, stage, family, nets, probe_cfg, held_out, resume_state)
+        scorer = _make_scorer(cfg, stage, family, nets, probe_cfg, held_out, resume_state,
+                              train_device=None if controller is None else str(controller.device))
         if status is not None:
             status.update(force=True, held_out=list(held_out))
         _save_probe_state(out, scorer, probe_cfg)  # a run that dies early can still be resumed with its held-out list
@@ -850,7 +992,10 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if own_files and cfg.remote_render == "auto" and samples is not None:
             log.info("Remote render: off, this run uses its own model files (%s) that a PC would not have",
                      ", ".join(own_files))
-        if cfg.remote_render == "auto" and samples is not None and not own_files:
+        if ft is not None and cfg.remote_render == "auto" and samples is not None:
+            log.info("Remote render: off, a full fine-tune's renders need the whole fine-tuned model, which a PC "
+                     "would not have")
+        if cfg.remote_render == "auto" and samples is not None and not own_files and ft is None:
             try:
                 sections = _remote_sections(cfg, family, samples, probe_cfg, held_out)
                 remote = remoterender.RemoteRenderer(job_root, cfg.family, sample_rate=_sample_rate(stage, cfg.family))
@@ -898,6 +1043,72 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if status is not None:  # a resumed run shows its restored step, not 0
             status.update(force=True, step=step, steps=loop_cfg.steps)
 
+    ft_run = None
+    ft_paths: dict[str, Path] = {}  # fine-tune: the delta file and every LoRA written so far, by name
+    if ft is not None:
+        def ft_show() -> None:
+            if status is not None:
+                status.update(force=True, finetune=ft_info,
+                              exports={k: rel_path(job_root, p) for k, p in ft_paths.items()})
+
+        def on_ft_window(step: int, index: int, optimizer) -> None:
+            ft_info.update(active=index, window_started_step=step, optimizer_resets=controller.rotations)
+            if step:
+                log.info("Fine-tune: window %d/%d is up at step %d (fresh optimizer, reset %d)", index + 1,
+                         len(controller.windows), step, controller.rotations)
+            ft_show()
+
+        def on_ft_save(save) -> None:
+            """A save point: the factors of the current deltas, one LoRA per rank through the family's own export."""
+            before = status.data["state"] if status is not None else None
+            if status is not None:
+                status.set_state("exporting")
+            try:
+                if save.delta_path is not None:
+                    ft_paths["delta"] = Path(save.delta_path)
+                factors = controller.extract(ft.extract_ranks)
+                written_now: list[Path] = []
+                if any(factors.values()):
+                    export_meta = {"trainer": "RulZ Music Trainer", "steps": save.step, "full_fine_tune": True,
+                                   "rights_source": rights["source"], "rights_note": rights["note"]}
+                    written_now = [Path(p) for p in stage.finetune_export(
+                        factors, out, cfg.name, step=save.step, final=save.final, partial=save.partial,
+                        meta=export_meta)]
+                else:
+                    log.warning("Fine-tune save at step %d: no layer has moved yet, so no LoRA was extracted", save.step)
+                for p in written_now:
+                    ft_paths[p.name] = p
+                ft_info.update(saves=ft_info["saves"] + 1, last_save_step=save.step, partial=save.partial,
+                               delta=None if save.delta_path is None else rel_path(job_root, save.delta_path),
+                               exports=[rel_path(job_root, p) for p in ft_paths.values()],
+                               continued_from=controller.continued_from)
+                log.info("Fine-tune save at step %d%s: delta %s; LoRA files %s", save.step,
+                         " (partial cycle: the layers have trained unequal steps)" if save.partial else "",
+                         "kept" if save.delta_path is not None else "not saved",
+                         ", ".join(p.name for p in written_now) or "none")
+                ft_show()
+            finally:
+                if status is not None and before in ("training", "sampling", "scoring"):
+                    status.set_state(before)
+
+        if ft.resume:
+            # after the step-0 baseline set above: that one is the base model's. Strict: a delta of another model, variant,
+            # quantization or target set is refused here, before any training.
+            layers = controller.load_delta(ft.resume)
+            ft_info.update(continued_from=str(ft.resume), resumed_layers=layers)
+            log.info("Fine-tune: continuing from %s (%d layers have a delta; fresh optimizer and schedule, not an "
+                     "exact resume)", ft.resume, layers)
+        steps_total = loop_cfg.steps
+        if len(controller.windows) > 1 and steps_total < len(controller.windows) * ft.window_steps:
+            log.warning("Fine-tune: %d steps do not finish one cycle of %d windows x %d steps: the last save is "
+                        "labelled partial (the layers trained unequal steps)", steps_total, len(controller.windows),
+                        ft.window_steps)
+        model_meta = {k: v for k, v in (cfg.model or {}).items() if k not in (*FILE_KEYS, "model_dir", "device")}
+        ft_run = FineTuneRun.from_config(
+            controller, ft, on_save=on_ft_save, on_window=on_ft_window,
+            delta_metadata={"name": cfg.name, "trainer": "RulZ Music Trainer", "model": model_meta,
+                            "rights_source": rights["source"], "rights_note": rights["note"],
+                            "extract_ranks": list(ft.extract_ranks), **_license_meta(stage)})
     if status is not None:
         status.set_state("training")
     def on_checkpoint(path) -> None:
@@ -908,13 +1119,14 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
     try:
         save_steps = set()
-        if scorer is not None and samples is not None:
+        if scorer is not None and samples is not None and ft is None:  # a fine-tune has no checkpoint to keep per probe set
             save_steps.add(loop_cfg.steps)
             if samples.every > 0:
                 save_steps.update(range(samples.every, loop_cfg.steps + 1, samples.every))
         result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
                        should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
-                       every_steps=every_steps, save_steps=save_steps, on_checkpoint=on_checkpoint, on_resume=on_resume)
+                       every_steps=every_steps, save_steps=save_steps, on_checkpoint=on_checkpoint, on_resume=on_resume,
+                       finetune=ft_run)
         stopped = result.stopped
         if remote is not None:
             if stopped or stop_seen():
@@ -939,7 +1151,10 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     written: dict[str, Any] = {"checkpoints": [str(p) for p in result.checkpoints]}
     meta = {"trainer": "RulZ Music Trainer", "steps": result.step, "rights_source": rights["source"],
             "rights_note": rights["note"]}
-    if hasattr(stage, "export_run"):
+    if ft is not None:  # the loop's last save already wrote the delta and the LoRAs (on_ft_save)
+        paths = dict(ft_paths)
+        written["finetune"] = {k: v for k, v in ft_info.items() if k != "exports"}
+    elif hasattr(stage, "export_run"):
         paths = stage.export_run(out, cfg.name, meta)
     else:  # Compatibility with stages implementing the original export interface.
         single = out / f"{cfg.name}.safetensors"
@@ -977,8 +1192,8 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         files = scan_dataset(cfg.dataset)
         if not files:
             raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {cfg.dataset}")
-        loop = LoopConfig.from_dict({**FAMILY_LOOP_DEFAULTS.get(cfg.family, {}), **cfg.train,
-                                     "output_dir": str(Path(cfg.output_dir) / "checkpoints")})
+        ft = check_finetune_config(cfg)
+        loop = LoopConfig.from_dict(loop_settings(cfg, ft))
         check_loop_for_family(cfg.family, loop)
         if cfg.family == "stableaudio3" and (cfg.model or {}).get("license_accepted") is not True:
             raise ValueError("Stable Audio 3 needs the Stability AI Community License and the Gemma Terms of Use "
@@ -989,7 +1204,8 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         variant = (cfg.model or {}).get("variant") or ""
         return {"ok": True, "job": parts[1], "family": cfg.family, "name": cfg.name, "steps": loop.steps,
                 "dataset": cfg.dataset, "output_dir": str(cfg.output_dir), "files": len(files),
-                "arch": f"{cfg.family}-{variant}" if variant else cfg.family}
+                "arch": f"{cfg.family}-{variant}" if variant else cfg.family,
+                **({"finetune": True} if ft is not None else {})}
     except (ValueError, TypeError, OSError, yaml.YAMLError) as e:
         return {"ok": False, "error": str(e) or type(e).__name__}
 

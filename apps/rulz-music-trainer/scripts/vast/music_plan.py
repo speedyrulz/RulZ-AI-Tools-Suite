@@ -26,7 +26,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 STEMS_DIR = ".rulz_stems"  # rulzmusic.prep.stems.STEMS_DIR: inside a dataset, only its *.flac and *.stems.json travel
 MODEL_KEYS = ("model_dir", "dit_dir", "vae_dir", "text_encoder_dir")  # local model folders in the config's model section
-PATH_KEYS = {"dataset", "output_dir", "cache_dir", "resume_from", *(f"model.{k}" for k in MODEL_KEYS), "model.hf_cache_dir"}
+PATH_KEYS = {"dataset", "output_dir", "cache_dir", "resume_from", "finetune.resume", *(f"model.{k}" for k in MODEL_KEYS),
+             "model.hf_cache_dir"}
 JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")  # rulzmusic.webui.jobs.JOB_NAME_RE
 SA3_LICENSE_NOTE = ("Your acceptance of the Stability AI Community License and the Gemma Terms of Use applies to "
                     "this run on your rented instance.")  # the same words as the send dialog's (vastui.SA3_LICENSE_NOTE)
@@ -221,10 +222,17 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
             change(("probes", "held_out"), None, _held_out_pin(dataset_loc),
                    "pinned: the dataset's held-out list stays on this PC")  # [] means none, and is kept as such
 
-    # ---- local model folders and a checkpoint to resume from
+    # ---- a full fine-tune cannot be part of a race; its delta to continue from travels like a checkpoint
+    ft_cfg = config.get("finetune") if isinstance(config.get("finetune"), dict) else {}
+    if ft_cfg.get("enabled") is True and race is not None:
+        blocker("race", "", "a race cannot run full fine-tunes: turn the full fine-tune off, or start it without a race")
+
+    # ---- local model folders and a checkpoint (or a fine-tune delta) to resume from
     requests = []
-    for key, loc in [(f"model.{k}", ("model", k)) for k in MODEL_KEYS] + [("resume_from", ("resume_from",))]:
-        val = model.get(loc[1]) if loc[0] == "model" else config.get(key)
+    for key, loc in ([(f"model.{k}", ("model", k)) for k in MODEL_KEYS] + [("resume_from", ("resume_from",)),
+                                                                             ("finetune.resume", ("finetune", "resume"))]):
+        val = model.get(loc[1]) if loc[0] == "model" else (ft_cfg.get("resume") if loc[0] == "finetune"
+                                                           else config.get(key))
         if not val or val in ("auto", "none"):
             continue
         p = location(val)
@@ -242,7 +250,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
                 blocker(key, str(p), f"unreadable: {exc}")
                 continue
             # a model folder can be downloaded again by the instance; a checkpoint to resume from cannot
-            standard = None if key == "resume_from" else {"repo": "the model's standard files", "file": p.name,
+            standard = None if key in ("resume_from", "finetune.resume") else {"repo": "the model's standard files", "file": p.name,
                                                           "bytes": None}
             entry = {"keys": [], "path": str(p), "bytes": size, "kind": "folder" if p.is_dir() else "file",
                      "standard": standard}
@@ -251,7 +259,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
         entry = by_path[ident]
         if key not in entry["keys"]:
             entry["keys"].append(key)
-        if (key == "resume_from") != (entry["standard"] is None):
+        if (key in ("resume_from", "finetune.resume")) != (entry["standard"] is None):
             entry["standard"] = None  # one path used as a model folder and as a checkpoint: it must be uploaded
         plan._rewrites.append((loc, ("file", entry["path"])))
     plan.total_bytes = sum(d["bytes"] for d in plan.datasets) + sum(f["bytes"] for f in plan.files)
