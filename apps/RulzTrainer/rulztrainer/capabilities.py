@@ -10,11 +10,12 @@ Settings that are rewritten and not refused (SDXL's max_token_length and timeste
 (TrainConfig.validate_sdxl)."""
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 # families that train on video clips (train_frames) and render samples and probes as clips (sample_frames,
 # probe_frames). MiniMax H3 is the video + audio model, not MiniMax-H3-Image or P-H3-Image (stills only).
-VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b", "ltx2")
+VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b", "ltx2", "ltx25")
 # families that train edit LoRAs from control + target picture pairs (DatasetSpec.control_dir)
 EDIT_FAMILIES = ("fibo2",)
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
@@ -192,12 +193,17 @@ _LTX2 = [
           1024, ignored=True),
 ]
 
+# LTX-2.5 (rulztrainer.ltx2.loading25): the same refusals, for the same reasons (its VAE is 32 px per cell, its connectors
+# run while captions are cached, Gemma 4 encodes 1024 tokens)
+_LTX25 = [dataclasses.replace(rule, reason=rule.reason.replace("LTX-2.3", "LTX-2.5")) for rule in _LTX2]
+
 _TABLES: dict[str, list[Rule]] = {
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
                                                    "which no shift moves", False, ignored=True)],
     "wan22_5b": _WAN22,
     "ltx2": _LTX2,
+    "ltx25": _LTX25,
 }
 
 # What a video family's clip batches (train_frames above 1) train without: the model turns its attention taps off on a

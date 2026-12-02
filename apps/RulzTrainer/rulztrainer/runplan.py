@@ -91,6 +91,8 @@ def check_edit_settings(cfg) -> None:
 
 # Klein 4B is the 9B's class at its own size (3072 wide, 24 heads, 5 double + 20 single blocks, 7680 text features)
 KLEIN_4B_CONFIG = dict(context_in_dim=7680, hidden_size=3072, num_heads=24, depth=5, depth_single_blocks=20)
+# LTX-2.5 is the same blocks with a bias-free video feed-forward (and the keyframe embedding, which holds no Linear)
+LTX25_CONFIG = dict(ff_bias=False, use_keyframes_abs_pos_embedding=True, perturbed_attn=True)
 # The transformer class of each family: (module under rulztrainer, class[, constructor arguments]). The H3 image variants train the same
 # transformer blocks as MiniMax H3 (their differences are the audio stream and the AdaLN tables, which hold no LoRA).
 FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo", "FiboTransformer"),
@@ -101,7 +103,8 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
                 "p_h3_image": ("h3", "MiniMaxH3Transformer"), "minimax_h3_image": ("h3", "MiniMaxH3Transformer"),
                 "pan2": ("pan2", "PAN2Transformer"), "sdxl": ("sdxl", "SdxlUNet"),
                 "zimage": ("zimage", "ZImageTransformer"), "wan22_5b": ("wan22", "Wan22Transformer"),
-                "ltx2": ("ltx2", "LtxTransformer")}
+                "ltx2": ("ltx2", "LtxTransformer"),
+                "ltx25": ("ltx2", "LtxTransformer", LTX25_CONFIG)}
 
 # Optimizer state per trainable fp32 parameter, in bytes, from the buffers each one keeps (trainer.build_optimizer):
 #   adamw      torch AdamW: exp_avg + exp_avg_sq in fp32                                                    8

@@ -799,6 +799,7 @@ ARCH_NAMES = ('moss_image',
  'pan2',
  'wan22_5b',
  'ltx2',
+ 'ltx25',
  'zimage',
  'sdxl')
 
@@ -826,6 +827,7 @@ MODEL_PRESETS = {'MOSS-Image-Base': 'OpenMOSS-Team/MOSS-Image-Base',
  'PAN-2': 'IFM/PAN2',
  'Wan 2.2 TI2V-5B': 'Wan-AI/Wan2.2-TI2V-5B-Diffusers',
  'LTX-2.3': 'Lightricks/LTX-2.3',
+ 'LTX-2.5': 'Lightricks/LTX-2.5-Diffusers',
  'SDXL-Base-1.0': 'stabilityai/stable-diffusion-xl-base-1.0'}
 
 MODEL_KEYS = ('model_arch',
@@ -879,6 +881,7 @@ ARCH_FULL_SAMPLE = {'moss_image': (25, 3.5),
  'pan2': (50, 2.5),
  'wan22_5b': (40, 5.0),
  'ltx2': (30, 3.0),
+ 'ltx25': (30, 3.0),
  'zimage': (25, 4.0),
  'sdxl': (30, 6.0)}
 
@@ -930,6 +933,12 @@ ARCH_TURBO = {'moss_image': {'repo': 'lodestones/Kromoss',
           'steps': 8,
           'cfg': 1.0,
           'shift': 1.0},
+ 'ltx25': {'repo': 'Lightricks/LTX-2.5-Diffusers',
+           'file': 'ltx-2.5-22b-distilled-lora-450-bf16.safetensors',
+           'strength': 1.0,
+           'steps': 8,
+           'cfg': 1.0,
+           'shift': 1.0},
  'sdxl': {'repo': 'tianweiy/DMD2',
           'file': 'dmd2_sdxl_4step_lora.safetensors',
           'strength': 1.0,
@@ -958,6 +967,7 @@ ARCH_SAMPLE_DEFAULTS = {'moss_image': (12, 1.0),
  'flux2_klein': (4, 1.0),
  'ideogram4': (8, 1.0),
  'ltx2': (8, 1.0),
+ 'ltx25': (8, 1.0),
  'sdxl': (8, 1.0)}
 
 DATASET_KEYS = ('path', 'resolutions', 'repeats', 'trigger', 'class', 'kind', 'weight', 'samples', 'control_dir')

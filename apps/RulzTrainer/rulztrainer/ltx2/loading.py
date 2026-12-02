@@ -755,9 +755,10 @@ def module_bytes(model: nn.Module) -> int:
     return sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
 
 
-def place(model: nn.Module, device: str) -> nn.Module:
+def place(model: nn.Module, device: str, no_split=("Gemma3DecoderLayer",)) -> nn.Module:
     """The text encoder on `device`; auto: the GPU with the most free memory when the whole model fits there (with
-    10% and 2 GB to spare), else spread over the GPUs (accelerate), else the CPU."""
+    10% and 2 GB to spare), else spread over the GPUs (accelerate; `no_split`: the decoder layer classes that stay
+    whole), else the CPU."""
     if device != "auto":
         return model.to(device)
     size = module_bytes(model)
@@ -771,7 +772,7 @@ def place(model: nn.Module, device: str) -> nn.Module:
             return model.to(f"cuda:{best[1]}")
         from accelerate import dispatch_model, infer_auto_device_map
 
-        dmap = infer_auto_device_map(model, dtype=torch.bfloat16, no_split_module_classes=["Gemma3DecoderLayer"])
+        dmap = infer_auto_device_map(model, dtype=torch.bfloat16, no_split_module_classes=list(no_split))
         log.info("Gemma 3 device map: %s", sorted({str(v) for v in dmap.values()}))
         return dispatch_model(model, device_map=dmap)
     return model.to("cpu")

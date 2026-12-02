@@ -91,6 +91,8 @@ def test_base_hooks_leave_the_other_families_alone():
         meta = a.lora_metadata()
         if name == "ltx2":  # LTX-2.3 adds the loaded base file's licence text and version (its licence asks for it)
             meta = {k: v for k, v in meta.items() if k not in ("license", "model_version")}
+        if name == "ltx25":  # LTX-2.5 names its licence (LTX-2.x Community License Agreement) in every saved LoRA
+            meta = {k: v for k, v in meta.items() if k not in ("license", "license_link", "license_notice")}
         assert meta == {"modelspec.architecture": a.modelspec}
 
 

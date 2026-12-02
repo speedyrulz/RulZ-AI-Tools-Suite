@@ -101,6 +101,8 @@ MESSAGES = {
     "wan22_5b_clips": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips'],
     "ltx23_clips_audio": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
                           '"Clips with sound: %d of %d (they train the sound too; %s)"'],
+    "ltx25_clips_audio": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
+                          '"Clips with sound: %d of %d (they train the sound too; %s)"'],
     "run_report": ['"Run report: %s"', '"Run report not written (%s: %s).'],
     "fibo2_edit": ['EDIT_PROBES_NOTE = "Edit training: likeness probes are off; judge the samples"',
                    '"Edit samples: %d pair(s) rendered at every sample point beside the sample prompts (%s)"'],
@@ -339,6 +341,8 @@ LINES = {
     "h3_image_likeness": ["clean_share on MiniMax-H3-Image: the share is the steps at its last noise level (0.232"],
     "wan22_5b_clips": ["Dataset: 12 images and 3 video clips of 5 frames in /data/set"],
     "ltx23_clips_audio": ["Dataset: 0 images and 3 video clips of 9 frames in /data/set",
+                          "Clips with sound: 2 of 3 (they train the sound too; the others have no sound stream)"],
+    "ltx25_clips_audio": ["Dataset: 0 images and 3 video clips of 9 frames in /data/set",
                           "Clips with sound: 2 of 3 (they train the sound too; the others have no sound stream)"],
     "run_report": ["Run report: /out/job/report/job_report.png, /out/job/report/job_report.pdf"],
     "fibo2_edit": ["Edit training: likeness probes are off; judge the samples",
@@ -699,7 +703,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "13 of 21 cases" in out
+    assert "dry run: nothing is queued" in out and "13 of 23 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out

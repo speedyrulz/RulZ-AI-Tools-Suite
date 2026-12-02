@@ -97,7 +97,8 @@ def ltx_family_problem(name, keys, meta=None, all_in_one=True):
         return f'{name} is {kind}, not a full LTX model: pick the LTX-2.3 dev checkpoint as the model to train.'
     kind = _transformer_kind(keys)
     if version.startswith('2.5') or kind == '2.5' or 'ltx-2.5' in lower or 'ltx2.5' in lower:
-        return 'LTX-2.5 is not yet supported: train on the LTX-2.3 dev checkpoint.'
+        return ('LTX-2.5 single files are not supported (yet): train LTX-2.5 with model_arch ltx25 and model_source '
+                'hf on Lightricks/LTX-2.5-Diffusers, or train on the LTX-2.3 dev checkpoint.')
     if kind is None:
         return f'{name} holds no LTX-2 transformer.'
     if kind == '2.0' or (version and not version.startswith('2.3')):
@@ -180,3 +181,21 @@ def orig_name(diffusers):
         if key.startswith(new):
             return old + key[len(new):]
     return key
+
+
+# ---------------------------------------------------------------- LTX-2.5
+
+LTX25_REPO = 'Lightricks/LTX-2.5-Diffusers'
+LTX25_SINGLE_FILE_MESSAGE = (f'LTX-2.5: use model_source hf with {LTX25_REPO}; the split files (Lightricks/LTX-2.5) '
+                             'and single files are not supported yet')
+
+
+def ltx25_single_file_problem(model_source, model_path):
+    """Why this model setting cannot train LTX-2.5 (a plain sentence), or None: LTX-2.5 is read from its diffusers
+    folder only, so the files source, a .safetensors file and the split ComfyUI pack `Lightricks/LTX-2.5` are refused."""
+    path = str(model_path or '').strip().replace(chr(92), '/').rstrip('/')
+    name = path.split('/')[-1].lower()
+    split_pack = name in ('ltx-2.5', 'ltx2.5', 'ltx-2.5-comfy') and 'diffusers' not in path.lower()
+    if model_source == 'files' or name.endswith('.safetensors') or split_pack:
+        return LTX25_SINGLE_FILE_MESSAGE
+    return None
