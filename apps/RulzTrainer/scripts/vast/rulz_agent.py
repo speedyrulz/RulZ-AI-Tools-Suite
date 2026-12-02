@@ -536,13 +536,14 @@ def cmd_files(args) -> int:
     loras = sorted(d.glob("*.safetensors"))
     if what & {"loras", "all"}:
         picked += [p for p in loras if tag is None or tag in p.name]
-    elif "best" in what:
-        # the run's best and the kept face / body / per-person bests (<job>_best_face, <job>_best_<person>,
-        # <job>_best_face_<person>): only right after the job's own name, so a job called "my_best_model" does not
-        # pick its ordinary checkpoints
-        picked += [p for p in loras if p.stem.endswith("_best")
-                   or (p.stem.startswith(d.name)
-                       and re.fullmatch(r"_best_(?:face_|body_)?[A-Za-z0-9]+", p.stem[len(d.name):]))]
+    elif "best" in what:  # (a Wan 2.2 A14B best is two files: <job>_best_high_noise / _low_noise)
+        # the run's best and each person's (per-person likeness: <job>_best_<person>, the person key letters and
+        # digits only, never face / body), only right after the job's own name, so a job called "my_best_model" does
+        # not pick its ordinary checkpoints
+        picked += [p for p in loras if lora_stem(p.stem).endswith("_best")
+                   or (lora_stem(p.stem).startswith(d.name)
+                       and (m := re.fullmatch(r"_best_([A-Za-z0-9]+)", lora_stem(p.stem)[len(d.name):])) is not None
+                       and m.group(1).lower() not in ("face", "body"))]
     files = []
     for p in dict.fromkeys(picked):
         st = p.stat()
@@ -552,6 +553,16 @@ def cmd_files(args) -> int:
         files.append(item)
     show({"base": str(d.parent.resolve()), "files": files})
     return 0
+
+
+def lora_stem(stem: str) -> str:
+    """A LoRA file's stem without an expert pair's _high_noise / _low_noise (rulztrainer.ckptnames.split_expert; read
+    here too, for an install whose trainer predates it)."""
+    try:
+        from rulztrainer.ckptnames import split_expert
+    except Exception:  # noqa: BLE001
+        return re.sub(r"_(high|low)_noise$", "", stem)
+    return split_expert(stem)[0]
 
 
 # ---------------------------------------------------------------- act

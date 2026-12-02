@@ -1,0 +1,99 @@
+# Wan 2.2 T2V-A14B: unmeasured character LoRA starting recipe.
+id: wan22_14b
+name: Wan 2.2 T2V-A14B
+kind: video
+updated: 2026-12-02
+summary: >-
+  Wan 2.2 T2V-A14B is Wan-AI's two-expert 14B text-to-video model (a high-noise expert and a low-noise expert,
+  switched at noise level 0.875) supported for LoRAs on stills and clips. It has never been run on the real models
+  in RulZ AI Trainer. Character likeness, step counts and resolution are guesses; the recipe is an untested starting
+  point based on Wan, ai-toolkit and Lightning defaults, not measured results.
+model_preset: Wan 2.2 T2V-A14B
+model_path: Wan-AI/Wan2.2-T2V-A14B-Diffusers
+facts:
+  - text: "Wan 2.2 T2V-A14B is Apache-2.0 licensed and not gated, with two 14B, 40-block experts switched at noise level 0.875, UMT5-XXL (512 tokens) and the Wan 2.1 VAE (254 MB, 8x spatial, 4x temporal, 16 channels). Clips run at 16 fps with 4k+1 frames and sizes multiples of 16."
+    confidence: DOC
+    sources: [wan_official, trainer_wan14b]
+  - text: "ai-toolkit's Wan 2.2 A14B example trains both experts in one run, alternating every 10 optimizer steps (each gets about half the steps) with noise levels drawn evenly inside each expert's range, rank 32, alpha 32, learning rate 1e-4, 512 px training and 832x480 33-frame samples."
+    confidence: DOC
+    sources: [ai_toolkit, trainer_wan14b]
+  - text: "Samples default to the lightx2v/Wan2.2-Lightning LoRA pair (Apache-2.0, 1.23 GB each, high and low) at 4 steps, CFG 1, shift 5 (samples only, not merged); off uses 40 steps, shift 12, CFG 4 (high) / 3 (low)."
+    confidence: DOC
+    sources: [wan_lightning, wan_official, trainer_wan14b]
+  - text: "Checkpoints are saved as <name>_high_noise.safetensors and <name>_low_noise.safetensors in ComfyUI format (a one-expert run saves only its file). Memory estimates per expert on the GPU: bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB, plus about 15 GB of free system RAM for the parked expert at int8."
+    confidence: DOC
+    sources: [trainer_wan14b]
+  - text: "Wan 2.2 A14B refuses block swap, compile, kept blocks, model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights/watch/steer/sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain, keel_fb/keel3_fb/hull, LoRA Isolation, block audit, activation offload, self-training, region and identity features, reward steps and text-embedder training; Test LoRAs, soup, post-hoc EMA and the noise check do not take A14B LoRAs yet."
+    confidence: DOC
+    sources: [trainer_wan14b]
+  - text: "Timestep sampling, shift and sigma bounds are ignored for Wan 2.2 A14B (noise levels are drawn uniformly inside each expert's range; the run logs it). Keel and Automagic 4 keep one sensitivity reference for the whole optimizer, so with both experts it is a permanent blend of the two (effect unmeasured); adamw8bit is ai-toolkit's choice."
+    confidence: DOC
+    sources: [ai_toolkit, trainer_wan14b]
+  - text: "In files mode give both expert files or neither (the untrained expert still renders its half of each sample). The diffusers experts are fp32 on disk, about 57 GB each. Resume checks each expert's content fingerprint: a state moves between this PC and vast.ai, but another expert file is refused even with resume_force."
+    confidence: DOC
+    sources: [trainer_wan14b]
+  - text: "Character likeness, step counts and resolution are untested guesses; RulZ AI Trainer has never run this on the real models."
+    confidence: GUESS
+    sources: [trainer_wan14b]
+base:
+  network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ai_toolkit]}
+  lora_rank: {value: 32, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
+  lora_alpha: {value: 32.0, why: "ai-toolkit's Wan 2.2 A14B example default (equals rank); untested here.", confidence: DOC, sources: [ai_toolkit]}
+  learning_rate: {value: 1.0e-4, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
+  optimizer: {value: adamw8bit, why: "ai-toolkit's choice for Wan 2.2 A14B. Keel and Automagic 4 keep one sensitivity reference for the whole optimizer, so with both experts (switching every 10 steps) it would be a permanent blend of the two (effect unmeasured). Untested on this model here.", confidence: GUESS, sources: [ai_toolkit, trainer_wan14b]}
+  wan_experts: {value: both, why: "Trains a LoRA for both the high-noise and low-noise experts, alternating.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
+  expert_switch_every: {value: 10, why: "ai-toolkit's default: 10 optimizer steps on one expert before switching to the other.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
+  resolutions: {value: [0.25], why: "512 squared pixels (multiples of 16), matching ai-toolkit's example; untested here.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
+  train_frames: {value: 1, why: "Still images train as one-frame videos; clips (4k+1 frames at 16 fps) are for motion and untested.", confidence: GUESS, sources: [trainer_wan14b]}
+  sample_frames: {value: 33, why: "ai-toolkit's Wan 2.2 A14B example sample length (about 2 s at 16 fps on the 4k+1 grid).", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
+  region_weights: {value: false, why: "Wan 2.2 A14B uses 8 px latent cells (Wan 2.1 VAE) and does not support 16 px region maps (capabilities.py).", confidence: DOC, sources: [trainer_wan14b]}
+  lora_ema: {value: 0.0, why: "Weight average (EMA) is not kept for the two-expert pair (capabilities.py).", confidence: DOC, sources: [trainer_wan14b]}
+  turbo_lora: {value: auto, why: "Uses lightx2v/Wan2.2-Lightning high-noise LoRA (1.23 GB) for fast 4-step, CFG 1 previews (samples only).", confidence: DOC, sources: [wan_lightning, trainer_wan14b]}
+  turbo_lora_2: {value: auto, why: "Uses lightx2v/Wan2.2-Lightning low-noise LoRA (1.23 GB) alongside turbo_lora for previews.", confidence: DOC, sources: [wan_lightning, trainer_wan14b]}
+  sample_steps: {value: 4, why: "Wan2.2-Lightning 4-step preview schedule (40 steps without it).", confidence: DOC, sources: [wan_lightning, trainer_wan14b]}
+  sample_cfg: {value: 1.0, why: "Wan2.2-Lightning samples at CFG 1 (4.0 high / 3.0 low without it).", confidence: DOC, sources: [wan_lightning, trainer_wan14b]}
+  probe_steps: {value: 4, why: "Match the Wan2.2-Lightning preview schedule.", confidence: DOC, sources: [wan_lightning, trainer_wan14b]}
+  probe_cfg: {value: 1.0, why: "Match the Wan2.2-Lightning preview guidance.", confidence: DOC, sources: [wan_lightning, trainer_wan14b]}
+  training_adapter: {value: "", why: "No training adapter is specified for this family; untested here.", confidence: GUESS, sources: [trainer_wan14b]}
+steps:
+  epochs: 20
+  min: 500
+  max: 2000
+  round_to: 50
+  why: "A tentative range only (note that with wan_experts: both, each expert receives about half the total steps); never measured on the real models."
+  confidence: GUESS
+  sources: [trainer_wan14b]
+adjust: []
+evaluate:
+  strength: "Start at 1.0 on both experts in ComfyUI; character likeness is untested."
+  sampler: "Trainer previews use Wan2.2-Lightning (4 steps, CFG 1, shift 5) by default, or 40 steps, shift 12, CFG 4 (high) / 3 (low) with Turbo LoRA off."
+  steps: "4 with Lightning turbo LoRA (40 without)."
+  cfg: "1.0 with Lightning turbo LoRA (4.0 high / 3.0 low without)."
+  notes:
+    - "Load <name>_high_noise.safetensors onto the high-noise model and <name>_low_noise.safetensors onto the low-noise model in ComfyUI."
+    - "Compare checkpoints and clips by eye; likeness and motion have not been measured."
+flaws: []
+open_questions:
+  - "What rank, learning rate, resolution and total step count (split across both experts) produce good character likeness?"
+  - "How does training both experts compare with training only the high-noise or low-noise expert for character identity?"
+sources:
+  wan_official:
+    kind: official
+    where: "Wan 2.2 T2V-A14B model card and diffusers pipeline"
+    date: "2025-07"
+    url: https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers
+  wan_lightning:
+    kind: official
+    where: "lightx2v/Wan2.2-Lightning 4-step LoRA pair (Apache-2.0)"
+    date: "2025-08"
+    url: https://huggingface.co/lightx2v/Wan2.2-Lightning
+  ai_toolkit:
+    kind: official
+    where: "ai-toolkit Wan 2.2 A14B example and dual-expert training implementation"
+    date: "2026-12"
+    url: https://github.com/ostris/ai-toolkit
+  trainer_wan14b:
+    kind: official
+    where: "RulZ AI Trainer Wan 2.2 A14B documentation and configuration"
+    date: "2026-12"
+    url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite

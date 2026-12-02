@@ -41,6 +41,7 @@ ARCH_NAMES += ("zimage",)
 ARCH_NAMES += ("wan22_5b",)
 ARCH_NAMES += ("ltx2",)
 ARCH_NAMES += ("ltx25",)
+ARCH_NAMES += ("wan22_14b", "wan22_14b_i2v")
 
 
 def _match_suffix(name: str, suffixes: Iterable[str]) -> bool:
@@ -66,6 +67,8 @@ class Arch:
     supports_edit = False
     supports_video = False  # trains on video clips (train_frames) and renders clips (sample_frames / probe_frames)
     video_fps = 24
+    expert_pair = False  # two experts (Wan 2.2 A14B's high- and low-noise transformers) that the trainer holds as a WanExpertPair
+    i2v = False  # image-to-video: the model reads a first-frame condition next to the noisy latents (model_kwargs)
     empty_prompt = ""  # what caption dropout trains on
     default_negative = ""  # negative prompt for samples/probes when none is given
     default_sample_steps = 20
@@ -1713,6 +1716,179 @@ class Wan22Arch(Pan2Arch):
 _ARCHS["wan22_5b"] = Wan22Arch
 
 
+class Wan22A14BArch(Wan22Arch):
+    """Wan 2.2 T2V-A14B: two 14B experts of the same architecture (rulztrainer.wan22, the 5B's transformer class with
+    the A14B config: 40 blocks 5120 wide), a high-noise one for sigma >= boundary (0.875) and a low-noise one below it,
+    on the Wan 2.1 VAE (16 latent channels, 8x spatial, 4x temporal; frames 4k + 1; sizes in multiples of 16 px; 16 fps)
+    with the 5B's UMT5-XXL. The trainer holds them as a WanExpertPair (expert_pair) and trains a LoRA on each; the LoRA
+    module names of a pair carry `high.` / `low.` ahead of the port's (high.blocks.3.self_attn.q): lora_module_names
+    returns both experts' modules, and the trainer keeps the ones of the experts wan_experts trains.
+
+    The same LoRA targets as the 5B (every Linear in the blocks), saved per expert in ComfyUI's key format. Samples run
+    Wan's full sampling (40 steps, shift 12, CFG 4 high / 3 low) or, with the Lightning LoRA pair attached, the 4-step
+    shift-5 recipe at CFG 1 (lightning_sigmas); the trainer draws training sigmas inside the active expert's range itself
+    (reference_sigmas is not used for routing)."""
+    name = modelspec = "wan22_14b"
+    label = "Wan 2.2 T2V-A14B"
+    n_blocks = 40  # per expert
+    expert_pair = True
+    i2v = False
+    boundary = 0.875
+    fps = video_fps = 16
+    size_multiple = 16  # the 8x VAE's 2 x 2 patch: a token is 16 px
+    latent_tag = "_wan21vae"  # the 16-channel Wan 2.1 VAE: never shares a cache with the 5B's _wan22vae
+    region_maps = False  # 8 px latent cells: the 16 px region maps are not set up for the A14B (capabilities.py)
+    supports_compile = False  # the experts alternate: a compiled graph would recompile at every swap
+    supports_kept_blocks = False
+    default_targets = ARCH_DEFAULT_TARGETS["wan22_14b"]
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["wan22_14b"]
+    sample_shift_full = 12.0
+    sample_cfg_full = (4.0, 3.0)  # (high, low) expert
+    lightning = {"high": ("lightx2v/Wan2.2-Lightning",
+                          "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/high_noise_model.safetensors"),
+                 "low": ("lightx2v/Wan2.2-Lightning",
+                         "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/low_noise_model.safetensors")}
+    lightning_steps, lightning_shift = 4, 5.0
+    repo = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+    condition_channels = 0
+
+    # ---- loading
+    def resolve_for_config(self, cfg):
+        return self._loading.resolve_for_config_14b(cfg, self.name)
+
+    def get_experts(self, cfg, model_dir, device=None):
+        """(high, low), both built on the CPU, quantized per transformer_quant (wan22.loading.get_experts)."""
+        return self._loading.get_experts(cfg, model_dir, device, self.name)
+
+    def get_transformer(self, cfg, model_dir, device=None):
+        """The WanExpertPair of the two experts (wan22.pair), on the CPU until the trainer activates one."""
+        from .wan22.pair import WanExpertPair
+
+        high, low = self.get_experts(cfg, model_dir, device)
+        return WanExpertPair(high, low, self.boundary, device or cfg.device)
+
+    def get_vae(self, cfg, model_dir):
+        return self._loading.get_wan21_vae(cfg, model_dir)
+
+    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
+        raise ValueError(f"{self.label} has two experts: a sampling model is not one transformer here (the Lightning "
+                         "LoRA pair is turbo_lora / turbo_lora_2)")
+
+    def model_kwargs(self, ref_latents, audio=None, condition=None):
+        """The model call's extra arguments: I2V's condition ([B, 20, T, h, w], i2v.condition_latent)."""
+        if ref_latents is not None:
+            raise ValueError("reference latents are only supported for FIBO 2.0")
+        return {} if condition is None else {"condition": condition}
+
+    # ---- sampling
+    def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
+        """Wan's full sampling unless told otherwise: the schedule's shift (sample_shift_full) and the CFG of each
+        expert (sample_cfg_full) are this family's own (the trainer's sample_shift is ignored: pass `sigmas`, e.g.
+        lightning_sigmas(), for another schedule). `cfg` equal to the family's default_sample_cfg is read as unset;
+        any other cfg (the Lightning path passes 1) applies to both experts; cfg_high / cfg_low given explicitly win.
+        `condition`: I2V's [1, 20, T, h, w] (a still: [1, 20, h, w])."""
+        from .wan22.sampler import sample
+
+        kw = dict(kw)
+        kw.pop("skip_layer", None)
+        kw["shift"] = self.sample_shift_full  # (the trainer's sample_shift is MOSS-Image's: ignored; sigmas override)
+        cfg = kw.pop("cfg", None)
+        high, low = kw.pop("cfg_high", None), kw.pop("cfg_low", None)
+        if cfg is None or cfg == self.default_sample_cfg:  # (unset: each expert not given gets the family's own)
+            kw["cfg_high"] = self.sample_cfg_full[0] if high is None else high
+            kw["cfg_low"] = self.sample_cfg_full[1] if low is None else low
+        else:  # one cfg for both experts, unless an expert's own is given
+            kw["cfg"] = cfg
+            if high is not None:
+                kw["cfg_high"] = high
+            if low is not None:
+                kw["cfg_low"] = low
+        kw.setdefault("boundary", self.boundary)
+        kw.setdefault("spatial", 8)
+        return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def sample_sigmas(self, model, steps, height, width, shift):
+        from .wan22.sampler import sample_sigmas
+
+        return sample_sigmas(steps, self.sample_shift_full)
+
+    def lightning_sigmas(self):
+        """The Lightning LoRA pair's 4-step schedule, shift 5: 1, 0.9375, 0.8333, 0.625 and 0 (the high expert for the
+        first two steps, the low one for the last two, at either boundary), to sample at CFG 1."""
+        from .wan22.sampler import sample_sigmas
+
+        return sample_sigmas(self.lightning_steps, self.lightning_shift)
+
+    # ---- I2V
+    def condition_latent(self, vae, first_frame, frames, height, width):
+        raise NotImplementedError(f"{self.label} is text-to-video: it takes no first-frame condition")
+
+    # ---- LoRA
+    @staticmethod
+    def _expert_base(name):
+        """(expert prefix, the port's module name): high.blocks.3.self_attn.q -> ("high.", "blocks.3.self_attn.q")."""
+        for prefix in ("high.", "low."):
+            if name.startswith(prefix):
+                return prefix, name[len(prefix):]
+        return "", name
+
+    def lora_module_names(self, model, targets, blocks, include_text_embedder=False):
+        """The Wan 2.2 modules to adapt, as the 5B's (every Linear in the blocks of the chosen groups); on a
+        WanExpertPair both experts' modules, named high.<module> and low.<module> (twice the single-expert count).
+        Which expert trains is the trainer's filter (wan_experts) on the prefix."""
+        from .lora import _is_linear_like
+        suffixes = tuple(s for t in targets for s in self.GROUPS.get(t, ()))
+        block_set = None if blocks is None else {int(b) for b in blocks}
+        names = []
+        for name, module in model.named_modules():
+            _, base = self._expert_base(name)
+            if base.startswith("blocks.") and _is_linear_like(module) \
+                    and (block_set is None or int(base.split(".")[1]) in block_set) and _match_suffix(base, suffixes):
+                names.append(name)
+        if include_text_embedder:  # (whatever lora_blocks says: it is not a block)
+            names += [name for name, module in model.named_modules()
+                      if self._expert_base(name)[1] in self.TEXT_EMBEDDER and _is_linear_like(module)]
+        return names
+
+    def param_group_of(self, name):
+        return super().param_group_of(self._expert_base(name)[1])
+
+    def compile_blocks(self, model):
+        return []  # the experts alternate (supports_compile is off)
+
+
+class Wan22A14BI2VArch(Wan22A14BArch):
+    """Wan 2.2 I2V-A14B: the T2V-A14B's experts with 36 input channels, the 16 noisy latents plus a 20-channel condition
+    (the first frame's mask and VAE latent, wan22.i2v.condition_latent: bit for bit diffusers' WanImageToVideoPipeline),
+    boundary 0.9, sampling shift 5 at CFG 3.5 for both experts. No image encoder. Pictures train too, with themselves as
+    the start picture (frames 1)."""
+    name = modelspec = "wan22_14b_i2v"
+    label = "Wan 2.2 I2V-A14B"
+    i2v = True
+    boundary = 0.9
+    default_targets = ARCH_DEFAULT_TARGETS["wan22_14b_i2v"]
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["wan22_14b_i2v"]
+    sample_shift_full = 5.0
+    sample_cfg_full = (3.5, 3.5)
+    lightning = {"high": ("lightx2v/Wan2.2-Lightning",
+                          "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors"),
+                 "low": ("lightx2v/Wan2.2-Lightning",
+                         "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors")}
+    repo = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
+    condition_channels = 20
+
+    def condition_latent(self, vae, first_frame, frames, height, width):
+        """first_frame [B, 3, H, W] in [-1, 1] -> the model's [B, 20, T, h, w] condition (frames: the clip's pixel
+        frames, 4k + 1; 1 for a picture)."""
+        from .wan22.i2v import condition_latent
+
+        return condition_latent(vae, first_frame, frames, height, width)
+
+
+_ARCHS["wan22_14b"] = Wan22A14BArch
+_ARCHS["wan22_14b_i2v"] = Wan22A14BI2VArch
+
+
 class LtxArch(Arch):
     """LTX-2.3 (Lightricks), the 22B audio-video model (rulztrainer.ltx2): 48 dual-stream blocks (video 32 x 128,
     audio 32 x 64, cross attention between the streams). Its video VAE is 32x spatial and 8x temporal with 128
@@ -2370,13 +2546,18 @@ def arch_from_transformer_file(path: str) -> str | None:
                 # any Wan DiT (2.1, A14B, I2V too) is read as the Wan family, so a path typed in the WebUI does not
                 # throw; wan22.loading refuses the variants it cannot train by name (wan_family_problem)
                 wan = looks_like_wan(f.keys())
+                wan_family = None
+                if wan:  # the 5B, or one expert of Wan 2.2 A14B (T2V 16 in-channels, I2V 36), by the header's shapes
+                    from .wan22.single_file import wan_family_of_shapes
+
+                    wan_family = wan_family_of_shapes({k: f.get_slice(k).get_shape() for k in f.keys()})
                 zkind = None
                 if "cap_pad_token" in names:  # Z-Image (Base / Turbo / De-Turbo) or Omni / Edit, by keys and shapes
                     from .zimage.single_file import zimage_kind
 
                     zkind = zimage_kind({k: f.get_slice(k).get_shape() for k in f.keys()})
             if wan:
-                found = "wan22_5b"
+                found = wan_family or "wan22_5b"  # (a variant nobody trains here stays the 5B's: refused by name on load)
             elif zkind == "zimage":
                 found = "zimage"
             elif zkind == "zimage_omni":
@@ -2489,6 +2670,19 @@ def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
                 cls = ucls
         if cls == "WanTransformer3DModel":
             image = bool(tconf.get("image_dim") or tconf.get("added_kv_proj_dim"))  # I2V / FLF2V: an image stream
+            heads, head_dim = tconf.get("num_attention_heads"), tconf.get("attention_head_dim")
+            if ((Path(model_dir) / "transformer_2" / "config.json").is_file() and tconf.get("num_layers") == 40
+                    and tconf.get("in_channels") in (16, 36) and not image
+                    and (not (heads and head_dim) or heads * head_dim == 5120)):
+                # Wan 2.2 A14B: transformer/ the high-noise expert, transformer_2/ the low-noise one (a folder
+                # without transformer_2/ is Wan 2.1 14B, refused below)
+                from .wan22.single_file import wan_name_problem
+
+                problem = wan_name_problem(Path(model_dir).name)  # (before 28.6 GB are read to find out)
+                if problem is not None:
+                    raise ValueError(problem)
+                cls = "Wan22A14B" if tconf.get("in_channels") == 16 else "Wan22A14BI2V"
+        if cls == "WanTransformer3DModel":
             if tconf.get("in_channels") != 48 or tconf.get("num_layers") != 30 or image:
                 from .wan22.single_file import wan_family_problem
                 channels = tconf.get("in_channels", 0)
@@ -2499,7 +2693,8 @@ def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
                     facts["img_emb.proj.0.weight"] = (1,)
                 raise ValueError(wan_family_problem(facts))
             cls = "Wan22TI2V5B"
-        found = {"Wan22TI2V5B": "wan22_5b", "BriaFibo2Transformer2DModel": "fibo2", "Krea2Transformer2DModel": "krea2",
+        found = {"Wan22TI2V5B": "wan22_5b", "Wan22A14B": "wan22_14b", "Wan22A14BI2V": "wan22_14b_i2v",
+                 "BriaFibo2Transformer2DModel": "fibo2", "Krea2Transformer2DModel": "krea2",
                  "MOSImageTransformer": "moss_image", "MOSSImageTransformer": "moss_image",
                  "QwenImage21Transformer2DModel": "qwen_image21",
                  "Flux3Transformer2DModel": "flux3_klein", "Flux2Transformer2DModel": "flux2_klein",

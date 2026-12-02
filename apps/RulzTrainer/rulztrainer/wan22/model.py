@@ -132,11 +132,23 @@ class Wan22Transformer(nn.Module):
             return checkpointed(self, block, *args)
         return block(*args)
 
-    def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=None):
+    def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=None,
+                condition=None):
         # Diffusers supplies no cross-attention mask: padded text tokens participate in attention.
+        # condition (Wan 2.2 I2V-A14B only): [B, 20, T, h, w] (a still: [B, 20, h, w]), the first-frame mask and latent
+        # of i2v.condition_latent, concatenated to the noisy latents on the channel axis before the patch embedding
+        # (in_channels is 16 + 20 = 36 there); latent_channels stays the 16 output channels.
         clip = hidden_states.ndim == 5
         if not clip:
             hidden_states = hidden_states.unsqueeze(2)
+        if condition is not None:
+            if condition.ndim == 4:
+                condition = condition.unsqueeze(2)
+            if condition.shape[0] != hidden_states.shape[0] or condition.shape[2:] != hidden_states.shape[2:]:
+                raise ValueError(f'condition {tuple(condition.shape)} does not match the latents '
+                                 f'{tuple(hidden_states.shape)} (batch, frames and grid must agree)')
+            hidden_states = torch.cat([hidden_states, condition.to(device=hidden_states.device,
+                                                                   dtype=hidden_states.dtype)], dim=1)
         device = hidden_states.device
         batch, _, frames, out_h, out_w = hidden_states.shape
         pt, ph, pw = self.patch_size

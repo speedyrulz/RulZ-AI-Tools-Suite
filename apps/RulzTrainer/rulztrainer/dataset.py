@@ -801,10 +801,32 @@ def dropout_text_path(cfg: TrainConfig) -> Path:
 # ---------------------------------------------------------------- caching
 
 
+def condition_path(latent_path: Path) -> Path:
+    """Where an image-to-video family (Wan 2.2 I2V-A14B, Arch.i2v) caches a latent's first-frame condition: a file of
+    its own beside it, <latent stem>_i2vcond.safetensors (key "condition": [20, T, h, w], a picture [20, h, w]). The
+    flipped latent has its own. Never a slice of the clip's latent: the condition encodes the first frame alone."""
+    p = Path(latent_path)
+    return p.with_name(p.name[: -len(".safetensors")] + "_i2vcond.safetensors")
+
+
+def wants_condition(arch) -> bool:
+    return bool(getattr(arch, "i2v", False))
+
+
+def conditions_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
+    """An I2V family's item whose cached condition (or its flipped one) is not there yet."""
+    if not wants_condition(arch if arch is not None else get_arch(cfg)):
+        return False
+    paths = [it.latent_path] + ([it.latent_flip_path] if it.latent_flip_path else [])
+    return any(not condition_path(p).exists() for p in paths)
+
+
 def latents_todo(items: list[Item], cfg: TrainConfig) -> list[Item]:
+    arch = get_arch(cfg)
     return [it for it in items if cfg.recache or not it.latent_path.exists()
             or (it.latent_flip_path and not it.latent_flip_path.exists())
-            or (it.ref_latent_path and not it.ref_latent_path.exists())]
+            or (it.ref_latent_path and not it.ref_latent_path.exists())
+            or conditions_missing(it, cfg, arch)]
 
 
 def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes: list | None = None) -> None:
@@ -835,20 +857,41 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
     # the next pictures are decoded and resized on CPU threads while the VAE encodes this one
     prefetch = LatentPrefetch(todo, prepare, ahead=PREFETCH_AHEAD + len(workers))
 
+    i2v = wants_condition(arch)
+
+    def condition(v, t, path):
+        """An I2V family: the first-frame condition of [3, H, W] or a clip's [3, F, H, W] (its first frame; a picture is
+        its own start picture), saved beside the latent (condition_path)."""
+        first = t[:, 0] if t.ndim == 4 else t
+        frames = t.shape[1] if t.ndim == 4 else 1
+        cond = arch.condition_latent(v, first.unsqueeze(0), frames, t.shape[-2], t.shape[-1])[0].float().cpu()
+        if t.ndim == 3:
+            cond = cond.squeeze(1)  # a picture: [20, h, w], as its latent is [16, h, w]
+        save_safetensors({"condition": cond.contiguous()}, condition_path(path))
+
     @torch.no_grad()
     def encode(worker, i):
         v = worker[0]
         it = todo[i]
         t = prefetch.get(i)
-        if cfg.recache or not it.latent_path.exists():  # (picked for its missing flip latent alone: keep the plain one)
+        wrote = cfg.recache or not it.latent_path.exists()
+        if wrote:  # (picked for its missing flip latent alone: keep the plain one)
             lat = enc(v, t)
             tensors = {"latent": lat.contiguous()}
             if getattr(it, "has_audio", False):  # its sound, beside the video latents (load_batch reads it from here)
                 tensors["audio"] = encode_clip_audio(it, v, arch).contiguous()
             save_safetensors(tensors, it.latent_path)
+        # an I2V condition is encoded with its latent every time that one is (a new source must not keep an old start
+        # picture), and alone when only it is missing (a T2V cache of the same latents has none)
+        if i2v and (wrote or not condition_path(it.latent_path).exists()):
+            condition(v, t, it.latent_path)
         if it.latent_flip_path:
-            lat_f = enc(v, t.flip(-1))
-            save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
+            wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not i2v
+            if wrote_flip:  # (re-encoded as before for the others)
+                lat_f = enc(v, t.flip(-1))
+                save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
+            if i2v and (wrote_flip or not condition_path(it.latent_flip_path).exists()):
+                condition(v, t.flip(-1), it.latent_flip_path)
         if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
             img = load_image_fit(it.ref, it.width, it.height)
             ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
@@ -1256,13 +1299,15 @@ def bucket_key(it: Item, ref: bool | None = None) -> tuple:
 
 
 class LoadedBatch(tuple):
-    """(latents, embeds, mask, regions), with the edit batch's reference latents (ref_latents) and a batch with sound's
-    audio latents [B, t, 128] (audio; None for a batch without sound) as attributes."""
+    """(latents, embeds, mask, regions), with the edit batch's reference latents (ref_latents), a batch with sound's
+    audio latents [B, t, 128] (audio; None for a batch without sound) and an image-to-video family's first-frame
+    conditions [B, 20, T, h, w] (pictures [B, 20, h, w]; condition, None for the others) as attributes."""
 
-    def __new__(cls, values, ref_latents=None, audio=None):
+    def __new__(cls, values, ref_latents=None, audio=None, condition=None):
         result = super().__new__(cls, values)
         result.ref_latents = ref_latents
         result.audio = audio
+        result.condition = condition
         return result
 
 
@@ -1282,7 +1327,8 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     arch = get_arch(cfg)
     pad_embeds = arch.pad_embeds
 
-    latents, rows, maps, paths, audio = [], [], [], [], []
+    latents, rows, maps, paths, audio, conds = [], [], [], [], [], []
+    i2v = wants_condition(arch)
     empty = dropout_text_path(cfg)
     # (a family whose latent cell is not the region maps' 16 px gets none: LTX-2.3, whose features on them are refused)
     want_regions = (cfg.wants_regions() and not any(it.frames > 1 for it in batch)
@@ -1294,6 +1340,12 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
             path, flipped = it.latent_flip_path, True
         cached = load_file(str(path))
         latents.append(cached["latent"])
+        if i2v:  # the start picture of the latent picked (a flipped latent has its flipped condition)
+            cpath = condition_path(path)
+            if not cpath.exists():
+                raise ValueError(f"The first-frame condition of {it.image} is not cached ({cpath.name}): start the run "
+                                 "again to cache it")
+            conds.append(load_file(str(cpath))["condition"])
         if getattr(it, "has_audio", False):  # the sound is the same either way: kept in the plain file
             stored = cached if not flipped else load_file(str(it.latent_path))
             if "audio" not in stored:
@@ -1321,4 +1373,5 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
         regions = RegionBatch(torch.stack([m.weight for m in maps]), torch.stack([m.prior for m in maps]), maps,
                               [str(p) for p in paths])
     refs = torch.stack([load_file(str(it.ref_latent_path))["latent"] for it in batch]) if batch[0].ref else None
-    return LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None)
+    return LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
+                       torch.stack(conds) if conds else None)
