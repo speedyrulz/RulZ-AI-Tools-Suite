@@ -15,8 +15,8 @@ on the same settings; then it stops, since more block swap would use more RAM, n
 run (3; 0 turns this off). Each try is kept in the job folder (oom_recovery.json), so a restarted WebUI keeps the
 count, and the logs of the failed tries are kept beside the new one (train_oom1.log, console_oom1.log, ...).
 
-One step lighter, in this order: gradient checkpointing on; no blocks keeping their activations (checkpoint_keep_
-blocks 0); one more step of block swap (an eighth of the model's blocks, at least 2). Never the batch size, the
+One step lighter, in this order: nvfp4_backward_cache off; gradient checkpointing on; no blocks keeping their
+activations (checkpoint_keep_blocks 0); one more step of block swap (an eighth of the model's blocks, at least 2). Never the batch size, the
 resolution or the precision: those change what the run trains, so the run stops with advice instead. A fine-tune and
 a run on several GPUs have no block swap; a fine-tune and a race have no training state to carry on from."""
 from __future__ import annotations
@@ -88,6 +88,9 @@ def run_save(status: dict | None, cfg: dict) -> str | None:
 def lighter(cfg: dict, n_blocks: int) -> tuple[dict | None, str]:
     """The next lighter setup: (config, what changed) or (None, why there is none)."""
     v = dict(cfg)
+    if v.get("nvfp4_backward_cache"):  # first: its kept copies (and block swap refuses it)
+        v["nvfp4_backward_cache"] = False
+        return v, "nvfp4_backward_cache off (the fp4 backward's kept weights)"
     if not v.get("gradient_checkpointing", True):
         v["gradient_checkpointing"] = True
         return v, "gradient checkpointing on"
