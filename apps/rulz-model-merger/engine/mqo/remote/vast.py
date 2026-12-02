@@ -298,6 +298,28 @@ def _plan_inputs(job_path, job):
     return remote_job, workflow, uploads
 
 
+def _check_remote_sources(job):
+    """Before renting: every hf:/civitai: source the instance will download must exist and be fetchable there."""
+    wanted = []
+    if isinstance(job.get("model"), dict):
+        wanted.append(job["model"].get("source"))
+    wanted.extend(item.get("source") for item in job.get("extra_files") or [] if isinstance(item, dict))
+    wanted.extend(source for source, _ in sources.input_file_specs(job) if source.startswith("hf:"))
+    wanted = [s for s in dict.fromkeys(wanted) if isinstance(s, str)]
+    tokens = _send_tokens(job)  # what the rental will have
+    bad = []
+    for result in sources.probe_sources(wanted, use_tokens=tokens):
+        status, detail, source = result["status"], result["detail"], sources.shown_source(result["source"])
+        if status == "unreachable":
+            print(f"Source not checked: {source} ({detail})")
+        elif status in ("not-found", "denied", "invalid"):
+            if status == "denied" and not tokens:
+                detail += "; the rental gets no tokens (send tokens is off)"
+            bad.append(f"{source} ({status.replace('-', ' ')}: {detail})")
+    if bad:
+        raise ValueError("Remote sources not usable: " + "; ".join(bad))
+
+
 def _check_bucket(remote_job):
     """Before renting: the bucket must be writable and none of the output names may exist there.
 
@@ -444,6 +466,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     if not math.isfinite(max_cost) or not math.isfinite(max_hours) or max_cost <= 0 or max_hours <= 0:
         raise ValueError("Positive finite max_total_usd and max_hours are required")
     remote_job, workflow, uploads = _plan_inputs(job_path, job)
+    _check_remote_sources(job)
     offer = _offer(job, key)
     rate, estimate = float(offer["dph_total"]), _hours(job)
     print(f"Offer {offer['id']}: {offer['gpu_name']}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f})")

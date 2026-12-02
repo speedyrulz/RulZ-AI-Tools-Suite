@@ -88,6 +88,9 @@ interface Fake {
   dryOut: { code: number; stdout: string; stderr: string }
   nodePacksOut: { code: number; stdout: string; stderr: string }
   workflowObj: Record<string, unknown>
+  /** Answers of the fake source check per source (default: ok), or one raw answer for every call. */
+  sourceAnswers: Record<string, { status?: string; detail?: string }>
+  sourceOut: { code: number; stdout: string; stderr: string } | null
   rentalOut: string
   openOut: string
   sshOut: string
@@ -122,6 +125,8 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
     stderr: ''
   }
   f.workflowObj = workflow()
+  f.sourceAnswers = {}
+  f.sourceOut = null
   f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, cost: 0.4321 })}\n`
   f.openOut = ''
   f.sshOut = `RULZ_SSH_PUB=${PUB}\nRULZ_SSH_FP=256 SHA256:abc rulz-model-merger (ED25519)\n`
@@ -140,6 +145,12 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
       if (script.includes('RULZ_RUNDIR')) return { code: 0, stdout: `RULZ_RUNDIR=${RUNDIR}\n`, stderr: '' }
       if (script.includes('RULZ_INSTALLED')) return { code: 0, stdout: `RULZ_INSTALL=${INSTALL}\nRULZ_INSTALLED=skip\n`, stderr: '' }
       if (script.includes('RULZ_COMFYROOT')) return { code: 0, stdout: 'RULZ_COMFYROOT=/home/jeff/ComfyUI\n', stderr: '' }
+      if (script.includes('check-sources')) {
+        if (f.sourceOut) return f.sourceOut
+        const given = [...script.matchAll(/'((?:hf|civitai):[^']*)'/g)].map((m) => m[1])
+        const sources = given.map((source) => ({ source, status: 'ok', detail: '', ...f.sourceAnswers[source] }))
+        return { code: 0, stdout: `RULZ_SOURCE_CHECK_START\n${JSON.stringify({ schema: 'mqo/1', kind: 'source-check', sources })}\n\nRULZ_SOURCE_CHECK_END\n`, stderr: '' }
+      }
       if (script.includes('node-packs')) return f.nodePacksOut
       if (script.includes('RULZ_VCHK_')) return { code: 0, stdout: f.vchk, stderr: '' }
       if (script.includes('RULZ_RENTAL|')) return { code: 0, stdout: f.rentalOut, stderr: '' }
@@ -555,6 +566,196 @@ describe('checkMeasure on vast.ai', () => {
     expect(job).not.toHaveProperty('custom_node_packs')
     p.close(1)
     await until(() => last(f).status !== 'running', 'end')
+  })
+})
+
+describe('source check before renting', () => {
+  const MODEL = 'hf:Comfy-Org/MiniMax-H3/diffusion_models/m.safetensors'
+  const VAE_NAME = 'vae/sub/vae.safetensors'
+  const BAD_VAE = 'hf:Comfy-Org/MiniMax-H3/vae/vae/minimax_h3_sol_vae_int8_convrot.safetensors'
+  const rq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest =>
+    vreq({ source: '', remoteSource: MODEL, extraSources: { [VAE_NAME]: BAD_VAE }, vast: { ...DEFAULT_VAST }, confirmed: [], ...over })
+  const checks = (f: Fake): Call[] => f.runs.filter((r) => r.script.includes('check-sources'))
+
+  it('blocks a source that was not found, naming the file and the source', async () => {
+    const f = setup()
+    f.sourceAnswers[BAD_VAE] = { status: 'not-found', detail: 'HTTP 404' }
+    const c = await f.svc.checkMeasure(rq())
+    expect(codes(c)).toEqual(['block:source-not-found'])
+    expect(c.issues[0].message).toBe(`${VAE_NAME}: ${BAD_VAE} was not found (HTTP 404). Check the path.`)
+    // the model is labelled "the model"
+    const g = setup()
+    g.sourceAnswers[MODEL] = { status: 'not-found', detail: 'HTTP 404' }
+    const c2 = await g.svc.checkMeasure(rq())
+    expect(c2.issues.map((i) => i.message)).toContain(`the model: ${MODEL} was not found (HTTP 404). Check the path.`)
+  })
+
+  it('runs even when another problem blocks, but not for an invalid request', async () => {
+    const f = setup()
+    f.sourceAnswers[BAD_VAE] = { status: 'not-found', detail: 'HTTP 404' }
+    f.vchk = 'RULZ_VCHK_SSH=0\n'
+    const c = await f.svc.checkMeasure(rq())
+    expect(codes(c)).toEqual(expect.arrayContaining(['block:ssh-missing', 'block:source-not-found']))
+    const g = setup()
+    await g.svc.checkMeasure(rq({ prompts: [] }))
+    expect(checks(g)).toHaveLength(0)
+  })
+
+  it('denied: blocks, and with tokens off and a token set adds the tick hint', async () => {
+    const f = setup()
+    f.sourceAnswers[BAD_VAE] = { status: 'denied', detail: 'HTTP 401' }
+    const off = await f.svc.checkMeasure(rq())
+    expect(codes(off)).toEqual(['block:source-denied'])
+    expect(off.issues[0].message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401). The rental gets no tokens: tick the box that sends your Hugging Face and Civitai tokens.`)
+    // tokens on: no hint (cache is keyed by the token flag, so this probes again)
+    const on = await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    const denied = on.issues.find((i) => i.code === 'source-denied')!
+    expect(denied.message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401).`)
+    // no matching token stored: no hint
+    const g = setup()
+    g.keys = { VAST_API_KEY: VAST_KEY }
+    g.sourceAnswers[BAD_VAE] = { status: 'denied', detail: 'HTTP 401' }
+    const none = await g.svc.checkMeasure(rq())
+    expect(none.issues.find((i) => i.code === 'source-denied')!.message).not.toContain('tick the box')
+  })
+
+  it('invalid blocks', async () => {
+    const f = setup()
+    f.sourceAnswers[BAD_VAE] = { status: 'invalid', detail: 'no file name' }
+    const c = await f.svc.checkMeasure(rq())
+    expect(codes(c)).toEqual(['block:source-invalid'])
+  })
+
+  it('unreachable and a failed WSL run give info only, masking keys and showing no stderr', async () => {
+    const f = setup()
+    f.sourceAnswers[MODEL] = { status: 'unreachable', detail: `timeout ${HF_KEY}` }
+    const c = await f.svc.checkMeasure(rq())
+    expect(codes(c)).toEqual(['info:source-unchecked'])
+    expect(c.issues[0].message).toMatch(new RegExp(`^the model: ${MODEL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} could not be checked \\(.+\\); it is checked again before renting\\.$`))
+    expect(c.issues[0].message).not.toContain(HF_KEY)
+    const g = setup()
+    g.sourceOut = { code: 3, stdout: '', stderr: `Traceback ${HF_KEY} secret` }
+    const w = await g.svc.checkMeasure(rq())
+    expect(codes(w)).toEqual(['info:source-unchecked'])
+    expect(w.issues[0].message).toContain('exit code 3')
+    expect(w.issues[0].message).not.toContain('Traceback')
+    expect(w.issues[0].message).not.toContain(HF_KEY)
+    const h = setup()
+    h.sourceOut = { code: 0, stdout: 'not json', stderr: '' }
+    expect(codes(await h.svc.checkMeasure(rq()))).toEqual(['info:source-unchecked'])
+  })
+
+  it('passes no token env when tokens are off, and HF_TOKEN without VAST_API_KEY when on', async () => {
+    const f = setup()
+    await f.svc.checkMeasure(rq())
+    const off = checks(f)
+    expect(off).toHaveLength(1)
+    expect(off[0].opts?.env ?? {}).toEqual({})
+    expect(off[0].opts?.timeoutMs).toBe(45000)
+    expect(off[0].script).not.toContain('--tokens')
+    const g = setup()
+    await g.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    const on = checks(g)[0]
+    expect(on.script).toContain('--tokens')
+    expect(on.opts?.env?.HF_TOKEN).toBe(HF_KEY)
+    expect(on.opts?.env).not.toHaveProperty('VAST_API_KEY')
+    expect(on.opts?.env).not.toHaveProperty('CIVITAI_TOKEN')
+    expect(on.opts?.wslenv).toEqual(['HF_TOKEN/u'])
+    expect(on.script).not.toContain(HF_KEY)
+    expect(on.script).not.toContain(VAST_KEY)
+  })
+
+  it('needs no vast.ai key', async () => {
+    const f = setup()
+    f.keys = {}
+    const c = await f.svc.checkMeasure(rq())
+    expect(codes(c)).toContain('block:vast-key-missing')
+    expect(checks(f)).toHaveLength(1)
+  })
+
+  it('caches ok for 10 minutes and others for 45 seconds, probing only what is not cached', async () => {
+    const f = setup()
+    f.sourceAnswers[BAD_VAE] = { status: 'not-found', detail: 'HTTP 404' }
+    await f.svc.checkMeasure(rq())
+    await f.svc.checkMeasure(rq())
+    expect(checks(f)).toHaveLength(1) // both answers are cached for the second call
+    f.sourceAnswers[BAD_VAE] = { status: 'ok' }
+    f.clock += 30000
+    expect(codes(await f.svc.checkMeasure(rq()))).toEqual(['block:source-not-found'])
+    expect(checks(f)).toHaveLength(1) // the 404 is still cached at 30 s
+    f.clock += 20000
+    expect(codes(await f.svc.checkMeasure(rq()))).toEqual([]) // expired at 50 s: probed again, now ok
+    expect(checks(f)).toHaveLength(2)
+    expect(checks(f)[1].script).not.toContain(MODEL) // only the uncached source is probed
+    expect(checks(f)[1].script).toContain(BAD_VAE)
+    f.clock += 9 * 60000
+    await f.svc.checkMeasure(rq())
+    expect(checks(f)).toHaveLength(2) // ok answers are still cached at 9.8 minutes
+    f.clock += 60000
+    await f.svc.checkMeasure(rq())
+    expect(checks(f)).toHaveLength(3) // and expired after 10
+    expect(checks(f)[2].script).toContain(MODEL)
+  })
+
+  it('does not share the cache between tokens off and on', async () => {
+    const f = setup()
+    await f.svc.checkMeasure(rq())
+    await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    expect(checks(f)).toHaveLength(2)
+  })
+
+  it('with tokens on, an ok answer is not reused after a stored token changes, and is reused when nothing changed', async () => {
+    const f = setup()
+    const on = (): QuantMeasureRequest => rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] })
+    await f.svc.checkMeasure(on())
+    await f.svc.checkMeasure(on())
+    expect(checks(f)).toHaveLength(1)
+    f.keys = { ...f.keys, HF_TOKEN: 'hf_another_token_value' }
+    await f.svc.checkMeasure(on())
+    expect(checks(f)).toHaveLength(2)
+    expect(checks(f)[1].opts?.env?.HF_TOKEN).toBe('hf_another_token_value')
+    await f.svc.checkMeasure(on())
+    expect(checks(f)).toHaveLength(2)
+    // the digest is never shown
+    const c = await f.svc.checkMeasure(on())
+    expect(JSON.stringify(c)).not.toMatch(/[0-9a-f]{16}/)
+    // tokens off ignore the token values: a change does not matter there
+    const g = setup()
+    await g.svc.checkMeasure(rq())
+    g.keys = { ...g.keys, HF_TOKEN: 'hf_another_token_value' }
+    await g.svc.checkMeasure(rq())
+    expect(checks(g)).toHaveLength(1)
+  })
+
+  it('masks a stored key anywhere in the issue message, such as in a source path', async () => {
+    const f = setup()
+    const leaky = `hf:owner/${HF_KEY}/x.safetensors`
+    f.sourceAnswers[leaky] = { status: 'not-found', detail: 'HTTP 404' }
+    const c = await f.svc.checkMeasure(rq({ extraSources: { [VAE_NAME]: leaky } }))
+    const issue = c.issues.find((i) => i.code === 'source-not-found')!
+    expect(issue).toBeTruthy()
+    expect(issue.message).not.toContain(HF_KEY)
+    expect(issue.message).toBe('[hidden] (this line held a key)') // the masker hides the whole line
+  })
+
+  it('two quick checks share one probe', async () => {
+    const f = setup()
+    await Promise.all([f.svc.checkMeasure(rq()), f.svc.checkMeasure(rq())])
+    expect(checks(f)).toHaveLength(1)
+  })
+
+  it('runs nothing when no source is hf: or civitai:', async () => {
+    const f = setup()
+    await f.svc.checkMeasure(vreq())
+    await f.svc.checkMeasure(vreq({ source: '', remoteSource: 'hf-bucket:owner/b/x.safetensors' }))
+    expect(checks(f)).toHaveLength(0)
+  })
+
+  it('checks civitai: sources too', async () => {
+    const f = setup()
+    f.sourceAnswers['civitai:123'] = { status: 'not-found', detail: 'HTTP 404' }
+    const c = await f.svc.checkMeasure(rq({ extraSources: { [VAE_NAME]: 'civitai:123' } }))
+    expect(codes(c)).toEqual(['info:civitai-token-unset', 'block:source-not-found'])
   })
 })
 
