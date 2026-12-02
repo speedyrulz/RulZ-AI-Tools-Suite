@@ -2449,6 +2449,26 @@ def get_arch(cfg: TrainConfig) -> Arch:
     return arch_by_name(guess_arch_name(cfg))
 
 
+def is_ltx25_dir(model_dir: Path) -> bool:
+    """A diffusers LTX-2.5 folder, whatever it is called: transformer_full/ with the LTX-2 transformer class and one of
+    LTX-2.5's settings (no ff bias, prompt AdaLN, keyframe position embedding, perturbed attention), or a pipeline
+    index that names Gemma 4 Unified."""
+    try:
+        tconf = json.loads((model_dir / "transformer_full" / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(tconf, dict) or tconf.get("_class_name") != "LTX2VideoTransformer3DModel":
+        return False
+    if tconf.get("ff_bias") is False or any(tconf.get(k) for k in (
+            "use_prompt_adaln_single", "use_keyframes_abs_pos_embedding", "perturbed_attn")):
+        return True
+    try:
+        index = (model_dir / "model_index.json").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "Gemma4UnifiedForConditionalGeneration" in index
+
+
 def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
     """The Arch for a resolved model directory (its transformer/config.json), falling back to the config's."""
     guessed = guess_arch_name(cfg)
@@ -2488,6 +2508,8 @@ def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
                  "MiniMaxH3ImageTransformer2DModel": "minimax_h3_image",
                  "PAN2Transformer3DModel": "pan2", "UNet2DConditionModel": "sdxl",
                  "ZImageTransformer2DModel": "zimage"}.get(cls)
+        if is_ltx25_dir(Path(model_dir)):
+            found = "ltx25"  # transformer/ is the distilled DiT (LTX-2.3's class too): the trainable one is transformer_full/
         if found == "flux2_klein" and tconf.get("joint_attention_dim") == 7680:
             found = "flux2_klein4b"  # Klein 4B reads Qwen3-4B's 3 x 2560 features; the 9B's are 12288
         if found in (None, "minimax_h3"):

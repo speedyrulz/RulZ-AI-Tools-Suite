@@ -148,6 +148,11 @@ def is_ltx_arch(family: str) -> bool:
 def single_file_source_allowed(family: str) -> bool:
     """True when a family supports single-file training (model_source="files")."""
     return family not in HF_ONLY_ARCHS
+
+
+def model_files_allowed(preset: str, model_path: str = "") -> bool:
+    """True when the model the form names (the preset, or a Custom path typed) can be read from single files."""
+    return single_file_source_allowed(preset_arch(preset, model_path))
 QUANTS = ["auto", "none", "int8", "int8_convrot", "nvfp4"]
 MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in MEGAPIXEL_CHOICES}
 # the single files to download (Comfy-Org's repackages): which format
@@ -1146,14 +1151,28 @@ def read_log_tail(n: int = 80) -> str:
     return text
 
 
-def download_model(model_path: str) -> str:
+def download_model(model_path: str, arch: str | None = None) -> str:
+    """Download (or verify) a model. `arch`: the family the form chose (cfg.arch_name()), else guessed from the path."""
     from rulztrainer.moss.loading import resolve_model_dir
 
-    arch = TrainConfig(model_path=model_path).arch_name()
+    arch = arch or TrainConfig(model_path=model_path).arch_name()
+    if arch == "ltx25":  # transformer_full, connectors, VAEs, vocoder, Gemma 4, tokenizer and scheduler only
+        from rulztrainer.ltx2 import loading25
+        from rulztrainer.ltx2.single_file import ltx25_single_file_problem
+
+        problem = ltx25_single_file_problem("hf", model_path)  # the refusals a run applies (split pack, single file)
+        if problem is not None:
+            return f"Failed: {problem}"
+        try:
+            folder = loading25.resolve_model_dir(model_path, "models")
+            missing = loading25.missing_parts(folder)
+            if missing:
+                return f"Failed: {folder} is missing {', '.join(missing)}: not a complete LTX-2.5 diffusers folder"
+            return f"Ready: {folder}"
+        except Exception as e:  # noqa: BLE001
+            return f"Failed: {e}"
     if arch == "ideogram4":  # without its unconditional model (9.3 GB)
         from rulztrainer.ideogram4.loading import resolve_model_dir
-    elif arch == "ltx25":  # transformer_full, connectors, VAEs, vocoder, Gemma 4, tokenizer and scheduler only
-        from rulztrainer.ltx2.loading25 import resolve_model_dir
     try:
         return f"Ready: {resolve_model_dir(model_path, 'models')}"
     except Exception as e:  # noqa: BLE001
@@ -2795,6 +2814,12 @@ class Form:
                   "probe_checks": [e for e in cfg.probe_checks if isinstance(e, str)
                                    and any(p.key == e for p in promptcheck.PRESETS)],
                   "model_source": FILE_SOURCE if cfg.model_source == "files" else HF_SOURCE}
+        if cfg.model_source == "files" and not single_file_source_allowed(cfg.arch_name()):
+            # a saved config of an HF-only family (LTX-2.5) with the files source: its radio and single-file fields are
+            # hidden, so it could not be set back and Start would fail
+            values["model_source"] = HF_SOURCE
+            ui.notify(f"{cfg.arch_name()} reads Hugging Face only: the model source was moved from single files to "
+                      "Hugging Face", type="warning")
         values["datasets"] = [{"path": sp.path, "resolutions": list(sp.resolutions), "repeats": sp.repeats,
                                "trigger": sp.trigger, "class": sp.subject_class, "kind": sp.subject_kind,
                                **({"weight": sp.weight} if sp.weight != 1.0 else {}),
@@ -17702,9 +17727,11 @@ def build_page(local: bool = True):
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
-                            w["model_source"].bind_visibility_from(
-                                w["model_preset"], "value",
-                                lambda p: single_file_source_allowed(preset_arch(p, w["model_path"].value)))
+                            def files_allowed(_=None):  # the effective family: the preset, or a Custom path typed
+                                return model_files_allowed(w["model_preset"].value, w["model_path"].value)
+
+                            for vis_key in ("model_preset", "model_path"):
+                                w["model_source"].bind_visibility_from(w[vis_key], "value", files_allowed)
                             for key in ("model_preset", "model_path"):  # each family has its own default targets
                                 w[key].on_value_change(lambda _: f.follow_family_targets())
                             data_menu = ui.select({"": "Choose...", **VIDEO_DATA_PRESETS}, value="",
@@ -17722,14 +17749,15 @@ def build_page(local: bool = True):
                                 async def on_download():
                                     dl_status.text = "Downloading / verifying... (the first download can be tens of GB)"
                                     cfg = f.to_config()
-                                    dl_status.text = await run.io_bound(download_model, cfg.model_path)
+                                    dl_status.text = await run.io_bound(download_model, cfg.model_path, cfg.arch_name())
 
                                 ui.button("Download / verify model", icon="download", on_click=on_download) \
                                     .props("outline")
                         dl_status = hint("")
-                        with ui.column().classes("w-full gap-0").bind_visibility_from(
-                                w["model_preset"], "value",
-                                lambda p: single_file_source_allowed(preset_arch(p, w["model_path"].value))):
+                        files_col = ui.column().classes("w-full gap-0")
+                        for vis_key in ("model_preset", "model_path"):
+                            files_col.bind_visibility_from(w[vis_key], "value", files_allowed)
+                        with files_col:
                             with ui.column().classes("w-full gap-3").bind_visibility_from(
                                     w["model_source"], "value", lambda x: x == FILE_SOURCE):
                                 fam0 = preset_arch("MOSS-Image-Base")

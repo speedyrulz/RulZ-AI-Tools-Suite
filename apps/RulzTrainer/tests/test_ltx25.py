@@ -826,3 +826,104 @@ def test_a_download_without_its_tokenizer_is_fetched_again(tmp_path, monkeypatch
         (local / "tokenizer" / f).write_text("{}", encoding="utf-8")
     assert L25.resolve_model_dir(repo, str(tmp_path)) == local.resolve()
     assert not calls
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_ltx2_names_with_a_digit_after_the_2_stay_ltx23_and_25_names_stay_25():
+    for name in ("ltx2_512.safetensors", "ltx-2-500steps.safetensors", "ltx2_5000.safetensors",
+                 "C:/m/ltx-2-512-dev.safetensors", "ltx-2.3-22b-dev.safetensors", "Lightricks/LTX-2.3"):
+        assert family_named_in(name) == "ltx2", name
+    for name in ("Lightricks/LTX-2.5-Diffusers", "ltx-2.5-22b-distilled-lora-450-bf16.safetensors", "ltx25",
+                 "ltx2_5", "ltx-2.5", "C:/m/ltx25_dev", "LTX 2 5 base", "ltx-2-5-diffusers"):
+        assert family_named_in(name) == "ltx25", name
+
+
+def _index_folder(tmp_path, shard_name):
+    folder = tmp_path / "text_encoder"
+    folder.mkdir()
+    (tmp_path / "secret.safetensors").write_bytes(b"x")
+    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": shard_name}}), encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("kind", ["parent", "absolute"])
+def test_a_shard_name_outside_the_folder_is_refused(tmp_path, kind):
+    from rulztrainer.moss import loading as moss_loading
+
+    name = "../secret.safetensors" if kind == "parent" else str((tmp_path / "secret.safetensors").resolve())
+    folder = _index_folder(tmp_path, name)
+    with pytest.raises(ValueError, match="outside this folder"):
+        L25.read_text_state(folder)
+    (folder / "diffusion_pytorch_model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"a": name}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="outside this folder"):
+        moss_loading._read_sharded(folder, "diffusion_pytorch_model")
+
+
+def test_a_valid_shard_name_is_unchanged(tmp_path):
+    from rulztrainer.moss import loading as moss_loading
+
+    folder = tmp_path / "t"
+    (folder / "sub").mkdir(parents=True)
+    assert moss_loading.shard_path(folder, "model-00001-of-00002.safetensors") == folder / "model-00001-of-00002.safetensors"
+    assert moss_loading.shard_path(folder, "sub/../m.safetensors") == folder / "sub/../m.safetensors"
+    assert moss_loading.shard_path(folder, "sub/m.safetensors").parent == folder / "sub"
+
+
+def test_a_pickled_bin_is_never_loaded_for_the_vae_or_the_connectors(repo, tmp_path):
+    import shutil
+
+    only_bin = tmp_path / "bin_only"
+    for d in ("vae", "audio_vae", "vocoder", "connectors"):
+        shutil.copytree(repo.root / d, only_bin / d)
+        for f in (only_bin / d).glob("*.safetensors"):
+            with safe_open(str(f), "pt") as sf_:
+                state = {k: sf_.get_tensor(k) for k in sf_.keys()}
+            f.unlink()
+            torch.save(state, only_bin / d / "diffusion_pytorch_model.bin")
+    with pytest.raises(OSError, match="safetensors"):
+        L25.load_vae_dir(only_bin)
+    with pytest.raises(OSError, match="safetensors"):
+        L25.load_connectors_dir(only_bin)
+    assert L25.SAFE_LOAD == dict(use_safetensors=True, local_files_only=True)
+
+
+def _detect(folder, **over):
+    cfg = TrainConfig(**{**dict(model_arch="auto", model_source="hf", model_path="someone/mirror"), **over})
+    return archs.detect_arch(cfg, folder).name
+
+
+def test_detect_arch_finds_a_25_folder_by_its_transformer_full(repo, tmp_path):
+    import shutil
+
+    folder = tmp_path / "my_mirror"
+    for d in ("transformer_full", "transformer"):
+        (folder / d).mkdir(parents=True)
+        shutil.copy(repo.root / d / "config.json", folder / d / "config.json")
+    assert _detect(folder) == "ltx25"
+    # by the pipeline index when the transformer's own flags are the defaults
+    plain = json.loads((folder / "transformer_full" / "config.json").read_text(encoding="utf-8"))
+    for k in ("ff_bias", "use_prompt_adaln_single", "use_keyframes_abs_pos_embedding", "perturbed_attn"):
+        plain.pop(k, None)
+    (folder / "transformer_full" / "config.json").write_text(json.dumps(plain), encoding="utf-8")
+    assert _detect(folder) != "ltx25"
+    (folder / "model_index.json").write_text(json.dumps({"text_encoder": ["transformers",
+                                                                         "Gemma4UnifiedForConditionalGeneration"]}),
+                                             encoding="utf-8")
+    assert _detect(folder) == "ltx25"
+    # an explicit other model_arch is a conflict, as for the other families
+    with pytest.raises(ValueError, match="model_arch"):
+        _detect(folder, model_arch="moss_image")
+    # no other family's folder changes: a transformer/ alone of the LTX-2 class is not detected as 2.5
+    other = tmp_path / "other"
+    (other / "transformer").mkdir(parents=True)
+    shutil.copy(repo.root / "transformer" / "config.json", other / "transformer" / "config.json")
+    assert _detect(other) != "ltx25"
+
+
+def test_check_folder_reads_the_resolved_name(repo, monkeypatch):
+    monkeypatch.chdir(repo.root / "transformer")
+    with pytest.raises(ValueError, match="distilled LTX-2.5 transformer"):
+        L25.check_folder(Path("."))

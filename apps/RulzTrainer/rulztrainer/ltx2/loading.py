@@ -123,7 +123,7 @@ def resolve_quant(quant: str, devices) -> str:
     total, where = _gpu_total(devices)
     fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8_convrot" if total >= AUTO_INT8_FROM_GB else "nvfp4"
     if fmt != "none":
-        log.info("LTX-2.3 transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
+        log.info("LTX-2 transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
     return fmt
 
 
@@ -773,7 +773,7 @@ def place(model: nn.Module, device: str, no_split=("Gemma3DecoderLayer",)) -> nn
         from accelerate import dispatch_model, infer_auto_device_map
 
         dmap = infer_auto_device_map(model, dtype=torch.bfloat16, no_split_module_classes=list(no_split))
-        log.info("Gemma 3 device map: %s", sorted({str(v) for v in dmap.values()}))
+        log.info("Gemma device map: %s", sorted({str(v) for v in dmap.values()}))
         return dispatch_model(model, device_map=dmap)
     return model.to("cpu")
 
@@ -835,7 +835,7 @@ def encode_prompts(text_encoder: LtxTextEncoder, tokenizer, prompts: list[str],
         video, audio, cmask = connectors(hidden.flatten(2, 3).to(cdtype), cm.to(cdev))
         del hidden
         if not bool(cmask.bool().all()):  # (the registers fill every padded place: the mask they leave is all ones)
-            log.warning("LTX-2.3 text connectors left padded places (mask not all ones); the trainer reads them as "
+            log.warning("LTX-2 text connectors left padded places (mask not all ones); the trainer reads them as "
                         "tokens")
         both = torch.cat((video, audio), dim=-1).to(torch.bfloat16).cpu()
         rows += [both[j].clone() for j in range(both.shape[0])]
