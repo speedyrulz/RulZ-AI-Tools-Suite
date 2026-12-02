@@ -96,3 +96,20 @@ def test_old_state_resumes_on_the_schedule_at_its_step(tmp_path, monkeypatch):
     cfg = TrainConfig(optimizer="automagic4", isolation=True, learning_rate=1e-4, warmup_steps=20, steps=100)
     _, opt = _resume(tmp_path, monkeypatch, cfg, [torch.nn.Parameter(torch.randn(4, 4))])
     assert opt.param_groups[0]["lr"] == pytest.approx(1e-4 * 8 / 21)  # warm-up at step 7, not step 0
+
+
+@pytest.mark.parametrize("name", AUTOMAGIC)
+def test_isolation_keep_optimizer_trains_the_pick(name):
+    # isolation_keep_optimizer (experimental): an Automagic / Keel pick stays as picked under isolation, with its own
+    # rate band, instead of AdamW
+    cfg = TrainConfig(isolation=True, optimizer=name, learning_rate=1.01e-3, automagic_min_lr=1e-3,
+                      automagic_max_lr=2e-3, isolation_keep_optimizer=True)
+    assert effective_optimizer(cfg) == (name, 1.01e-3, None)
+    assert effective_optimizer(dataclasses.replace(cfg, isolation_keep_optimizer=False))[0] == "adamw"
+
+
+def test_the_memory_plan_follows_isolation_keep_optimizer():
+    import rulztrainer.runplan as runplan
+
+    src = open(runplan.__file__, encoding="utf-8").read()
+    assert 'get("isolation_keep_optimizer", False)' in src

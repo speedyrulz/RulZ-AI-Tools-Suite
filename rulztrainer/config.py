@@ -56,7 +56,8 @@ def effective_optimizer(cfg):
     weight's update and Automagic reads that as overshooting, lowering its rate to the floor. AdamW takes the
     learning rate when it is an AdamW-sized one (above 1e-6, at most 1e-3), else 2e-4."""
     name, lr = cfg.optimizer.lower(), cfg.learning_rate
-    if cfg.isolation and float(getattr(cfg, "dop_weight", 0) or 0) > 0 and name in AUTOMAGIC:
+    if (cfg.isolation and float(getattr(cfg, "dop_weight", 0) or 0) > 0 and name in AUTOMAGIC
+            and not getattr(cfg, "isolation_keep_optimizer", False)):  # (the opt-in keeps the pick: untested)
         lr = lr if 1e-6 < lr <= 1e-3 else 2e-4
         return "adamw", lr, (f"Isolation with {name}: training with AdamW at {lr:g} instead, because DOP's "
                              "every-other-step pull-back drives Automagic's rate to its floor")
@@ -1133,6 +1134,10 @@ class TrainConfig:
     isolation_pairs: int = 16  # side-by-side pictures per person subject (a training photo next to a stranger)
     isolation_pair_weight: float = 2.0  # their loss weight
     isolation_balance: bool = True  # repeat smaller subject datasets so each trains about as often as the largest
+    # experimental, untested: train an Automagic / Keel pick as picked with isolation, its own rate band
+    # (automagic_min_lr .. automagic_max_lr) included, instead of AdamW (effective_optimizer). Measured on Automagic,
+    # DOP's every-other-step pull-back drove the rate to its floor; Keel's has not been measured
+    isolation_keep_optimizer: bool = False
     # --- full fine-tune (finetune.py): the model's own Linears by rotation, saved as extracted LoRAs ---
     finetune: bool = False  # fine-tune the targets' weights themselves instead of a LoRA (lora_rank etc. unused)
     finetune_rotate_epochs: float = 1.0  # epochs each window trains before the next (a cycle trains every window)

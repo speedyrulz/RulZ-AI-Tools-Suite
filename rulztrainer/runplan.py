@@ -309,7 +309,8 @@ def _adapter_gb(cfg, o: dict) -> float:
                        int(get("oft_block_size", 32) or 32), bool(get("dora", False)))
     n *= expert_count(fam, get("wan_experts", "both"))  # (both experts' adapters stay on the GPU)
     opt = str(get("optimizer", "adamw") or "adamw").lower()
-    if get("isolation", False) and float(get("dop_weight", 0) or 0) > 0 and opt in _AUTOMAGIC:
+    if (get("isolation", False) and float(get("dop_weight", 0) or 0) > 0 and opt in _AUTOMAGIC
+            and not get("isolation_keep_optimizer", False)):
         opt = "adamw"  # (config.effective_optimizer: isolation trains an Automagic pick with AdamW)
     per = bytes_per_param(opt, float(get("lora_ema", 0) or 0) > 0,
                           int(get("automagic_polarity_history", 8) or 8), bool(get("keel_lookahead", False)))
