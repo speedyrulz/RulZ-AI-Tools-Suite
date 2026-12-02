@@ -50,7 +50,8 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)
     n = len(sigmas) - 1
-    with int8_attention.sample_scope(model, device):  # sample_int8_attention (off: nothing changes)
+
+    def denoise(latents):
         for i in range(n):
             sigma, sigma_next = float(sigmas[i]), float(sigmas[i + 1])
             step = {"sigma_next": sigma_next} if heads else {}
@@ -64,3 +65,11 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
             if progress:
                 progress(i + 1, n)
         return latents
+
+    try:
+        with int8_attention.sample_scope(model, device):  # sample_int8_attention (off: nothing changes)
+            return denoise(latents)
+    except Exception as e:  # noqa: BLE001
+        if not int8_attention.drop_after_failure(e):  # a kernel failing inside a compiled block lands here
+            raise
+        return denoise(latents)  # the same start noise, normal attention

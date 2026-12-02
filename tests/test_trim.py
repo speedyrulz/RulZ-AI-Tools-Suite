@@ -88,3 +88,11 @@ def test_a_second_trim_works_and_leaves_the_first_trimmed_folder_alone(tmp_path)
     assert second.target != first.target and first.target.is_dir() and second.target.is_dir()
     assert sorted(p.name for p in first.target.iterdir()) == ["job_000100.safetensors"]  # untouched by the second
     assert [n for n in names(d) if n.startswith("job_0")] == ["job_000400.safetensors", "job_000500.safetensors"]
+
+
+def test_a_job_named_like_a_step_keeps_its_final_file(tmp_path):
+    d = make_job(tmp_path, steps=(100, 200, 300), name="portrait_000001")
+    plan = trim_checkpoints(d, 1)
+    moved = [p.name for p in plan.move]
+    assert "portrait_000001.safetensors" not in moved
+    assert moved == ["portrait_000001_000100.safetensors", "portrait_000001_000200.safetensors"]
