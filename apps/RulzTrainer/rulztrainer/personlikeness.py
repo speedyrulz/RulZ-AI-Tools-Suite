@@ -216,6 +216,14 @@ def derive_prompt(run_prompt: str, own: str, person: Person, people, rules, kind
     named = named_people(run_prompt, people)
     if len(named) == 1:
         return swap_person(run_prompt, person, people)
+    if not named:
+        # a preset prompt filled in without a run trigger word (an Isolation run's triggers are per dataset) says
+        # "the character" where the trigger goes: that slot becomes this person's fused word
+        from .promptcheck import DEFAULT_TRIGGER
+
+        slot = _word(DEFAULT_TRIGGER)
+        if slot.search(run_prompt):
+            return slot.sub(lambda _m: person.fused, run_prompt)
     what = "no person" if not named else "several people (" + ", ".join(q.fused for q in named) + ")"
     raise ValueError(f"Per-person likeness: the {kind} probe prompt {run_prompt!r} names {what}, and {person.fused} has "
                      f"no {kind} probe prompt of its own: name one person in probe_{kind}_prompt (e.g. "

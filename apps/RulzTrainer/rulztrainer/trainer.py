@@ -1741,6 +1741,12 @@ class Trainer(RaceParallelMixin):
             name, lr, reason = effective_optimizer(row_cfg)
             if reason:
                 log.warning("%s%s", f"{row_name}: " if row_name else "", reason)
+            elif (row_cfg.isolation and float(row_cfg.dop_weight or 0) > 0 and name in AUTOMAGIC
+                  and row_cfg.isolation_keep_optimizer):
+                log.warning("%sIsolation with %s kept as picked (isolation_keep_optimizer; experimental, untested): "
+                            "its rate stays in %g .. %g. On Automagic DOP's every-other-step pull-back drove the rate "
+                            "to its floor; watch the lr in the log", f"{row_name}: " if row_name else "", name,
+                            row_cfg.automagic_min_lr, row_cfg.automagic_max_lr)
         if not cfg.race:
             self.status.update(optimizer=effective_optimizer(cfg)[0])
         torch.manual_seed(cfg.seed)

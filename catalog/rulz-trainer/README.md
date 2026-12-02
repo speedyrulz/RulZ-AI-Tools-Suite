@@ -1876,6 +1876,9 @@ the reset lands on the floor. Both keys can be raced; not measured yet.
 1e-6 and 1e-3, else 2e-4; after Fizgig 9.7.6): Isolation's pull-back step every `dop_every` steps flips each weight's
 update, and Automagic reads that as overshooting and lowers its rate to the floor (Fizgig measured 1e-8 from the second
 epoch). Start, the log and each race row say so. A state saved before this resumes its LoRA weights with a fresh AdamW.
+Since 4.30.0 **Keep Automagic / Keel** (`isolation_keep_optimizer`, experimental, off by default) trains the pick as
+picked under Isolation, within its own min and max lr. It is untested: Keel's behaviour under the pull-back has not been
+measured, so watch the lr in the log.
 
 **Automagic 4's working rate**: its rate sits at the cap while the sensitivity balance brakes each weight's step, so
 the log and the Monitor's lr tile also show the rate times the mean brake and the share of weights braked
@@ -3437,8 +3440,10 @@ resumed run stays in the mode it started with.
 - **Probe prompts.** By default, each person's face and body probe prompts come from the run's probe prompt with that
   person's fused word swapped in (so each person keeps their own class word). To override this, set **Face probe
   prompt** (`probe_face_prompt`) or **Body probe prompt** (`probe_body_prompt`) on the dataset row. Datasets of the
-  same person must not set different prompts, and if the run's prompt names no person you must fill in each person's
-  own prompt.
+  same person must not set different prompts. A preset picked without a run trigger word reads "the character, ...":
+  since 4.30.0 that becomes each person's fused word. Keep the rest of the run's prompt generic ("a person"), because
+  every person's copy gets the same words. If the run's prompt names no person and has no "the character", you must
+  fill in each person's own prompt.
 - **Per-person tracking.** Each person gets their own 0-100 scale (own step-0 floor and reference ceiling), their own
   line on the **Monitor** likeness graph, and their own `<job>_best_<person>.safetensors` file next to
   `<job>_best.safetensors` when `likeness_track_best` is on.
