@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -24,6 +25,7 @@ from .common.finetune import FineTuneError, extract_delta_file, read_delta_metad
 from .train import RunConfig
 
 log = logging.getLogger("rulzmusic")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")  # the WebUI's job-name rule: a file stem, never a path
 
 StageFactory = Callable[[RunConfig], tuple[Any, Any]]
 
@@ -83,7 +85,10 @@ def config_for(meta: dict[str, str], out: Path, config_path: str | Path | None =
     model.update(_run_model(Path(delta).parent if delta is not None else None, family, variant))
     if variant:
         model["variant"] = variant
-    name = meta.get("name") or "lora"
+    name = str(meta.get("name") or "lora")
+    if not SAFE_NAME.match(name):  # the delta may come from someone else: its name never becomes a path
+        log.warning("the delta's run name %r is not a plain file name; using 'lora'", name)
+        name = "lora"
     return RunConfig(family=family, dataset="-", output_dir=str(out), name=name, model=model)
 
 
@@ -92,6 +97,8 @@ def extract(delta: str | Path, ranks: list[int], out: str | Path | None = None, 
     """Extract `ranks` from `delta` and write the LoRA files through the family's stage; returns the paths written.
     Raises FineTuneError (a ValueError) for a delta that cannot be used."""
     delta = Path(delta)
+    if name is not None and not SAFE_NAME.match(str(name)):
+        raise FineTuneError(f"--name {name!r} must be a plain file name (letters, digits, '.', '_', '-'; up to 64)")
     meta = read_delta_metadata(delta) if delta.is_file() else {}
     if delta.is_file() and not meta.get("family"):
         raise FineTuneError(f"{delta}: not a RulZ Music Trainer fine-tune delta file")
