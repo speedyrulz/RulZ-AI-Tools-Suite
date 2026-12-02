@@ -14,7 +14,7 @@ import logging
 
 from .config import (ARCH_SAMPLE_LORA, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
-from .config import COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, training_adapter_for
+from .config import COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, WAN22_14B_FAMILIES, training_adapter_for
 
 log = logging.getLogger("rulztrainer")
 
@@ -48,6 +48,39 @@ def _ltx2_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     return out
 
 
+def _wan14_downloads(cfg: TrainConfig, fam: str) -> list[tuple[str, str, str]]:
+    """Wan 2.2 A14B's files (Comfy-Org's repackage): the high-noise expert (transformer_file), the low-noise one
+    (transformer_file_2) in fp16 (model_file_quant bf16) or fp8_scaled (the default: int8_convrot has no file), the
+    5B's UMT5-XXL, and the Wan 2.1 VAE. A file already set is not fetched."""
+    from .config import COMFY_QUANT_NAMES, WAN22_14B_FILES
+
+    repo = COMFY_REPOS[fam]
+    out = []
+    if bool(cfg.transformer_file) != bool(cfg.transformer_file_2):  # (validate refuses it first; a pair is two files)
+        raise ValueError("Wan 2.2 A14B needs both experts: set transformer_file (high-noise) and transformer_file_2 "
+                         "(low-noise), or leave both empty to download them")
+    if not (cfg.transformer_file and cfg.transformer_file_2):
+        quant = _file_quant(fam, cfg.model_file_quant)
+        if quant not in COMFY_DIFFUSION_QUANTS[fam]:
+            raise ValueError(f"model_file_quant {cfg.model_file_quant!r}: {repo} has "
+                             f"{', '.join(COMFY_DIFFUSION_QUANTS[fam])} for Wan 2.2 A14B")
+        token = COMFY_QUANT_NAMES[fam].get(quant, quant)
+        if not cfg.transformer_file:
+            out.append(("transformer_file", repo, WAN22_14B_FILES[fam].format(expert="high", quant=token)))
+        if not cfg.transformer_file_2:
+            out.append(("transformer_file_2", repo, WAN22_14B_FILES[fam].format(expert="low", quant=token)))
+    if not cfg.text_encoder_file:
+        te_quant = cfg.text_encoder_file_quant
+        if te_quant not in COMFY_TEXT_ENCODER_QUANTS[fam]:
+            raise ValueError(f"text_encoder_file_quant {cfg.text_encoder_file_quant!r}: {repo} has "
+                             f"{', '.join(COMFY_TEXT_ENCODER_QUANTS[fam])}")
+        out.append(("text_encoder_file", COMFY_TEXT_ENCODER_REPOS.get(fam, {}).get(te_quant, repo),
+                    COMFY_TEXT_ENCODER_FILES[fam][te_quant]))
+    if not cfg.vae_file:
+        out.append(("vae_file", repo, COMFY_VAE_FILES[fam]))
+    return out
+
+
 def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     """(config field, repo, file) for every file the config leaves to a download."""
     from .archs import guess_arch_name
@@ -68,6 +101,8 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         from .ltx2.single_file import LTX25_SINGLE_FILE_MESSAGE
 
         raise ValueError(LTX25_SINGLE_FILE_MESSAGE)
+    elif cfg.model_source == "files" and fam in WAN22_14B_FAMILIES:
+        out += _wan14_downloads(cfg, fam)
     elif cfg.model_source == "files" and fam not in COMFY_REPOS:
         # a family nobody publishes single files of (PAN 2): every file has to be set
         missing = [f for f in ("transformer_file", "text_encoder_file", "vae_file") if not getattr(cfg, f)]
@@ -109,6 +144,11 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
             out.append(("vae_file", repo, COMFY_VAE_FILES[fam]))
     if cfg.turbo_lora == "auto" and fam in ARCH_TURBO and not cfg.samples_on_distilled_model():
         out.append(("turbo_lora", ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file"]))
+    if (cfg.turbo_lora == "auto" and cfg.turbo_lora_2 == "auto" and fam in WAN22_14B_FAMILIES
+            and not cfg.samples_on_distilled_model()):
+        # Wan 2.2 A14B's Lightning LoRA is a pair: turbo_lora the high-noise expert's, turbo_lora_2 the low-noise one's
+        # (the family's own pair comes together: turbo_lora set to a file of yours leaves turbo_lora_2 to you)
+        out.append(("turbo_lora_2", ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file_2"]))
     if cfg.sample_lora == "auto" and fam in ARCH_SAMPLE_LORA and cfg.samples_on_base_model():
         out.append(("sample_lora", ARCH_SAMPLE_LORA[fam]["repo"], ARCH_SAMPLE_LORA[fam]["file"]))
     if cfg.training_adapter == "auto" and fam in ARCH_TRAINING_ADAPTER and not cfg.finetune:
@@ -116,6 +156,12 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         if adapter is not None:  # (Z-Image Base has none: the field resolves to "" below)
             out.append(("training_adapter", *adapter))
     return out
+
+
+def fam_is_wan14(cfg: TrainConfig) -> bool:
+    from .archs import guess_arch_name
+
+    return guess_arch_name(cfg) in WAN22_14B_FAMILIES
 
 
 def resolve_downloads(cfg: TrainConfig, progress=None) -> TrainConfig:
@@ -138,6 +184,8 @@ def resolve_downloads(cfg: TrainConfig, progress=None) -> TrainConfig:
         if cfg.samples_on_distilled_model():
             log.info("turbo_lora auto: none, the sampling model is already a distilled (Turbo) checkpoint")
         changes["turbo_lora"] = ""  # a family without a turbo LoRA, or a Turbo model that needs none
+    if cfg.turbo_lora_2 == "auto" and "turbo_lora_2" not in changes and fam_is_wan14(cfg):
+        changes["turbo_lora_2"] = ""  # the low-noise Lightning file: none (turbo_lora "" or a distilled sampling model)
     if cfg.sample_lora == "auto" and "sample_lora" not in changes:
         changes["sample_lora"] = ""  # samples render another model than the family's base checkpoint (SFT, Turbo)
     if cfg.training_adapter == "auto" and "training_adapter" not in changes:

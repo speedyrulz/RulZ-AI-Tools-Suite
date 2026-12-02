@@ -94,17 +94,79 @@ def is_wan22_5b(sd_or_keys_and_shapes):
             and ffn_width in (14336, None))
 
 
-def wan_family_problem(state):
+# ---- Wan 2.2 A14B (T2V-A14B and I2V-A14B): two experts of 40 blocks, 5120 wide, a 13824 feed-forward
+A14B_FAMILIES = ('wan22_14b', 'wan22_14b_i2v')
+A14B_WIDTH, A14B_BLOCKS, A14B_FFN = 5120, 40, 13824
+A14B_LABELS = {'wan22_14b': 'Wan 2.2 T2V-A14B', 'wan22_14b_i2v': 'Wan 2.2 I2V-A14B'}
+_A14B_BRANCH = re.compile(r'(?:^|\.)(?:cam_|camera|audio|s2v|motion|face_adapter|pose_patch|control_adapter|casual_audio'
+                          r'|patch_embedding_|vace_|img_emb|trainable_cond_mask|frame_packer|adapter)')
+_WAN21_NAME = re.compile(r'wan[-_ ]?2[._-]?1(?![0-9])')
+# Wan 2.2's Fun (InP / Control / Camera), VACE, Animate and S2V models: the same blocks and sizes as the plain I2V / T2V
+# experts, or close, but other models (no key or shape tells a Fun-A14B-InP expert from I2V-A14B): refused by name
+_OTHER_WAN_NAME = re.compile(r'(?<![a-z0-9])(fun|vace|animate|s2v|camera|inpaint|control)(?![a-z0-9])')
+
+
+def wan_name_problem(name):
+    """Why a file or folder name (its last two parts: the folder and the file) says it is not a plain Wan 2.2 A14B
+    expert (Wan 2.1, Fun, VACE, Animate, S2V, Camera, inpaint, control), else None."""
+    parts = [p for p in str(name or '').replace('\\', '/').split('/') if p]
+    hint = '/'.join(parts[-2:]).lower()
+    if _WAN21_NAME.search(hint):
+        return f'{name} is Wan 2.1 14B, not a Wan 2.2 A14B expert; RulZ AI Trainer trains Wan 2.2 A14B (high- and low-noise experts)'
+    found = _OTHER_WAN_NAME.search(hint)
+    if found:
+        return (f'{name} is a {found.group(1).upper()} model, not a plain Wan 2.2 A14B expert; RulZ AI Trainer trains '
+                f'the T2V-A14B and I2V-A14B experts')
+    return None
+
+
+def wan_a14b_family(state):
+    """'wan22_14b' (16 in-channels) or 'wan22_14b_i2v' (36) when the shapes are one expert of Wan 2.2 A14B: 40 blocks
+    5120 wide with a 13824 feed-forward and no image or control branch; None otherwise (Wan 2.1 I2V, Fun, VACE,
+    Animate, S2V and Camera files have a branch or other shapes). `state` is a state dict or {name: shape}. (Wan 2.1
+    14B's text-to-video file has the same shapes: wan_family_problem refuses it by its name.)"""
     channels, blocks, image, width, ffn_width = _facts(state)
+    if image or blocks != set(range(A14B_BLOCKS)) or width != A14B_WIDTH or ffn_width not in (A14B_FFN, None):
+        return None
+    if any(_A14B_BRANCH.search(k.split('diffusion_model.', 1)[-1]) for k in state):
+        return None
+    return {16: 'wan22_14b', 36: 'wan22_14b_i2v'}.get(channels)
+
+
+def wan_family_of_shapes(state):
+    """The family a Wan DiT's shapes make: 'wan22_5b', 'wan22_14b' / 'wan22_14b_i2v' (an A14B expert), or None (a Wan
+    variant this trainer does not read: wan_family_problem says which)."""
+    return 'wan22_5b' if is_wan22_5b(state) else wan_a14b_family(state)
+
+
+def wan_family_problem(state, family=None, name=''):
+    """Why a Wan DiT cannot be trained as `family` (None for the TI2V-5B, which is what the plain call asks), else
+    None. For an A14B family the shapes must be that family's expert (T2V 16 in-channels, I2V 36), and the file's
+    name must not say Wan 2.1 (its 14B text-to-video file reads the same)."""
+    if family in A14B_FAMILIES:
+        found = wan_a14b_family(state)
+        if found == family:
+            return wan_name_problem(name)
+        label = A14B_LABELS[family]
+        if found in A14B_FAMILIES:
+            return f'this is an expert of {A14B_LABELS[found]}, not {label}'
+        if is_wan22_5b(state):
+            return f'this is Wan 2.2 TI2V-5B, not {label}'
+        return f'this is {_variant(state)}; RulZ AI Trainer trains {label} from its 40-block, {A14B_WIDTH}-wide experts only'
     if is_wan22_5b(state):
         return None
+    return (f'this is {_variant(state)}; RulZ AI Trainer trains Wan 2.2 TI2V-5B only (the Wan models it supports are '
+            f'TI2V-5B, T2V-A14B and I2V-A14B)')
+
+
+def _variant(state):
+    channels, blocks, image, width, ffn_width = _facts(state)
     # (Wan 2.2 A14B text-to-video reads Wan 2.1's 16-channel latents with 40 blocks, as Wan 2.1 14B does: the shapes
     # cannot tell the two apart)
-    variant = ('an image variant' if image else
-               'Wan 2.1 14B or Wan 2.2 A14B' if channels == 16 and len(blocks) == 40 else
-               'Wan 2.1' if channels == 16 else
-               'Wan 2.2 A14B' if len(blocks) == 40 else 'a Fun or unsupported Wan variant')
-    return f'this is {variant}; RulZ AI Trainer trains Wan 2.2 TI2V-5B only'
+    return ('an image variant' if image else
+            'Wan 2.1 14B or Wan 2.2 A14B' if channels == 16 and len(blocks) == 40 else
+            'Wan 2.1' if channels == 16 else
+            'Wan 2.2 A14B' if len(blocks) == 40 else 'a Fun or unsupported Wan variant')
 
 
 def config_from_state(sd):

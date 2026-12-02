@@ -41,6 +41,10 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **Wan 2.2 TI2V-5B** (5B video model, Wan-AI, Apache-2.0, not gated): experimental text-to-video LoRAs trained on
   still images as one-frame videos and on video clips, saved in ComfyUI's format; not yet tested on the real model or
   in ComfyUI ([details](#wan-22-ti2v-5b-text-to-video-loras-since-4250)).
+- **Wan 2.2 A14B** (`Wan 2.2 T2V-A14B` and `Wan 2.2 I2V-A14B`, two 14B experts, Wan-AI, Apache-2.0, not gated):
+  experimental text-to-video and image-to-video LoRAs trained on stills and video clips (4k + 1 frames at 16 fps),
+  saving a `_high_noise` / `_low_noise` LoRA pair in ComfyUI's format; not yet tested on the real models or in ComfyUI
+  ([details](#wan-22-a14b-since-4270)).
 - **LTX-2.3** (22B audio-video model, Lightricks, LTX-2 Community License): experimental text-to-video LoRAs with sound
   trained on stills and video clips (8k + 1 frames at 24 fps), saved in Lightricks' format for ComfyUI; not yet tested
   on the real model or in ComfyUI ([details](#ltx-23-text-to-video-loras-with-sound-since-4260)).
@@ -858,6 +862,7 @@ the file was there):
 | MiniMax-H3-Image | [Comfy-Org/MiniMax-H3-Image](https://huggingface.co/Comfy-Org/MiniMax-H3-Image) | int8_convrot 21.0 GB, bf16 40.2 GB, w4a8 12.5 GB (all pruned; w4a8 holds int8 weights once read) | MiniMax H3's Qwen3-VL-32B files, from Comfy-Org/MiniMax-H3 (the same bytes) | `minimax_h3_image_vae_fp16` (1.2 GB) |
 | PAN 2 | none published: make them once from [IFM/PAN2](https://huggingface.co/IFM/PAN2) with `scripts/pan2/convert_pan2.py` and set all three file fields | see [PAN 2](#pan-2) | Qwen3.5-9B (30 of its 32 layers), from the same converter | Wan 2.2 VAE, from the same converter |
 | Wan 2.2 TI2V-5B | [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) (Apache-2.0, not gated) | fp16 10.0 GB (`wan2.2_ti2v_5B_fp16`, quantized for your GPU on load) | UMT5-XXL fp16 11.4 GB (`umt5_xxl_fp16`), fp8_scaled 6.7 GB (`umt5_xxl_fp8_e4m3fn_scaled`), int8_convrot 5.7 GB (`umt5_xxl_int8_convrot`) | `wan2.2_vae` (1.4 GB; shared with PAN 2) |
+| Wan 2.2 T2V-A14B / I2V-A14B | [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) (Apache-2.0, not gated) | two 14B experts (`wan2.2_{t2v|i2v}_{high|low}_noise_14B_fp8_scaled` 14.3 GB each, or `_fp16` 28.6 GB each; `transformer_file` = high, `transformer_file_2` = low; quantized on load) | UMT5-XXL as for the 5B | `wan_2.1_vae` (254 MB; the Wan 2.1 VAE, NOT the 5B's) |
 | LTX-2.3 | [Lightricks/LTX-2.3](https://huggingface.co/Lightricks/LTX-2.3) / [Lightricks/LTX-2.3-fp8](https://huggingface.co/Lightricks/LTX-2.3-fp8) + [Comfy-Org/ltx-2](https://huggingface.co/Comfy-Org/ltx-2) (LTX-2 Community License) | bf16 all-in-one 46.1 GB (`ltx-2.3-22b-dev`), fp8 all-in-one 29.1 GB (`ltx-2.3-22b-dev-fp8`), quantized on load; nvfp4 file refused | Gemma 3 12B from `Comfy-Org/ltx-2`: fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed 9.4 GB (tokenizer inside) | video VAE, audio VAE and vocoder are inside the all-in-one model file |
 | LTX-2.5 | none for single files: use Hugging Face (`model_source: hf`, [Lightricks/LTX-2.5-Diffusers](https://huggingface.co/Lightricks/LTX-2.5-Diffusers), gated, LTX-2.x Community License) | `transformer_full/` (~38 GB bf16, quantized on load); split ComfyUI and single files not supported yet | Gemma 4 Unified (~24 GB, `transformers` 5.14.1+, runs only while caching) | `vae/`, `audio_vae/`, `vocoder/` and `connectors/` from the same repo |
 | SDXL (and fine-tunes) | none: nothing is downloaded from Comfy-Org. Set `transformer_file` to one all-in-one `.safetensors` checkpoint (for example `sd_xl_base_1.0.safetensors`), or use the Hugging Face source | the checkpoint's UNet (about 5 GB in bf16; `transformer_quant` int8 / int8_convrot quantizes its transformer blocks while loading, about 3 GB) | both CLIP text encoders (CLIP-L and OpenCLIP bigG, about 1.6 GB), read from the checkpoint unless `text_encoder_file` is set | the checkpoint's VAE, kept in fp32, unless `vae_file` is set |
@@ -4869,7 +4874,79 @@ python -m rulztrainer.checkrun queue --config my_wan22.yaml --only wan22_5b_stil
   Wan's own pipeline uses: fine for previews. There is no turbo LoRA.
 - **Using the LoRA in ComfyUI.** LoRAs are saved in ComfyUI's format and load on ComfyUI's Wan 2.2 5B model with the
   standard **Load LoRA** node. Not yet tested in ComfyUI.
-- **Not supported in this version.** Image-to-video training and the 14B Wan 2.2 models are not supported.
+- **Not supported in this version.** Image-to-video training on the 5B model is not supported (for 14B T2V and I2V, see [Wan 2.2 A14B](#wan-22-a14b-since-4270)).
+
+## Wan 2.2 A14B (since 4.27.0)
+
+RulZ AI Trainer trains text-to-video and image-to-video LoRAs for Wan-AI's Wan 2.2 A14B models (Apache-2.0, not gated).
+Pick **Wan 2.2 T2V-A14B** (`wan22_14b`) for text-to-video or **Wan 2.2 I2V-A14B** (`wan22_14b_i2v`) for image-to-video.
+Wan 2.2 A14B consists of two 14B, 40-block "experts" of the same shape: a high-noise expert for the early, noisy steps
+and a low-noise expert for the later steps, switched at noise level `0.875` (T2V) or `0.9` (I2V). Experimental.
+
+**Not yet tested on the real models or loaded in ComfyUI.** Everything so far was checked on the CPU with tiny
+synthetic configs, and memory numbers are estimates. Once you have a Wan 2.2 A14B config ready, queue the check run
+cases:
+
+```bash
+python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b_stills,wan22_14b_clips,wan22_14b_i2v_clips
+```
+
+- **Files and sizes.** Two sources work:
+  - **Hugging Face / diffusers** (`model_source: hf`):
+    [Wan-AI/Wan2.2-T2V-A14B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers) or
+    [Wan-AI/Wan2.2-I2V-A14B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B-Diffusers)
+    (`transformer/` = high-noise expert, `transformer_2/` = low-noise expert).
+    The diffusers experts are fp32 on disk, about 57 GB each (a bf16 single file is about 28.6 GB).
+  - **Single files** (`model_source: files`, default): give both expert files or neither: the untrained expert still
+    renders its half of each sample, so both are needed. From
+    [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) `split_files/`:
+
+    | Component | File | Size |
+    | --- | --- | --- |
+    | High-noise expert (`transformer_file`, fp8_scaled, default) | `diffusion_models/wan2.2_{t2v\|i2v}_high_noise_14B_fp8_scaled.safetensors` | 14.3 GB |
+    | Low-noise expert (`transformer_file_2`, fp8_scaled, default) | `diffusion_models/wan2.2_{t2v\|i2v}_low_noise_14B_fp8_scaled.safetensors` | 14.3 GB |
+    | High-noise expert (`transformer_file`, fp16) | `diffusion_models/wan2.2_{t2v\|i2v}_high_noise_14B_fp16.safetensors` | 28.6 GB |
+    | Low-noise expert (`transformer_file_2`, fp16) | `diffusion_models/wan2.2_{t2v\|i2v}_low_noise_14B_fp16.safetensors` | 28.6 GB |
+    | VAE (Wan 2.1 VAE — NOT the 5B's) | `vae/wan_2.1_vae.safetensors` | 254 MB |
+    | Text encoder (UMT5-XXL, same as 5B) | `text_encoders/umt5_xxl_{fp16\|fp8_e4m3fn_scaled\|int8_convrot}.safetensors` | 11.4 / 6.7 / 5.7 GB |
+    | Lightning turbo LoRA pair (samples only, auto) | `lightx2v/Wan2.2-Lightning` (`high_noise_model.safetensors`, `low_noise_model.safetensors`, Apache-2.0) | 1.23 GB each |
+
+- **Memory (estimates, not yet measured on hardware).** Only one expert sits on the GPU at a time while the other waits
+  in system RAM. Per expert on the GPU: bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB (`transformer_quant: auto` picks bf16
+  from 40 GB, int8 from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM besides GPU memory.
+  UMT5-XXL runs only during caption caching (fp16 11.4 GB, fp8 6.7 GB, int8 5.7 GB); Wan 2.1 VAE is 254 MB.
+- **Experts and switching.** **Experts to train** (`wan_experts`) defaults to `both`: the trainer keeps a LoRA for each
+  expert and alternates every **Switch experts every** (`expert_switch_every`, default `10`) optimizer steps, so each
+  expert gets about half the run's steps. Set `wan_experts` to `high` or `low` to train one expert alone. Noise levels
+  are drawn evenly inside each expert's range (ai-toolkit's method), so `timestep_sampling`, `timestep_shift` and the
+  sigma bounds are ignored (the run logs it).
+- **Optimizer.** Use `adamw8bit` (ai-toolkit's choice, and what the wizard and the Optimizer recommend). Keel and
+  Automagic 4 (`keel`, `keel_fb`, `keel3`, `automagic4`) keep ONE sensitivity reference for the whole optimizer, so
+  with `wan_experts: both` (switching every 10 steps) the reference is a permanent blend of the two experts; the effect
+  is unmeasured. The wizard's review step warns about it.
+- **Resume.** A saved state stores each expert's content fingerprint: it moves between this PC and vast.ai, but
+  another expert file is refused, even with `resume_force`.
+- **Frames, I2V and starting points.** Clips run at 16 fps with 4k + 1 frames, and sizes are multiples of 16. For
+  **Wan 2.2 I2V-A14B**, each clip's first frame is its start picture and still pictures train with themselves as the
+  start picture (as ai-toolkit). **Sample start pictures** (`sample_start_images`) sets a start picture per sample
+  prompt by index; leaving it empty uses the first frames of the first 3 training clips or pictures. Suggested starting
+  points (ai-toolkit's example, not set automatically): rank 32, alpha 32, learning rate `1e-4`, 512 px, samples
+  832 x 480 with 33 frames.
+- **Samples.** With **Turbo LoRA** on `auto`, samples use the `lightx2v/Wan2.2-Lightning` LoRA pair (Apache-2.0,
+  1.23 GB each; `turbo_lora` high, `turbo_lora_2` low): 4 steps, CFG 1, shift 5, used for samples only and not merged
+  into the trained LoRAs. With Turbo LoRA off: 40 steps; T2V uses shift 12 and CFG 4 (high) / 3 (low); I2V uses shift 5
+  and CFG 3.5 / 3.5.
+- **Using the two LoRA files in ComfyUI.** Checkpoints are saved in ComfyUI format as `<name>_high_noise.safetensors`
+  and `<name>_low_noise.safetensors` (for example `job_000200_high_noise.safetensors` and
+  `job_000200_low_noise.safetensors`); a one-expert run saves only its file. In ComfyUI's Wan 2.2 workflows, load the
+  `_high_noise` LoRA onto the high-noise model and the `_low_noise` LoRA onto the low-noise model. Not yet tested in
+  ComfyUI.
+- **Not available for Wan 2.2 A14B.** Refused by `capabilities.py` / `runplan.py`: block swap, compile, kept blocks,
+  model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights / watch / steer /
+  sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain,
+  `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit, activation offload, self-training, region and identity
+  features, reward steps, and text-embedder training. Also not available for A14B LoRAs yet: Test LoRAs, Seed soup,
+  Post-hoc EMA and Probe noise check.
 
 ## LTX-2.3: text-to-video LoRAs with sound (since 4.26.0)
 
@@ -4964,6 +5041,7 @@ python -m rulztrainer.checkrun queue --config my_ltx25.yaml --only ltx25_stills,
 
 The video models train on **video clips** as well as on pictures: [PAN 2](#pan-2), the original
 [MiniMax H3](#minimax-h3) (the 33B video + audio model, FL2VA), [Wan 2.2 TI2V-5B](#wan-22-ti2v-5b-text-to-video-loras-since-4250),
+[Wan 2.2 A14B](#wan-22-a14b-since-4270) (T2V-A14B and I2V-A14B),
 [LTX-2.3](#ltx-23-text-to-video-loras-with-sound-since-4260) and [LTX-2.5](#ltx-25-since-4260). Not MiniMax-H3-Image and not P-H3-Image: those are
 image models and refuse clips. Experimental.
 

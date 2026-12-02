@@ -35,8 +35,9 @@ from rulztrainer.archs import get_arch
 from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
+                                WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, WAN_EXPERTS,
                                 PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, apply_preset, mp_to_side, side_to_mp)
-from rulztrainer import (__version__, blockaudit, bodysim, capabilities, datacheck, facesim, history, lookfilter, loratest, machine,
+from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
@@ -93,6 +94,8 @@ EXTRA_TARGETS["token_refiner"] = (("minimax_h3", "p_h3_image", "minimax_h3_image
                                   EXTRA_TARGETS["token_refiner"][1])
 N_BLOCKS["pan2"] = 44  # PAN 2: 44 joint blocks; its 4 text-refiner blocks are a LoRA target of their own
 N_BLOCKS["wan22_5b"] = 30  # Wan 2.2 TI2V-5B: 30 transformer blocks
+N_BLOCKS["wan22_14b"] = 40  # Wan 2.2 T2V-A14B: 40 transformer blocks per expert
+N_BLOCKS["wan22_14b_i2v"] = 40  # Wan 2.2 I2V-A14B: 40 transformer blocks per expert
 LTX_ARCHS = ("ltx2", "ltx25")  # Lightricks' LTX-2.x dual-stream audio-video models
 HF_ONLY_ARCHS = ("ltx25",)  # families that refuse model_source="files" (single files not supported)
 N_BLOCKS["ltx2"] = 48  # LTX-2.3: 48 dual-stream audio-video blocks
@@ -143,6 +146,36 @@ def is_fibo_preset(preset: str, model_path: str = "") -> bool:
 def is_ltx_arch(family: str) -> bool:
     """True for an LTX-2.x audio-video family (LTX-2.3, LTX-2.5)."""
     return family in LTX_ARCHS
+
+
+def is_wan22_14b_arch(family: str) -> bool:
+    """True for Wan 2.2 A14B two-expert families (T2V-A14B and I2V-A14B)."""
+    return family in WAN22_14B_FAMILIES
+
+
+WAN22_14B_BLEND_OPTIMIZERS = ("keel", "keel_fb", "keel3", "keel3_fb", "automagic4")  # one sensitivity reference
+WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
+
+
+def transformer_file_label(family: str) -> str:
+    """Label for the primary diffusion-model file field (relabelled for Wan 2.2 A14B's high-noise expert)."""
+    return "High-noise expert file (optional)" if is_wan22_14b_arch(family) else "Diffusion model file (optional)"
+
+
+def wan22_14b_field_visible(field: str, family: str, *, turbo_mode: str = "auto", wan_experts: str = "both") -> bool:
+    """Visibility rules for Wan 2.2 A14B-specific fields and disabled post-training tools."""
+    a14b = is_wan22_14b_arch(family)
+    if field in ("transformer_file_2", "wan_experts"):
+        return a14b
+    if field == "expert_switch_every":
+        return a14b and wan_experts == "both"
+    if field == "sample_start_images":
+        return family == "wan22_14b_i2v"
+    if field == "turbo_lora_2":
+        return a14b and turbo_mode == "file"
+    if field in ("soup", "posthoc_ema", "noise_check", "lora_test"):
+        return not a14b
+    return True
 
 
 def single_file_source_allowed(family: str) -> bool:
@@ -1151,6 +1184,158 @@ def read_log_tail(n: int = 80) -> str:
     return text
 
 
+def keep_both_pair_targets(pairs: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """The (source, target) list of a "Keep both" copy of a LoRA pair: BOTH files go under one new numbered stem, the
+    first n where every new name is free (no .part beside it): `job_best_high_noise` + `job_best_low_noise` become
+    `job_best_2_high_noise` + `job_best_2_low_noise`. The counter sits in the stem, before the expert suffix, so the
+    names still read as expert files of one pair. A file that is already there identically is copied too: the new pair
+    is complete."""
+    from rulztrainer import ckptnames
+
+    parts = []
+    for _, t in pairs:
+        base, expert = ckptnames.split_expert(t.stem)
+        parts.append((base, ckptnames.EXPERT_SUFFIXES[expert] if expert else ""))
+    n = 2
+    while True:
+        names = [t.with_name(f"{base}_{n}{suffix}{t.suffix}") for (_, t), (base, suffix) in zip(pairs, parts)]
+        if all(not c.exists() and not c.with_name(c.name + ".part").exists() for c in names):
+            return [(s, c) for (s, _), c in zip(pairs, names)]
+        n += 1
+
+
+def pair_conflicts(pairs: list[tuple[Path, Path]]) -> tuple[list[Path], list[Path]]:
+    """(targets that exist with other contents, targets that exist identically) of a pair copy."""
+    from rulztrainer import comfycopy
+
+    differ, same = [], []
+    for src, target in pairs:
+        if target.exists():
+            (same if comfycopy.same_file(src, target) else differ).append(target)
+    return differ, same
+
+
+def pair_conflict_text(differ: list[Path], same: list[Path]) -> str:
+    """The conflict dialog's sentence: only the files that differ are named as having other contents."""
+    names = ", ".join(t.name for t in differ)
+    where = differ[0].parent if differ else ""
+    text = (f"{names} in {where} already exist{'s' if len(differ) == 1 else ''} with other contents. "
+            "Replace it, keep both (the new pair gets a number in its name), or cancel."
+            if len(differ) == 1 else
+            f"{names} in {where} already exist with other contents. Replace them, keep both (the new pair gets a "
+            "number in its name), or cancel.")
+    if same:
+        text += f" {', '.join(t.name for t in same)} {'is' if len(same) == 1 else 'are'} already identical there."
+    return text
+
+
+class PairCopyError(OSError):
+    """A pair swap that failed after the staging; `outcome` says what state ComfyUI is in."""
+
+    def __init__(self, error: Exception, outcome: str):
+        super().__init__(str(error))
+        self.outcome = outcome
+
+
+UNCHANGED_OUTCOME = "ComfyUI still has the files it had before."
+
+
+def replace_pair(pairs: list[tuple[Path, Path]]) -> tuple[list[tuple[str, Path]], list[str]]:
+    """Replace a LoRA pair in ComfyUI. Both files are copied to .part names and size-checked first. Then each existing
+    target is moved aside (to <name>.old) and the parts are moved in; a failure at any step moves everything back
+    (PairCopyError says in which state ComfyUI is left). A target that already holds the same file is left alone.
+    Returns ((result, target) per file, the .old files that could not be deleted)."""
+    from rulztrainer import comfycopy
+
+    results: list[tuple[str, Path]] = []
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for src, dst in pairs:
+            if dst.exists() and comfycopy.same_file(src, dst):
+                results.append(("same", dst))
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            part = dst.with_name(dst.name + ".part")
+            staged.append((part, dst))
+            shutil.copyfile(src, part)
+            want, got = src.stat().st_size, part.stat().st_size
+            if got != want:
+                raise OSError(f"The copy of {src.name} is {got} bytes, expected {want}")
+    except BaseException:
+        _drop_parts(staged)
+        raise
+
+    def put_back(asides) -> list[str]:
+        stuck = []
+        for dst, old in asides:
+            try:
+                os.replace(old, dst)
+            except OSError:
+                stuck.append(dst.name)
+        return stuck
+
+    def restore_text(stuck: list[str], asides) -> str:
+        if not stuck:
+            return UNCHANGED_OUTCOME
+        return ("Could not put back " + ", ".join(stuck) + ": the old copy is next to it as <name>.old, rename it "
+                "by hand. ComfyUI may now hold a mismatched high and low pair.")
+
+    asides: list[tuple[Path, Path]] = []
+    try:
+        for _, dst in staged:
+            if dst.exists():
+                old = dst.with_name(dst.name + ".old")
+                os.replace(dst, old)
+                asides.append((dst, old))
+    except OSError as e:
+        stuck = put_back(asides)
+        _drop_parts(staged)
+        raise PairCopyError(e, restore_text(stuck, asides)) from e
+    placed: list[Path] = []
+    try:
+        for part, dst in staged:
+            os.replace(part, dst)
+            placed.append(dst)
+            results.append(("copied", dst))
+    except OSError as e:
+        for dst in placed:
+            try:
+                dst.unlink()
+            except OSError:
+                pass
+        stuck = put_back(asides)
+        _drop_parts(staged)
+        raise PairCopyError(e, restore_text(stuck, asides)) from e
+    left = []
+    for _, old in asides:
+        try:
+            old.unlink()
+        except OSError:
+            left.append(old.name)
+    return results, left
+
+
+def _drop_parts(staged) -> None:
+    for part, _ in staged:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
+def undo_pair_copy(created: list[Path]) -> list[str]:
+    """Remove the files a failed pair copy created; the names it could not remove."""
+    stuck = []
+    for path in created:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            stuck.append(path.name)
+    return stuck
+
+
 def download_model(model_path: str, arch: str | None = None) -> str:
     """Download (or verify) a model. `arch`: the family the form chose (cfg.arch_name()), else guessed from the path."""
     from rulztrainer.moss.loading import resolve_model_dir
@@ -1169,6 +1354,24 @@ def download_model(model_path: str, arch: str | None = None) -> str:
             if missing:
                 return f"Failed: {folder} is missing {', '.join(missing)}: not a complete LTX-2.5 diffusers folder"
             return f"Ready: {folder}"
+        except Exception as e:  # noqa: BLE001
+            return f"Failed: {e}"
+    if arch in ("wan22_14b", "wan22_14b_i2v"):  # both experts, the text encoder, the tokenizer and the VAE only
+        from rulztrainer.wan22 import loading as wan_loading
+
+        try:
+            folder = Path(wan_loading.resolve_model_dir_14b(model_path, "models", arch))
+            ready = wan_loading.component_ready
+            missing = [name for name, ok in (
+                ("transformer/ (high-noise expert)", ready(folder / "transformer")),
+                ("transformer_2/ (low-noise expert)", ready(folder / "transformer_2")),
+                ("text_encoder/", ready(folder / "text_encoder")),
+                ("tokenizer/", (folder / "tokenizer" / "tokenizer_config.json").is_file()),
+                ("vae/", ready(folder / "vae"))) if not ok]
+            if missing:
+                return f"Failed: {folder} is missing {', '.join(missing)}: not a complete Wan 2.2 A14B diffusers folder"
+            return (f"Ready: {folder} (the diffusers experts are fp32 on disk, about 57 GB each; "
+                    "a single bf16 file per expert is smaller)")
         except Exception as e:  # noqa: BLE001
             return f"Failed: {e}"
     if arch == "ideogram4":  # without its unconditional model (9.3 GB)
@@ -2566,12 +2769,20 @@ class Form:
             val = v(key)
             return cast(TrainConfig.__dataclass_fields__[key].default) if val in (None, "") else cast(val)
 
+        # Wan 2.2 A14B hides the soup and noise check (two experts): a switch left on from another model does not act
+        no_tools = is_wan22_14b_arch(self.effective_family())
+        soup_on = bool(v("soup_run")) and not no_tools
+        noise_on = bool(v("noise_run")) and not no_tools
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
             job_name=s("job_name") or "my_lora", output_dir=s("output_dir") or "output", seed=int(v("seed")),
             experiment=s("experiment"), experiment_arm=s("experiment_arm"),
             model_source="files" if v("model_source") == FILE_SOURCE else "hf",
-            model_path=model_path, transformer_file=s("transformer_file"), text_encoder_file=s("text_encoder_file"),
+            model_path=model_path, transformer_file=s("transformer_file"),
+            transformer_file_2=s("transformer_file_2"),
+            wan_experts=(v("wan_experts") or "both") if "wan_experts" in self.w else "both",
+            expert_switch_every=num("expert_switch_every", int) if "expert_switch_every" in self.w else 10,
+            text_encoder_file=s("text_encoder_file"),
             vae_file=s("vae_file"), tokenizer_path=s("tokenizer_path"),
             model_file_quant=v("model_file_quant"), text_encoder_file_quant=v("text_encoder_file_quant"),
             device=v("device"), text_encoder_device=v("text_encoder_device"),
@@ -2625,7 +2836,7 @@ class Form:
             sample_frames=int(v("sample_frames") or 1), probe_frames=int(v("probe_frames") or 1),
             train_frames=int(v("train_frames") or 1), train_video_mode=v("train_video_mode") or "fps",
             video_resolution=num("video_resolution", int), audio_loss_weight=num("audio_loss_weight", float),
-            steps=0 if v("soup_run") or v("noise_run") else int(v("steps")), batch_size=int(v("batch_size")),
+            steps=0 if soup_on or noise_on else int(v("steps")), batch_size=int(v("batch_size")),
             gradient_accumulation=int(v("gradient_accumulation")), learning_rate=float(v("learning_rate")),
             optimizer=v("optimizer"), lr_scheduler=v("lr_scheduler"), warmup_steps=int(v("warmup_steps")),
             warmup_fraction=num("warmup_fraction", float), lr_min_factor=num("lr_min_factor", float),
@@ -2664,6 +2875,7 @@ class Form:
             run_report=bool(v("run_report")),
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
             sample_every=int(v("sample_every")), sample_prompts=prompts,
+            sample_start_images=[p.strip() for p in (v("sample_start_images") or "").splitlines() if p.strip()],
             reward_steps=int(v("reward_steps") or 0), reward_lr=float(v("reward_lr") or 2e-5),
             reward_group=int(v("reward_group") or 4),
             reward_prompts=[p.strip() for p in (v("reward_prompts") or "").splitlines() if p.strip()],
@@ -2683,6 +2895,7 @@ class Form:
             sample_steps=int(v("sample_steps")), sample_cfg=float(v("sample_cfg")),
             sample_shift=float(v("sample_shift")), sample_negative=v("sample_negative") or "",
             turbo_lora={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora")),
+            turbo_lora_2={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora_2")),
             turbo_lora_strength=float(v("turbo_lora_strength")),
             sample_model_path=s("sample_model_path"), sample_model_quant=v("sample_model_quant"),
             sample_lora={"auto": "auto", "none": ""}.get(v("sample_lora_mode"), s("sample_lora")),
@@ -2793,10 +3006,10 @@ class Form:
             race_drop_drift_probes=int(v("race_drop_drift_probes") or 2),
             race_configs=self.w["race_configs"].value,
             soup_files=([p.strip() for p in (v("soup_files") or "").splitlines() if p.strip()]
-                        if v("soup_run") else []),
+                        if soup_on else []),
             soup_rank=num("soup_rank", int), soup_strengths=s("soup_strengths") or "1.0",
             noise_files=([p.strip().strip('"') for p in (v("noise_files") or "").splitlines() if p.strip()]
-                         if v("noise_run") else []),
+                         if noise_on else []),
             noise_seeds=int(v("noise_seeds") or 16),
         )
         # the settings without a field on this page (lora_dropout, the hull_* tuning, cache_dir, ...)
@@ -2813,6 +3026,7 @@ class Form:
         self.loads = getattr(self, "loads", 0) + 1  # the wizard reads it: values it put in the form are now the config's
         preset = next((k for k, v in MODEL_PRESETS.items() if v == cfg.model_path), CUSTOM)
         values = {**cfg.to_dict(), "model_preset": preset, "sample_prompts": "\n".join(cfg.sample_prompts),
+                  "sample_start_images": "\n".join(cfg.sample_start_images),
                   "reward_prompts": "\n".join(cfg.reward_prompts),
                   "selftrain_prompts": "\n".join(cfg.selftrain_prompts),
                   "soup_files": "\n".join(cfg.soup_files), "soup_run": bool(cfg.soup_files),
@@ -2839,9 +3053,17 @@ class Form:
                                **({"control_dir": sp.control_dir} if sp.control_dir else {})}
                               for sp in cfg.dataset_specs() if sp.path]  # a single-folder config: that folder
         values["sample_aspect"], values["sample_mp"] = size_aspect(cfg.sample_width, cfg.sample_height)
+        if is_wan22_14b_arch(shown) and (cfg.soup_files or cfg.noise_files):
+            # the soup and the noise check are not offered for the two experts: the loaded files would stay hidden
+            values.update(soup_files="", soup_run=False, noise_files="", noise_run=False)
+            ui.notify("The soup and noise check are not available for Wan 2.2 A14B: the soup and noise files of "
+                      "this config were cleared", type="warning")
         values["turbo_mode"] = ("auto" if cfg.turbo_lora == "auto" else "file" if cfg.turbo_lora else "none")
+        if is_wan22_14b_arch(cfg.arch_name()) and cfg.turbo_lora_2 not in ("", "auto") and values["turbo_mode"] == "none":
+            values["turbo_mode"] = "file"
         values["finetune_extract_ranks"] = ", ".join(str(r) for r in cfg.finetune_extract_ranks)
         values["turbo_lora"] = "" if cfg.turbo_lora == "auto" else cfg.turbo_lora
+        values["turbo_lora_2"] = "" if cfg.turbo_lora_2 == "auto" else cfg.turbo_lora_2
         values["sample_lora_mode"] = ("auto" if cfg.sample_lora == "auto" else "file" if cfg.sample_lora else "none")
         values["sample_lora"] = "" if cfg.sample_lora == "auto" else cfg.sample_lora
         values["adapter_mode"] = ("auto" if cfg.training_adapter == "auto" else "file" if cfg.training_adapter
@@ -4754,6 +4976,28 @@ def _serve_job_zip(job: str, kind: str):
                         background=BackgroundTask(os.unlink, tmp))
 
 
+def group_job_loras(loras: list[tuple[Path, int]]) -> list[dict]:
+    """Group job LoRA files into dropdown rows using ckptnames.group: an expert pair (high + low) becomes one row
+    carrying both files; single files (including one-expert runs) stay unchanged."""
+    sizes = {p: size for p, size in loras}
+    rows: list[dict] = []
+    for stem_path, members in ckptnames.group([p for p, _ in loras]).items():
+        if None in members:
+            p = members[None]
+            size = sizes.get(p, 0)
+            rows.append({"key": str(p), "label": f"{p.name}  ({size_text(size)})", "files": [p], "size": size})
+        experts = [members[e] for e in ckptnames.EXPERTS if e in members]
+        if len(experts) == 2:
+            total = sum(sizes.get(p, 0) for p in experts)
+            rows.append({"key": stem_path, "label": f"{Path(stem_path).name}  (high + low, {size_text(total)})",
+                         "files": experts, "size": total})
+        elif len(experts) == 1:
+            p = experts[0]
+            size = sizes.get(p, 0)
+            rows.append({"key": str(p), "label": f"{p.name}  ({size_text(size)})", "files": [p], "size": size})
+    return rows
+
+
 class JobFiles:
     """A job folder's downloads: one LoRA picked in a dropdown, every LoRA as a zip, the logs and settings as a zip,
     and every probe image and every sample image, each as a zip (Monitor and Previous Runs)."""
@@ -4761,6 +5005,7 @@ class JobFiles:
     def __init__(self):
         self.job_dir: Path | None = None
         self.shown = None
+        self.row_files: dict[str, list[Path]] = {}
         with ui.row().classes("w-full items-center gap-2"):
             self.pick = ui.select({}, label="LoRA file").classes("w-[30rem] max-w-full")
             self.one = ui.button("Download", icon="download", on_click=self.download_one, color=None) \
@@ -4790,6 +5035,12 @@ class JobFiles:
                 for kind, noun, icon in (("probes", "probe", "insights"), ("samples", "sample", "photo_library"))}
         self.note = hint("")
 
+    def picked_files(self) -> list[Path]:
+        """The file(s) of the currently selected dropdown row (two for an expert pair, one for a single file)."""
+        if not self.pick.value:
+            return []
+        return list(self.row_files.get(self.pick.value) or [Path(self.pick.value)])
+
     def show(self, job_dir) -> None:
         """List the files of this job folder (None: no run); cheap to call on every poll."""
         self.job_dir = Path(job_dir) if job_dir else None
@@ -4800,7 +5051,9 @@ class JobFiles:
         if sig == self.shown:
             return
         self.shown = sig
-        options = {str(p): f"{p.name}  ({size_text(size)})" for p, size in loras}
+        rows = group_job_loras(loras)
+        self.row_files = {r["key"]: r["files"] for r in rows}
+        options = {r["key"]: r["label"] for r in rows}
         self.pick.set_options(options, value=self.pick.value if self.pick.value in options else
                               (next(iter(options)) if options else None))
         for btn in (self.one, self.all, self.comfy_copy):
@@ -4814,8 +5067,8 @@ class JobFiles:
                           "No LoRA saved yet." if has_logs else "")
 
     def download_one(self):
-        if self.pick.value:
-            ui.download(lora_url(self.pick.value), Path(self.pick.value).name)
+        for p in self.picked_files():
+            ui.download(lora_url(str(p)), p.name)
 
     @staticmethod
     def comfy_settings_path() -> Path:
@@ -4847,7 +5100,8 @@ class JobFiles:
     async def copy_to_comfy(self):
         from rulztrainer import comfycopy
 
-        if self.job_dir is None or not self.pick.value:
+        files = self.picked_files()
+        if self.job_dir is None or not files:
             return
         settings = comfycopy.load_settings(self.comfy_settings_path())
         folder = settings["comfy_loras"].strip()
@@ -4857,18 +5111,52 @@ class JobFiles:
         if not Path(folder).is_dir():
             ui.notify(f"Not a folder: {folder}. Set the ComfyUI LoRA folder again.", type="warning")
             return
-        src = Path(self.pick.value)
         arch = self.job_family()
-        target = comfycopy.target_path(folder, arch, src.name, settings["comfy_subfolders"])
+        pairs = [(src, comfycopy.target_path(folder, arch, src.name, settings["comfy_subfolders"])) for src in files]
+        if len(pairs) == 1:
+            src, target = pairs[0]
+            try:
+                result = await run.io_bound(comfycopy.copy_lora, src, target)
+            except FileExistsError:
+                self.ask_replace(src, target, arch)
+                return
+            except OSError as e:
+                ui.notify(f"Could not copy {src.name}: {e}", type="negative")
+                return
+            self.report_copy(result, target, arch)
+            return
         try:
-            result = await run.io_bound(comfycopy.copy_lora, src, target)
-        except FileExistsError:
-            self.ask_replace(src, target, arch)
-            return
+            differ, same = await run.io_bound(pair_conflicts, pairs)
         except OSError as e:
-            ui.notify(f"Could not copy {src.name}: {e}", type="negative")
+            ui.notify(f"Could not check existing files: {e}", type="negative")
             return
-        self.report_copy(result, target, arch)
+        if differ:
+            self.ask_replace_pair(pairs, arch, pair_conflict_text(differ, same))
+            return
+        results = []
+        created = []  # what this call put there: a failed second file takes the first one back
+        for src, target in pairs:
+            try:
+                res = await run.io_bound(comfycopy.copy_lora, src, target)
+                results.append((res, target))
+                if res == "copied":
+                    created.append(target)
+            except OSError as e:
+                await self.pair_copy_failed(src, e, created)
+                return
+        self.report_copy_many(results, arch)
+
+    async def pair_copy_failed(self, src: Path, error: Exception, created: list[Path],
+                               outcome: str | None = None) -> None:
+        stuck = await run.io_bound(undo_pair_copy, created)
+        text = f"The pair was not copied: could not copy {src.name}: {error}."
+        if outcome is not None:  # a Replace: no single file is to blame, ComfyUI's state is what matters
+            text = f"The pair was not replaced: {error}. {outcome}"
+        if created and not stuck:
+            text += f" {', '.join(p.name for p in created)} was removed again."
+        if stuck:
+            text += f" Could not remove {', '.join(stuck)}: delete it by hand."
+        ui.notify(text, type="negative")
 
     def report_copy(self, result: str, target: Path, arch: str) -> None:
         from rulztrainer import comfycopy
@@ -4877,6 +5165,18 @@ class JobFiles:
             ui.notify(f"Already in ComfyUI: {target}", type="info")
         else:
             ui.notify(f"Copied {target.name} to {target.parent}", type="positive")
+        note = comfycopy.family_note(arch)
+        if note:
+            ui.notify(note, type="info")
+
+    def report_copy_many(self, results: list[tuple[str, Path]], arch: str) -> None:
+        from rulztrainer import comfycopy
+
+        copied = [t for res, t in results if res != "same"]
+        if not copied:
+            ui.notify(f"Already in ComfyUI: {', '.join(t.name for _, t in results)}", type="info")
+        else:
+            ui.notify(f"Copied {', '.join(t.name for t in copied)} to {copied[0].parent}", type="positive")
         note = comfycopy.family_note(arch)
         if note:
             ui.notify(note, type="info")
@@ -4893,6 +5193,55 @@ class JobFiles:
                 ui.button("Replace", on_click=lambda: self.finish_copy(dlg, src, target, arch, "replace")) \
                     .props("flat no-caps")
         dlg.open()
+
+    def ask_replace_pair(self, pairs: list[tuple[Path, Path]], arch: str, text: str) -> None:
+        with ui.dialog() as dlg, ui.card().classes("w-[28rem] max-w-full gap-3"):
+            ui.label("Different files are already there").classes("rz-setting-title")
+            hint(text)
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
+                ui.button("Keep both", on_click=lambda: self.finish_copy_pair(dlg, pairs, arch, "both")) \
+                    .props("flat no-caps")
+                ui.button("Replace", on_click=lambda: self.finish_copy_pair(dlg, pairs, arch, "replace")) \
+                    .props("flat no-caps")
+        dlg.open()
+
+    async def finish_copy_pair(self, dlg, pairs: list[tuple[Path, Path]], arch: str, how: str):
+        from rulztrainer import comfycopy
+
+        dlg.close()
+        results = []
+        created = []
+        try:
+            targets = (await run.io_bound(keep_both_pair_targets, pairs)) if how == "both" else pairs
+        except OSError as e:
+            ui.notify(f"Could not check existing files: {e}", type="negative")
+            return
+        if how == "replace":  # both copies first, the targets replaced only when both worked
+            try:
+                results, left = await run.io_bound(replace_pair, pairs)
+            except PairCopyError as e:
+                await self.pair_copy_failed(pairs[0][0], e, [], outcome=e.outcome)
+                return
+            except OSError as e:
+                await self.pair_copy_failed(pairs[0][0], e, [], outcome=UNCHANGED_OUTCOME)
+                return
+            self.report_copy_many(results, arch)
+            if left:
+                ui.notify(f"Replaced, but could not delete {', '.join(left)} (the old copies): delete them by hand.",
+                          type="warning")
+            return
+        for src, dst in targets:
+            try:
+                existed = await run.io_bound(dst.exists)
+                res = await run.io_bound(comfycopy.copy_lora, src, dst, False)
+                results.append((res, dst))
+                if res == "copied" and not existed:
+                    created.append(dst)
+            except OSError as e:
+                await self.pair_copy_failed(src, e, created)
+                return
+        self.report_copy_many(results, arch)
 
     async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str):
         """Keep both or Replace (awaited by the click handler, so its notices reach this page)."""
@@ -7715,6 +8064,10 @@ MODEL_GB["pan2"] = {"bf16": 67.6, "int8": 29.4, "nvfp4": 16.6}
 # Wan 2.2 TI2V-5B (5B weights, 30 blocks): estimates, not yet measured on hardware. Transformer bf16 ~10 GB, int8
 # ~5 GB, nvfp4 ~3 GB (Comfy-Org fp16 file 10.0 GB; UMT5-XXL fp16 11.4 / fp8 6.7 / int8 5.7 GB; Wan 2.2 VAE 1.4 GB)
 MODEL_GB["wan22_5b"] = {"bf16": 10.0, "int8": 5.0, "nvfp4": 3.0}
+# Wan 2.2 A14B (T2V and I2V, two 14B experts, 40 blocks each): estimates per expert on the GPU (only one expert is on
+# the GPU at a time; the other waits in system RAM, ~15 GB free RAM for a pair at int8). From WAN22_14B_MEMORY_GB.
+for _fam in WAN22_14B_FAMILIES:
+    MODEL_GB[_fam] = dict(WAN22_14B_MEMORY_GB["transformer"])
 # LTX-2.3 (22B weights, 48 dual-stream blocks): estimates, not yet measured on hardware. All-in-one dev file 46.1 GB
 # (bf16; transformer 38.0 GB, fp8 file 29.1 GB / transformer 21.0 GB; the file's other 4.0 GB of model weights are
 # the text connectors, used only while captions are cached); quantized on load: int8 ~19 GB, nvfp4 ~11 GB;
@@ -7773,7 +8126,7 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
     if fam == "sdxl":
         return "int8" if quant in ("int8", "int8_convrot") else "bf16"
     if quant == "auto":
-        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *LTX_ARCHS):  # their float files are quantized for the memory
+        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS):  # their float files are quantized for the memory
             quant = "bf16" if model_file_quant == "bf16" else "int8"
             quant = "nvfp4" if model_file_quant == "nvfp4_mixed" else quant  # Ideogram 4's 5.5 GB file
         elif vram is None:
@@ -7788,6 +8141,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      # nf4 10.1 GB -> bf16 from 22 GB, int8 from 10 GB, else nvfp4 (zimage/loading.py's auto)
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
                      "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
+                     "wan22_14b": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",  # wan22/loading.py (estimates, per expert)
+                     "wan22_14b_i2v": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",
                      "ltx2": "bf16" if vram >= 64 else "int8" if vram >= 32 else "nvfp4",  # ltx2/loading.py (estimates)
                      "ltx25": "bf16" if vram >= 64 else "int8" if vram >= 32 else "nvfp4",  # ltx2/loading25.py (estimates)
                      "ideogram4": "bf16" if vram >= 30 else "int8" if vram >= 15 else "nvfp4"}.get(fam, "bf16")
@@ -7807,7 +8162,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "sdxl", "zimage", "wan22_5b", *LTX_ARCHS)
+                      "sdxl", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -7818,7 +8173,7 @@ def measured_quant(fam: str, model_source: str, model_file_quant: str, vram: flo
     it must not be taken for the same model. Unknown: auto on a repo of a family with no rule by card size, and
     auto on a bf16 file of a family that quantizes it for the card."""
     if quant == "auto":
-        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *LTX_ARCHS)
+        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
         if from_file and model_file_quant == "bf16" and fam in QUANTIZED_FROM_BF16:
             return None
         if not from_file and fam not in AUTO_QUANT_BY_CARD:
@@ -8053,6 +8408,26 @@ MODEL_NOTES["Wan 2.2 TI2V-5B"] = (
                     "(fp16 11.4 GB, fp8 6.7 GB, or int8 5.7 GB; 512 tokens), and the Wan 2.2 VAE (1.4 GB, shared "
                     "with PAN 2). LoRAs are saved in ComfyUI's format. Not yet tested on the real model or in "
                     "ComfyUI.")
+MODEL_NOTES["Wan 2.2 T2V-A14B"] = (
+    "Experimental", "Wan-AI's Wan 2.2 T2V-A14B (two 14B experts, 40 blocks each): text-to-video LoRAs on stills and "
+                    "clips (4k + 1 frames at 16 fps, sizes multiples of 16). Uses two experts — a high-noise one for "
+                    "early noisy steps and a low-noise one for later steps (switched at 0.875) — with one on the GPU "
+                    "at a time and the other in system RAM, saving a _high_noise and _low_noise LoRA pair for "
+                    "ComfyUI. Apache-2.0, not gated. Comfy-Org's split files (fp8_scaled 14.3 GB or fp16 28.6 GB "
+                    "each; estimates per expert: bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB, plus ~15 GB free system "
+                    "RAM at int8), Wan 2.1 VAE (254 MB), and UMT5-XXL. In files mode give both expert files or "
+                    "neither; the diffusers experts are fp32 on disk, about 57 GB each. Not yet tested on the real "
+                    "model or in ComfyUI.")
+MODEL_NOTES["Wan 2.2 I2V-A14B"] = (
+    "Experimental", "Wan-AI's Wan 2.2 I2V-A14B (two 14B experts, 40 blocks each): image-to-video LoRAs on clips "
+                    "(first frame as start picture) and stills (trained with themselves as start picture; 4k + 1 "
+                    "frames at 16 fps, sizes multiples of 16). Uses two experts — a high-noise one for early noisy "
+                    "steps and a low-noise one for later steps (switched at 0.9) — with one on the GPU at a time and "
+                    "the other in system RAM, saving a _high_noise and _low_noise LoRA pair for ComfyUI. Apache-2.0, "
+                    "not gated. Comfy-Org's split files (fp8_scaled 14.3 GB or fp16 28.6 GB each; estimates per "
+                    "expert: bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB, plus ~15 GB free system RAM at int8), Wan 2.1 "
+                    "VAE (254 MB), and UMT5-XXL. In files mode give both expert files or neither; the diffusers "
+                    "experts are fp32 on disk, about 57 GB each. Not yet tested on the real model or in ComfyUI.")
 MODEL_NOTES["LTX-2.3"] = (
     "Experimental", "Lightricks' LTX-2.3 (22B, 48 dual-stream audio-video blocks): text-to-video LoRAs with sound, "
                     "trained on stills and on clips (8k + 1 frames at 24 fps, sizes multiples of 32; clips with sound "
@@ -8100,7 +8475,8 @@ def turbo_lora_applies(cfg: TrainConfig) -> bool:
     (ARCH_TURBO; the trainer downloads it). "auto" on a family without one (Z-Image, FLUX 3 Klein, FLUX.2 Klein 4B...)
     attaches nothing."""
     if not cfg.turbo_lora:
-        return False
+        # Wan 2.2 A14B: a Lightning file for the low-noise expert alone still attaches a turbo LoRA
+        return is_wan22_14b_arch(cfg.arch_name()) and cfg.turbo_lora_2 not in ("", "auto")
     return cfg.turbo_lora != "auto" or cfg.arch_name() in ARCH_TURBO
 
 
@@ -8139,6 +8515,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     sdxl = cfg.arch_name() == "sdxl"
     zimage = cfg.arch_name() == "zimage"
     wan22 = cfg.arch_name() == "wan22_5b"
+    wan22_14b = is_wan22_14b_arch(cfg.arch_name())
+    wan22_14b_i2v = cfg.arch_name() == "wan22_14b_i2v"
     ltx2 = cfg.arch_name() == "ltx2"
     ltx25 = cfg.arch_name() == "ltx25"
     ltx = is_ltx_arch(cfg.arch_name())
@@ -8155,9 +8533,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     if len(gpus) >= 2 and krea and vram is not None and vram < 22:
         r["multi_gpu"] = ("model_split", f"{len(gpus)} GPUs of {vram:.0f} GB: split, the 12B model trains in int8; a "
                                          "full copy on each card would only fit in nvfp4")
-    elif len(gpus) >= 2 and (cfg.finetune or cfg.block_swap):
+    elif len(gpus) >= 2 and (cfg.finetune or cfg.block_swap or wan22_14b):
         r["multi_gpu"] = ("off", "a full fine-tune cannot run data parallel (its trained weights are not a LoRA to "
-                                 "average)" if cfg.finetune else "block swap runs on one GPU")
+                                 "average)" if cfg.finetune else
+                                 "Wan 2.2 A14B swaps its two experts on one GPU; multi-GPU is not available"
+                                 if wan22_14b else "block swap runs on one GPU")
     elif len(gpus) >= 2:
         r["multi_gpu"] = ("data_parallel", f"{len(gpus)} GPUs found: a model copy on each trains about 1.7-2x faster")
     if len(gpus) >= 2 and r["multi_gpu"][0] == "data_parallel":
@@ -8218,6 +8598,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                           "for the memory it runs in: bf16 from 20 GB, int8 from 10 GB, else nvfp4")
         r["text_encoder_quant"] = ("auto", "UMT5-XXL (fp16 11.4 GB, fp8 6.7 GB, int8 5.7 GB; estimates) runs in bf16 "
                                            "from 20 GB, else int8 ConvRot")
+    elif wan22_14b:
+        r["transformer_quant"] = ("auto", "Wan 2.2 A14B (estimates per expert on the GPU: bf16 28.6 GB, int8 14.3 GB, "
+                                          "nvfp4 8.0 GB; the other expert waits in system RAM, ~15 GB free RAM at "
+                                          "int8) picks bf16 from 40 GB, int8 from 20 GB, else nvfp4")
+        r["text_encoder_quant"] = ("auto", "UMT5-XXL (fp16 11.4 GB, fp8 6.7 GB, int8 5.7 GB; estimates) runs in bf16 "
+                                           "from 20 GB, else int8 ConvRot")
     elif ltx2:
         r["transformer_quant"] = ("auto", "LTX-2.3 (estimates: bf16 38.0 GB, fp8 file 21.0 GB, int8 ~19 GB, "
                                           "nvfp4 ~11 GB) picks for the memory it runs in: bf16 from 64 GB, int8 from "
@@ -8237,9 +8623,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     r["checkpoint_keep_blocks"] = (-1, "measured at the start: as many blocks as fit skip the recompute")
     r["compile_model"] = ("auto", "measured on MOSS-Image (26% faster per step) and Krea 2 (12%), after a warm-up "
                                   "of under a minute; other models are not measured. Auto skips it for short test runs")
-    plan_swap = vram is not None and cfg.multi_gpu == "off" and not cfg.finetune and not sdxl
+    plan_swap = vram is not None and cfg.multi_gpu == "off" and not cfg.finetune and not sdxl and not wan22_14b
     if sdxl:
         r["block_swap"] = (0, "SDXL's UNet (about 5 GB) fits any card that trains it; block swap is not available")
+    elif wan22_14b:
+        r["block_swap"] = (0, "Wan 2.2 A14B swaps its two 14B experts whole; block swap is not available")
     if plan_swap:  # its place in the list; filled in below, once the weight average pick is known
         r["block_swap"] = (0, "")
     # dataset
@@ -8465,6 +8853,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["timestep_sampling"] = ("reference", "ai-toolkit's Wan 2.2 training draws: sigmoid of a normal draw, centred "
                                                "on the middle noise levels (the shift of 5 is the sampler's only)")
         r["timestep_shift"] = (1.0, "leave it at 1, as ai-toolkit trains Wan 2.2")
+    elif wan22_14b:
+        r["timestep_sampling"] = ("reference", "noise levels drawn evenly inside each expert's range (ai-toolkit's "
+                                               "Wan 2.2 A14B method)")
+        r["timestep_shift"] = (1.0, "leave it at 1: each expert draws inside its own noise range")
     elif ltx:
         label = "LTX-2.5" if ltx25 else "LTX-2.3"
         r["timestep_sampling"] = ("reference", "Lightricks' shifted logit-normal timesteps: shifted by the clip's "
@@ -8573,6 +8965,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         t = ARCH_TURBO[fam]
         r["sample_steps"] = (t["steps"], f"what {Path(t['file']).name}, the model's turbo LoRA, is made for")
         r["sample_cfg"] = (t["cfg"], "a turbo LoRA samples without guidance")
+    elif wan22_14b and (cfg.turbo_lora or cfg.turbo_lora_2 not in ("", "auto")):  # a Lightning file path
+        r["sample_steps"] = (4, "Wan 2.2 Lightning (the 4-step LoRAs) samples in 4 steps")
+        r["sample_cfg"] = (1.0, "Lightning samples without guidance (CFG 1)")
     elif cfg.turbo_lora:
         r["sample_steps"] = (8, "most turbo LoRAs are 8-step distills; match yours")
         r["sample_cfg"] = (1.0, "distilled turbo LoRAs sample without guidance")
@@ -8593,6 +8988,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         label = "LTX-2.5" if ltx25 else "LTX-2.3"
         r["sample_steps"] = (30, f"{label} full schedule (without Lightricks' distilled turbo LoRA)")
         r["sample_cfg"] = (3.0, f"{label} video guidance scale 3.0 (audio guidance is 7.0)")
+    elif wan22_14b:
+        if wan22_14b_i2v:
+            r["sample_steps"] = (40, "Wan 2.2 I2V-A14B full schedule (shift 5, without Lightning turbo LoRA)")
+            r["sample_cfg"] = (3.5, "Wan 2.2 I2V-A14B guidance scale 3.5 (both experts)")
+        else:
+            r["sample_steps"] = (40, "Wan 2.2 T2V-A14B full schedule (shift 12, without Lightning turbo LoRA)")
+            r["sample_cfg"] = (4.0, "Wan 2.2 T2V-A14B guidance scale 4.0 (high) / 3.0 (low)")
     elif moss:
         steps, guidance = ARCH_FULL_SAMPLE["moss_image"]
         r["sample_steps"] = (steps, "community: about 25 steps for MOSS-Image Base (the turbo LoRA's 12 render faster)")
@@ -8652,6 +9054,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         ph3_recommendations(cfg, r, goal, gpus, vram, character)
     elif cfg.arch_name() == "minimax_h3_image":
         h3image_recommendations(cfg, r, goal, gpus, vram, character)
+    if wan22_14b:
+        r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's choice for Wan 2.2 A14B. Keel and Automagic 4 keep "
+                                       "one sensitivity reference for the whole optimizer, which with both experts "
+                                       "(switching every few steps) becomes a permanent blend of the two (effect "
+                                       "unmeasured)")
     return r
 
 
@@ -8984,8 +9391,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         if planned:
             out.append(("info", "Downloads on start (cached after the first run): "
                                 + ", ".join(file.rsplit("/", 1)[-1] for _, _, file in planned)))
-        for key, label in (("transformer_file", "Diffusion model"), ("text_encoder_file", "Text encoder"),
-                           ("vae_file", "VAE")):
+        for key, label in (("transformer_file", "Diffusion model"), ("transformer_file_2", "Low-noise expert"),
+                           ("text_encoder_file", "Text encoder"), ("vae_file", "VAE")):
             if getattr(cfg, key) and not Path(getattr(cfg, key)).is_file():
                 out.append(("error", f"{label} file not found: {getattr(cfg, key)}"))
     if "edit-turbo" in cfg.model_path.lower():
@@ -9050,6 +9457,23 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             "Wan-AI's diffusers repo or Comfy-Org's single files. Trains text-to-video LoRAs only "
                             "(image-to-video is not supported). Not yet tested on the real model or in ComfyUI: "
                             "check the first samples."))
+    elif is_wan22_14b_arch(cfg.arch_name()):
+        i2v = cfg.arch_name() == "wan22_14b_i2v"
+        label = "Wan 2.2 I2V-A14B" if i2v else "Wan 2.2 T2V-A14B"
+        boundary = "0.9" if i2v else "0.875"
+        out.append(("info", f"{label} is Apache-2.0 and not gated (no Hugging Face login needed). It trains two 14B "
+                            f"experts (high-noise and low-noise, switched at {boundary}): only one sits on the GPU at "
+                            "a time while the other waits in system RAM (a pair at int8 needs about 15 GB of free "
+                            "system RAM besides GPU memory). With Experts to train = both, each expert gets about "
+                            "half the run's steps. Suggested starting points (not set automatically): rank 32, alpha "
+                            "32, lr 1e-4, 512 px, samples 832x480 with 33 frames. Not yet tested on the real model or "
+                            "in ComfyUI: check the first samples."))
+        if cfg.optimizer in WAN22_14B_BLEND_OPTIMIZERS and cfg.wan_experts == "both":
+            out.append(("warning", f"{cfg.optimizer} keeps one sensitivity reference for the whole optimizer, so with "
+                                   "Experts to train = both (switching every "
+                                   f"{cfg.expert_switch_every} steps) the reference is a permanent blend of the two "
+                                   "experts; the effect is unmeasured. adamw8bit is ai-toolkit's choice for Wan 2.2 "
+                                   "A14B."))
     elif cfg.arch_name() == "ltx2":
         out.append(("info", "LTX-2.3 is under the LTX-2 Community License Agreement: free under $10M yearly revenue "
                             "(companies with $10M or more need a paid licence); LoRAs are derivatives and must be "
@@ -9832,13 +10256,13 @@ class Wizard:
         if cfg.preset == "identity":
             self.focus = character_focus(cfg)
         self.mark_focus()
+        self.family = cfg.arch_name()  # first: the visibility rules read it
         self.update_visibility()
         self.schedule_review()
         if self.racing():
             self.estimate_race()
             self.check_race()
         self.recs = wizard_recommendations(cfg, self.goal, self.smi, self.data, self.focus)
-        self.family = cfg.arch_name()
         if self.set_up and (self.family != self.model_auto_family or self.model_auto_stale()):
             self.follow_model_auto()  # also a family picked by a custom model path, or after a mid-edit field
             return  # it refreshed the rows itself
@@ -10276,7 +10700,11 @@ class Wizard:
         for key, title, text, kind in (
                 ("transformer_file", "Diffusion model file", "A ComfyUI models/diffusion_models file you already "
                                                              "have (SDXL and LTX-2.3: their all-in-one checkpoint; "
-                                                             "LTX-2.3 nvfp4 file is refused).", "file"),
+                                                             "LTX-2.3 nvfp4 file is refused; Wan 2.2 A14B: the "
+                                                             "high-noise expert file).", "file"),
+                ("transformer_file_2", "Low-noise expert file", "Wan 2.2 A14B only: the low-noise expert file "
+                                                                "(wan2.2_{t2v|i2v}_low_noise_14B_{fp16|fp8_scaled}"
+                                                                ".safetensors).", "file"),
                 ("text_encoder_file", "Text encoder file", "Qwen3.5-9B for MOSS-Image, Qwen3-VL-4B for Krea 2, FIBO 2.0 "
                                                            "and FLUX 3 Klein, Qwen3-8B for FLUX.2 Klein 9B, Qwen3-4B for FLUX.2 Klein 4B and Z-Image, "
                                                            "Qwen3-VL-8B for Qwen-Image 2.1 and "
@@ -10297,11 +10725,31 @@ class Wizard:
                  "file"),
                 ("tokenizer_path", "Tokenizer folder", "Left empty, the tokenizer is downloaded once (a few MB).",
                  "dir")):
+            when_fn = ((lambda: single_file_source_allowed(self.family) and is_wan22_14b_arch(self.family))
+                       if key == "transformer_file_2" else
+                       (lambda: single_file_source_allowed(self.family)))
             with self.setting(None, title, text + " Optional: left empty, it is downloaded.", adv=True,
                               show_if=("model_source", lambda x: x == FILE_SOURCE),
-                              when=lambda: single_file_source_allowed(self.family)):
-                self.bind(path_field(title, kind, width="w-full"), key)
+                              when=when_fn) as sbox:
+                inp = self.bind(path_field(title, kind, width="w-full"), key)
+            if key == "transformer_file":  # the Train tab's label: for A14B it holds the high-noise expert
+                self.follow_transformer_label(sbox, inp)
         self.nav()
+
+    def follow_transformer_label(self, box, inp) -> None:
+        """The wizard's Diffusion model file box reads "High-noise expert file" for Wan 2.2 A14B, as the Train tab's."""
+        title = next((e for e in box.descendants() if isinstance(e, ui.label)
+                      and "rz-setting-title" in e.classes), None)
+
+        def apply(family=None) -> None:
+            label = transformer_file_label(family or self.f.effective_family()).replace(" (optional)", "")
+            if title is not None:
+                title.text = label
+            inp.props(f'label="{label}"')
+            inp.update()
+
+        self.f.family_callbacks.append(apply)
+        apply()
 
     def mark_model(self):
         for name, c in self.model_cards.items():
@@ -12300,6 +12748,13 @@ def lt_job_dir_of(rec: dict, runs: list[dict], pulls: Path | None = None) -> Pat
     return next((c for c in existing if lt_lora_files(c)), existing[0] if existing else None)
 
 
+def _lt_config_arch(config_path: Path) -> str:
+    try:
+        return TrainConfig.load(config_path).arch_name()
+    except Exception:
+        return ""
+
+
 def lt_run_options(runs: list[dict], output_root: Path, job_dir_of) -> list[dict]:
     """The runs a test can take LoRAs from: the Previous Runs records (job_dir_of(record): the job folder that still
     holds that run's files, or None), then job folders of output/ that have no record. Each: {"key", "label",
@@ -12322,6 +12777,8 @@ def lt_run_options(runs: list[dict], output_root: Path, job_dir_of) -> list[dict
                 opt["problem"] = "No LoRA files left"
             elif not (Path(d) / "config.yaml").is_file():
                 opt["problem"] = "No config.yaml left"
+            elif is_wan22_14b_arch(_lt_config_arch(Path(d) / "config.yaml")):
+                opt["problem"] = WAN22_14B_TOOLS_REASON
             else:
                 opt["files"], opt["config"] = files, Path(d) / "config.yaml"
         out.append(opt)
@@ -12338,8 +12795,12 @@ def lt_run_options(runs: list[dict], output_root: Path, job_dir_of) -> list[dict
             continue
         files = lt_lora_files(d)
         if files and (d / "config.yaml").is_file():
-            out.append({"key": f"dir:{d.name}", "label": d.name, "run_id": None, "job_dir": d,
-                        "config": d / "config.yaml", "files": files, "problem": None})
+            if is_wan22_14b_arch(_lt_config_arch(d / "config.yaml")):
+                out.append({"key": f"dir:{d.name}", "label": d.name, "run_id": None, "job_dir": d,
+                            "config": None, "files": [], "problem": WAN22_14B_TOOLS_REASON})
+            else:
+                out.append({"key": f"dir:{d.name}", "label": d.name, "run_id": None, "job_dir": d,
+                            "config": d / "config.yaml", "files": files, "problem": None})
     return out
 
 
@@ -12415,6 +12876,12 @@ def lt_validate(spec: dict, base: Path | None = None, config_reader=None) -> str
         return cache[key]
 
     try:
+        for c in spec.get("contestants") or []:
+            cfg_path = c.get("config")
+            if cfg_path:
+                cfg_obj = read(Path(base or ROOT) / cfg_path if not Path(cfg_path).is_absolute() else Path(cfg_path))
+                if hasattr(cfg_obj, "arch_name") and is_wan22_14b_arch(cfg_obj.arch_name()):
+                    return WAN22_14B_TOOLS_REASON
         loratest.validate({**spec, "test_id": spec.get("test_id") or LT_PLACEHOLDER_ID}, base or ROOT,
                           config_reader=read)
     except loratest.SpecError as e:
@@ -17806,12 +18273,33 @@ def build_page(local: bool = True):
                                      "Lightricks/LTX-2.3-fp8 (29.1 GB; nvfp4 file refused) and Gemma 3 12B from "
                                      "Comfy-Org/ltx-2; SDXL is one stabilityai checkpoint; PAN 2 has none (make them with "
                                      "scripts/pan2/convert_pan2.py). To use files you already have, set them below.")
-                                path_input(f, "transformer_file", "Diffusion model file (optional)", "file", "",
-                                           "w-[40rem]").tooltip("Empty: downloaded in the format picked above. SDXL and "
-                                                                "LTX-2.3: their all-in-one .safetensors checkpoint "
-                                                                "(LTX-2.3 holds transformer, video VAE, audio VAE and "
-                                                                "vocoder; the nvfp4 file is refused; Comfy-Org has no "
-                                                                "SDXL files to download).")
+                                tf_inp = path_input(f, "transformer_file", "Diffusion model file (optional)", "file", "",
+                                                    "w-[40rem]")
+                                tf_inp.tooltip("Empty: downloaded in the format picked above. Wan 2.2 A14B: the "
+                                               "high-noise expert file. SDXL and LTX-2.3: their all-in-one "
+                                               ".safetensors checkpoint (LTX-2.3 holds transformer, video VAE, audio "
+                                               "VAE and vocoder; the nvfp4 file is refused; Comfy-Org has no SDXL "
+                                               "files to download).")
+                                tf2_inp = path_input(f, "transformer_file_2", "Low-noise expert file (optional)",
+                                                     "file", "", "w-[40rem]")
+                                tf2_inp.tooltip("Wan 2.2 A14B only: the low-noise expert file "
+                                                "(wan2.2_{t2v|i2v}_low_noise_14B_{fp16|fp8_scaled}.safetensors). "
+                                                "Empty: downloaded in the format picked above.")
+                                for vis_key in ("model_preset", "model_path"):
+                                    tf2_inp.parent_slot.parent.bind_visibility_from(
+                                        w[vis_key], "value",
+                                        lambda _: wan22_14b_field_visible(
+                                            "transformer_file_2",
+                                            preset_arch(w["model_preset"].value, w["model_path"].value)))
+
+                                def _update_tf_label(_=None):
+                                    fam = preset_arch(w["model_preset"].value, w["model_path"].value)
+                                    tf_inp.props(f'label="{transformer_file_label(fam)}"')
+                                    tf_inp.update()
+
+                                for vis_key in ("model_preset", "model_path"):
+                                    w[vis_key].on_value_change(_update_tf_label)
+                                _update_tf_label()
                                 path_input(f, "text_encoder_file", "Text encoder file (optional)", "file", "",
                                            "w-[40rem]").tooltip("Empty: downloaded. Qwen3.5-9B: MOSS-Image. Qwen3-VL-4B: "
                                                                 "Krea 2, FIBO 2.0, FLUX 3 Klein, P-H3-Image. Qwen3-VL-8B: "
@@ -17884,6 +18372,37 @@ def build_page(local: bool = True):
                              "tokenizer and scheduler are downloaded (never the distilled transformer/, diffusion "
                              "decoder or upsamplers).").bind_visibility_from(
                             w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "ltx25")
+                        with fields() as wan14_row:
+                            w["wan_experts"] = ui.select(
+                                {"both": "Both experts (high + low, alternating)",
+                                 "high": "High-noise expert only",
+                                 "low": "Low-noise expert only"},
+                                value=d.wan_experts, label="Experts to train").classes("w-80") \
+                                .tooltip("Wan 2.2 A14B has two 14B experts: a high-noise one for early noisy steps "
+                                         "and a low-noise one for later steps. both trains a LoRA for each, "
+                                         "alternating (each gets about half the steps); high or low trains one alone "
+                                         "and saves only its file.")
+                            w["expert_switch_every"] = ui.number("Switch experts every", value=d.expert_switch_every,
+                                                                 min=1, precision=0).classes("w-48") \
+                                .tooltip("Optimizer steps on one expert before swapping to the other (default 10; "
+                                         "only used when Experts to train is both).") \
+                                .bind_visibility_from(w["wan_experts"], "value", lambda x: x == "both")
+                        for vis_key in ("model_preset", "model_path"):
+                            wan14_row.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: wan22_14b_field_visible(
+                                    "wan_experts", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        wan14_hint = hint("Wan 2.2 A14B: two 14B experts (high-noise for early steps, low-noise for "
+                                          "later steps; switched at 0.875 T2V / 0.9 I2V). Only one expert sits on "
+                                          "the GPU at a time while the other waits in system RAM (~15 GB free RAM "
+                                          "needed for a pair at int8). Uses the Wan 2.1 VAE (254 MB, not the 5B's) "
+                                          "and UMT5-XXL. Apache-2.0, not gated. Not yet tested on the real model or "
+                                          "in ComfyUI.")
+                        for vis_key in ("model_preset", "model_path"):
+                            wan14_hint.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: is_wan22_14b_arch(
+                                    preset_arch(w["model_preset"].value, w["model_path"].value)))
                         subhead("GPUs and memory")
                         with fields():
                             w["multi_gpu"] = ui.select({"off": "single GPU",
@@ -19105,6 +19624,17 @@ def build_page(local: bool = True):
                                          "run with half the swing between checkpoints; 0.995 lagged behind.")
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
+                        w["sample_start_images"] = ui.textarea(
+                            "Sample start pictures (one path per line, matching sample prompts; empty = first frames "
+                            "of first 3 clips/pictures)").classes("w-full") \
+                            .tooltip("Wan 2.2 I2V-A14B only: the start picture for each sample prompt, by line. "
+                                     "Empty uses the first frames of the first 3 training clips or pictures.")
+                        for vis_key in ("model_preset", "model_path"):
+                            w["sample_start_images"].bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: wan22_14b_field_visible(
+                                    "sample_start_images",
+                                    preset_arch(w["model_preset"].value, w["model_path"].value)))
                         with fields():
                             aspect0, mp0 = size_aspect(d.sample_width, d.sample_height)
                             w["sample_aspect"] = ui.select(SAMPLE_ASPECTS, value=aspect0, label="Sample aspect ratio") \
@@ -19133,6 +19663,16 @@ def build_page(local: bool = True):
                             path_input(f, "turbo_lora", "Turbo / step-distill LoRA file", "file", "", "w-[30rem]")
                             f.w["turbo_lora"].parent_slot.parent.bind_visibility_from(w["turbo_mode"], "value",
                                                                                       lambda x: x == "file")
+                            path_input(f, "turbo_lora_2", "Low-noise Turbo LoRA file", "file", "", "w-[30rem]") \
+                                .tooltip("Wan 2.2 A14B only: the Lightning / turbo LoRA for the low-noise expert "
+                                         "(the field beside it is the high-noise expert's).")
+                            for vis_key in ("turbo_mode", "model_preset", "model_path"):
+                                f.w["turbo_lora_2"].parent_slot.parent.bind_visibility_from(
+                                    w[vis_key], "value",
+                                    lambda _: wan22_14b_field_visible(
+                                        "turbo_lora_2",
+                                        preset_arch(w["model_preset"].value, w["model_path"].value),
+                                        turbo_mode=w["turbo_mode"].value))
                             w["turbo_lora_strength"] = ui.number("Turbo LoRA strength", value=d.turbo_lora_strength,
                                                                  step=0.05).classes("w-44") \
                                 .bind_visibility_from(w["turbo_mode"], "value", lambda x: x != "none")
@@ -19205,6 +19745,15 @@ def build_page(local: bool = True):
                              "turbo LoRA. Clips are 4k + 1 frames at 24 fps; sizes are multiples of 32."
                              ).bind_visibility_from(w["model_preset"], "value",
                                                     lambda p: preset_arch(p, w["model_path"].value) == "wan22_5b")
+                        hint("Wan 2.2 A14B: with Turbo LoRA on auto, samples use the lightx2v/Wan2.2-Lightning "
+                             "LoRA pair (Apache-2.0, 1.23 GB each, samples only): 4 steps, CFG 1, shift 5. Off: "
+                             "40 steps; T2V shift 12, CFG 4 (high) / 3 (low); I2V shift 5, CFG 3.5 / 3.5. Clips "
+                             "are 4k + 1 frames at 16 fps; sizes are multiples of 16. Suggested starting points "
+                             "(not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with "
+                             "33 frames."
+                             ).bind_visibility_from(w["model_preset"], "value",
+                                                    lambda p: is_wan22_14b_arch(
+                                                        preset_arch(p, w["model_path"].value)))
                         hint("LTX-2.3: with Turbo LoRA on auto, samples use Lightricks' distilled LoRA "
                              "(ltx-2.3-22b-distilled-lora-384.safetensors, 7.6 GB, downloaded once) at 8 steps, "
                              "CFG 1 (samples only, not merged into the trained LoRA). Off: 30 steps, CFG 3 (audio 7). "
@@ -20544,142 +21093,178 @@ def build_page(local: bool = True):
                     # ---- Seed soup
                     with sections.section("Tools", "Seed soup", "Average finished LoRAs of one subject into one",
                                           "blender"):
-                        hint("Train the same subject two or three times with different seeds (or keep a race's "
-                             "finalists: their _best files), then average what each one changes in the model and "
-                             "save it as one LoRA: the model soup of Wortsman et al. (2022). What the runs agree on, "
-                             "likely the likeness, stays; what each learned on its own fades. LoRA and LoKr files of "
-                             "the same model; not OFT or DoRA. The average of LoRAs that disagree is weaker than "
-                             "each, so it is tried at a few strengths. Untested on this trainer: compare by eye too.")
-                        w["soup_files"] = ui.textarea("LoRA files (one per line)").props("autogrow") \
-                            .classes("w-full")
-                        with fields():
-                            w["soup_rank"] = ui.number("Rank (0 = exact)", value=d.soup_rank, min=0,
-                                                       precision=0).classes("w-40") \
-                                .tooltip("The average of three rank-16 LoRAs has rank up to 48. 0 keeps it exactly "
-                                         "(LoRA files only); a rank keeps the directions they share and drops the rest.")
-                            w["soup_strengths"] = ui.input("Strengths to try", value=d.soup_strengths) \
-                                .classes("w-48") \
-                                .tooltip("Numbers above 0, separated by commas, like the default 1.0, 1.15, 1.3; "
-                                         "1.0 is always tried. An average is weaker than its parts, so a higher "
-                                         "strength can make up for it. Average now always uses 1.")
-                        soup_info = ui.label("").classes("text-sm")
+                        soup_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
+                        for vis_key in ("model_preset", "model_path"):
+                            soup_a14b_note.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: not wan22_14b_field_visible(
+                                    "soup", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        with ui.column().classes("w-full gap-3") as soup_body:
+                            hint("Train the same subject two or three times with different seeds (or keep a race's "
+                                 "finalists: their _best files), then average what each one changes in the model and "
+                                 "save it as one LoRA: the model soup of Wortsman et al. (2022). What the runs agree on, "
+                                 "likely the likeness, stays; what each learned on its own fades. LoRA and LoKr files of "
+                                 "the same model; not OFT or DoRA. The average of LoRAs that disagree is weaker than "
+                                 "each, so it is tried at a few strengths. Untested on this trainer: compare by eye too.")
+                            w["soup_files"] = ui.textarea("LoRA files (one per line)").props("autogrow") \
+                                .classes("w-full")
+                            with fields():
+                                w["soup_rank"] = ui.number("Rank (0 = exact)", value=d.soup_rank, min=0,
+                                                           precision=0).classes("w-40") \
+                                    .tooltip("The average of three rank-16 LoRAs has rank up to 48. 0 keeps it exactly "
+                                             "(LoRA files only); a rank keeps the directions they share and drops the rest.")
+                                w["soup_strengths"] = ui.input("Strengths to try", value=d.soup_strengths) \
+                                    .classes("w-48") \
+                                    .tooltip("Numbers above 0, separated by commas, like the default 1.0, 1.15, 1.3; "
+                                             "1.0 is always tried. An average is weaker than its parts, so a higher "
+                                             "strength can make up for it. Average now always uses 1.")
+                            soup_info = ui.label("").classes("text-sm")
 
-                        async def soup_now():
-                            from rulztrainer.soup import describe, make_soup
+                            async def soup_now():
+                                from rulztrainer.soup import describe, make_soup
 
-                            files = [p.strip().strip('"') for p in (w["soup_files"].value or "").splitlines()
-                                     if p.strip()]
-                            cfg = f.to_config()
-                            out = cfg.job_dir() / f"{cfg.job_name}_soup_plain.safetensors"
-                            out.parent.mkdir(parents=True, exist_ok=True)
-                            soup_info.text = f"Averaging {len(files)} files..."
-                            try:
-                                rep = await run.io_bound(make_soup, files, out, int(w["soup_rank"].value or 0))
-                            except Exception as e:  # noqa: BLE001
-                                soup_info.text = f"Could not make the soup: {e}"
-                                return
-                            soup_info.text = f"{describe(rep)}. Saved {rep['out']}"
+                                files = [p.strip().strip('"') for p in (w["soup_files"].value or "").splitlines()
+                                         if p.strip()]
+                                cfg = f.to_config()
+                                out = cfg.job_dir() / f"{cfg.job_name}_soup_plain.safetensors"
+                                out.parent.mkdir(parents=True, exist_ok=True)
+                                soup_info.text = f"Averaging {len(files)} files..."
+                                try:
+                                    rep = await run.io_bound(make_soup, files, out, int(w["soup_rank"].value or 0))
+                                except Exception as e:  # noqa: BLE001
+                                    soup_info.text = f"Could not make the soup: {e}"
+                                    return
+                                soup_info.text = f"{describe(rep)}. Saved {rep['out']}"
 
-                        with ui.row().classes("items-center gap-3"):
-                            ui.button("Average now (strength 1, no probes)", icon="blender",
-                                      on_click=soup_now).props("outline")
-                            w["soup_run"] = ui.switch("Pick the soup with the probes when I press Start") \
-                                .tooltip("Start then trains nothing. It probes each file alone, adds the others "
-                                         "best-first and keeps each only if the soup's probe score does not drop. "
-                                         "Saves <job>_soup.safetensors and soup/soup.json. Uses this page's model, "
-                                         "references and probe settings.")
+                            with ui.row().classes("items-center gap-3"):
+                                ui.button("Average now (strength 1, no probes)", icon="blender",
+                                          on_click=soup_now).props("outline")
+                                w["soup_run"] = ui.switch("Pick the soup with the probes when I press Start") \
+                                    .tooltip("Start then trains nothing. It probes each file alone, adds the others "
+                                             "best-first and keeps each only if the soup's probe score does not drop. "
+                                             "Saves <job>_soup.safetensors and soup/soup.json. Uses this page's model, "
+                                             "references and probe settings.")
+                        for vis_key in ("model_preset", "model_path"):
+                            soup_body.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: wan22_14b_field_visible(
+                                    "soup", preset_arch(w["model_preset"].value, w["model_path"].value)))
 
                     # ---- Post-hoc EMA
                     with sections.section("Tools", "Post-hoc EMA",
                                           "Average a finished run's checkpoints, choosing the decay afterwards",
                                           "timeline"):
-                        hint("Weight average (lora_ema) smooths the LoRA while it trains, with a decay you choose "
-                             "before the run. This makes the same kind of average after the run from the step "
-                             "checkpoints it kept, so you can try a few decays on finished files and keep the one you "
-                             "like (musubi-tuner's post-hoc EMA). Checkpoints of one run, in any order: they are put "
-                             "in step order by the step in each file name. If a name has none, all are ordered by "
-                             "modification time and treated as evenly spaced. Checkpoints to keep limits how far "
-                             "back it can reach. LoRA and LoKr files; not OFT or DoRA.")
-                        ema_files = ui.textarea("Checkpoints (one per line)").props("autogrow").classes("w-full")
-                        with fields():
-                            ema_mode = ui.select({"sigma_rel": "Power (EDM2)", "beta": "Decay per checkpoint"},
-                                                 value="sigma_rel", label="Average").classes("w-56") \
-                                .tooltip("Power weighs the checkpoints by their step whatever their number. A decay "
-                                         "starts from the oldest file, so with few checkpoints it leans on it: 0.9 "
-                                         "over 4 checkpoints leaves 73% on the oldest.")
-                            ema_beta = ui.number("Decay", value=0.5, min=0, max=0.999, step=0.05).classes("w-28") \
-                                .bind_visibility_from(ema_mode, "value", lambda x: x == "beta") \
-                                .tooltip("Each newer checkpoint takes (1 - decay) of the average. 0.5 leans on the "
-                                         "last two or three; 0.9 suits 20 or more checkpoints (over 10 the oldest "
-                                         "still weighs about 39%).")
-                            ema_beta2 = ui.number("End decay (optional)", value=None, min=0, max=0.999,
-                                                  step=0.05).classes("w-44") \
-                                .bind_visibility_from(ema_mode, "value", lambda x: x == "beta") \
-                                .tooltip("Slides the decay in a straight line from Decay to this over the files; "
-                                         "empty keeps it the same.")
-                            ema_sigma = ui.number("sigma_rel", value=0.15, min=0.01, max=0.28, step=0.01) \
-                                .classes("w-28").bind_visibility_from(ema_mode, "value", lambda x: x == "sigma_rel") \
-                                .tooltip("The power-function average of Karras et al. (EDM2): every training step "
-                                         "weighs by its step number to a power. 0.05 to 0.2; smaller leans harder "
-                                         "on the last steps. 0.15 over 4 checkpoints: the newest 69%, the one before "
-                                         "25%.")
-                            ema_rank = ui.number("Rank (optional)", value=None, min=0, precision=0).classes("w-36") \
-                                .tooltip("Empty: the files' own rank, which keeps nearly all of an average of one "
-                                         "run's checkpoints. 0: exact, at the sum of their ranks (a larger file).")
-                        ema_info = ui.label("").classes("text-sm")
+                        ema_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
+                        for vis_key in ("model_preset", "model_path"):
+                            ema_a14b_note.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: not wan22_14b_field_visible(
+                                    "posthoc_ema", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        with ui.column().classes("w-full gap-3") as ema_body:
+                            hint("Weight average (lora_ema) smooths the LoRA while it trains, with a decay you choose "
+                                 "before the run. This makes the same kind of average after the run from the step "
+                                 "checkpoints it kept, so you can try a few decays on finished files and keep the one you "
+                                 "like (musubi-tuner's post-hoc EMA). Checkpoints of one run, in any order: they are put "
+                                 "in step order by the step in each file name. If a name has none, all are ordered by "
+                                 "modification time and treated as evenly spaced. Checkpoints to keep limits how far "
+                                 "back it can reach. LoRA and LoKr files; not OFT or DoRA.")
+                            ema_files = ui.textarea("Checkpoints (one per line)").props("autogrow").classes("w-full")
+                            with fields():
+                                ema_mode = ui.select({"sigma_rel": "Power (EDM2)", "beta": "Decay per checkpoint"},
+                                                     value="sigma_rel", label="Average").classes("w-56") \
+                                    .tooltip("Power weighs the checkpoints by their step whatever their number. A decay "
+                                             "starts from the oldest file, so with few checkpoints it leans on it: 0.9 "
+                                             "over 4 checkpoints leaves 73% on the oldest.")
+                                ema_beta = ui.number("Decay", value=0.5, min=0, max=0.999, step=0.05).classes("w-28") \
+                                    .bind_visibility_from(ema_mode, "value", lambda x: x == "beta") \
+                                    .tooltip("Each newer checkpoint takes (1 - decay) of the average. 0.5 leans on the "
+                                             "last two or three; 0.9 suits 20 or more checkpoints (over 10 the oldest "
+                                             "still weighs about 39%).")
+                                ema_beta2 = ui.number("End decay (optional)", value=None, min=0, max=0.999,
+                                                      step=0.05).classes("w-44") \
+                                    .bind_visibility_from(ema_mode, "value", lambda x: x == "beta") \
+                                    .tooltip("Slides the decay in a straight line from Decay to this over the files; "
+                                             "empty keeps it the same.")
+                                ema_sigma = ui.number("sigma_rel", value=0.15, min=0.01, max=0.28, step=0.01) \
+                                    .classes("w-28").bind_visibility_from(ema_mode, "value", lambda x: x == "sigma_rel") \
+                                    .tooltip("The power-function average of Karras et al. (EDM2): every training step "
+                                             "weighs by its step number to a power. 0.05 to 0.2; smaller leans harder "
+                                             "on the last steps. 0.15 over 4 checkpoints: the newest 69%, the one before "
+                                             "25%.")
+                                ema_rank = ui.number("Rank (optional)", value=None, min=0, precision=0).classes("w-36") \
+                                    .tooltip("Empty: the files' own rank, which keeps nearly all of an average of one "
+                                             "run's checkpoints. 0: exact, at the sum of their ranks (a larger file).")
+                            ema_info = ui.label("").classes("text-sm")
 
-                        def ema_fill():
-                            cfg = f.to_config()
-                            found = sorted(p for p in cfg.job_dir().glob(f"{cfg.job_name}_*.safetensors")
-                                           if re.fullmatch(rf"{re.escape(cfg.job_name)}_\d+", p.stem))
-                            ema_files.value = "\n".join(str(p) for p in found)
-                            ema_info.text = (f"{len(found)} checkpoints of {cfg.job_name}" if found else
-                                             f"No step checkpoints in {cfg.job_dir()}")
+                            def ema_fill():
+                                cfg = f.to_config()
+                                found = sorted(p for p in cfg.job_dir().glob(f"{cfg.job_name}_*.safetensors")
+                                               if re.fullmatch(rf"{re.escape(cfg.job_name)}_\d+", p.stem))
+                                ema_files.value = "\n".join(str(p) for p in found)
+                                ema_info.text = (f"{len(found)} checkpoints of {cfg.job_name}" if found else
+                                                 f"No step checkpoints in {cfg.job_dir()}")
 
-                        async def ema_now():
-                            from rulztrainer.posthoc_ema import describe, make_ema
+                            async def ema_now():
+                                from rulztrainer.posthoc_ema import describe, make_ema
 
-                            files = [p.strip().strip('"') for p in (ema_files.value or "").splitlines() if p.strip()]
-                            cfg = f.to_config()
-                            power = ema_mode.value == "sigma_rel"
-                            tag = (f"sr{ema_sigma.value:g}" if power else f"b{ema_beta.value:g}"
-                                   + (f"-{ema_beta2.value:g}" if ema_beta2.value not in (None, "") else ""))
-                            out = cfg.job_dir() / f"{cfg.job_name}_posthoc_ema_{tag}.safetensors"
-                            ema_info.text = f"Averaging {len(files)} checkpoints..."
-                            try:
-                                rep = await run.io_bound(
-                                    make_ema, files, out, float(ema_beta.value or 0),
-                                    None if power or ema_beta2.value in (None, "") else float(ema_beta2.value),
-                                    float(ema_sigma.value) if power else None,
-                                    None if ema_rank.value in (None, "") else int(ema_rank.value))
-                            except Exception as e:  # noqa: BLE001
-                                ema_info.text = f"Could not make the average: {e}"
-                                return
-                            ema_info.text = f"{describe(rep)}. Saved {rep['out']}"
+                                files = [p.strip().strip('"') for p in (ema_files.value or "").splitlines() if p.strip()]
+                                cfg = f.to_config()
+                                power = ema_mode.value == "sigma_rel"
+                                tag = (f"sr{ema_sigma.value:g}" if power else f"b{ema_beta.value:g}"
+                                       + (f"-{ema_beta2.value:g}" if ema_beta2.value not in (None, "") else ""))
+                                out = cfg.job_dir() / f"{cfg.job_name}_posthoc_ema_{tag}.safetensors"
+                                ema_info.text = f"Averaging {len(files)} checkpoints..."
+                                try:
+                                    rep = await run.io_bound(
+                                        make_ema, files, out, float(ema_beta.value or 0),
+                                        None if power or ema_beta2.value in (None, "") else float(ema_beta2.value),
+                                        float(ema_sigma.value) if power else None,
+                                        None if ema_rank.value in (None, "") else int(ema_rank.value))
+                                except Exception as e:  # noqa: BLE001
+                                    ema_info.text = f"Could not make the average: {e}"
+                                    return
+                                ema_info.text = f"{describe(rep)}. Saved {rep['out']}"
 
-                        with ui.row().classes("items-center gap-3"):
-                            ui.button("Use this job's checkpoints", icon="playlist_add", on_click=ema_fill) \
-                                .props("flat no-caps").tooltip("The <job>_<step> files in this job's output folder")
-                            ui.button("Average now", icon="timeline", on_click=ema_now).props("outline")
+                            with ui.row().classes("items-center gap-3"):
+                                ui.button("Use this job's checkpoints", icon="playlist_add", on_click=ema_fill) \
+                                    .props("flat no-caps").tooltip("The <job>_<step> files in this job's output folder")
+                                ui.button("Average now", icon="timeline", on_click=ema_now).props("outline")
+                        for vis_key in ("model_preset", "model_path"):
+                            ema_body.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: wan22_14b_field_visible(
+                                    "posthoc_ema", preset_arch(w["model_preset"].value, w["model_path"].value)))
 
                     # ---- Noise check
                     with sections.section("Tools", "Probe noise check",
                                           "How far the likeness probes move with their seeds", "query_stats"):
-                        hint("A probe renders a few seeds and averages their scores, so part of every score is the "
-                             "seeds' luck. This renders finished LoRAs (say a mid-run checkpoint and the best one of "
-                             "a run) on many seeds, the same ones for each, and measures that luck: how far one seed "
-                             "strays, how much of it two LoRAs share on the same seed, how many probe seeds it takes "
-                             "to tell a 3, 5 or 8 point gap apart, and a noise band that fits your probe seeds. "
-                             "Trains nothing; uses this page's model, references and probe settings. Writes "
-                             "noise/noise.json.")
-                        w["noise_files"] = ui.textarea("LoRA files (one per line; two from one run is best)") \
-                            .props("autogrow").classes("w-full")
-                        with ui.row().classes("items-center gap-3"):
-                            w["noise_seeds"] = ui.number("Seeds per file", value=d.noise_seeds, min=3, max=64,
-                                                         precision=0).classes("w-40")
-                            w["noise_run"] = ui.switch("Run the noise check when I press Start") \
-                                .tooltip("Start then trains nothing: it probes the base model (the scale's zero) and "
-                                         "each file at this many seeds (face and body: two renders per seed).")
+                        noise_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
+                        for vis_key in ("model_preset", "model_path"):
+                            noise_a14b_note.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: not wan22_14b_field_visible(
+                                    "noise_check", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        with ui.column().classes("w-full gap-3") as noise_body:
+                            hint("A probe renders a few seeds and averages their scores, so part of every score is the "
+                                 "seeds' luck. This renders finished LoRAs (say a mid-run checkpoint and the best one of "
+                                 "a run) on many seeds, the same ones for each, and measures that luck: how far one seed "
+                                 "strays, how much of it two LoRAs share on the same seed, how many probe seeds it takes "
+                                 "to tell a 3, 5 or 8 point gap apart, and a noise band that fits your probe seeds. "
+                                 "Trains nothing; uses this page's model, references and probe settings. Writes "
+                                 "noise/noise.json.")
+                            w["noise_files"] = ui.textarea("LoRA files (one per line; two from one run is best)") \
+                                .props("autogrow").classes("w-full")
+                            with ui.row().classes("items-center gap-3"):
+                                w["noise_seeds"] = ui.number("Seeds per file", value=d.noise_seeds, min=3, max=64,
+                                                             precision=0).classes("w-40")
+                                w["noise_run"] = ui.switch("Run the noise check when I press Start") \
+                                    .tooltip("Start then trains nothing: it probes the base model (the scale's zero) and "
+                                             "each file at this many seeds (face and body: two renders per seed).")
+                        for vis_key in ("model_preset", "model_path"):
+                            noise_body.bind_visibility_from(
+                                w[vis_key], "value",
+                                lambda _: wan22_14b_field_visible(
+                                    "noise_check", preset_arch(w["model_preset"].value, w["model_path"].value)))
 
                 sections.build(nav, picker_row)
                 inline_descriptions(train_page)
@@ -22979,6 +23564,54 @@ measured): transformer bf16 ~10 GB, int8 ~5 GB, nvfp4 ~3 GB.
 Samples render with flow-match Euler at shift 5.0 (40 steps, CFG 5.0), rather than the UniPC sampler Wan's own
 pipeline uses: fine for previews. LoRAs are saved in ComfyUI's format and load in ComfyUI's Wan 2.2 5B model with
 **Load LoRA**. Not yet tested on the real model or in ComfyUI.
+
+## Wan 2.2 A14B
+
+Wan 2.2 A14B (`Wan 2.2 T2V-A14B` / `wan22_14b` for text-to-video, `Wan 2.2 I2V-A14B` / `wan22_14b_i2v` for
+image-to-video; Apache-2.0, not gated) uses two 14B, 40-block experts of the same shape: a high-noise expert for the
+early, noisy steps and a low-noise expert for the later steps, switched at noise level 0.875 (T2V) or 0.9 (I2V).
+Experimental. Not yet tested on the real models or loaded in ComfyUI (checkrun cases `wan22_14b_stills`,
+`wan22_14b_clips`, `wan22_14b_i2v_clips`).
+
+Two sources work: Comfy-Org's split files from `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` (`split_files/`):
+`wan2.2_{t2v|i2v}_{high|low}_noise_14B_fp16` (28.6 GB each) or `_fp8_scaled` (14.3 GB each), the Wan 2.1 VAE
+(`wan_2.1_vae`, 254 MB — NOT the 5B's VAE), and UMT5-XXL as for the 5B; or the diffusers repos
+`Wan-AI/Wan2.2-T2V-A14B-Diffusers` / `Wan-AI/Wan2.2-I2V-A14B-Diffusers` (`model_source: hf`; `transformer/` = high,
+`transformer_2/` = low). Under Single files, **High-noise expert file** (`transformer_file`) holds the high-noise
+expert and **Low-noise expert file** (`transformer_file_2`) holds the low-noise expert. In files mode give both
+expert files or neither: both are needed, since the untrained expert still renders its half of every sample. The
+diffusers experts are fp32 on disk, about 57 GB each (a bf16 single file is about 28.6 GB).
+
+Only one expert sits on the GPU at a time while the other waits in system RAM. Memory estimates per expert on the GPU
+(not yet measured): bf16 28.6 GB, int8 14.3 GB, nvfp4 8.0 GB (`transformer_quant: auto` picks bf16 from 40 GB, int8
+from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM besides GPU memory.
+
+**Experts to train** (`wan_experts`) defaults to `both` (trains a LoRA for each expert, alternating every
+**Switch experts every** / `expert_switch_every` optimizer steps, default 10, so each expert gets about half the run's
+steps); `high` or `low` trains one expert alone. Noise levels are drawn evenly inside each expert's range (ai-toolkit's
+method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The optimizer should be
+`adamw8bit` (ai-toolkit's choice): Keel and Automagic 4 keep ONE sensitivity reference for the whole optimizer, so
+with `both` (switching every 10 steps) it is a permanent blend of the two experts (effect unmeasured), and the review
+step warns about it. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
+and stills train with themselves as the start picture; **Sample start pictures** (`sample_start_images`) sets a start
+picture per sample prompt (empty uses the first frames of the first 3 training clips or pictures). Suggested starting
+points (not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with 33 frames.
+
+With **Turbo LoRA** on auto, samples use the `lightx2v/Wan2.2-Lightning` LoRA pair (Apache-2.0, 1.23 GB each;
+`turbo_lora` high, `turbo_lora_2` low): 4 steps, CFG 1, shift 5, samples only. Off: 40 steps; T2V shift 12, CFG 4
+(high) / 3 (low); I2V shift 5, CFG 3.5 / 3.5.
+
+Saved LoRAs are written as `<name>_high_noise.safetensors` and `<name>_low_noise.safetensors` in ComfyUI format (a
+one-expert run saves only its file); load each into its own expert model in ComfyUI's Wan 2.2 workflows.
+
+Not available for Wan 2.2 A14B: block swap, compile, kept blocks, model split, data parallel, races, remote render,
+async probes, EMA, fine-tune, region weights / watch / steer / sweeps, held-out photos, identity loss and alignment,
+attention localization, training maps, Keel face gain, `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
+activation offload, self-training, region and identity features, reward steps, text-embedder training, and (not yet
+for A14B LoRAs) Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
+
+Resume checks each expert's content fingerprint: a saved state moves between this PC and vast.ai, but a different
+expert file is refused, even with `resume_force`.
 
 ## LTX-2.5
 

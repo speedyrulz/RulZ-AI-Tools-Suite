@@ -139,6 +139,15 @@ def _decode(path: str | Path, need: list[int], transform=None) -> tuple[dict, in
     return got, k
 
 
+def first_frame(path: str | Path) -> Image.Image:
+    """A video's first frame as an upright PIL RGB picture (the frame every training clip starts on: pick_frames' 0):
+    an image-to-video family's start picture for samples (Wan 2.2 I2V-A14B)."""
+    got, _ = _decode(path, [0])
+    if 0 not in got:
+        raise ValueError(f"{path}: no video frame could be read")
+    return got[0]
+
+
 def read_frames(path: str | Path, frames: int, fps: float, mode: str = "fps", transform=None,
                 exact: bool = False) -> list:
     """A clip of `frames` frames (PIL RGB pictures, upright) from a video file. A container that holds fewer frames
