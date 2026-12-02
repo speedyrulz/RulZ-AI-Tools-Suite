@@ -3422,6 +3422,43 @@ trains as it is, not as a subject. In a short Krea 2 test on a 16 GB card a step
 long as one without (an extra forward without gradients and one with); Fizgig reports about 1.5x over a run. Not with
 a fine-tune or a `race_parallel` race.
 
+### Per-person likeness checks
+
+When you train two or more people in one LoRA Isolation run, a single likeness check mixes their reference photos
+together: a render of person A that looks like person B still scores well. With `likeness_per_person: auto` (the
+default), per-person checks switch on whenever `isolation` is on, you have two or more people (`kind: person`), and
+probes are active (`probe_every` above 0 with face or body references). Runs with one person (even alongside a style or
+thing) use the standard single check. Set `likeness_per_person: off` to keep the single mixed check for comparison. A
+resumed run stays in the mode it started with.
+
+- **References.** You do not build separate reference lists. The **Face ref** and **Body ref** files (`face_refs`,
+  `body_refs`) you tick are assigned automatically by which person's dataset folder holds them. Training refuses to
+  start if a reference sits outside every person's folders, or if any person has neither a face nor a body reference.
+- **Probe prompts.** By default, each person's face and body probe prompts come from the run's probe prompt with that
+  person's fused word swapped in (so each person keeps their own class word). To override this, set **Face probe
+  prompt** (`probe_face_prompt`) or **Body probe prompt** (`probe_body_prompt`) on the dataset row. Datasets of the
+  same person must not set different prompts, and if the run's prompt names no person you must fill in each person's
+  own prompt.
+- **Per-person tracking.** Each person gets their own 0-100 scale (own step-0 floor and reference ceiling), their own
+  line on the **Monitor** likeness graph, and their own `<job>_best_<person>.safetensors` file next to
+  `<job>_best.safetensors` when `likeness_track_best` is on.
+- **Run-wide decisions.** The run's best checkpoint (`<job>_best.safetensors`), early stop, learning-rate control,
+  likeness curriculum, and resolution step-up all follow the weakest person's smoothed combined score.
+- **Bleed table.** Every probe also scores each person's renders against the other people's face references. The
+  **Monitor** and run report show this bleed table so you can spot cross-bleed; it is display-only and decides nothing.
+- **Probe time.** Each probe renders and scores every person, so probe time grows with the number of people (two people
+  take about twice as long per probe).
+- **Current limits (v1).** Training refuses to start in per-person mode if you combine it with identity loss, identity
+  alignment, reward fine-tuning, self-training, second-GPU probes (`probe_async`), in-process races, seed soup, probe
+  noise checks, block audits, or the `anchored` body score. Probes render locally instead of on a remote render helper
+  (samples still render remotely). **Fleet** races on vast.ai still work because each instance runs its own job.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `likeness_per_person` | `auto` | `auto` enables per-person checks for 2+ people with Isolation and probes on; `off` keeps the single mixed check. |
+| `probe_face_prompt` (dataset) | empty | Optional per-person headshot probe prompt on a `datasets` entry (**Face probe prompt**); empty derives from the run's prompt. |
+| `probe_body_prompt` (dataset) | empty | Optional per-person full-body probe prompt on a `datasets` entry (**Body probe prompt**); empty derives from the run's prompt. |
+
 ## Regularisation dataset (`reg_dir`)
 
 For a LoRA that changes too much besides its subject: plain prompts drift toward the subject, or the whole look of the
