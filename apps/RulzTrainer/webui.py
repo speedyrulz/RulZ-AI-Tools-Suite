@@ -2906,7 +2906,7 @@ class Form:
             checkpoint_keep_blocks=int(v("checkpoint_keep_blocks")),
             int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"),
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
-            attention_backend=v("attention_backend"),
+            attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
             **({"zimage_variant": v("zimage_variant") or "auto"}
                if "zimage_variant" in TrainConfig.__dataclass_fields__ and "zimage_variant" in self.w else {}),
@@ -18761,6 +18761,15 @@ def build_page(local: bool = True):
                                              "and RTX 50 cards (and B200), where it measured 5-22% faster per step, "
                                              "and lets PyTorch pick elsewhere. The other kernels stay enabled behind "
                                              "the chosen one: a call it cannot take runs on the next.")
+                                w["sample_int8_attention"] = ui.switch("INT8 attention in samples (H3 Image)",
+                                                                       value=d.sample_int8_attention) \
+                                    .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
+                                             "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
+                                             "them (comfy-kitchen, pip install comfy-kitchen; NVIDIA GPU of compute "
+                                             "7.5 or newer), so a sample matches the same seed in ComfyUI more "
+                                             "closely. Training attention is unchanged. Without the package or on an "
+                                             "unsupported GPU the log says so and normal attention runs. Not yet "
+                                             "compared on a GPU here: compare before relying on it.")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):

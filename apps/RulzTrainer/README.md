@@ -1110,6 +1110,29 @@ covers training steps only: a sample or probe render that hits the error still f
 of torch.compile's cache keys from v3.6.2 on, so a run with another backend never gets the first one's graphs back
 from the compile cache (older cache files compile once more).
 
+### INT8 attention in MiniMax-H3-Image samples (`sample_int8_attention`)
+
+The MiniMax-H3-Image files from Comfy-Org carry `attn.comfy_attention.config` = `comfy_kitchen_int8` in each of the 50
+blocks (not in the token refiner), so ComfyUI runs those blocks' attention through comfy-kitchen's INT8 kernel
+(NVIDIA's: Q and K rotated and quantized to int8, V to int8, the softmax weights to uint8, the softmax in fp32). With
+`sample_int8_attention: true` (Train tab, Attention kernel: "INT8 attention in samples (H3 Image)"; off by default)
+samples, probes, LoRA tests and remote renders of such a file use the same kernel in the same blocks, so a sample
+matches the same seed in ComfyUI more closely. Fizgig measured 22 dB (PSNR) against ComfyUI without it and 27 dB with
+it; no such measurement has been made here yet. `scripts/check_int8_attention.py` renders once with and once without
+it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it before turning the setting on.
+
+- Needs the optional package `comfy-kitchen` (`pip install comfy-kitchen`, version 0.2.42 has Windows and Linux CUDA
+  wheels) and an NVIDIA GPU of compute capability 7.5 or newer. Without them the log says so once and samples use
+  normal attention; the run never fails because of it. A kernel error while rendering also drops back to normal
+  attention for the rest of the process, with one warning.
+- Training is unchanged. Only the render path switches it on, for the length of one sample, on the block attention
+  layers the file names; a training step takes the normal attention even in the same process, and torch.compile keeps
+  its training graphs (a render with the setting on compiles one more graph per sample size).
+- It does nothing for a folder or any other model, and nothing for a file without that config (the log says so once).
+- The kernel is approximate (about 1.6% relative error per call): the picture differs a little from the setting-off
+  render by design, as ComfyUI's does. The CPU tests check the switching and fallbacks with a pure-torch stand-in of the
+  maths (`rulztrainer/int8_attention.py`, `reference()`), not the real kernel, which needs a GPU: untested here.
+
 ## Settings a model cannot use
 
 Since 3.26.0, picking a model in the WebUI greys out the settings that model cannot use, on the Train tab and in the
@@ -4711,8 +4734,8 @@ and measured here, so the rest are things to try, not defaults):
   faster on a card of 40 GB or more (23.4 GB at 0.25 MP, 30.6 GB at 1 MP).
 - **Samples against ComfyUI.** The int8 file asks for INT8 attention in every block, which ComfyUI uses. Fizgig
   measured its own renders 22 dB (PSNR) from ComfyUI's without it and 27 dB with it, at 2048 px on the same LoRA,
-  prompt and seed. RulZ AI Trainer's samples and probes do not use INT8 attention, so expect a gap of the first kind
-  between a sample here and the same seed in ComfyUI.
+  prompt and seed. RulZ AI Trainer's samples and probes use normal attention unless `sample_int8_attention` is on (see
+  below), so by default expect a gap of the first kind between a sample here and the same seed in ComfyUI.
 - **Sliders from prompts did not work** on this model for Fizgig (a smile slider moved clothes and light instead):
   a change of prompt rearranges the whole picture.
 
