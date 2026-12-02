@@ -4896,7 +4896,9 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
     [Wan-AI/Wan2.2-T2V-A14B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers) or
     [Wan-AI/Wan2.2-I2V-A14B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B-Diffusers)
     (`transformer/` = high-noise expert, `transformer_2/` = low-noise expert).
-  - **Single files** (`model_source: files`, default): from
+    The diffusers experts are fp32 on disk, about 57 GB each (a bf16 single file is about 28.6 GB).
+  - **Single files** (`model_source: files`, default): give both expert files or neither: the untrained expert still
+    renders its half of each sample, so both are needed. From
     [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) `split_files/`:
 
     | Component | File | Size |
@@ -4916,7 +4918,14 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
 - **Experts and switching.** **Experts to train** (`wan_experts`) defaults to `both`: the trainer keeps a LoRA for each
   expert and alternates every **Switch experts every** (`expert_switch_every`, default `10`) optimizer steps, so each
   expert gets about half the run's steps. Set `wan_experts` to `high` or `low` to train one expert alone. Noise levels
-  are drawn evenly inside each expert's range (ai-toolkit's method).
+  are drawn evenly inside each expert's range (ai-toolkit's method), so `timestep_sampling`, `timestep_shift` and the
+  sigma bounds are ignored (the run logs it).
+- **Optimizer.** Use `adamw8bit` (ai-toolkit's choice, and what the wizard and the Optimizer recommend). Keel and
+  Automagic 4 (`keel`, `keel_fb`, `keel3`, `automagic4`) keep ONE sensitivity reference for the whole optimizer, so
+  with `wan_experts: both` (switching every 10 steps) the reference is a permanent blend of the two experts; the effect
+  is unmeasured. The wizard's review step warns about it.
+- **Resume.** A saved state stores each expert's content fingerprint: it moves between this PC and vast.ai, but
+  another expert file is refused, even with `resume_force`.
 - **Frames, I2V and starting points.** Clips run at 16 fps with 4k + 1 frames, and sizes are multiples of 16. For
   **Wan 2.2 I2V-A14B**, each clip's first frame is its start picture and still pictures train with themselves as the
   start picture (as ai-toolkit). **Sample start pictures** (`sample_start_images`) sets a start picture per sample
@@ -4935,8 +4944,9 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
 - **Not available for Wan 2.2 A14B.** Refused by `capabilities.py` / `runplan.py`: block swap, compile, kept blocks,
   model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights / watch / steer /
   sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain,
-  `keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training. Also not available for A14B LoRAs yet: Test
-  LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
+  `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit, activation offload, self-training, region and identity
+  features, reward steps, and text-embedder training. Also not available for A14B LoRAs yet: Test LoRAs, Seed soup,
+  Post-hoc EMA and Probe noise check.
 
 ## LTX-2.3: text-to-video LoRAs with sound (since 4.26.0)
 
