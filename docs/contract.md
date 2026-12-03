@@ -458,10 +458,17 @@ the file (checked with `st_dev`) and **not inside any root** (checked by real pa
 
 - Windows: made with `CreateDirectoryW` and a protected ACL: full control for the user, SYSTEM and Administrators,
   inherited by everything inside, nothing inherited from the drive root; owner = the user. An existing folder is used
-  only when its owner is the user and its ACL is protected.
-- Linux: `mkdir` mode `0700`; an existing folder only when owned by the user with no group/other write.
-- WSL's `/mnt/<x>/.rulz-model-trash` is the Windows folder `<X>:\.rulz-model-trash`: ownership on drvfs means
-  nothing, so the Library creates and checks it from the Windows side before the agent uses it.
+  only when (fix round 2) its ACL is present (not NULL) and protected, **every allow entry that grants any right to
+  change it** (add file or folder, write data/attributes/EA, delete child, DELETE, WRITE_DAC, WRITE_OWNER, generic
+  write/all, maximum allowed) is for the user, SYSTEM or Administrators (deny entries are fine; read-only entries for
+  others are fine; any other entry type refuses), and its owner is the user, or Administrators when this process runs
+  elevated (the same rule `_win_mkdir_private` falls back to when Windows refuses the user as owner).
+- Linux: `mkdir` mode `0700`; an existing folder only when owned by the user with **no group/other bits at all**
+  (`mode & 0o077 == 0`). Entry folders are made `0700`. Empty also checks the opened folders (`fstat` of the
+  `O_NOFOLLOW` descriptors): the holding folder private, the entry folder the user's with no group/other write.
+- WSL's drive mounts (`/mnt/<x>`) are recognised by the real mount (`/proc/self/mountinfo`, fstype `9p`, `drvfs` or
+  `v9fs`, for the mount that holds the folder's real path), never by the name. There ownership means nothing, so the
+  Library creates and checks the folder from the Windows side (`<X>:\.rulz-model-trash`) before the agent uses it.
 - A link, a Windows junction or other reparse point is never a holding folder or an entry folder.
 - A folder that fails these checks is not used: hold is refused (code `unsafe`), its entries are listed with a
   `problem`, and restore, Empty and the auto-empty refuse them.
@@ -499,7 +506,9 @@ entries with its own `side`; WSL ignores `/mnt/*` entries made by Windows and th
   `holding_days` days are emptied the same way; each is logged to `actions.log`. Entries with a `problem` are skipped.
   The listing is only the first filter: the `empty` op gets `older_than` (the cutoff) and checks the journal again at
   the moment of deleting (still `held`, `held_at` before the cutoff and not in the future, every file present), else
-  leaves the entry alone (code `changed`).
+  leaves the entry alone (code `changed`). Times must be finite, non-negative numbers: a journal with `NaN` or
+  `Infinity` cannot be read (listed as `damaged`), and a non-finite `older_than` is refused. A journal that lists one
+  name twice (on Windows in any case) is not valid either.
 
 ## WSL agent: `fileop <json>`
 
@@ -510,7 +519,8 @@ Ops: `stat` (path -> size, mtime, st_dev, is_link, exists), `rename` (path, new_
 expect_size, expect_mtime, sha256, root_id, reason), `held-list`, `restore` (id, holding, new_name), `empty` (ids,
 holding, `older_than`), `cleanup-partial` (path), `cleanup-dirs` (paths), `free` (path -> free bytes). Every path
 argument must be absolute with **no `..` segment** (a lexical `..` after a link would be judged in the wrong folder;
-on Windows also no `:` past the drive) and inside one of `roots` by real path (for a file or link: its own folder
+on Windows also a drive or UNC share must be given (`\models\x` is relative to the current drive), no `:` past
+it, and no `\\?\` or `\\.\` device form) and inside one of `roots` by real path (for a file or link: its own folder
 resolved; for a folder such as `dest_dir`: the folder itself resolved, so a linked or junctioned folder counts where it
 leads), except holding-folder paths and the Windows end of a cross-side copy (`/mnt/<x>/...`, which must be inside a
 root of the other side, given in `dest_roots`); `stat` and `free` check their paths too. Lines: `{"type":"progress",
@@ -527,8 +537,12 @@ only sets the cancel event, which a copy obeys before its commit; every other op
 with `"cancel_on_eof": true` and the app keeps the agent's stdin open: a cancel closes stdin, the agent stops by
 itself and removes its own partials and the folders it made; only after 30 s (`fileops.CANCEL_GRACE`) is it killed.
 A copy prints `{"type": "partial-created" | "partial-removed" | "dir-created" | "dir-removed", "path"}` as it makes
-and removes them; after a failed copy the Library waits 2 s and removes only what was reported created and not
-removed (`cleanup-partial`, then `cleanup-dirs`, `os.rmdir` only), never every planned partial. A copy refuses to
+and removes them (`partial-created` also carries `dev` and `ino`, the identity of the file the copy made); after a
+failed copy the Library waits 2 s and removes only what was reported created and not removed (`cleanup-partial`
+with that `dev`/`ino`, then `cleanup-dirs`, `os.rmdir` only, deepest first), never every planned partial.
+`cleanup-partial` and the copy's own rollback remove a partial only while `lstat` still shows that identity: a
+file someone put at that name since is left and reported (code `changed`); a partial reported without an identity
+is never removed. A copy refuses to
 start when a file with a planned partial name already exists, and an exclusive-create collision never deletes that
 file. A copy into the source's own folder is refused.
 
@@ -550,24 +564,39 @@ nothing goes to holding and both copies stay.
 ```python
 def plan_action(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
                 entry: str = '') -> dict
-    # dry run for the confirm dialog: {'ok', 'refusal': str, 'files': [{'path','size','model'}], 'target': str,
-    #  'cross': bool (copy + verify), 'needs_hash': bool, 'warnings': [str]}. Warnings: other indexed rows that are
-    #  links to this file (rows_by_real), a Trainer run linked by folder, "ComfyUI workflows that name this file need
-    #  the new name", "Delete frees no space until the holding folder is emptied or the entry is 30 days old".
-def rename(self, key: str, new_name: str) -> None       # each of these starts the action in the background
-def move(self, key: str, root_id: str, folder: str) -> None
-def delete(self, key: str) -> None
+    # dry run for the confirm dialog: {'ok', 'refusal': str, 'files': [{'path','size','model','ident'}],
+    #  'target': str, 'cross': bool (copy + verify), 'needs_hash': bool, 'warnings': [str], 'fingerprint': str}.
+    #  Warnings: other indexed rows that are links to this file (rows_by_real), a Trainer run linked by folder,
+    #  "ComfyUI workflows that name this file need the new name", "Delete frees no space until the holding folder is
+    #  emptied or the entry is 30 days old".
+def rename(self, key: str, new_name: str, fingerprint: str | None = None) -> None   # each of these starts the
+def move(self, key: str, root_id: str, folder: str, fingerprint: str | None = None) -> None  # action in the
+def delete(self, key: str, fingerprint: str | None = None) -> None                         # background
 def held(self) -> list[dict]   # [{'entry': '<side>|<holding>|<id>', 'side', 'id', 'reason', 'state', 'held_at',
                                #   'expires_at'|None, 'root_id', 'size', 'files': [{'name','orig_path','size','present'}],
                                #   'problem': str}]  newest first; 'size' counts the files present; state is 'held',
                                #   'moving', or 'damaged'/'orphan' (no usable journal: listed, never restorable/emptiable)
-def restore(self, entry: str, new_name: str = '') -> None
-def empty(self, entries: list[str]) -> None   # entries must be ones the latest held() listing returned
+def restore(self, entry: str, new_name: str = '', fingerprint: str | None = None) -> None
+def empty(self, entries: list[str], fingerprint: list[str] | str | None = None) -> None
+    # entries must be ones the latest held() listing returned; fingerprint: one per entry, in order
 def action_status(self) -> dict  # {'running','op','name','phase','done','total','message','error','error_code',
                                  #  'last': {'op','ok','message','time','key','from_key'} | None}
                                  #  key = the file's new key after a rename or move (from_key the old one), else None
 def cancel_action(self) -> None
 ```
+
+**The plan fingerprint** (fix round 2, Codex 1 + 3). `plan_action` returns `fingerprint`: a SHA-256 over the op and
+its inputs, the target, and every listed file with its size and identity (`ident`: lstat size, mtime_ns, inode,
+device); for Empty over the entry's journal file list with what is present now (each Empty plan lists the entry's
+holding folder afresh). The UI keeps the fingerprint and the exact inputs of the plan on screen and passes both
+with the action; Confirm stays off while an input change waits for its new plan. The Library plans again at once and
+refuses with `PlanChanged` (a `ValueError`, `code = 'changed'`): "The files changed since you looked: check the new
+list and confirm again." The dialog then plans again, shows the new list and needs a new confirm. The operation
+itself is bound too: rename, move, the copy, the hold of Delete and restore get `verify` (the plan's files with their
+identity; the files found must be exactly those, unchanged, checked again right before each file moves), and Empty
+gets `expect` (the confirmed files present, name + identity; checked before the first unlink). Code `changed` when
+anything differs; nothing is changed. The UI always passes the fingerprint; `None` (tests, internal use) skips only
+the Library's comparison. The auto-empty does not use fingerprints: it has its own `older_than` re-check.
 
 Rules:
 

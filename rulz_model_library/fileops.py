@@ -62,7 +62,8 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
                     pass
         elif t in NOTICES:
             if notify and isinstance(line.get('path'), str):
-                notify(t, line['path'])
+                dev, ino = line.get('dev'), line.get('ino')
+                notify(t, line['path'], (dev, ino) if isinstance(dev, int) and isinstance(ino, int) else None)
         elif t == 'result':
             result.update(line)
         elif t == 'error':

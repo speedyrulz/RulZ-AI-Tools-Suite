@@ -187,35 +187,43 @@ class FakeLibrary:
                                      'message': '', 'error': '', 'error_code': '', 'last': None}
         self._held: list[dict[str, Any]] = []
         self.plan: dict[str, Any] = {'ok': True, 'refusal': '', 'target': '', 'cross': False, 'needs_hash': False,
-                                     'warnings': [],
+                                     'warnings': [], 'fingerprint': 'fp-1',
                                      'files': [{'path': '/x/a.safetensors', 'size': 100, 'model': True}]}
         self.refuse_start = ''
+        self.refuse_changed = 0  # this many starts are refused as 'changed' (the files changed since the plan)
+        self.fingerprints: list[Any] = []
 
     def plan_action(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
                     entry: str = '') -> dict[str, Any]:
         self.calls.append(('plan_action', (op, key, new_name, root_id, folder, entry)))
         return dict(self.plan)
 
-    def _start(self, op: str, *args: Any) -> None:
+    def _start(self, op: str, *args: Any, fingerprint: Any = None) -> None:
+        self.fingerprints.append((op, fingerprint))
+        if self.refuse_changed:
+            self.refuse_changed -= 1
+            err = ValueError('The files changed since you looked: check the new list and confirm again.')
+            err.code = 'changed'  # type: ignore[attr-defined]
+            raise err
         if self.refuse_start:
             raise ValueError(self.refuse_start)
         self.calls.append((op, args))
         self._act.update(running=True, op=op, name='x')
 
-    def rename(self, key: str, new_name: str) -> None:
-        self._start('rename', key, new_name)
+    def rename(self, key: str, new_name: str, fingerprint: Any = None) -> None:
+        self._start('rename', key, new_name, fingerprint=fingerprint)
 
-    def move(self, key: str, root_id: str, folder: str) -> None:
-        self._start('move', key, root_id, folder)
+    def move(self, key: str, root_id: str, folder: str, fingerprint: Any = None) -> None:
+        self._start('move', key, root_id, folder, fingerprint=fingerprint)
 
-    def delete(self, key: str) -> None:
-        self._start('delete', key)
+    def delete(self, key: str, fingerprint: Any = None) -> None:
+        self._start('delete', key, fingerprint=fingerprint)
 
-    def restore(self, entry: str, new_name: str = '') -> None:
-        self._start('restore', entry, new_name)
+    def restore(self, entry: str, new_name: str = '', fingerprint: Any = None) -> None:
+        self._start('restore', entry, new_name, fingerprint=fingerprint)
 
-    def empty(self, entries: list[str]) -> None:
-        self._start('empty', list(entries))
+    def empty(self, entries: list[str], fingerprint: Any = None) -> None:
+        self._start('empty', list(entries), fingerprint=fingerprint)
 
     def held(self) -> list[dict[str, Any]]:
         self.calls.append(('held', None))

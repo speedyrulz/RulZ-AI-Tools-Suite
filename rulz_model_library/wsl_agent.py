@@ -212,15 +212,18 @@ def cmd_fileop(args) -> int:
             sizes = sum(int(f.get('size') or 0) for f in plan['files'])
             side_sizes = sum(int(f.get('size') or 0) for f in plan['files'] if not f.get('model'))
             state['total'] = 2 * sizes + side_sizes
-        except fsops.OpError:
+        except Exception:  # only for the progress total: the real run reports any problem properly
             pass
 
     def progress(n, phase) -> None:
         state['done'] += n
         state['phase'] = phase
 
-    def notify(kind, path) -> None:
-        safe_emit({'type': kind, 'path': path})
+    def notify(kind, path, ident=None) -> None:
+        line = {'type': kind, 'path': path}
+        if ident:  # (st_dev, st_ino) of a partial this run created: cleanup removes only that very file
+            line.update(dev=ident[0], ino=ident[1])
+        safe_emit(line)
 
     stop = threading.Event()
 
