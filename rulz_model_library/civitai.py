@@ -1,0 +1,101 @@
+"""Civitai lookup by SHA-256. Only the hash is sent: no token, no file name, no path."""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from . import __version__
+
+log = logging.getLogger(__name__)
+
+URL = 'https://civitai.com/api/v1/model-versions/by-hash/%s'
+TIMEOUT = 15
+MIN_INTERVAL = 1.0  # seconds between two requests
+CACHE_DAYS = 30
+
+_lock = threading.Lock()
+_last_request = 0.0
+
+
+class CivitaiError(Exception):
+    """The lookup failed (network, server). Nothing is cached for it."""
+
+
+def _wait_turn() -> None:
+    global _last_request
+    with _lock:
+        wait = _last_request + MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_request = time.monotonic()
+
+
+def fresh(entry: dict | None, now: float | None = None) -> bool:
+    """A cached answer is reused for 30 days."""
+    if not entry:
+        return False
+    checked = entry.get('checked_at')
+    return isinstance(checked, (int, float)) and (now or time.time()) - checked < CACHE_DAYS * 86400
+
+
+def parse(data: dict, now: float | None = None) -> dict:
+    model = data.get('model') if isinstance(data.get('model'), dict) else {}
+    model_id, version_id = data.get('modelId'), data.get('id')
+    url = ''
+    if model_id:
+        url = 'https://civitai.com/models/%s' % model_id
+        if version_id:
+            url += '?modelVersionId=%s' % version_id
+    words = data.get('trainedWords')
+    return {
+        'model': str(model.get('name') or ''),
+        'version': str(data.get('name') or ''),
+        'base_model': str(data.get('baseModel') or ''),
+        'url': url,
+        'type': str(model.get('type') or ''),
+        'trained_words': [str(w) for w in words] if isinstance(words, list) else [],
+        'checked_at': now or time.time(),
+    }
+
+
+def fetch(sha256: str) -> dict:
+    """One request. Returns the parsed answer or {'not_found': True, 'checked_at': ...}; raises CivitaiError."""
+    _wait_turn()
+    req = urllib.request.Request(URL % sha256.lower(),
+                                 headers={'User-Agent': 'RulZ-Model-Library/%s' % __version__,
+                                          'Accept': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {'not_found': True, 'checked_at': time.time()}
+        raise CivitaiError('Civitai answered %s' % e.code)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise CivitaiError('could not reach Civitai: %s' % getattr(e, 'reason', e))
+    try:
+        data = json.loads(body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        raise CivitaiError('Civitai sent something that is not JSON')
+    if not isinstance(data, dict):
+        raise CivitaiError('Civitai sent an unexpected answer')
+    return parse(data)
+
+
+def lookup(sha256: str, index=None, force: bool = False) -> dict:
+    """The Civitai answer for a hash, from the index cache when it is under 30 days old."""
+    if not sha256 or len(sha256) != 64:
+        raise ValueError('a SHA-256 is needed')
+    sha256 = sha256.lower()
+    if index is not None and not force:
+        cached = index.get_civitai(sha256)
+        if fresh(cached):
+            return cached
+    result = fetch(sha256)
+    if index is not None:
+        index.put_civitai(sha256, result)
+    return result
