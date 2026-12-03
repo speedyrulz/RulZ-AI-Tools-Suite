@@ -180,7 +180,7 @@ def test_symlinks_are_marked(tmp_path):
     assert not got[str(real)]['is_link']
     (tmp_path / 'broken.safetensors').symlink_to(tmp_path / 'nowhere')
     got = {i['path']: i for i in headers.iter_model_files(str(tmp_path))}
-    assert 'broken link' in got[str(tmp_path / 'broken.safetensors')]['error']
+    assert got[str(tmp_path / 'broken.safetensors')]['error'] == headers.BROKEN_LINK
 
 
 def test_gguf_cut_off_skips_are_refused(tmp_path):
