@@ -23,36 +23,36 @@ The launcher keeps itself and your apps up to date. How to use it, and a guide f
 
 ## The apps
 
-Each name opens the app's guide in the wiki.
+Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 
-| App | Category | What it does |
-| --- | --- | --- |
-| [RulZ AI Trainer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulzTrainer) | AI Training | Trains LoRAs for image and video models (Krea 2, Qwen-Image, FLUX, Z-Image, Wan 2.2, LTX and more) with a guided WebUI, on your GPU or on rented vast.ai GPUs |
-| [RulZ Music Trainer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Music-Trainer) | AI Training | Trains music LoRAs (ACE-Step 1.5 and Stable Audio 3) and plays every sample it makes |
-| [RulZ AI Trainer Optimizer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Trainer-Optimizer) | AI Training | Suggests starting settings for a character LoRA, reads finished runs and suggests fixes. Needs no GPU |
-| [Rulz Training Captioner](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captioner) | AI Training | Writes captions for training images with a vision model on your GPUs or a rented one |
-| [RulZ Image Preparer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Preparer) | AI Training | Cleans up training images (noise, JPEG damage, dark shadows) and crops them to what you describe |
-| [RulZ Huggingface Manager](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/HF-Manager) | AI Training | Manages your Hugging Face repos and buckets, and sends models to a vast.ai instance |
-| [RulZ Model Library](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Library) | AI Training | Lists every model file on your PC, finds duplicates and damaged copies, and renames, moves or deletes them safely |
-| [RulZ Image Organizer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Organizer) | Images | Groups the faces in your photo library by person and searches it, fully offline |
-| [RulZ Image Tournament](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Tournament) | Images | Finds your favourite picture, two at a time |
-| [RulZ Image Crawler](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Crawler) | Images | Saves the pictures from a website or folder that match your description |
-| [RulZ Image Grid](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image |
-| [RulZ Simple Video Clip Extractor](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion |
-| [RulZ LLM Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering and an API server |
-| [RulZ Coding Agent](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent) | LLM | Describe an app in plain English and a local model builds it |
-| [RulZ ComfyUI Launcher](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL |
-| [RulZ Model Merger](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids |
+| App | Category | What it does | Guide |
+| --- | --- | --- | --- |
+| [RulZ AI Trainer](apps/RulzTrainer) | AI Training | Trains LoRAs for image and video models (Krea 2, Qwen-Image, FLUX, Z-Image, Wan 2.2, LTX and more) with a guided WebUI, on your GPU or on rented vast.ai GPUs | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulzTrainer) |
+| [RulZ Music Trainer](apps/rulz-music-trainer) | AI Training | Trains music LoRAs (ACE-Step 1.5 and Stable Audio 3) and plays every sample it makes | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Music-Trainer) |
+| [RulZ AI Trainer Optimizer](apps/RulZ-AI-Trainer-Optimizer) | AI Training | Suggests starting settings for a character LoRA, reads finished runs and suggests fixes. Needs no GPU | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Trainer-Optimizer) |
+| [Rulz Training Captioner](apps/Rulz-Training-Captioner) | AI Training | Writes captions for training images with a vision model on your GPUs or a rented one | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captioner) |
+| [RulZ Image Preparer](apps/RulZ-Image-Preparer) | AI Training | Cleans up training images (noise, JPEG damage, dark shadows) and crops them to what you describe | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Preparer) |
+| [RulZ Huggingface Manager](apps/RulZ-Huggingface-Manager) | AI Training | Manages your Hugging Face repos and buckets, and sends models to a vast.ai instance | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/HF-Manager) |
+| [RulZ Model Library](apps/RulZ-Model-Library) | AI Training | Lists every model file on your PC, finds duplicates and damaged copies, and renames, moves or deletes them safely | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Library) |
+| [RulZ Image Organizer](apps/RulZ-Image-Organizer) | Images | Groups the faces in your photo library by person and searches it, fully offline | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Organizer) |
+| [RulZ Image Tournament](apps/RulZ-Image-Tournament) | Images | Finds your favourite picture, two at a time | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Tournament) |
+| [RulZ Image Crawler](apps/rulz-image-crawler) | Images | Saves the pictures from a website or folder that match your description | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Crawler) |
+| [RulZ Image Grid](apps/RulZ-Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Grid) |
+| [RulZ Simple Video Clip Extractor](apps/rulz-simple-video-clip-extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor) |
+| [RulZ LLM Suite](apps/rulz-llm-suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering and an API server | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite) |
+| [RulZ Coding Agent](apps/rulz-coding-agent) | LLM | Describe an app in plain English and a local model builds it | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent) |
+| [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
+| [RulZ Model Merger](apps/rulz-model-merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger) |
 
 Two phone apps go with them. They are not installed by the launcher: press **Coding Agent for Android** or
 **Writer for Android** on its home page and scan the QR code with your phone.
 
-| Phone app | What it does |
-| --- | --- |
-| [RulZ Coding Agent for Android](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent-Android-App) | Follow and steer RulZ Coding Agent from your phone |
-| [RulZ Writer for Android](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Writer-Android-App) | Write in RulZ LLM Suite's Writing mode from your phone |
+| Phone app | What it does | Guide |
+| --- | --- | --- |
+| [RulZ Coding Agent for Android](apps/rulz-coding-agent-android) | Follow and steer RulZ Coding Agent from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent-Android-App) |
+| [RulZ Writer for Android](apps/rulz-writer-android) | Write in RulZ LLM Suite's Writing mode from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Writer-Android-App) |
 
-Every app's source is in [`apps/`](apps), one folder each, and builds and runs on its own.
+Every app builds and runs on its own from its folder in [`apps/`](apps).
 
 ## For developers
 
@@ -66,7 +66,13 @@ npm test
 npm run build:win    # installer in dist/
 ```
 
-Building, the code layout, releasing an app and adding a new one are in
+Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `trainer-optimizer-v`,
+`training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
+`image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
+`comfyui-launcher-v`, `model-merger-v`, `coding-agent-android-v` or `writer-android-v`, then the version. The
+launcher itself uses plain `v<version>` tags.
+
+Building, the code layout, releasing and adding a new app are explained in
 [Development and Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Development-and-Releases).
 
 ## License
