@@ -425,7 +425,7 @@ class FakeWsl:
         self.calls = []
         monkeypatch.setattr(wsl, 'run_agent', self.run_agent)
 
-    def run_agent(self, distro, args, on_line, cancel=None, idle_timeout=None):
+    def run_agent(self, distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
         self.calls.append((distro, args))
         if args[0] == 'scan':
             kind, _, root = args[1].partition('=')
@@ -474,7 +474,7 @@ def test_wsl_scan_without_done_line_keeps_rows(libs, monkeypatch):
     scan_and_wait(lib)
     assert len(lib.files()) == 2
 
-    def cut_off(distro, args, on_line, cancel=None, idle_timeout=None):
+    def cut_off(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
         on_line({'type': 'error', 'path': '/x', 'message': 'permission denied'})
         return 0
 
@@ -613,15 +613,15 @@ def test_changing_the_distro_drops_wsl_rows_and_their_hashes(libs, models, monke
     s = lib.settings()
     s.wsl_distro = 'Debian'  # edited in place, like the settings tab does
     lib.save_settings(s)
-    assert [r for r in lib.files() if r['side'] == 'wsl'] == []  # rows only: nothing is reused from the old distro
     assert len([r for r in lib.files() if r['side'] == 'win']) == win_before
-    scan_and_wait(lib)
+    wait_until(lambda: not lib.scan_status()['running'])  # the change started a rescan of the roots by itself
     assert fake.calls[-1][0] == 'Debian'
-    again = [lib.file(k) for k in wsl_keys]
+    again = [lib.file(k) for k in wsl_keys]  # rebuilt for Debian: nothing is reused from the old distro
     assert all(r and r['sha256'] is None and r['hash_state'] == 'none' for r in again)
     # the same distro again changes nothing
+    n = len(fake.calls)
     lib.save_settings(lib.settings())
-    assert len([r for r in lib.files() if r['side'] == 'wsl']) == 2
+    assert len([r for r in lib.files() if r['side'] == 'wsl']) == 2 and len(fake.calls) == n
 
 
 def test_auto_detected_distro_change_is_noticed_when_a_scan_starts(libs, monkeypatch):
@@ -642,31 +642,177 @@ def test_auto_detected_distro_change_is_noticed_when_a_scan_starts(libs, monkeyp
     assert row['hash_state'] == 'none' and row['sha256'] is None and row['hash_error'] == ''
 
 
-def test_a_scan_that_straddles_a_distro_change_writes_no_old_rows(libs, monkeypatch):
-    gate = threading.Event()
-    go = threading.Event()
 
-    def slow(distro, args, on_line, cancel=None, idle_timeout=None):
-        go.set()
-        gate.wait(10)
-        for path, data in WSL_FILES.items():
-            on_line({'type': 'file', 'root': '/home/u/ComfyUI/models', 'path': path, 'size': len(data),
-                     'mtime': 1.0, 'is_link': False, 'real_path': path, 'format': 'safetensors', 'error': '',
-                     'header': None})
-        on_line({'type': 'done', 'count': 2})
+def test_a_running_scan_is_cancelled_by_a_distro_change_and_nothing_old_is_written(libs, monkeypatch):
+    """The first distro change used to deadlock: save_settings held the service lock while it waited for SQLite's
+    write lock, which the scan held while its emit waited for the service lock."""
+    started = threading.Event()
+    seen = []
+
+    def scan_agent(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        seen.append(distro)
+        if args[0] != 'scan':
+            return 0
+        path, data = next(iter(WSL_FILES.items()))
+        on_line({'type': 'file', 'root': '/home/u/ComfyUI/models', 'path': path, 'size': len(data), 'mtime': 1.0,
+                 'is_link': False, 'real_path': path, 'format': 'safetensors', 'error': '', 'header': None})
+        if distro == 'Ubuntu-24.04':  # the old distro's scan: an uncommitted row, then waits to be cancelled
+            started.set()
+            assert cancel is not None and cancel.wait(10)
+            return -1
+        on_line({'type': 'done', 'count': 1})
         return 0
 
-    monkeypatch.setattr(wsl, 'run_agent', slow)
+    monkeypatch.setattr(wsl, 'run_agent', scan_agent)
     root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
     lib = libs([root], wsl_distro='Ubuntu-24.04')
     lib.rescan()
-    assert go.wait(10)
+    assert started.wait(10)
+    s = lib.settings()
+    s.wsl_distro = 'Debian'  # edited in place, like the settings tab does
+    t0 = time.time()
+    lib.save_settings(s)
+    assert time.time() - t0 < 10
+    wait_until(lambda: not lib.scan_status()['running'])
+    assert seen[-1] == 'Debian' and lib._index.get_meta('wsl_distro') == 'Debian'
+    assert len(lib.files()) == 1 and lib.settings().wsl_distro == 'Debian'
+
+
+def test_a_scan_that_picked_the_old_distro_cannot_store_it_after_the_change(libs, monkeypatch):
+    """A scan that is still looking up the distro (auto) when the user saves another one must not sync the
+    index back to the old one afterwards."""
+    gate = threading.Event()
+    picked = threading.Event()
+    seen = []
+
+    def slow_pick(settings):
+        picked.set()
+        gate.wait(10)
+        return 'Ubuntu-24.04'
+
+    def agent(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        seen.append(distro)
+        on_line({'type': 'done', 'count': 0})
+        return 0
+
+    monkeypatch.setattr(sources, 'pick_distro', slow_pick)
+    monkeypatch.setattr(wsl, 'run_agent', agent)
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root])
+    lib._index.set_meta('wsl_distro', 'Ubuntu-24.04')
+    lib.rescan()
+    assert picked.wait(10)
+    s = lib.settings()
+    s.wsl_distro = 'Debian'
+    saver = threading.Thread(target=lib.save_settings, args=(s,))
+    saver.start()
+    time.sleep(0.3)
+    assert saver.is_alive()  # it waits for the scan, which waits for the lookup
+    gate.set()
+    saver.join(20)
+    assert not saver.is_alive()
+    wait_until(lambda: not lib.scan_status()['running'])
+    assert lib._index.get_meta('wsl_distro') == 'Debian'
+    assert seen[-1] == 'Debian'
+
+
+def test_a_distro_change_that_cannot_stop_the_scan_is_refused(libs, monkeypatch):
+    monkeypatch.setattr(service, 'DISTRO_CHANGE_WAIT', 0.4)
+    release = threading.Event()
+    started = threading.Event()
+
+    def stubborn(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        started.set()
+        release.wait(10)  # ignores cancel
+        return -1
+
+    monkeypatch.setattr(wsl, 'run_agent', stubborn)
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root], wsl_distro='Ubuntu-24.04')
+    lib._index.set_meta('wsl_distro', 'Ubuntu-24.04')
+    lib.rescan()
+    assert started.wait(10)
+    s = lib.settings()
+    s.wsl_distro = 'Debian'
+    with pytest.raises(ValueError, match='Could not change the distro while a scan is running; try again'):
+        lib.save_settings(s)
+    assert lib.settings().wsl_distro == 'Ubuntu-24.04'  # the live object is put back
+    assert lib._index.get_meta('wsl_distro') == 'Ubuntu-24.04'
+    release.set()
+    wait_until(lambda: not lib.scan_status()['running'])
+    assert lib._changing is False
+    lib.rescan()  # scans work again
+    wait_until(lambda: not lib.scan_status()['running'])
+
+
+def test_no_scan_or_hash_starts_during_a_distro_change(libs, monkeypatch):
+    FakeWsl(monkeypatch)
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root], wsl_distro='Ubuntu-24.04')
+    scan_and_wait(lib)
+    lib._changing = True
+    lib.rescan()
+    assert lib.scan_status()['running'] is False
+    lib.start_hashing()
+    assert lib.hash_status()['running'] is False and lib.hash_status()['queue'] == 0
+
+
+def test_a_hash_made_before_a_distro_change_is_dropped_even_a_to_b_to_a(tmp_path, monkeypatch):
+    """The string compare passes after A -> B -> A: the generation does not."""
+    from rulz_model_library.index import Index
+    index = Index(tmp_path / 'i.sqlite')
+    path = '/home/u/ComfyUI/models/loras/wsl-lora.safetensors'
+    index.upsert_file({'key': 'wsl:' + path, 'side': 'wsl', 'path': path, 'name': 'wsl-lora.safetensors',
+                       'folder': '/x', 'root_id': 'r', 'root_label': 'R', 'rel': 'a', 'size': 5, 'mtime': 1.0,
+                       'format': 'safetensors', 'kind': 'lora', 'real_path': path}, 1)
+    gen = {'n': 0}
+
+    def agent(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        gen['n'] += 2  # A -> B -> A while the helper works
+        on_line({'type': 'hash', 'sha256': 'ab' * 32, 'size': 5, 'mtime': 1.0})
+        return 0
+
+    monkeypatch.setattr(wsl, 'run_agent', agent)
+    q = hashing.HashQueue(index, lambda: 'A', gen=lambda: gen['n'])
+    q.start(['wsl:' + path])
+    wait_until(lambda: not q.status()['running'])
+    row = index.get('wsl:' + path)
+    assert row['sha256'] is None and row['hash_state'] == 'none'
+    # without a change in between, the same job stores its hash
+    monkeypatch.setattr(wsl, 'run_agent', lambda *a, **k: (a[2]({'type': 'hash', 'sha256': 'cd' * 32, 'size': 5,
+                                                                   'mtime': 1.0}), 0)[1])
+    q.start(['wsl:' + path])
+    wait_until(lambda: not q.status()['running'])
+    assert index.get('wsl:' + path)['sha256'] == 'cd' * 32
+    q.close()
+    index.close()
+
+
+def test_a_distro_change_cancels_the_hash_queue(libs, monkeypatch):
+    started = threading.Event()
+    seen = []
+
+    def agent(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        seen.append((distro, args[0]))
+        if args[0] == 'scan':
+            return FakeWsl.run_agent(fake, distro, args, on_line, cancel)
+        started.set()
+        assert cancel is not None and cancel.wait(10)  # a hash that only ends when it is cancelled
+        return -1
+
+    fake = FakeWsl(monkeypatch)
+    monkeypatch.setattr(wsl, 'run_agent', agent)
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root], wsl_distro='Ubuntu-24.04')
+    scan_and_wait(lib)
+    lib.start_hashing()
+    assert started.wait(10)
     s = lib.settings()
     s.wsl_distro = 'Debian'
     lib.save_settings(s)
-    gate.set()
+    assert lib.hash_status()['running'] is False and lib.hash_status()['queue'] == 0
     wait_until(lambda: not lib.scan_status()['running'])
-    assert lib.files() == []
+    assert all(r['sha256'] is None for r in lib._index.all_files())
 
 
 def test_overlapping_roots_are_refused(libs, tmp_path, monkeypatch):
@@ -723,7 +869,7 @@ def test_cancel_scan_stops_it_and_keeps_rows(libs, monkeypatch):
     assert len(lib.files()) == 2
     started = threading.Event()
 
-    def hang(distro, args, on_line, cancel=None, idle_timeout=None):
+    def hang(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
         started.set()
         assert cancel is not None and cancel.wait(10)
         return -1

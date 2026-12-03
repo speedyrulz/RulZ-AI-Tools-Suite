@@ -1,4 +1,4 @@
-# RulZ Model Library: module contract (0.1.0)
+# RulZ Model Library: module contract (0.1.1)
 
 The app lists the AI model files on this PC (Windows folders and the WSL distro's folders), reads what is inside them,
 hashes them in the background, finds duplicates and damaged copies, names them from Civitai and the Hugging Face
@@ -13,7 +13,7 @@ Python 3.10+, NiceGUI 4 (like `apps/RulZ-Huggingface-Manager`). Package `rulz_mo
 
 | File | Owner | What |
 | --- | --- | --- |
-| `rulz_model_library/__init__.py` | backend | `__version__ = '0.1.0'`, `APP_NAME = 'RulZ Model Library'` |
+| `rulz_model_library/__init__.py` | backend | `__version__ = '0.1.1'`, `APP_NAME = 'RulZ Model Library'` |
 | `rulz_model_library/config.py` | backend | settings, data folder, roots |
 | `rulz_model_library/headers.py` | backend | **stdlib only**: header readers, classify; imported by `wsl_agent.py` too |
 | `rulz_model_library/wsl_agent.py` | backend | **stdlib only, Python 3.8+**: runs inside WSL; scan and hash commands |
@@ -83,15 +83,32 @@ Data folder: `%APPDATA%\RulZ-Model-Library` on Windows, `~/.config/rulz-model-li
   'real_path': '...',       # resolved path; duplicates of the same real file are not duplicates
   'sha256': 'ab12...' | None,
   'hash_state': 'none' | 'queued' | 'hashing' | 'done' | 'stale' | 'error',
+  'hash_error': '',         # why the last hash failed (hash_state 'error'), else ''
   'hf': {'repo': 'org/name', 'file': 'path/in/repo', 'expected_sha256': '...', 'ok': True|False|None} | None,
   'civitai': {'model': '...', 'version': '...', 'base_model': '...', 'url': 'https://civitai.com/models/1?modelVersionId=2',
               'checked_at': 1733000000.0} | {'not_found': True, 'checked_at': ...} | None,
   'run': {'run_id': '...', 'job': '...', 'started': 1733000000.0, 'trigger_word': '...', 'arch': '...',
           'how': 'folder' | 'hash'} | None,
-  'flags': ['damaged?', 'copies differ', 'hash mismatch', 'duplicate'],  # short status words for badges
+  'flags': ['damaged?', 'copies differ', 'hash mismatch', 'duplicate'],  # short status words for badges, see below
   'actions_allowed': False,  # always False in 0.1.0; True later except under hf_cache roots
 }
 ```
+
+Flags:
+
+- `damaged?`: `header_ok` is False (the header could not be read, or the link is broken).
+- `duplicate`: the same SHA-256 on two or more different real files (`(side, real_path)`); a link and its target are
+  one file, not a duplicate.
+- `hash mismatch`: an HF cache file whose SHA-256 differs from its `expected_sha256`.
+- `copies differ`: two hashed files that look like copies of one file (same HF repo and file, or same lower-cased name,
+  size and header signature `sig`) but have different SHA-256, and are either in different sources (roots) or in
+  folders with the same parent-folder name. Same-named files in different folders of one source are not copies (the
+  Trainer's `state_000200/lora.safetensors` and `state_000805/lora.safetensors`).
+
+A broken symlink (an unfinished download) is listed with `header_ok` False, size 0 and an `error` that says the link
+points to a missing file; the hash queue skips it (there are no bytes to read), so it has no hash and no
+`hash_error`. A link to an indexed file is hashed once: the hash goes to every
+row with the same real path.
 
 Model file extensions: `.safetensors .sft .gguf .ckpt .pt .pth .bin .onnx`. `.bin`/`.pt`/`.pth` under 1 MB are
 skipped (configs, optimizer bits). Folders skipped everywhere: `.git`, `__pycache__`, `node_modules`, `.venv*`,
@@ -123,8 +140,10 @@ Base model from `ss_base_model_version`, `ss_base_model`, `modelspec.architectur
 - `ping` -> `{"ok": true, "python": "3.12.3", "home": "/home/u"}`
 - `scan <root>...` -> per model file `{"type":"file","root":r,"path","size","mtime","is_link","real_path",
   "format","header":{...}|null,"error":""}`, then `{"type":"done","count":n}`. `os.walk(followlinks=False)`.
-- `hash <path>` -> `{"type":"progress","done":bytes,"total":bytes}` at most every 0.5 s, then
-  `{"type":"hash","sha256":...,"size":...,"mtime":...}`. 8 MiB reads.
+- `hash <path>` -> `{"type":"progress","done":bytes,"total":bytes}` every 0.5 s from a heartbeat thread (so it also
+  prints while a `read()` is stuck, and a closed pipe is noticed and ends the process), then
+  `{"type":"hash","sha256":...,"size":...,"mtime":...}`. 8 MiB reads. `done` only grows when a read returns.
+- `scan` also prints `{"type":"progress","files":n}` every 0.5 s, with the files listed so far.
 - `find-comfyui` -> `{"type":"comfyui","path":"/home/u/ComfyUI"}` per `~/ComfyUI`, `/home/*/ComfyUI` that has `models/`.
 - Errors: `{"type":"error","path":p,"message":m}`; exit code 0 unless the command itself is malformed.
 
@@ -136,11 +155,30 @@ It imports `headers` from its own folder (`sys.path.insert(0, dirname(__file__))
 def distros() -> list[str]                      # `wsl -l -q`, UTF-16 decoded, NULs stripped; [] when no WSL
 def to_wsl_path(win_path: str) -> str            # C:\a b\c -> /mnt/c/a b/c
 def unc_path(distro: str, posix: str) -> str     # \\wsl.localhost\<distro>\home\u\x
-def run_agent(distro, args, on_line: Callable[[dict], None], cancel: threading.Event | None = None) -> int
+def agent_command(distro: str, args: list[str]) -> list[str]
+def run_agent(distro, args, on_line: Callable[[dict], None], cancel: threading.Event | None = None,
+              idle_timeout: float | None = None, stall_timeout: float | None = None) -> int
 ```
 
-`run_agent` runs `wsl.exe -d <distro> -- python3 <to_wsl_path(agent)> <args>` with no shell, a hidden window on
-Windows (`CREATE_NO_WINDOW`), reads stdout lines as JSON, kills the process when `cancel` is set.
+`agent_command` on Windows is `wsl.exe -d <distro> --exec python3 -B <to_wsl_path(agent)> <args>`. It uses `--exec`
+and not `--`: with `--` wsl.exe hands the line to the distro's shell, and a model file named `x $(cmd).safetensors`
+ran `cmd`. `--exec` starts `python3` directly, so file names are plain arguments. `-B` keeps `__pycache__` from being
+written into the Windows install folder. Elsewhere it is `python3 -B <agent> <args>`.
+
+`run_agent` starts that with no shell, a hidden window on Windows (`CREATE_NO_WINDOW`), reads stdout lines as JSON
+(lines that are not JSON objects are ignored), keeps the last 4 KB of stderr, and returns the exit code. It returns -1
+when it could not start (an `error` line goes to `on_line` first), when `cancel` was set (the process is killed), or
+when it killed the process for one of two timeouts (an `error` line goes to `on_line` first):
+
+- `idle_timeout`: no output at all for that many seconds ("the WSL helper stopped responding"). The helper prints a
+  heartbeat every 0.5 s, so this means the helper or its pipe is gone. 120 s for both `scan` and `hash`.
+- `stall_timeout`: the progress did not grow for that many seconds ("the WSL helper stopped reading (no progress for
+  5 minutes)"). The heartbeat goes on while `read()` is stuck on a dead drive, so it does not count; progress is the
+  `done` (hash) or `files` (scan) of a progress line, and any line that is not a progress line (a file, an error) also
+  counts as progress. 300 s for `hash` (`hashing.WSL_STALL_TIMEOUT`), 600 s for `scan` (`scan.WSL_STALL_TIMEOUT`; one
+  header read never takes minutes). A stalled hash is an error result, not retried.
+
+On a nonzero exit code `on_line` also gets `{"type":"stderr","code":n,"message":<last lines of stderr>}`.
 
 ## `sources.py`
 
@@ -158,6 +196,16 @@ is `stale` when they differ). Table `civitai(sha256 PK, json, checked_at)`. Tabl
 roots_json)`. A finished scan of a root deletes rows of that root not seen in it (rows only: files are never
 touched).
 
+Table `meta(k TEXT PRIMARY KEY, v TEXT)` holds one key: `wsl_distro`, the distro the WSL rows were scanned in
+(`get_meta`, `set_meta`). `delete_side(side)` drops all rows of one side, `count_side(side)` counts them.
+
+`upsert_file` keeps an existing hash and marks it `stale` when the size or mtime changed (back to `done` when they
+match again). `set_hash(side, real_path, sha256, size, mtime) -> keys` stores the hash on every row that is that real
+file and whose current size and mtime are the ones the hash was made at; it is one statement,
+`UPDATE ... RETURNING key` (SQLite 3.35+, `index.USE_RETURNING`), so the returned keys are exactly the rows that took
+the hash. On older SQLite it runs the same as one `BEGIN IMMEDIATE` transaction. `set_hash_error` stores the message
+(300 characters) as `hash_error` with state `error`.
+
 ## `runs.py`
 
 Reads RulZ AI Trainer run records: `*.json` in `<trainer dir>/output/_history/` (and the history folder set in the
@@ -174,9 +222,14 @@ Cached in the index; a cached answer is reused for 30 days.
 ## `hashing.py`
 
 One background worker thread, one file at a time, smallest first. Windows files hashed in-process (8 MiB reads),
-WSL files through `run_agent(... 'hash' ...)`. Pause, resume and cancel. Before hashing, re-check size and mtime;
-after hashing, store with the size/mtime it was made at. When an HF blob hash differs from its expected SHA-256 the
-file gets the `hash mismatch` flag. Logs to `app.log`.
+WSL files through `run_agent(... 'hash' ...)`. Pause, resume and cancel (`cancel()` drops the queue and stops the file being
+hashed; `wait_idle(timeout)` waits for the worker to end). Before hashing, re-check size and mtime; after hashing,
+store with the size/mtime it was made at. When an HF blob hash differs from its expected SHA-256 the file gets the
+`hash mismatch` flag. A file that cannot be hashed (missing, changed while hashed, unreadable, helper stalled) gets
+state `error` and the reason in `hash_error`, and is tried again by the next *Hash all*. A WSL job takes the distro
+and the `gen` number (a counter the Library bumps whenever the WSL rows are dropped) when it starts; a result is
+stored only when both are still current, so a hash made for one distro never lands on a row of another (also after
+A -> B -> A). Logs to `app.log`.
 
 ## `service.py`: `class Library` (the UI calls only this)
 
@@ -185,14 +238,15 @@ class Library:
     def __init__(self, settings: Settings | None = None, data_dir: Path | None = None): ...
     # settings and roots
     def settings(self) -> Settings
-    def save_settings(self, s: Settings) -> None
+    def save_settings(self, s: Settings) -> None        # ValueError when a distro change cannot stop the scan
     def roots(self) -> list[Root]
     def detect_roots(self) -> list[Root]                 # fresh detection, not saved
-    def add_root(self, side: Side, path: str, label: str = '') -> Root   # ValueError when it does not exist
+    def add_root(self, side: Side, path: str, label: str = '') -> Root   # ValueError: missing, or overlaps a root
     def remove_root(self, root_id: str) -> None          # forgets the root and its index rows only
     def wsl_distros(self) -> list[str]
     # scanning (background thread; starts hashing afterwards when hash_auto)
     def rescan(self, root_ids: list[str] | None = None) -> None
+    def cancel_scan(self) -> None       # stops a running scan; the root being scanned counts as incomplete
     def scan_status(self) -> dict   # {'running','root','files','errors':[str],'finished_at'}
     # reading
     def files(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
@@ -209,14 +263,44 @@ class Library:
     # lookups
     def civitai_lookup(self, key: str) -> dict           # updates the record; raises when not hashed yet
     def civitai_lookup_all(self) -> None                 # background
+    def civitai_status(self) -> dict                     # {'running','done','total','errors'}
     # helpers for the UI
     def open_folder(self, key: str) -> None   # Explorer at the file (WSL files through unc_path)
     def windows_path(self, key: str) -> str   # what Copy path copies (UNC path for WSL files)
     def close(self) -> None
 ```
 
+### Rules the Library keeps
+
+**Roots must not overlap.** A file row has one root, so two roots on the same side that are the same folder, or one
+inside the other, would take each other's files. `add_root` refuses them with a `ValueError` ("already in the list",
+"inside X, which is already scanned", "contains X, which is already scanned"; Windows paths compare case-insensitively,
+a Windows folder is never inside a WSL one), and `detect_roots` leaves out detected folders that overlap a listed one
+or an earlier detected one.
+
+**A scan** (`rescan`) runs in one background thread over the enabled roots. A root's rows that the scan did not see are
+dropped only when the whole root was seen: not cancelled, no error, and for WSL the agent's `done` line arrived.
+Otherwise the old rows stay. Unchanged Windows files (same size and mtime, good header) reuse the stored header.
+`scan_status()['errors']` holds the first 50 problems. After a scan the runs are linked and, with `hash_auto`, hashing
+starts.
+
+**Changing the WSL distro** (`save_settings` with a different `wsl_distro`): the WSL rows and hashes belong to the
+distro they were scanned in, kept in the index's `meta` as `wsl_distro`. When the explicit distro differs from it,
+`save_settings` (1) sets a "changing" flag, so no scan or hash job starts meanwhile, (2) cancels the running scan and
+the hash queue and waits for both to stop (at most `service.DISTRO_CHANGE_WAIT` = 30 s; if they do not, it puts the old
+value back into the settings object and raises `ValueError('Could not change the distro while a scan is running; try
+again')`), (3) drops the WSL rows (rows only), stores the new distro and saves the settings as one step, (4) starts a
+rescan when rows were dropped or a scan was cancelled and roots exist. It can take that long: the UI calls it off the
+event loop. With `wsl_distro == ''` (auto), the distro found at the start of a scan is compared with the stored one at
+that point (`_sync_wsl_rows`, the only place a scan or hash job syncs). A scan or hash job for a distro that is no
+longer current writes nothing (the `gen` counter, as for hashing).
+
+**Locks.** `Library._lock` guards small in-memory state only and is never held while waiting for SQLite (the scan
+thread holds SQLite's write lock while it takes `_lock`); distro changes are serialized by their own locks.
+
 All methods are safe to call from NiceGUI handlers (no long work on the caller's thread; long work runs in the
-background and is read back through the `*_status` methods).
+background and is read back through the `*_status` methods). The one exception is `save_settings` with a different
+WSL distro, which can wait up to 30 s (see above).
 
 ## UI (0.1.0)
 
@@ -231,6 +315,8 @@ settings) and tabs:
 - **Problems:** damaged headers, copies that differ, HF hash mismatches, with the plain note that files are only
   reported, never removed, and may be damaged copies.
 - **Settings:** roots (detected and added, with on/off and *Add folder* for Windows or WSL), WSL distro, auto hash,
-  Civitai auto lookup (says that only the SHA-256 is sent), theme.
+  Civitai auto lookup (says that only the SHA-256 is sent), theme. The distro dropdown is filled when the background
+  distro lookup finishes (it is polled while the list is empty and on each visit to the tab), and goes back to the
+  saved value when a change is refused.
 
 Design: the RulZ design guide's tokens, applied the way HF Manager's `ui/theme.py` does (copy and adapt it).

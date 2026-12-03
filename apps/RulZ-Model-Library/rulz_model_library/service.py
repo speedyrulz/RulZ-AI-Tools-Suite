@@ -24,6 +24,7 @@ __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'duplicate')
 COMMIT_EVERY = 200
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
+DISTRO_CHANGE_WAIT = 30.0  # how long a distro change waits for the running scan and hash job to stop
 
 
 def _norm_path(side: str, path: str) -> str:
@@ -62,14 +63,21 @@ class Library:
         config.setup_logging(self._dir)
         self._settings = settings if settings is not None else config.load_settings(self._dir)
         self._index = Index(config.index_path(self._dir))
+        # _lock guards the small in-memory state and is never held while waiting for SQLite (the scan thread holds
+        # SQLite's write lock while it takes _lock in emit). _change_lock serializes distro changes (it is held
+        # while they wait for the scan to stop); _distro_lock makes "drop the WSL rows and store the distro" one step.
         self._lock = threading.RLock()
+        self._change_lock = threading.Lock()
+        self._distro_lock = threading.RLock()
+        self._changing = False  # a distro change is under way: no scan or hash job may start
         self._distro_cache: str | None = None
         self._distros_cache: tuple[float, list[str]] = (0.0, [])
         self._distros_busy = False
         self._distros_asked = False
         self._wsl_gen = 0  # bumped whenever the WSL rows are dropped; a running scan checks it
         self._setting_distro = self._settings.wsl_distro
-        self._hash = HashQueue(self._index, self._distro, on_done=None, on_idle=self._after_hashing)
+        self._hash = HashQueue(self._index, self._distro, on_done=None, on_idle=self._after_hashing,
+                               gen=lambda: self._wsl_gen)
         self._scan_cancel = threading.Event()
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
@@ -88,22 +96,71 @@ class Library:
         return self._settings
 
     def save_settings(self, s: Settings) -> None:
+        """Save the settings. A different WSL distro first stops the running scan and hash queue (the WSL rows
+        belong to the distro they were scanned in), then drops the WSL rows, stores the distro and rescans. Raises
+        ValueError (the settings stay as they were) when the scan does not stop in time. Can take a while in that
+        case: call it off the UI loop."""
+        new = s.wsl_distro
+        with self._lock:
+            seen = self._setting_distro
+            scanning = self._scan['running']
+        if new != seen and new:
+            stored = self._index.get_meta('wsl_distro')  # not under _lock: SQLite may make us wait
+            if stored != new and (stored is not None or scanning or self._index.count_side('wsl')):
+                self._switch_distro(s, seen)
+                return
         with self._lock:
             # The UI edits the settings object in place, so compare with the last value seen, not with the object.
-            if s.wsl_distro != self._setting_distro:
-                self._distro_cache = None
-                self._setting_distro = s.wsl_distro
+            if new != self._setting_distro:
+                self._distro_cache = None  # '' (auto) is looked at when the next scan starts
+                self._setting_distro = new
             self._settings = s
             config.save_settings(s, self._dir)
-            if s.wsl_distro:  # an explicit choice is known now; 'auto' is looked at when the next scan starts
-                self._sync_wsl_rows(s.wsl_distro)
+
+    def _switch_distro(self, s: Settings, seen: str) -> None:
+        with self._change_lock:
+            with self._lock:
+                self._changing = True
+                was_running = bool(self._scan['running'])
+                if was_running:
+                    self._scan_cancel.set()
+            try:
+                self._hash.cancel()
+                deadline = time.monotonic() + DISTRO_CHANGE_WAIT
+                stopped = self._wait_scan_stopped(deadline) and \
+                    self._hash.wait_idle(max(0.0, deadline - time.monotonic()))
+                if not stopped:
+                    s.wsl_distro = seen  # the UI edits the live object: put the old value back
+                    raise ValueError('Could not change the distro while a scan is running; try again')
+                with self._distro_lock:
+                    removed = self._sync_wsl_rows(s.wsl_distro)
+                    with self._lock:
+                        self._distro_cache = None
+                        self._setting_distro = s.wsl_distro
+                        self._settings = s
+                        config.save_settings(s, self._dir)
+            finally:
+                with self._lock:
+                    self._changing = False
+        if (removed or was_running) and s.roots:
+            self.rescan()
+
+    def _wait_scan_stopped(self, deadline: float) -> bool:
+        while True:
+            with self._lock:
+                if not self._scan['running']:
+                    return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
     def _sync_wsl_rows(self, distro: str) -> int:
         """The WSL rows (and their hashes) belong to the distro they were scanned in. When the distro in use is
-        another one, drop all WSL rows (rows only, never files) so the next scan rebuilds them. Returns how many."""
+        another one, drop all WSL rows (rows only, never files) so the next scan rebuilds them. Returns how many.
+        Called by a distro change and at the start of a scan, both under _distro_lock."""
         if not distro:
             return 0
-        with self._lock:
+        with self._distro_lock:
             stored = self._index.get_meta('wsl_distro')
             if stored == distro:
                 return 0
@@ -241,7 +298,7 @@ class Library:
 
     def rescan(self, root_ids: list[str] | None = None) -> None:
         with self._lock:
-            if self._scan['running'] or self._closed:
+            if self._scan['running'] or self._closed or self._changing:
                 return
             self._scan.update(running=True, root='', files=0, errors=[])
             self._scan_cancel.clear()
@@ -254,7 +311,6 @@ class Library:
             return s
 
     def _scan_worker(self, root_ids: list[str] | None) -> None:
-        started_hash = False
         try:
             roots = [r for r in self._settings.roots if r.enabled and (not root_ids or r.id in root_ids)]
             distro, gen = '', self._wsl_gen
@@ -298,18 +354,18 @@ class Library:
                     log.warning('scan of %s was not complete; rows kept', root.id)
             self._index.finish_scan(scan_id)
             self._relink()
-            started_hash = self._settings.hash_auto and not self._scan_cancel.is_set()
+            if self._settings.hash_auto and not self._scan_cancel.is_set():
+                # still marked running: a distro change that waits for this scan sees the hash job start too
+                try:
+                    self._start_hash(None)
+                except Exception:
+                    log.exception('could not start hashing')
         except Exception as e:
             log.exception('scan failed')
             self._scan['errors'].append('scan failed: %s' % e)
         finally:
             with self._lock:
                 self._scan.update(running=False, root='', finished_at=time.time())
-        if started_hash:
-            try:
-                self._hash.start(None)
-            except Exception:
-                log.exception('could not start hashing')
 
     # ------------------------------------------------------------------ reading
 
@@ -481,7 +537,12 @@ class Library:
     # ------------------------------------------------------------------ hashing
 
     def start_hashing(self, keys: list[str] | None = None) -> None:
-        self._sync_wsl_rows(self._settings.wsl_distro or self._distro_cache or '')  # known values only: no blocking
+        self._start_hash(keys)
+
+    def _start_hash(self, keys: list[str] | None) -> None:
+        with self._lock:
+            if self._closed or self._changing:  # a distro change is under way: its rescan hashes afterwards
+                return
         self._hash.start(keys)
 
     def pause_hashing(self) -> None:

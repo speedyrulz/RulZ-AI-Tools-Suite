@@ -468,3 +468,44 @@ def test_register_pages_smoke() -> None:
             await user.should_see('Select a model file')
 
     asyncio.run(_run())
+
+
+def test_settings_distro_dropdown_follows_the_background_list_and_reverts_a_refused_change() -> None:
+    async def _run() -> None:
+        lib = FakeLibrary()
+        listed: list[str] = []
+        lib.wsl_distros = lambda: list(listed)  # type: ignore[method-assign]
+        async with user_simulation() as user:
+            theme.setup()
+            holder: dict[str, Any] = {}
+
+            @ui.page('/')
+            def _p() -> None:
+                holder['look'] = theme.PageLook(lib)
+                tab = settings_tab.SettingsTab(lib, holder['look'])
+                holder['tab'] = tab
+                holder['client'] = ui.context.client
+                tab.build()
+
+            await user.open('/')
+            tab = holder['tab']
+            holder['client'].__enter__()
+            assert list(tab._distro_select.options) == ['']  # the lookup has not finished
+            assert tab._distro_timer is not None
+            listed.extend(['Ubuntu', 'Debian'])  # the background lookup arrives
+            tab._poll_distros()
+            assert list(tab._distro_select.options) == ['', 'Ubuntu', 'Debian']
+            assert tab._distro_timer is None  # no more polling once the list is there
+            assert not any(c[0] == 'save_settings' for c in lib.calls)  # refreshing the options saved nothing
+            # a change the library refuses: the dropdown goes back to what is saved and nothing is stored
+            def refuse(s: Any) -> None:
+                s.wsl_distro = ''
+                raise ValueError('Could not change the distro while a scan is running; try again')
+
+            lib.save_settings = refuse  # type: ignore[method-assign]
+            tab._distro_select.value = 'Debian'
+            await tab._save_wsl_distro('Debian')
+            assert (tab._distro_select.value or '') == '' and lib.settings().wsl_distro == ''
+            holder['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
