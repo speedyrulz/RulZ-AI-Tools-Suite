@@ -488,13 +488,9 @@ if HAS_TRITON:
                                  (256, 128, 64, 8, 3), (64, 128, 64, 4, 4), (128, 64, 64, 4, 4),
                                  (64, 256, 32, 4, 4), (128, 128, 128, 8, 2)]:
             out.append(triton.Config({"BM": bm, "BK": bk, "BN": bn, "GROUP_M": 8}, num_warps=w, num_stages=s))
-        # the best per Krea 2 shape in scripts/bench_i8_grad.py on an RTX 5090 (2026-12-02; every config bit-identical):
-        # one 1 MP step's grad_x GEMMs 216.7 -> 203.3 ms, at 4096 tokens 216.1 -> 195.9 ms
-        for bm, bk, bn, g, w, s in [(128, 64, 64, 8, 4, 3), (128, 64, 64, 4, 4, 4), (128, 128, 128, 16, 4, 2),
-                                    (128, 128, 32, 16, 4, 5), (128, 128, 64, 4, 4, 3), (128, 256, 128, 8, 8, 3),
-                                    (128, 128, 128, 4, 4, 2), (128, 256, 128, 16, 8, 3), (256, 128, 64, 16, 8, 3),
-                                    (256, 128, 128, 16, 8, 2)]:
-            out.append(triton.Config({"BM": bm, "BK": bk, "BN": bn, "GROUP_M": g}, num_warps=w, num_stages=s))
+        # K3 sweep (scripts/bench_i8_grad.py, RTX 5090, 2026-12-02): the best config per Krea 2 shape would cut one
+        # 1 MP step's grad_x GEMMs 216.7 -> 203.3 ms (~1% of a step), measured through raw launches, not through
+        # autotune; not added, since every extra config costs autotune time at the start of each run
         return out
 
     # Keyed on a power-of-two bucket of M (M_KEY), not on M: training sees many token counts and must not re-tune
