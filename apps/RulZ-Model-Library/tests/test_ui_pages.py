@@ -42,6 +42,7 @@ class FakeSettings:
     roots: list[FakeRoot] = field(default_factory=list)
     hash_auto: bool = True
     civitai_auto: bool = False
+    holding_days: int = 30
 
 
 class FakeLibrary:
@@ -182,6 +183,49 @@ class FakeLibrary:
             'errors': [],
         }
         self.calls: list[tuple[str, Any]] = []
+        self._act: dict[str, Any] = {'running': False, 'op': '', 'name': '', 'phase': '', 'done': 0, 'total': 0,
+                                     'message': '', 'error': '', 'error_code': '', 'last': None}
+        self._held: list[dict[str, Any]] = []
+        self.plan: dict[str, Any] = {'ok': True, 'refusal': '', 'target': '', 'cross': False, 'needs_hash': False,
+                                     'warnings': [],
+                                     'files': [{'path': '/x/a.safetensors', 'size': 100, 'model': True}]}
+        self.refuse_start = ''
+
+    def plan_action(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
+                    entry: str = '') -> dict[str, Any]:
+        self.calls.append(('plan_action', (op, key, new_name, root_id, folder, entry)))
+        return dict(self.plan)
+
+    def _start(self, op: str, *args: Any) -> None:
+        if self.refuse_start:
+            raise ValueError(self.refuse_start)
+        self.calls.append((op, args))
+        self._act.update(running=True, op=op, name='x')
+
+    def rename(self, key: str, new_name: str) -> None:
+        self._start('rename', key, new_name)
+
+    def move(self, key: str, root_id: str, folder: str) -> None:
+        self._start('move', key, root_id, folder)
+
+    def delete(self, key: str) -> None:
+        self._start('delete', key)
+
+    def restore(self, entry: str, new_name: str = '') -> None:
+        self._start('restore', entry, new_name)
+
+    def empty(self, entries: list[str]) -> None:
+        self._start('empty', list(entries))
+
+    def held(self) -> list[dict[str, Any]]:
+        self.calls.append(('held', None))
+        return list(self._held)
+
+    def action_status(self) -> dict[str, Any]:
+        return dict(self._act)
+
+    def cancel_action(self) -> None:
+        self.calls.append(('cancel_action', None))
 
     def settings(self) -> FakeSettings:
         return self._settings
@@ -430,7 +474,7 @@ def test_full_page_renders_and_interacts() -> None:
 
             # Totals line and safety messages present
             await user.should_see('3 files')
-            await user.should_see('This version changes nothing on disk: it only reads your files.')
+            await user.should_see('Delete this copy sends it to the holding folder on its drive.')
             await user.should_see("Only the file's SHA-256 is sent to civitai.com.")
 
             page = page_holder['page']

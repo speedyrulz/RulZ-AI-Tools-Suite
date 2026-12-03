@@ -24,8 +24,8 @@ class ProblemsTab:
             with ui.row().classes('w-full items-center gap-2 rz-banner info'):
                 ui.icon('info')
                 ui.label(
-                    'This version changes nothing on disk: it only reads your files. '
-                    'Files listed here are only reported, never removed, and may be damaged copies.'
+                    'Files listed here are only reported, never changed by this tab, and may be damaged copies. '
+                    'Use the Library tab to rename, move or delete one.'
                 ).classes('text-sm')
 
             self._summary = ui.label('').classes('text-xs rulz-muted')
