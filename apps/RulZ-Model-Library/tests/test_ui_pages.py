@@ -64,6 +64,8 @@ class FakeLibrary:
             ),
         ]
         self._settings = FakeSettings(roots=list(self._roots))
+        self._active_distro = 'Ubuntu'
+        self._started_with = ''
         self._records: list[dict[str, Any]] = [
             {
                 'key': 'wsl:/home/user/ComfyUI/models/loras/style_v1.safetensors',
@@ -220,6 +222,12 @@ class FakeLibrary:
 
     def wsl_distros(self) -> list[str]:
         return ['Ubuntu', 'Ubuntu-24.04']
+
+    def active_distro(self) -> str:
+        return self._active_distro
+
+    def distro_restart_needed(self) -> bool:
+        return self._settings.wsl_distro != self._started_with
 
     def rescan(self, root_ids: list[str] | None = None) -> None:
         self._scan['running'] = True
@@ -470,7 +478,7 @@ def test_register_pages_smoke() -> None:
     asyncio.run(_run())
 
 
-def test_settings_distro_dropdown_follows_the_background_list_and_reverts_a_refused_change() -> None:
+def test_settings_distro_dropdown_follows_the_background_list_saves_a_copy_and_shows_the_restart_note() -> None:
     async def _run() -> None:
         lib = FakeLibrary()
         listed: list[str] = []
@@ -497,15 +505,26 @@ def test_settings_distro_dropdown_follows_the_background_list_and_reverts_a_refu
             assert list(tab._distro_select.options) == ['', 'Ubuntu', 'Debian']
             assert tab._distro_timer is None  # no more polling once the list is there
             assert not any(c[0] == 'save_settings' for c in lib.calls)  # refreshing the options saved nothing
-            # a change the library refuses: the dropdown goes back to what is saved and nothing is stored
+            # a change the library cannot save: the dropdown goes back to what is saved
             def refuse(s: Any) -> None:
-                s.wsl_distro = ''
-                raise ValueError('Could not change the distro while a scan is running; try again')
+                raise ValueError('disk full')
 
+            real_save = lib.save_settings
             lib.save_settings = refuse  # type: ignore[method-assign]
-            tab._distro_select.value = 'Debian'
-            await tab._save_wsl_distro('Debian')
+            tab._distro_select.value = 'Debian'  # the dropdown's own change handler runs
+            await asyncio.sleep(0.5)
             assert (tab._distro_select.value or '') == '' and lib.settings().wsl_distro == ''
+            assert tab._distro_note.visible is False
+            # a saved change: the live settings object is not edited in place, and the restart note appears
+            live = lib.settings()
+            lib.save_settings = real_save  # type: ignore[method-assign]
+            await tab._save_wsl_distro('Debian')
+            assert live.wsl_distro == '' and lib.settings().wsl_distro == 'Debian' and lib.settings() is not live
+            assert tab._distro_note.visible is True
+            assert 'Restart RulZ Model Library to use this distro.' in tab._distro_note.text
+            # back to the distro in use: the note goes away
+            await tab._save_wsl_distro('')
+            assert tab._distro_note.visible is False
             holder['client'].__exit__(None, None, None)
 
     asyncio.run(_run())

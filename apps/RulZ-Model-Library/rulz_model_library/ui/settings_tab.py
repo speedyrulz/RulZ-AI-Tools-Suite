@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from typing import Any
 
@@ -29,6 +30,7 @@ class SettingsTab:
         self._distro_timer: Any = None
         self._distro_ticks = 0
         self._syncing_distro = False
+        self._distro_note: Any = None
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
         self._theme_toggle: Any = None
@@ -78,7 +80,7 @@ class SettingsTab:
                     ui.icon('terminal').classes('rz-sec-icon')
                     with ui.column().classes('gap-0'):
                         ui.label('WSL distro').classes('rz-title')
-                        ui.label('Distro used to scan and hash WSL folders. Auto-detect picks the distro holding ComfyUI, or the default distro.') \
+                        ui.label('Distro used to scan and hash WSL folders. Auto-detect picks the distro holding ComfyUI, or the default distro. It is read once at start.') \
                             .classes('text-xs rulz-muted')
                 distro_options = self._distro_options(settings, distros)
                 self._distro_select = ui.select(
@@ -92,6 +94,10 @@ class SettingsTab:
                     # in when it arrives
                     self._distro_ticks = 0
                     self._distro_timer = ui.timer(1.0, self._poll_distros)
+                self._distro_note = ui.label('Restart RulZ Model Library to use this distro.') \
+                    .classes('text-xs rz-accent')
+                self._distro_note.set_visibility(False)
+                self._show_distro_note()
 
             # Hashing & Civitai
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -287,23 +293,22 @@ class SettingsTab:
         if distro == (s.wsl_distro or ''):
             return
         try:
-            # a different distro waits for the running scan to stop (up to 30 s): off the UI loop
-            await run.io_bound(self._apply_distro, s, distro)
-        except ValueError as exc:
-            notify_error(str(exc))
-            self._show_saved_distro()  # the change was refused: the dropdown goes back to what is saved
-            return
+            # The distro in use never changes while the app runs: the choice is only saved, and takes effect on the
+            # next start. Save a copy so the settings object the rest of the app reads is not edited in place.
+            await run.io_bound(self.library.save_settings, dataclasses.replace(s, wsl_distro=distro))
         except Exception as exc:
             notify_error(f'Could not save the WSL distro: {exc}')
             self._show_saved_distro()
             return
         notify_ok('WSL distro saved.')
-        if self.on_roots_changed:  # a different distro drops the WSL rows: the lists must reload
-            self.on_roots_changed()
+        self._show_distro_note()
 
-    def _apply_distro(self, s: Any, distro: str) -> None:
-        s.wsl_distro = distro
-        self.library.save_settings(s)
+    def _show_distro_note(self) -> None:
+        """Show the restart note while the saved distro is not the one this process was started with."""
+        if self._distro_note is None:
+            return
+        needed = getattr(self.library, 'distro_restart_needed', None)
+        self._distro_note.set_visibility(bool(needed()) if callable(needed) else False)
 
     def _show_saved_distro(self) -> None:
         if self._distro_select is None:

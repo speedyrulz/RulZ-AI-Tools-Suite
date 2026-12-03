@@ -226,10 +226,9 @@ WSL files through `run_agent(... 'hash' ...)`. Pause, resume and cancel (`cancel
 hashed; `wait_idle(timeout)` waits for the worker to end). Before hashing, re-check size and mtime; after hashing,
 store with the size/mtime it was made at. When an HF blob hash differs from its expected SHA-256 the file gets the
 `hash mismatch` flag. A file that cannot be hashed (missing, changed while hashed, unreadable, helper stalled) gets
-state `error` and the reason in `hash_error`, and is tried again by the next *Hash all*. A WSL job takes the distro
-and the `gen` number (a counter the Library bumps whenever the WSL rows are dropped) when it starts; a result is
-stored only when both are still current, so a hash made for one distro never lands on a row of another (also after
-A -> B -> A). Logs to `app.log`.
+state `error` and the reason in `hash_error`, and is tried again by the next *Hash all*. A WSL job asks the Library
+for the distro (which waits for startup to finish) and uses it for the whole job: the distro never changes while the
+app runs, so a hash cannot land on a row of another distro. Logs to `app.log`.
 
 ## `service.py`: `class Library` (the UI calls only this)
 
@@ -238,12 +237,14 @@ class Library:
     def __init__(self, settings: Settings | None = None, data_dir: Path | None = None): ...
     # settings and roots
     def settings(self) -> Settings
-    def save_settings(self, s: Settings) -> None        # ValueError when a distro change cannot stop the scan
+    def save_settings(self, s: Settings) -> None        # a new wsl_distro is stored in settings.json only
     def roots(self) -> list[Root]
     def detect_roots(self) -> list[Root]                 # fresh detection, not saved
     def add_root(self, side: Side, path: str, label: str = '') -> Root   # ValueError: missing, or overlaps a root
     def remove_root(self, root_id: str) -> None          # forgets the root and its index rows only
     def wsl_distros(self) -> list[str]
+    def active_distro(self) -> str                       # the WSL distro in use ('' = none); fixed until restart
+    def distro_restart_needed(self) -> bool              # saved wsl_distro differs from the one this run started with
     # scanning (background thread; starts hashing afterwards when hash_auto)
     def rescan(self, root_ids: list[str] | None = None) -> None
     def cancel_scan(self) -> None       # stops a running scan; the root being scanned counts as incomplete
@@ -284,23 +285,28 @@ Otherwise the old rows stay. Unchanged Windows files (same size and mtime, good 
 `scan_status()['errors']` holds the first 50 problems. After a scan the runs are linked and, with `hash_auto`, hashing
 starts.
 
-**Changing the WSL distro** (`save_settings` with a different `wsl_distro`): the WSL rows and hashes belong to the
-distro they were scanned in, kept in the index's `meta` as `wsl_distro`. When the explicit distro differs from it,
-`save_settings` (1) sets a "changing" flag, so no scan or hash job starts meanwhile, (2) cancels the running scan and
-the hash queue and waits for both to stop (at most `service.DISTRO_CHANGE_WAIT` = 30 s; if they do not, it puts the old
-value back into the settings object and raises `ValueError('Could not change the distro while a scan is running; try
-again')`), (3) drops the WSL rows (rows only), stores the new distro and saves the settings as one step, (4) starts a
-rescan when rows were dropped or a scan was cancelled and roots exist. It can take that long: the UI calls it off the
-event loop. With `wsl_distro == ''` (auto), the distro found at the start of a scan is compared with the stored one at
-that point (`_sync_wsl_rows`, the only place a scan or hash job syncs). A scan or hash job for a distro that is no
-longer current writes nothing (the `gen` counter, as for hashing).
+**The WSL distro is fixed for the life of the process.** When the `Library` is constructed, a background "startup"
+thread resolves the distro once: `Settings.wsl_distro` when set, else auto-detect (`sources.pick_distro`: the distro
+holding ComfyUI, else the default one; `wsl.exe -l` can take seconds, hence the thread). Still on that thread, before
+any WSL job may run, it compares the distro with the one stored in the index's `meta` table (`wsl_distro`): when they
+differ (or none is stored and WSL rows exist) it deletes all `side='wsl'` rows (rows only, never files) and stores the
+new name; then it sets the `_ready` event. Every WSL job waits for `_ready` first: a scan when it reaches its first WSL
+root (Windows roots do not wait), a WSL hash, `add_root` of a WSL folder, and `detect_roots` (which looks in the
+distro in use). If no distro resolves (no WSL), WSL roots are reported as "WSL is not available" by scans and nothing
+is dropped. `active_distro()` returns the result (read only, '' until resolved or when there is none). The resolved
+distro never changes while the process runs, so there is no generation token, no cancel-and-wait and no live switch.
+
+`save_settings` with a different `wsl_distro` only writes `settings.json`; the rows, the index and the distro in use are
+untouched. The Settings tab saves a copy of the settings with the new value (never edits the live object in place) and
+shows "Restart RulZ Model Library to use this distro." beside the dropdown while `distro_restart_needed()` is true; the
+new distro is read at the next start.
 
 **Locks.** `Library._lock` guards small in-memory state only and is never held while waiting for SQLite (the scan
-thread holds SQLite's write lock while it takes `_lock`); distro changes are serialized by their own locks.
+thread holds SQLite's write lock while it takes `_lock`).
 
 All methods are safe to call from NiceGUI handlers (no long work on the caller's thread; long work runs in the
-background and is read back through the `*_status` methods). The one exception is `save_settings` with a different
-WSL distro, which can wait up to 30 s (see above).
+background and is read back through the `*_status` methods). `add_root` of a WSL folder and `detect_roots` wait for
+the startup thread (a few seconds at most, once): the UI calls them off the event loop.
 
 ## UI (0.1.0)
 
@@ -316,7 +322,7 @@ settings) and tabs:
   reported, never removed, and may be damaged copies.
 - **Settings:** roots (detected and added, with on/off and *Add folder* for Windows or WSL), WSL distro, auto hash,
   Civitai auto lookup (says that only the SHA-256 is sent), theme. The distro dropdown is filled when the background
-  distro lookup finishes (it is polled while the list is empty and on each visit to the tab), and goes back to the
-  saved value when a change is refused.
+  distro lookup finishes (it is polled while the list is empty and on each visit to the tab) and goes back to the
+  saved value when saving fails; a saved choice that is not the distro in use shows the restart note.
 
 Design: the RulZ design guide's tokens, applied the way HF Manager's `ui/theme.py` does (copy and adapt it).

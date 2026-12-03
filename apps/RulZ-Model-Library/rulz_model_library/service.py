@@ -2,6 +2,7 @@
 its own data folder (settings.json, index.sqlite, app.log)."""
 from __future__ import annotations
 
+import dataclasses
 import logging
 import ntpath
 import os
@@ -24,7 +25,6 @@ __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'duplicate')
 COMMIT_EVERY = 200
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
-DISTRO_CHANGE_WAIT = 30.0  # how long a distro change waits for the running scan and hash job to stop
 
 
 def _norm_path(side: str, path: str) -> str:
@@ -64,20 +64,18 @@ class Library:
         self._settings = settings if settings is not None else config.load_settings(self._dir)
         self._index = Index(config.index_path(self._dir))
         # _lock guards the small in-memory state and is never held while waiting for SQLite (the scan thread holds
-        # SQLite's write lock while it takes _lock in emit). _change_lock serializes distro changes (it is held
-        # while they wait for the scan to stop); _distro_lock makes "drop the WSL rows and store the distro" one step.
+        # SQLite's write lock while it takes _lock in emit).
         self._lock = threading.RLock()
-        self._change_lock = threading.Lock()
-        self._distro_lock = threading.RLock()
-        self._changing = False  # a distro change is under way: no scan or hash job may start
-        self._distro_cache: str | None = None
         self._distros_cache: tuple[float, list[str]] = (0.0, [])
         self._distros_busy = False
         self._distros_asked = False
-        self._wsl_gen = 0  # bumped whenever the WSL rows are dropped; a running scan checks it
-        self._setting_distro = self._settings.wsl_distro
-        self._hash = HashQueue(self._index, self._distro, on_done=None, on_idle=self._after_hashing,
-                               gen=lambda: self._wsl_gen)
+        # The WSL distro is fixed for the life of the process: the startup thread resolves it once and syncs the
+        # index to it; every WSL job waits for that (_ready). A new choice in the settings takes effect on restart.
+        self._boot_settings = dataclasses.replace(self._settings)  # what the startup thread resolves from
+        self._started_with = self._settings.wsl_distro  # the setting this process was started with
+        self._active = ''
+        self._ready = threading.Event()
+        self._hash = HashQueue(self._index, self._wsl_distro, on_done=None, on_idle=self._after_hashing)
         self._scan_cancel = threading.Event()
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
@@ -85,6 +83,7 @@ class Library:
         self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0}
         self._closed = False
         self._init_thread: threading.Thread | None = None
+        threading.Thread(target=self._startup, name='ml-startup', daemon=True).start()
         self._refresh_distros()  # fills the cache in the background; wsl.exe -l can take seconds
         if not self._settings.roots:
             self._init_thread = threading.Thread(target=self._first_start, name='ml-first-start', daemon=True)
@@ -96,81 +95,53 @@ class Library:
         return self._settings
 
     def save_settings(self, s: Settings) -> None:
-        """Save the settings. A different WSL distro first stops the running scan and hash queue (the WSL rows
-        belong to the distro they were scanned in), then drops the WSL rows, stores the distro and rescans. Raises
-        ValueError (the settings stay as they were) when the scan does not stop in time. Can take a while in that
-        case: call it off the UI loop."""
-        new = s.wsl_distro
+        """Save the settings. A different wsl_distro is stored in settings.json only: the distro in use never
+        changes while the app runs (see active_distro / distro_restart_needed)."""
         with self._lock:
-            seen = self._setting_distro
-            scanning = self._scan['running']
-        if new != seen and new:
-            stored = self._index.get_meta('wsl_distro')  # not under _lock: SQLite may make us wait
-            if stored != new and (stored is not None or scanning or self._index.count_side('wsl')):
-                self._switch_distro(s, seen)
-                return
-        with self._lock:
-            # The UI edits the settings object in place, so compare with the last value seen, not with the object.
-            if new != self._setting_distro:
-                self._distro_cache = None  # '' (auto) is looked at when the next scan starts
-                self._setting_distro = new
             self._settings = s
             config.save_settings(s, self._dir)
 
-    def _switch_distro(self, s: Settings, seen: str) -> None:
-        with self._change_lock:
-            with self._lock:
-                self._changing = True
-                was_running = bool(self._scan['running'])
-                if was_running:
-                    self._scan_cancel.set()
-            try:
-                self._hash.cancel()
-                deadline = time.monotonic() + DISTRO_CHANGE_WAIT
-                stopped = self._wait_scan_stopped(deadline) and \
-                    self._hash.wait_idle(max(0.0, deadline - time.monotonic()))
-                if not stopped:
-                    s.wsl_distro = seen  # the UI edits the live object: put the old value back
-                    raise ValueError('Could not change the distro while a scan is running; try again')
-                with self._distro_lock:
-                    removed = self._sync_wsl_rows(s.wsl_distro)
-                    with self._lock:
-                        self._distro_cache = None
-                        self._setting_distro = s.wsl_distro
-                        self._settings = s
-                        config.save_settings(s, self._dir)
-            finally:
-                with self._lock:
-                    self._changing = False
-        if (removed or was_running) and s.roots:
-            self.rescan()
+    # ------------------------------------------------------------------ the WSL distro (fixed per process)
 
-    def _wait_scan_stopped(self, deadline: float) -> bool:
-        while True:
-            with self._lock:
-                if not self._scan['running']:
-                    return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.05)
+    @staticmethod
+    def _auto_distro(settings: Settings) -> str:
+        return sources.pick_distro(settings)
 
-    def _sync_wsl_rows(self, distro: str) -> int:
+    def _startup(self) -> None:
+        """Resolve the distro once, then make the index match it, before any WSL job may run."""
+        try:
+            distro = self._started_with or self._auto_distro(self._boot_settings)
+            if distro:
+                self._sync_wsl_rows(distro)
+            self._active = distro or ''
+            log.info('WSL distro in use: %s', self._active or '(none)')
+        except Exception:
+            log.exception('resolving the WSL distro failed')
+        finally:
+            self._ready.set()
+
+    def _sync_wsl_rows(self, distro: str) -> None:
         """The WSL rows (and their hashes) belong to the distro they were scanned in. When the distro in use is
-        another one, drop all WSL rows (rows only, never files) so the next scan rebuilds them. Returns how many.
-        Called by a distro change and at the start of a scan, both under _distro_lock."""
-        if not distro:
-            return 0
-        with self._distro_lock:
-            stored = self._index.get_meta('wsl_distro')
-            if stored == distro:
-                return 0
-            removed = 0
+        another one, drop all WSL rows (rows only, never files) so the next scan rebuilds them."""
+        stored = self._index.get_meta('wsl_distro')
+        if stored != distro:
             if stored is not None or self._index.count_side('wsl'):
                 removed = self._index.delete_side('wsl')
-                self._wsl_gen += 1
                 log.info('WSL distro is now %s (was %s): dropped %d WSL rows', distro, stored, removed)
             self._index.set_meta('wsl_distro', distro)
-            return removed
+
+    def _wsl_distro(self) -> str:
+        """The distro in use. Waits for the startup thread: every WSL job calls this first."""
+        self._ready.wait()
+        return self._active
+
+    def active_distro(self) -> str:
+        """The distro this process uses for WSL folders ('' when there is none, or it is not resolved yet)."""
+        return self._active
+
+    def distro_restart_needed(self) -> bool:
+        """True when the saved wsl_distro setting differs from the one this process was started with."""
+        return self._settings.wsl_distro != self._started_with
 
     def roots(self) -> list[Root]:
         return list(self._settings.roots)
@@ -178,7 +149,13 @@ class Library:
     def detect_roots(self) -> list[Root]:
         """Default folders that exist, minus those that overlap a folder already listed or an earlier detected one."""
         kept: list[Root] = []
-        for r in sources.detect_roots(self._settings):
+        distro = self._wsl_distro()  # waits for the startup thread: WSL detection must use the distro in use
+        found = sources.detect_roots(dataclasses.replace(self._settings, wsl_distro=distro) if distro
+                                     else self._settings)
+        for r in found:
+            if r.side == 'wsl' and not distro:
+                continue
+
             if find_overlap(r.side, r.path, list(self._settings.roots) + kept) is None:
                 kept.append(r)
             else:
@@ -224,7 +201,7 @@ class Library:
                 raise ValueError('That folder does not exist: %s' % path)
         else:
             path = posixpath.normpath(path.replace('\\', '/'))
-            distro = self._distro()
+            distro = self._wsl_distro()
             if not distro:
                 raise ValueError('WSL is not available.')
             if not path.startswith('/'):
@@ -277,17 +254,6 @@ class Library:
                 log.exception('could not save the detected folders')
         self.rescan()
 
-    def _distro(self) -> str:
-        if self._settings.wsl_distro:
-            return self._settings.wsl_distro
-        with self._lock:
-            cached = self._distro_cache
-        if cached is None:
-            cached = sources.pick_distro(self._settings)
-            with self._lock:
-                self._distro_cache = cached
-        return cached
-
     # ------------------------------------------------------------------ scanning
 
     def cancel_scan(self) -> None:
@@ -298,7 +264,7 @@ class Library:
 
     def rescan(self, root_ids: list[str] | None = None) -> None:
         with self._lock:
-            if self._scan['running'] or self._closed or self._changing:
+            if self._scan['running'] or self._closed:
                 return
             self._scan.update(running=True, root='', files=0, errors=[])
             self._scan_cancel.clear()
@@ -313,11 +279,7 @@ class Library:
     def _scan_worker(self, root_ids: list[str] | None) -> None:
         try:
             roots = [r for r in self._settings.roots if r.enabled and (not root_ids or r.id in root_ids)]
-            distro, gen = '', self._wsl_gen
-            if any(r.side == 'wsl' for r in roots):
-                distro = self._distro()  # once per scan
-                self._sync_wsl_rows(distro)
-                gen = self._wsl_gen
+            distro: str | None = None  # looked up when the first WSL root comes: Windows roots do not wait
             scan_id = self._index.begin_scan([r.id for r in roots])
             errors: list[str] = self._scan['errors']
             for root in roots:
@@ -327,9 +289,10 @@ class Library:
                     self._scan['root'] = root.id
                 count = {'n': 0}
 
+                if root.side == 'wsl' and distro is None:
+                    distro = self._wsl_distro()
+
                 def emit(rec: dict, root=root) -> None:
-                    if root.side == 'wsl' and self._wsl_gen != gen:
-                        return  # the distro changed under this scan: its rows are from the old one
                     self._index.upsert_file(rec, scan_id, commit=False)
                     count['n'] += 1
                     if count['n'] % COMMIT_EVERY == 0:
@@ -338,10 +301,8 @@ class Library:
                         self._scan['files'] += 1
 
                 try:
-                    complete = scan.scan_root(root, distro if root.side == 'wsl' else '', emit, errors,
+                    complete = scan.scan_root(root, (distro or '') if root.side == 'wsl' else '', emit, errors,
                                               self._scan_cancel, known=self._index.get)
-                    if root.side == 'wsl' and self._wsl_gen != gen:
-                        complete = False
                 except Exception as e:
                     log.exception('scanning %s failed', root.id)
                     errors.append('%s: %s' % (root.label, e))
@@ -355,7 +316,6 @@ class Library:
             self._index.finish_scan(scan_id)
             self._relink()
             if self._settings.hash_auto and not self._scan_cancel.is_set():
-                # still marked running: a distro change that waits for this scan sees the hash job start too
                 try:
                     self._start_hash(None)
                 except Exception:
@@ -541,7 +501,7 @@ class Library:
 
     def _start_hash(self, keys: list[str] | None) -> None:
         with self._lock:
-            if self._closed or self._changing:  # a distro change is under way: its rescan hashes afterwards
+            if self._closed:
                 return
         self._hash.start(keys)
 
@@ -649,7 +609,7 @@ class Library:
         if rec is None:
             raise ValueError('That file is not in the library any more.')
         if rec['side'] == 'wsl':
-            distro = self._distro()
+            distro = self._active or self._index.get_meta('wsl_distro') or ''
             return wsl.unc_path(distro, rec['path']) if distro else rec['path']
         return rec['path']
 
@@ -668,6 +628,7 @@ class Library:
 
     def close(self) -> None:
         self._closed = True
+        self._ready.set()  # jobs waiting for the distro go on (and end)
         self._scan_cancel.set()
         self._hash.close()
         self._index.close()
