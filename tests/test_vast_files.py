@@ -1029,4 +1029,38 @@ def test_the_instances_slow_note_reaches_the_pc_once_per_change():
     assert notes == [slow]
 
 def test_the_new_agent_commands_are_known_to_remote_and_short():
-    assert {"dataset-unzip", "unzip-state"} <= rr.AGENT_COMMANDS & rr.SHORT_COMMANDS
+    assert {"dataset-unzip", "unzip-state", "unzip-stop"} <= rr.AGENT_COMMANDS & rr.SHORT_COMMANDS
+
+
+def _cancel_after(n):
+    asked = []
+    return lambda: (asked.append(1), len(asked) > n)[1]
+
+
+@pytest.mark.parametrize("stop_answer", [{"name": "anna", "state": "failed", "stopped": True}, "drop", None])
+def test_a_cancelled_unzip_stops_the_one_on_the_instance_once_and_stays_a_cancel(stop_answer):
+    script = [{"state": "running", "done": 1, "size": 10}]
+    if stop_answer is not None:  # None: the script runs dry (the fake raises), as an agent that cannot answer
+        script.append(stop_answer)
+    remote = ScriptedRemote(script)
+    with pytest.raises(files.Cancelled):
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "pw",
+                                sleep=Sleeps(), cancel=_cancel_after(1))
+    assert [a[0] for a in remote.calls] == ["dataset-unzip", "unzip-stop"]
+    assert remote.calls[-1] == ("unzip-stop", "--name", "anna") and remote.configs[-1] is None
+
+
+def test_a_cancel_before_the_unzip_started_still_asks_the_instance_to_stop():
+    remote = ScriptedRemote([{"name": "anna", "state": "none", "stopped": False}])
+    with pytest.raises(files.Cancelled):
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "pw",
+                                sleep=Sleeps(), cancel=lambda: True)
+    assert remote.calls == [("unzip-stop", "--name", "anna")]
+
+
+def test_an_unzip_that_fails_on_its_own_is_not_stopped():
+    remote = ScriptedRemote([{"state": "failed", "kind": "disk", "error": "not enough disk"}])
+    with pytest.raises(files.FilesError):
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "x",
+                                sleep=Sleeps(), cancel=lambda: False)
+    assert [a[0] for a in remote.calls] == ["dataset-unzip"]

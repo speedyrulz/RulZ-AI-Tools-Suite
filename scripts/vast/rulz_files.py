@@ -761,39 +761,54 @@ def unzip_on_instance(remote, zip_rel: str, name: str, mark: str, password: str 
     note(text): the instance's own word on the unpacking while it runs (an old ZipCrypto zip that Python decrypts at
     about 1 MB/s says so, with an estimate), called when it changes. Returns
     the final state. FilesError: kind "password" (wrong password: asking again will not help), "remote" (a bad zip, no
-    disk, a refusal), "ssh", "cancelled". The password is dropped here once it was handed over."""
+    disk, a refusal), "ssh", "cancelled". A cancel also stops the unpacking there (stop_unzip, best effort: the zip
+    stays for a later Send). The password is dropped here once it was handed over."""
     check_dest(zip_rel)
     retry = _Retry(sleep, cancel)
     told = ""
-    for _ in range(restarts + 1):
-        config = json.dumps({"password": password or "", "mark": mark}).encode("utf-8")
-        _, state = retry.ask(remote, "dataset-unzip", "--zip", zip_rel, "--name", name, config=config)
-        config = b""
-        while True:
-            st = state.get("state") if isinstance(state, dict) else None
-            if st == "done":
-                password = None
+    try:
+        for _ in range(restarts + 1):
+            config = json.dumps({"password": password or "", "mark": mark}).encode("utf-8")
+            _, state = retry.ask(remote, "dataset-unzip", "--zip", zip_rel, "--name", name, config=config)
+            config = b""
+            while True:
+                st = state.get("state") if isinstance(state, dict) else None
+                if st == "done":
+                    password = None
+                    if progress:
+                        total = int(state.get("size") or 0)
+                        progress(total, total)
+                    return state
+                if st == "failed":
+                    password = None
+                    kind = "password" if state.get("kind") == "password" else "remote"
+                    raise FilesError(scrub(state.get("error") or "Unpacking the zip on the instance failed."), kind)
+                if st in ("interrupted", "none"):
+                    break
+                said = scrub(state.get("note") or "")[:300] if isinstance(state.get("note"), str) else ""
+                if note and said != told:
+                    told = said
+                    note(said)
                 if progress:
-                    total = int(state.get("size") or 0)
-                    progress(total, total)
-                return state
-            if st == "failed":
-                password = None
-                kind = "password" if state.get("kind") == "password" else "remote"
-                raise FilesError(scrub(state.get("error") or "Unpacking the zip on the instance failed."), kind)
-            if st in ("interrupted", "none"):
-                break
-            said = scrub(state.get("note") or "")[:300] if isinstance(state.get("note"), str) else ""
-            if note and said != told:
-                told = said
-                note(said)
-            if progress:
-                progress(int(state.get("done") or 0), int(state.get("size") or 0))
-            sleep(poll)
-            _check(cancel)
-            _, state = retry.ask(remote, "unzip-state", "--name", name)
-    password = None
-    raise FilesError("Unpacking the zip on the instance kept stopping: try again.", "remote")
+                    progress(int(state.get("done") or 0), int(state.get("size") or 0))
+                sleep(poll)
+                _check(cancel)
+                _, state = retry.ask(remote, "unzip-state", "--name", name)
+        password = None
+        raise FilesError("Unpacking the zip on the instance kept stopping: try again.", "remote")
+    except Cancelled:
+        password = None
+        stop_unzip(remote, name)  # the detached child there would go on and publish the dataset after all
+        raise
+
+
+def stop_unzip(remote, name: str) -> dict | None:
+    """Best effort, once: `unzip-stop` kills the instance's unpacking of datasets/<name> and removes its stage folders
+    (the zip stays there for a later Send). Never raises: a cancel must not end in a second error. Its answer, or None."""
+    try:
+        return agent_call(remote, "unzip-stop", "--name", name)[1]
+    except Exception:  # noqa: BLE001  (ssh down, an older agent without the command)
+        return None
 
 
 def fetch_tree_from_bucket(remote, upload: dict, dest: str, *, token: str | None = None, opener=None, progress=None,

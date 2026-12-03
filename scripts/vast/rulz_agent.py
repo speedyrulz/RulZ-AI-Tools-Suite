@@ -2131,10 +2131,21 @@ def system_unzip(zip_path, stage, password, progress=None, unzip="unzip", cancel
                         break
                     if progress is not None:
                         progress(min(now, total), total)
+        except BaseException:  # (a progress callback that raised, an interrupt): unzip must not live on, waitpid
+            try:  # below would wait for it forever (it may be waiting for the password, or blocked on a full pty)
+                os.killpg(pid, signal.SIGKILL)  # pty.fork's child leads its own session and process group
+            except OSError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            raise
         finally:
             secret = b""
-            _, status = os.waitpid(pid, 0)
-            os.close(fd)
+            try:
+                _, status = os.waitpid(pid, 0)
+            finally:
+                os.close(fd)
         if stopped:
             raise ZipRefused("Cancelled.", "cancelled")
         code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
@@ -2461,6 +2472,55 @@ def cmd_dataset_unzip(args) -> int:
 
 def cmd_unzip_state(args) -> int:
     show(unzip_status(unzip_name(args.name)))
+    return 0
+
+
+UNZIP_STOP_WAIT = 10.0  # seconds unzip-stop waits for a child that is starting to write its pid
+
+
+def cmd_unzip_stop(args) -> int:
+    """Stop the unpacking of datasets/<name> (the PC cancelled its Send): its child (pid and create time from the state
+    file) and what it started are killed, its stage folders in datasets/.rulz_incoming are removed. The zip below
+    models/sent stays (a later Send unpacks it again); datasets/<name> is never touched: when the child got that far,
+    the folder is complete and carries its mark ("state": "done"). Answers unzip-state's shape plus "stopped"."""
+    name = unzip_name(args.name)
+    state_path, lock_path = unzip_paths(name)
+    lock = None
+    give_up = time.time() + UNZIP_STOP_WAIT
+    while lock is None:  # dataset-unzip holds it while it starts the child: then the child's pid follows soon
+        lock = hold_lock(lock_path)
+        if lock is None:
+            if time.time() > give_up:
+                raise Refused(f"The unpacking of {name} is being started right now: try again.")
+            time.sleep(0.2)
+    stopped = False
+    with lock:
+        data = read_json(state_path)
+        while (isinstance(data, dict) and data.get("state") == "starting" and data.get("pid") is None
+               and time.time() < give_up and time.time() - (data.get("updated") or 0) < 30):
+            time.sleep(0.2)  # the child has not written its first state yet
+            data = read_json(state_path)
+        if isinstance(data, dict) and data.get("state") in ("starting", "running") and data.get("pid") is not None:
+            try:
+                proc = live_process(data["pid"], data.get("created"))
+            except ImportError:  # no psutil: nothing is killed on the pid alone
+                proc = None
+            if proc is not None:
+                kill_tree(proc)
+                try:
+                    proc.wait(timeout=10)
+                except Exception:  # noqa: BLE001  (gone already; or still going: its folders are removed anyway)
+                    pass
+                stopped = True
+            data = read_json(state_path)
+            if isinstance(data, dict) and data.get("state") in ("starting", "running"):
+                write_json(state_path, dict(data, state="failed", error="Stopped from the PC.", kind="cancelled",
+                                            updated=time.time()))
+        if INCOMING_DIR.is_dir():
+            for old in INCOMING_DIR.glob(f"{name}-*"):
+                if re.fullmatch(r"[0-9a-f]{8}(\.raw)?", old.name[len(name) + 1:]) and old.is_dir():
+                    shutil.rmtree(old, ignore_errors=True)
+    show(dict(unzip_status(name), stopped=stopped))
     return 0
 
 
@@ -3126,6 +3186,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--zip", required=True, help="the zip below models/sent/<12 hex>/; {password, mark} in the sent config")
     p.add_argument("--name", required=True, help="the dataset folder it becomes: datasets/<name>")
     p = command("unzip-state", cmd_unzip_state)
+    p.add_argument("--name", required=True)
+    p = command("unzip-stop", cmd_unzip_stop)
     p.add_argument("--name", required=True)
     p = command("watchdog", cmd_watchdog)
     p.add_argument("action", choices=("arm", "disarm", "status", "alive"))

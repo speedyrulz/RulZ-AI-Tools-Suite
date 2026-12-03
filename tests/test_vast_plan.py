@@ -199,3 +199,19 @@ def test_a_reference_in_an_unchecked_zip_is_one_clear_blocker(zipset):
     plan = plan_send({"face_refs": ["datasets/anna/face.png"]}, zipset)
     assert len(plan.blockers) == 1 and "not checked" in plan.blockers[0]["reason"]
     assert plan.blockers[0]["key"] == "face_refs"
+
+
+def test_the_planner_and_source_containing_agree_on_what_a_zip_dataset_holds(zipset):
+    hfzip.add_source("hf://datasets/me/sets/anna2.zip", "anna2", "pw", root=zipset / "datasets", check=False)
+    hfzip._update(zipset / "datasets", "anna2", size=7000, sha256="cd" * 32, commit="c" * 40)
+    paths = ["datasets/anna/sub", "datasets/anna2/x", str(zipset / "datasets" / "anna" / "face.png")]
+    for path in paths:
+        plan = plan_send({"dataset_dir": path}, zipset)
+        want = hfzip.source_containing(path, zipset / "datasets")["name"]
+        assert [(d["name"], d["kind"]) for d in plan.datasets] == [(want, "hf_zip")], path
+    other = zipset / "datasets" / "annabel"
+    other.mkdir()
+    (other / "x.png").write_bytes(b"x")
+    assert hfzip.source_containing(str(other), zipset / "datasets") is None
+    plan = plan_send({"dataset_dir": str(other)}, zipset)
+    assert [(d["name"], d["kind"]) for d in plan.datasets] == [("annabel", "folder")]

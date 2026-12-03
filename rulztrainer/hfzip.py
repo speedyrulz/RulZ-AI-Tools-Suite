@@ -57,6 +57,7 @@ BLOCK = 1024 * 1024
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 _lock = threading.RLock()
 _busy: set[str] = set()  # dataset names being fetched, and "zip:<.part path>" of the downloads under way
+_fetching: set[tuple[str, str]] = set()  # (datasets folder's _path_key, name) of each fetch_here under way: fetching()
 
 
 class ChangedHere(ValueError):
@@ -379,6 +380,42 @@ def source_for_path(path: str, root: Path | None = None) -> dict | None:
         if isinstance(entry, dict) and os.path.normcase(os.path.abspath(root / name)).rstrip("\\/") == want:
             return _view(name, entry, root, _passwords())
     return None
+
+
+def _path_key(path) -> str:
+    """One spelling of a path for comparing: absolute, links resolved, case-folded where the file system is (Windows)."""
+    return os.path.normcase(os.path.realpath(os.path.expanduser(str(path)))).rstrip("\\/")
+
+
+def holds(folder, path) -> bool:
+    """folder is path or contains it (a subfolder, a file in it); neither has to exist. The one containment rule of
+    source_containing and the Send planner (scripts/vast/rulz_plan.py)."""
+    f, p = _path_key(folder), _path_key(path)
+    return p == f or p.startswith(f + os.sep)
+
+
+def source_containing(path: str, root: Path | None = None) -> dict | None:
+    """The saved source whose dataset folder (datasets/<name>) is that path or contains it (a subfolder, a reference
+    file inside it): relative to the WebUI folder, or absolute; case-insensitive on Windows. Else None. The quick view
+    of list_sources (digests=False: no folder walk). source_for_path matches the folder itself only."""
+    root = _root(root)
+    if not path:
+        return None
+    p = Path(str(path)).expanduser()
+    if not p.is_absolute():
+        p = root.parent / p
+    for name, entry in _sources(root).items():
+        if isinstance(entry, dict) and holds(root / name, p):
+            return _view(name, entry, root, _passwords(), digests=False)
+    return None
+
+
+def fetching(root: Path | None = None) -> set[str]:
+    """The names of the sources of this datasets folder whose download or unpacking runs in this process now
+    (fetch_here's busy guard). No disk walk."""
+    key = _path_key(_root(root))
+    with _lock:
+        return {name for r, name in _fetching if r == key}
 
 
 # ---------------------------------------------------------------- adding and removing
@@ -850,10 +887,21 @@ def system_unzip(zip_path, stage, password, progress=None, unzip="unzip", cancel
                         break
                     if progress is not None:
                         progress(min(now, total), total)
+        except BaseException:  # (a progress callback that raised, an interrupt): unzip must not live on, waitpid
+            try:  # below would wait for it forever (it may be waiting for the password, or blocked on a full pty)
+                os.killpg(pid, signal.SIGKILL)  # pty.fork's child leads its own session and process group
+            except OSError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            raise
         finally:
             secret = b""
-            _, status = os.waitpid(pid, 0)
-            os.close(fd)
+            try:
+                _, status = os.waitpid(pid, 0)
+            finally:
+                os.close(fd)
         if stopped:
             raise ZipRefused("Cancelled.", "cancelled")
         code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
@@ -1103,10 +1151,12 @@ def fetch_here(name: str, root: Path | None = None, progress=None, cancel=None,
     zip, no disk, refused by Hugging Face, the same zip already downloading under another name) with a readable
     message; nothing half-unpacked is left in datasets/<name>."""
     root = _root(root)
+    mine = (_path_key(root), name)
     with _lock:
         if name in _busy:
             raise ValueError(f"{name} is already being fetched.")
         _busy.add(name)
+        _fetching.add(mine)
     try:
         return _fetch(name, root, progress, cancel, overwrite_changes)
     except ZipRefused as e:
@@ -1114,6 +1164,7 @@ def fetch_here(name: str, root: Path | None = None, progress=None, cancel=None,
     finally:
         with _lock:
             _busy.discard(name)
+            _fetching.discard(mine)
 
 
 def _fetch(name: str, root: Path, progress, cancel, overwrite_changes: bool = False) -> Path:
