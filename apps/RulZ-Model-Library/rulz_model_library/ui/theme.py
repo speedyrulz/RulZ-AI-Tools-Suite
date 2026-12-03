@@ -262,7 +262,13 @@ class PageLook:
         self.dark_mode.set_value(dark)
         if save:
             # one field, applied under the library's lock to the current settings (never edit the live object)
-            self._library.update_settings(dark=dark)
+            try:
+                self._library.update_settings(dark=dark)
+            except Exception as exc:  # the look still changes; only saving it failed
+                try:
+                    ui.notify('Could not save the theme: %s' % exc, type='warning')
+                except Exception:
+                    pass
             try:
                 app.config.dark = dark
             except Exception:

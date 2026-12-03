@@ -187,9 +187,17 @@ class HashQueue:
                     self._current_done = 0
                     self._cancel.clear()
                 row = None
+                distro = None
                 try:
                     if key.startswith('wsl:'):
-                        self._distro()  # wait for the startup (distro resolved, rows synced) before the row is read
+                        # asked once per job; waits for the startup (distro resolved, rows synced) before the row
+                        # is read. '' = no distro, cancelled or the startup did not finish: the row is skipped,
+                        # nothing is written to it (it may not be synced to the distro yet).
+                        distro = self._distro()
+                        if not distro:
+                            if not self._cancel.is_set() and not self._closed:
+                                self._error('%s: skipped, WSL is not available' % key)
+                            continue
                     if not self._closed:
                         row = self.index.get(key)  # None when the row is gone: skipped
                     if row is not None:
@@ -201,7 +209,7 @@ class HashQueue:
                             else:
                                 self._current_real = real
                     if row is not None:
-                        self._hash_one(row)
+                        self._hash_one(row, distro)
                 except Exception as e:  # one bad file must not stop the queue
                     log.exception('hashing %s failed', key)
                     self._error('%s: %s' % (key, e))
@@ -223,14 +231,14 @@ class HashQueue:
             except Exception:
                 log.exception('after-hashing hook failed')
 
-    def _hash_one(self, row: dict) -> None:
+    def _hash_one(self, row: dict, distro: str | None = None) -> None:
         side, path, real = row['side'], row['path'], row['real_path']
         log.info('hashing %s', row['key'])
         started = time.monotonic()
         if side == 'win':
             result = self._hash_windows(path)
         else:
-            result = self._hash_wsl(path, self._distro())  # the distro is fixed for the process
+            result = self._hash_wsl(path, distro if distro is not None else self._distro())
         if result is None:  # cancelled
             return
         if 'error' in result:

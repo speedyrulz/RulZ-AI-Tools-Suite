@@ -173,7 +173,7 @@ def test_detect_roots_reads_launcher_and_llm_settings(tmp_path, monkeypatch):
     hub = tmp_path / 'hfhome' / 'hub'
     hub.mkdir(parents=True)
     monkeypatch.setenv('HF_HOME', str(tmp_path / 'hfhome'))
-    monkeypatch.setattr(wsl, 'distros', lambda: [])
+    monkeypatch.setattr(wsl, 'distros', lambda *a, **k: [])
     roots = {r.id: r for r in sources.detect_roots(Settings())}
     assert roots['win-trainer'].path == str(trainer / 'output') and roots['win-trainer'].kind == 'trainer'
     assert roots['win-llm'].path == str(llm) and roots['win-llm'].kind == 'llm'
@@ -182,7 +182,7 @@ def test_detect_roots_reads_launcher_and_llm_settings(tmp_path, monkeypatch):
 
 
 def test_detect_roots_wsl_picks_distro_with_comfyui(monkeypatch):
-    monkeypatch.setattr(wsl, 'distros', lambda: ['Debian', 'Ubuntu-24.04'])
+    monkeypatch.setattr(wsl, 'distros', lambda *a, **k: ['Debian', 'Ubuntu-24.04'])
 
     def fake_run(distro, args, on_line, cancel=None, **kw):
         if distro == 'Ubuntu-24.04':
@@ -201,7 +201,7 @@ def test_detect_roots_wsl_picks_distro_with_comfyui(monkeypatch):
 
 
 def test_detect_falls_back_to_default_distro_and_survives_failures(monkeypatch):
-    monkeypatch.setattr(wsl, 'distros', lambda: ['Debian', 'Other'])
+    monkeypatch.setattr(wsl, 'distros', lambda *a, **k: ['Debian', 'Other'])
     monkeypatch.setattr(wsl, 'run_agent', lambda *a, **k: 0)
     assert sources.pick_distro(Settings()) == 'Debian'
 
@@ -216,7 +216,7 @@ def test_detect_never_lists_the_old_comfyui_install(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, 'FORBIDDEN', (str(tmp_path / 'blocked').lower(),))
     (tmp_path / 'blocked' / 'x').mkdir(parents=True)
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'blocked' / 'x'))
-    monkeypatch.setattr(wsl, 'distros', lambda: [])
+    monkeypatch.setattr(wsl, 'distros', lambda *a, **k: [])
     assert not [r for r in sources.detect_roots(Settings()) if r.kind == 'hf_cache']
 
 

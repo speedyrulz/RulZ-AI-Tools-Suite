@@ -32,6 +32,7 @@ class SettingsTab:
         self._distro_timer: Any = None
         self._distro_ticks = 0
         self._syncing_distro = False
+        self._saving_distro = False  # a distro save is in flight: the poll must not reset the dropdown meanwhile
         self._distro_note: Any = None
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
@@ -111,12 +112,12 @@ class SettingsTab:
                 self._hash_auto_switch = ui.switch(
                     'Hash new or changed files automatically after each scan',
                     value=bool(settings.hash_auto),
-                    on_change=lambda e: self._save_bool('hash_auto', bool(e.value)),
+                    on_change=lambda e: self._save_bool('hash_auto', bool(e.value), self._hash_auto_switch),
                 )
                 self._civitai_auto_switch = ui.switch(
                     'Look up hashed files on Civitai automatically',
                     value=bool(settings.civitai_auto),
-                    on_change=lambda e: self._save_bool('civitai_auto', bool(e.value)),
+                    on_change=lambda e: self._save_bool('civitai_auto', bool(e.value), self._civitai_auto_switch),
                 )
                 ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
 
@@ -170,7 +171,7 @@ class SettingsTab:
 
     def _refresh_distro_options(self) -> bool:
         """Bring the dropdown's options up to date with the library's distro list. True when the list is not empty."""
-        if self._distro_select is None:
+        if self._distro_select is None or self._saving_distro:
             return False
         settings = self.library.settings()
         distros = self.library.wsl_distros() or []
@@ -227,8 +228,14 @@ class SettingsTab:
                             color=None,
                         ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
 
-    def _toggle_root(self, root_id: str, enabled: bool) -> None:
-        self.library.set_root_enabled(root_id, enabled)
+    async def _toggle_root(self, root_id: str, enabled: bool) -> None:
+        # saved off the event loop (a locked settings.json can take a second); on failure the switch goes back
+        try:
+            await run.io_bound(self.library.set_root_enabled, root_id, enabled)
+        except Exception as exc:
+            notify_error(f'Could not save: {exc}')
+            self.refresh()  # redraws the switches from the saved settings
+            return
         if self.on_roots_changed:
             self.on_roots_changed()
 
@@ -304,14 +311,18 @@ class SettingsTab:
         s = self.library.settings()
         if distro == (s.wsl_distro or ''):
             return
+        self._saving_distro = True
         try:
             # The distro in use never changes while the app runs: the choice is only saved, and takes effect on the
             # next start. set_wsl_distro changes that one field on the current settings, under the library's lock.
             await run.io_bound(self.library.set_wsl_distro, distro)
         except Exception as exc:
+            self._saving_distro = False
             notify_error(f'Could not save the WSL distro: {exc}')
             self._show_saved_distro()
             return
+        finally:
+            self._saving_distro = False
         notify_ok('WSL distro saved.')
         self._show_distro_note()
 
@@ -333,7 +344,7 @@ class SettingsTab:
             finally:
                 self._syncing_distro = False
 
-    def _save_holding_days(self) -> None:
+    async def _save_holding_days(self) -> None:
         """Save the holding period (whole days, 0-3650); anything else is refused and the field goes back."""
         inp = self._holding_days_input
         if inp is None:
@@ -350,11 +361,24 @@ class SettingsTab:
             inp.set_value(saved)
             return
         if days != saved:
-            self.library.update_settings(holding_days=days)
-            notify_ok('Saved.')
+            await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved))
 
-    def _save_bool(self, field: str, value: bool) -> None:
-        self.library.update_settings(**{field: value})
+    async def _save_fields(self, fields: dict[str, Any], revert: Callable[[], None] | None = None) -> bool:
+        """Save settings fields off the event loop; on failure say so and put the control back."""
+        try:
+            await run.io_bound(self.library.update_settings, **fields)
+        except Exception as exc:
+            notify_error(f'Could not save: {exc}')
+            if revert is not None:
+                revert()
+            return False
+        if 'holding_days' in fields:
+            notify_ok('Saved.')
+        return True
+
+    async def _save_bool(self, field: str, value: bool, switch: Any = None) -> None:
+        if not await self._save_fields({field: value}) and switch is not None:
+            switch.set_value(bool(getattr(self.library.settings(), field, not value)))
 
     def _civitai_lookup_all(self) -> None:
         try:

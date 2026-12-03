@@ -371,16 +371,101 @@ def test_settings_holding_days_is_validated_and_saved() -> None:
             inp = tab._holding_days_input
             assert inp.value == 30
             inp.value = 7
-            tab._save_holding_days()
+            await tab._save_holding_days()
             assert lib.settings().holding_days == 7
             for bad in (-1, 4000, 2.5, None):
                 inp.value = bad
-                tab._save_holding_days()
+                await tab._save_holding_days()
                 assert lib.settings().holding_days == 7
                 assert inp.value == 7  # put back
             inp.value = 0
-            tab._save_holding_days()
+            await tab._save_holding_days()
             assert lib.settings().holding_days == 0
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_holding_tab_shows_damaged_and_orphan_entries() -> None:
+    """Fix round 1 (A6): entries without a usable journal come with no date, reason or original path."""
+    async def _run() -> None:
+        lib = FakeLibrary()
+        lib._held = [held_entry(1, state='damaged', reason='', held_at=None, expires_at=None, root_id='',
+                                problem='This entry cannot be used: the journal cannot be read.',
+                                files=[{'name': 'big.safetensors', 'orig_path': '', 'size': 10, 'present': True}]),
+                     held_entry(2, state='orphan', reason='', held_at=None, expires_at=None, root_id='',
+                                problem='This folder has no journal.',
+                                files=[{'name': 'lost.safetensors', 'orig_path': '', 'size': 1, 'present': True}])]
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            tab: holding_tab.HoldingTab = h['page'].holding_tab
+            await tab.refresh_async()
+            body = texts(tab._list_box)
+            assert 'big.safetensors' in body and 'lost.safetensors' in body
+            assert any('cannot be used' in t for t in body) and any('no journal' in t for t in body)
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_a_renamed_file_stays_selected_under_its_new_key() -> None:
+    """Fix round 1 (UI 5): the Library tab follows the file to its new key."""
+    async def _run() -> None:
+        lib = FakeLibrary()
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            page = h['page']
+            page.poll_status()  # nothing finished yet
+            page.library_tab.selected_key = WIN_KEY
+            new_key = WIN_KEY.replace('style_v1_copy', 'style_v2')
+            lib._act.update(running=False, last={'op': 'rename', 'ok': True, 'message': 'Renamed.', 'time': 9.0,
+                                                 'key': new_key, 'from_key': WIN_KEY})
+            page.poll_status()
+            assert page.library_tab.selected_key == new_key
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_settings_switches_go_back_when_saving_fails() -> None:
+    """Fix round 1 (B5): settings are saved off the event loop; a failed save puts the control back."""
+    async def _run() -> None:
+        lib = FakeLibrary()
+
+        def fail(*a: Any, **k: Any) -> None:
+            raise PermissionError('settings.json is locked')
+
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            tab = h['page'].settings_tab
+            before = [(r.id, r.enabled) for r in lib.roots()]
+            lib.set_root_enabled = fail  # type: ignore[method-assign]
+            lib.update_settings = fail  # type: ignore[method-assign]
+            rid = before[0][0]
+            await tab._toggle_root(rid, not before[0][1])
+            assert [(r.id, r.enabled) for r in lib.roots()] == before
+            switch = tab._hash_auto_switch
+            old = bool(lib.settings().hash_auto)
+            switch.value = not old  # the user flips it; the save fails
+            await tab._save_bool('hash_auto', not old, switch)
+            assert switch.value == old
+            tab._holding_days_input.value = 9
+            await tab._save_holding_days()
+            assert tab._holding_days_input.value == lib.settings().holding_days
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_holding_tab_shows_the_restore_note() -> None:
+    async def _run() -> None:
+        lib = FakeLibrary()
+        lib._held = [held_entry(1, note="Restore needs the source 'LLM' to be listed and on.")]
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            tab: holding_tab.HoldingTab = h['page'].holding_tab
+            await tab.refresh_async()
+            assert "Restore needs the source 'LLM' to be listed and on." in texts(tab._list_box)
             h['client'].__exit__(None, None, None)
 
     asyncio.run(_run())

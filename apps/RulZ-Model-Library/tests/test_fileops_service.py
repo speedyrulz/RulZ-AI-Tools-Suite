@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from rulz_model_library import config, fileops, fsops, hashing, hostcheck, sources, wsl
+from rulz_model_library import config, fileops, fsops, hashing, hostcheck, service, sources, wsl
 from rulz_model_library.config import Root, Settings
 from rulz_model_library.index import Index
 from rulz_model_library.service import Library
@@ -42,7 +42,7 @@ def hash_and_wait(lib, keys=None):
 
 @pytest.fixture(autouse=True)
 def no_real_detection(monkeypatch):
-    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: [])
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True, cancel=None: [])
 
 
 @pytest.fixture
@@ -377,11 +377,11 @@ def test_scans_and_actions_exclude_each_other(libs, tree, monkeypatch):
     gate, entered = threading.Event(), threading.Event()
     real = fileops.run_win
 
-    def slow(req, progress=None, cancel=None):
+    def slow(req, progress=None, cancel=None, notify=None):
         if req.get('op') == 'rename' and not req.get('dry_run'):
             entered.set()
             gate.wait(10)
-        return real(req, progress, cancel)
+        return real(req, progress, cancel, notify)
 
     monkeypatch.setattr(fileops, 'run_win', slow)
     lib.rename(face_key(tree), 'smile.safetensors')
@@ -531,9 +531,12 @@ class FakeAgent:
         self.path, self.data = path, data
         self.reqs = []
         self.fail_copy = None
+        self.notices = []  # partial/dir lines a failing copy prints before its error
+        self.graces = []
         monkeypatch.setattr(wsl, 'run_agent', self.run_agent)
+        monkeypatch.setattr(service, 'CLEANUP_DELAY', 0.0)
 
-    def run_agent(self, distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+    def run_agent(self, distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None, cancel_grace=0):
         if args[0] == 'scan':
             on_line({'type': 'file', 'root': '/home/u/models', 'path': self.path, 'size': len(self.data),
                      'mtime': 1733000000.5, 'is_link': False, 'real_path': self.path, 'format': 'safetensors',
@@ -547,10 +550,18 @@ class FakeAgent:
         assert args[0] == 'fileop' and len(args) == 2
         req = json.loads(args[1])
         self.reqs.append(req)
-        on_line({'type': 'result', **self.answer(req)}) if not (req['op'] == 'copy' and not req.get('dry_run')
-                                                               and self.fail_copy) else \
+        self.graces.append((req['op'], cancel_grace, req.get('cancel_on_eof')))
+        if req['op'] == 'copy' and not req.get('dry_run') and self.fail_copy:
+            for kind, path in self.notices:
+                on_line({'type': kind, 'path': path})
             on_line({'type': 'error', 'message': self.fail_copy, 'code': 'mismatch'})
+            return 0
+        on_line({'type': 'result', **self.answer(req)})
         return 0
+
+    @staticmethod
+    def win_of(mnt):
+        return mnt[5].upper() + ':' + mnt[6:].replace('/', '\\')
 
     def answer(self, req):
         op, dry = req['op'], req.get('dry_run')
@@ -569,16 +580,24 @@ class FakeAgent:
             out = {'files': [{'path': req['src'], 'target': final, 'size': len(self.data), 'model': True}],
                    'target': final, 'shared': '', 'partials': [final + '.rulz-partial-' + req['op_id']]}
             if not dry:
-                win = Path(final[5].upper() + ':' + final[6:].replace('/', '\\')) if final.startswith('/mnt/') else None
+                win = Path(self.win_of(final)) if final.startswith('/mnt/') else None
                 if win is not None:  # the "Windows end" of a WSL -> Windows copy
                     win.parent.mkdir(parents=True, exist_ok=True)
                     win.write_bytes(self.data)
-                out.update(path=final, size=req['expect_size'], mtime=1733000001.0, copied=[])
+                if req['src'].startswith('/mnt/'):  # a Windows source read through /mnt: its real files and stats
+                    src = self.win_of(req['src'])
+                    names = [src] + [p for p, _ in fsops.side_files(src)[0]]
+                    sources = [{'name': os.path.basename(p), 'size': os.stat(p).st_size,
+                                'mtime_ns': os.stat(p).st_mtime_ns, 'ino': 1, 'dev': 2} for p in names]
+                else:
+                    sources = [{'name': 'w.safetensors', 'size': len(self.data), 'mtime_ns': 1733000000500000000,
+                                'ino': 7, 'dev': 8}]
+                out.update(path=final, size=req['expect_size'], mtime=1733000001.0, copied=[], sources=sources)
             return out
         if op == 'held-list':
             return {'entries': []}
-        if op == 'cleanup-partial':
-            return {'removed': True}
+        if op in ('cleanup-partial', 'cleanup-dirs'):
+            return {'removed': True, 'left': []}
         raise AssertionError(op)
 
 
@@ -650,17 +669,36 @@ def test_windows_to_wsl_move_holds_the_windows_original(libs, monkeypatch, tree)
     assert rec['side'] == 'wsl' and rec['mtime'] == 1733000001.0 and rec['hash_state'] == 'done'
 
 
-def test_a_failed_wsl_copy_cleans_up_its_partials(libs, monkeypatch, tree):
+def test_a_failed_wsl_copy_cleans_up_only_what_it_made(libs, monkeypatch, tree):
+    """A killed helper may leave partials and folders behind: the Library removes exactly the ones the helper said
+    it created and did not remove, never every planned partial (one may have been someone else's file)."""
     fake = FakeAgent(monkeypatch)
     fake.fail_copy = 'the copy does not match'
+    dest = wsl.to_wsl_path(str(tree['b'] / 'new'))
+    mine = dest + '/w.safetensors.rulz-partial-0123456789ab'
+    fake.notices = [('dir-created', dest), ('partial-created', mine),
+                    ('partial-created', dest + '/w.json.rulz-partial-0123456789ab'),
+                    ('partial-removed', dest + '/w.json.rulz-partial-0123456789ab')]
+    lib = libs([WROOT] + roots_for(tree), wsl_distro='Ubuntu-24.04')
+    scan_and_wait(lib)
+    lib.move('wsl:' + fake.path, 'win-b', 'new')
+    st = wait_action(lib)
+    assert st['error_code'] == 'mismatch' and lib.file('wsl:' + fake.path) is not None
+    assert [r['path'] for r in fake.reqs if r['op'] == 'cleanup-partial'] == [mine]
+    assert [r['paths'] for r in fake.reqs if r['op'] == 'cleanup-dirs'] == [[dest]]
+    assert not [r for r in fake.reqs if r['op'] == 'hold' and not r.get('dry_run')]
+    assert ('copy', fileops.CANCEL_GRACE, True) in fake.graces  # a real copy can be cancelled cleanly
+
+
+def test_a_failed_wsl_copy_that_made_nothing_removes_nothing(libs, monkeypatch, tree):
+    """An exclusive-create collision (a file already had the partial's name) reports no partial: nothing is removed."""
+    fake = FakeAgent(monkeypatch)
+    fake.fail_copy = 'A file named like this copy is already there'
     lib = libs([WROOT] + roots_for(tree), wsl_distro='Ubuntu-24.04')
     scan_and_wait(lib)
     lib.move('wsl:' + fake.path, 'win-b', '')
-    st = wait_action(lib)
-    assert st['error_code'] == 'mismatch' and lib.file('wsl:' + fake.path) is not None
-    cleanups = [r for r in fake.reqs if r['op'] == 'cleanup-partial']
-    assert len(cleanups) == 1 and '.rulz-partial-' in cleanups[0]['path']
-    assert not [r for r in fake.reqs if r['op'] == 'hold' and not r.get('dry_run')]
+    wait_action(lib)
+    assert not [r for r in fake.reqs if r['op'] in ('cleanup-partial', 'cleanup-dirs')]
 
 
 def test_wsl_files_need_a_distro(libs):
