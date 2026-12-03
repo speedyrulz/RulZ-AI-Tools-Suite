@@ -4,11 +4,11 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**Version 0.11 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
-diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and
-checks the result against the original, renders sweeps
-of a merge (or of several model files) with your own ComfyUI workflow, shows them on a Results page made for
-comparing, and keeps a history of everything you merged, quantized, verified or rendered.**
+**It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes diffusion
+models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and checks the
+result against the original, renders sweeps of a merge (or of several model files) with your own ComfyUI workflow,
+shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
+rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
 
