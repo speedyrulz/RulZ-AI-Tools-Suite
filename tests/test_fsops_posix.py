@@ -340,6 +340,31 @@ class PosixFsops(unittest.TestCase):
         self.assertEqual(lines[-1].get('code'), 'cancelled')
         self.assertEqual(os.listdir(self.other), [])
 
+    # ---- review round 3
+
+    def test_r3_empty_rechecks_each_file_before_its_own_unlink(self):
+        res, _ = self.agent(dict(op='hold', path=self.model, holding=self.holding, root_id='r', reason='delete',
+                                 roots=[self.root], **self.expect(self.model)))
+        eid = res['id']
+        entry = os.path.join(self.holding, eid)
+        real = fsops._check_entry_files
+
+        def swap_after_check(j, lstat_name):
+            targets = real(j, lstat_name)
+            os.unlink(os.path.join(entry, 'face.json'))
+            self.write(os.path.join(entry, 'face.json'), b'swapped in')
+            return targets
+
+        fsops._check_entry_files = swap_after_check
+        try:
+            out = fsops.run_op(dict(op='empty', side='wsl', holding=self.holding, ids=[eid]))['results'][0]
+        finally:
+            fsops._check_entry_files = real
+        self.assertFalse(out['ok'])
+        self.assertEqual(out['code'], 'changed')
+        with open(os.path.join(entry, 'face.json'), 'rb') as f:
+            self.assertEqual(f.read(), b'swapped in')
+
     # ---- review round 2
 
     def test_agy2_drvfs_is_decided_by_the_mount_not_the_name(self):
