@@ -174,11 +174,14 @@ def _sweep_tmp(root: Path) -> None:
             shutil.rmtree(p, ignore_errors=True)
 
 
-def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dict, keep: int | None = None) -> Path:
+def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dict, keep: int | None = None,
+         rng: dict | None = None) -> Path:
     """Write `checkpoints/step-<step>/` (see the module docstring) and, with `keep`, prune to the newest `keep`
     complete checkpoints. A complete `step-<step>` that is already there is kept as it is (the same step saved twice:
     a STOP or the end of the run on a save_every step) and returned. `state` is the trainer_state.json content; the
-    step, format and time are added here."""
+    step, format and time are added here. `rng` (an rng_state() taken earlier) is saved instead of the generators'
+    state now: after an attempted step the generators have moved on, the checkpoint must hold where step `step`
+    left them."""
     root = checkpoints_dir(job_dir)
     root.mkdir(parents=True, exist_ok=True)
     final = step_dir(job_dir, step)
@@ -193,7 +196,7 @@ def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dic
         save_file(lora_set.raw_state(), str(tmp / LORA_FILE), metadata={"format": FORMAT})
         _write_json(tmp / LORA_CONFIG_FILE, _lora_config(lora_set, info))
         torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict()}, tmp / OPTIMIZER_FILE)
-        torch.save(rng_state(), tmp / RNG_FILE)
+        torch.save(rng if rng is not None else rng_state(), tmp / RNG_FILE)
         _write_json(tmp / STATE_FILE, {"format": FORMAT, **state, "step": int(step), "saved": time.time()})
         if final.exists():  # an incomplete leftover of the same step (a copy cut short): replaced
             shutil.rmtree(final)
@@ -236,6 +239,19 @@ def read_state(ckpt) -> dict:
         state = json.load(f)
     if state.get("format") != FORMAT:
         raise CheckpointError(f"checkpoint {ckpt} has format {state.get('format')!r}, this trainer reads {FORMAT}")
+    return state
+
+
+def update_state(ckpt, **fields) -> dict:
+    """Add or change fields of a complete checkpoint's trainer_state.json, written whole (temporary file, then
+    replaced: the folder never lacks its completeness marker). Returns the new state."""
+    from rulzllm.common.atomic import writing
+
+    ckpt = Path(ckpt)
+    state = read_state(ckpt)
+    state.update(fields)
+    with writing(ckpt / STATE_FILE) as tmp:
+        _write_json(Path(tmp), state)
     return state
 
 

@@ -9,7 +9,8 @@ import pytest
 
 from rulzllm import checkpoint as ckptio
 from rulzllm import train
-from test_train_support import (assert_same_tensors, lora_tensors, make_cfg, status, stop_at, trainer_state)
+from test_train_support import (assert_same_tensors, fake_gpu_calibration, lora_tensors, make_cfg, model_copy,
+                                status, stop_at, trainer_state)
 
 K = 3  # stop after this step: inside the warmup (4 steps) and inside the first epoch
 
@@ -103,17 +104,17 @@ def test_resume_may_change_block_swap(tmp_path, tiny_model_dir, re_jsonl):
     assert trainer_state(ckptio.step_dir(job, 5))["config"]["memory"]["block_swap"] == 1
 
 
-def test_resume_kept_count_recorded_or_configured(tmp_path, tiny_model_dir, re_jsonl):
-    """keep_blocks auto on resume keeps the recorded count (no new measurement); a number in the new config wins,
-    even when vram_limit_gb changed too."""
+def test_resume_kept_count_recorded_or_configured(tmp_path, tiny_model_dir, re_jsonl, monkeypatch):
+    """keep_blocks auto on resume keeps the count auto recorded (no new measurement); a number in the new config
+    wins, even when vram_limit_gb changed too."""
+    calls = fake_gpu_calibration(monkeypatch, kept=2)
     job = tmp_path / "job"
     base = dict(train={"max_steps": 4, "eval_every": 0})
-    first = make_cfg(job, tiny_model_dir, re_jsonl, memory={"keep_blocks": 2}, **base)
-    assert train.run(first, on_step=stop_at(1))["state"] == "stopped"
     auto = make_cfg(job, tiny_model_dir, re_jsonl, memory={"keep_blocks": "auto"}, **base)
+    assert train.run(auto, on_step=stop_at(1))["state"] == "stopped" and calls == [0]
     assert train.run(auto, resume=True, on_step=stop_at(2))["state"] == "stopped"
     st = status(job)
-    assert st["kept_blocks"] == 2 and st["kept_source"] == "recorded" and st["calibration"] is None
+    assert calls == [0] and st["kept_blocks"] == 2 and st["kept_source"] == "recorded"
     assert trainer_state(ckptio.step_dir(job, 2))["kept_blocks"] == 2
     one = make_cfg(job, tiny_model_dir, re_jsonl, memory={"keep_blocks": 1, "vram_limit_gb": 14.8}, **base)
     res = train.run(one, resume=True)
@@ -121,6 +122,33 @@ def test_resume_kept_count_recorded_or_configured(tmp_path, tiny_model_dir, re_j
     assert res["state"] == "done" and res["kept_blocks"] == 1
     assert st["kept_blocks"] == 1 and st["kept_source"] == "config"
     assert st["vram_limit"] == {"limit_gb": 14.8, "applied": False}  # recorded; the CPU has nothing to cap
+
+
+def test_resume_from_a_number_to_auto_calibrates(tmp_path, tiny_model_dir, re_jsonl, monkeypatch):
+    """A count the stopped run was given as a number is not one auto measured: keep_blocks auto measures again."""
+    job = tmp_path / "job"
+    base = dict(train={"max_steps": 3, "eval_every": 0})
+    assert train.run(make_cfg(job, tiny_model_dir, re_jsonl, memory={"keep_blocks": 2}, **base),
+                     on_step=stop_at(1))["state"] == "stopped"
+    calls = fake_gpu_calibration(monkeypatch, kept=1)
+    res = train.run(make_cfg(job, tiny_model_dir, re_jsonl, memory={"keep_blocks": "auto"}, **base), resume=True)
+    assert res["state"] == "done" and calls == [1] and res["kept_blocks"] == 1
+    assert status(job)["kept_source"] == "calibrated"
+    assert "to be calibrated again (memory.keep_blocks 2 -> auto)" in (job / "train.log").read_text(encoding="utf-8")
+
+
+def test_resume_refused_on_another_device_kind_or_dtype(tmp_path, tiny_model_dir, re_jsonl):
+    import torch
+
+    job, cfg = _stopped_run(tmp_path, tiny_model_dir, re_jsonl)
+    before = _snapshot(job)
+    with pytest.raises(train.ResumeRefused, match="trained on cpu in float32, this run is cpu in bfloat16"):
+        train.run(cfg, resume=True, dtype=torch.bfloat16)
+    assert _snapshot(job) == before
+    ckptio.update_state(ckptio.step_dir(job, 2), device="cuda:0", dtype="bfloat16")  # as a GPU run records it
+    with pytest.raises(train.ResumeRefused, match=r"trained on cuda in bfloat16, this run is cpu in float32 \(device "
+                                                  r"cuda \(cuda:0\) -> cpu \(cpu\); dtype bfloat16 -> float32\)"):
+        train.run(cfg, resume=True)
 
 
 def test_resume_refused_when_the_loss_head_changed(tmp_path, tiny_model_dir, re_jsonl):
@@ -131,6 +159,95 @@ def test_resume_refused_when_the_loss_head_changed(tmp_path, tiny_model_dir, re_
     with pytest.raises(train.ResumeRefused, match=r'memory\.loss: "chunked" -> "liger"'):
         train.run(liger, resume=True)
     assert _snapshot(job) == before
+
+
+def test_resume_refused_when_the_model_weights_changed(tmp_path, tiny_model_dir, re_jsonl):
+    """A weight shard replaced under the same name between stop and resume: the LoRA was trained on the old weights."""
+    from safetensors.torch import load_file, save_file
+
+    model = model_copy(tmp_path / "model", tiny_model_dir)
+    job, cfg = _stopped_run(tmp_path, model, re_jsonl)
+    base = trainer_state(ckptio.step_dir(job, 2))["base"]
+    assert base["kind"] == "local" and base["base_format"] == "bf16" and base["path"] == str(model)
+    assert set(base["shards"]) == {"model.safetensors"} and len(base["shards"]["model.safetensors"]["sha256"]) == 64
+    tensors = load_file(str(model / "model.safetensors"))
+    name = "model.layers.0.mlp.down_proj.weight"
+    tensors[name] = tensors[name] * 1.01
+    save_file(tensors, str(model / "model.safetensors"), metadata={"format": "pt"})
+    before = _snapshot(job)
+    with pytest.raises(train.ResumeRefused, match=r"the model weights changed: model\.safetensors \(sha256"):
+        train.run(cfg, resume=True)
+    assert _snapshot(job) == before
+
+
+def test_resume_with_dropout_is_bit_identical(tmp_path, tiny_model_dir, re_jsonl):
+    """With dropout every step draws from torch's generator: the checkpoint's rng.pt must put it back exactly."""
+    model = model_copy(tmp_path / "model", tiny_model_dir, attention_dropout=0.2)
+    over = dict(train={"max_steps": 5, "eval_every": 2})
+    whole = train.run(make_cfg(tmp_path / "whole", model, re_jsonl, **over))
+    plain = train.run(make_cfg(tmp_path / "plain", tiny_model_dir, re_jsonl, **over))
+    assert whole["losses"] != plain["losses"]  # the dropout really draws
+    job = tmp_path / "split"
+    cfg = make_cfg(job, model, re_jsonl, **over)
+    assert train.run(cfg, on_step=stop_at(2))["state"] == "stopped"
+    res = train.run(cfg, resume=True)
+    assert res["losses"] == whole["losses"] and res["held_out"] == whole["held_out"]
+    assert_same_tensors(lora_tensors(ckptio.step_dir(job, 5)), lora_tensors(ckptio.step_dir(tmp_path / "whole", 5)))
+
+
+def _press_ctrl_c(monkeypatch, method: str, times: int = 1):
+    """Trainer.<method> gets `times` Ctrl+C (SIGINT to this process) at its start, then runs as usual."""
+    real = getattr(train.Trainer, method)
+    pressed = []
+
+    def wrapped(self, *a, **k):
+        if not pressed:
+            pressed.append(True)
+            for _ in range(times):
+                signal.raise_signal(signal.SIGINT)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(train.Trainer, method, wrapped)
+    return pressed
+
+
+@pytest.mark.parametrize("method,phase", [("prepare_data", "preparing the data"), ("load_model", "loading the model"),
+                                          ("calibrate_kept", "calibrating"),
+                                          ("evaluate", "measuring the step-0 held-out loss")])
+def test_ctrl_c_before_training_stops_cleanly_with_nothing_saved(tmp_path, tiny_model_dir, re_jsonl, monkeypatch,
+                                                                  method, phase):
+    before = signal.getsignal(signal.SIGINT)
+    pressed = _press_ctrl_c(monkeypatch, method)
+    job = tmp_path / "job"
+    res = train.run(make_cfg(job, tiny_model_dir, re_jsonl, train={"max_steps": 3}))
+    assert pressed and res["state"] == "stopped" and res["step"] == 0 and res["checkpoint"] is None
+    st = status(job)
+    assert st["state"] == "stopped" and st["error"] is None and st["step"] == 0
+    assert f"Ctrl+C while {phase}: stopped before training, nothing was saved" == st["stop_reason"]
+    assert not (job / "checkpoints").exists() and not (job / "export").exists()
+    assert f"stopping once {phase} is done" in (job / "train.log").read_text(encoding="utf-8")
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_ctrl_c_during_the_export_finishes_it_then_stops(tmp_path, tiny_model_dir, re_jsonl, monkeypatch):
+    _press_ctrl_c(monkeypatch, "export")
+    job = tmp_path / "job"
+    res = train.run(make_cfg(job, tiny_model_dir, re_jsonl, train={"max_steps": 2, "eval_every": 0}))
+    assert res["state"] == "stopped" and res["step"] == 2 and res["exports"] == {"peft": "export/peft"}
+    st = status(job)
+    assert st["state"] == "stopped" and st["stop_reason"] == "Ctrl+C during the export (finished first)"
+    assert (job / "export" / "peft" / "adapter_model.safetensors").is_file() and ckptio.list_steps(job) == [2]
+
+
+def test_second_ctrl_c_aborts_at_once(tmp_path, tiny_model_dir, re_jsonl, monkeypatch):
+    before = signal.getsignal(signal.SIGINT)
+    _press_ctrl_c(monkeypatch, "calibrate_kept", times=2)
+    job = tmp_path / "job"
+    with pytest.raises(KeyboardInterrupt):
+        train.run(make_cfg(job, tiny_model_dir, re_jsonl, train={"max_steps": 3}))
+    st = status(job)
+    assert st["state"] == "stopped" and "interrupted" in st["error"] and not (job / "checkpoints").exists()
+    assert signal.getsignal(signal.SIGINT) is before
 
 
 def test_resume_needs_a_checkpoint_and_a_fresh_run_refuses_old_ones(tmp_path, tiny_model_dir, re_jsonl):

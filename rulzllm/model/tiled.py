@@ -39,7 +39,9 @@ class _TiledMixin:
         outs = []
         grad = torch.is_grad_enabled()
         for i in range(0, n, tile):
-            sl = [t.narrow(dim, i, min(tile, n - i)) for t in (x, *rest)]
+            # contiguous: a slice along the sequence of a [B > 1, S, H] input is a strided view, and blocks that
+            # flatten with .view(-1, H) (Qwen3.6's sparse MoE block) refuse strided views
+            sl = [t.narrow(dim, i, min(tile, n - i)).contiguous() for t in (x, *rest)]
             out = checkpoint(orig, self, *sl, use_reentrant=False) if grad else orig(self, *sl)
             if not isinstance(out, torch.Tensor):
                 raise TypeError(f"tile_mlp: {type(self).__name__} returns {type(out).__name__}, not one tensor; "

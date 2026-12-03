@@ -98,6 +98,60 @@ def test_hidden_states_is_the_normed_decoder_output(tiny_tokenizer):
     assert abs(s.item() / n - out.loss.item()) <= 1e-5 * out.loss.item()
 
 
+def test_lm_head_only_lora_on_a_frozen_decoder(tiny_tokenizer):
+    """lm_head-only targets: the hidden states carry no gradient, the head's factors do. The loss and the factors'
+    gradients equal a plain full computation, and the backward keeps only each chunk's input rows (every chunk is
+    checkpointed), never a [rows, vocab] logits tensor."""
+    from rulzllm.model import inject_lora, loss_sum
+
+    from test_model_common import lora_cfg, randomize
+
+    vocab, chunk = len(tiny_tokenizer), 8
+    model = tiny_model(vocab)
+    ls = inject_lora(model, lora_cfg(targets=["lm_head"]), Info())
+    randomize(ls, seed=6)
+    head = ls.layers["lm_head"]
+    hidden = torch.randn(2, 37, 64, generator=torch.Generator().manual_seed(2))  # no grad: frozen decoder
+    labels = _batch(vocab)
+
+    packed = []
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: packed.append(tuple(t.shape)) or t, lambda t: t):
+        got, n = loss_sum(model, Info(), hidden, labels, loss="chunked", chunk=chunk)
+    ga, gb = torch.autograd.grad(got, [head.lora_A, head.lora_B])
+    ref, n_ref = _reference(model, hidden, labels)  # model.lm_head is the LoRA-wrapped head: full logits at once
+    ra, rb = torch.autograd.grad(ref, [head.lora_A, head.lora_B])
+    assert n == n_ref and abs(got.item() - ref.item()) <= TOL * abs(ref.item())
+    assert (ga - ra).abs().max() <= TOL * ra.abs().max() and (gb - rb).abs().max() <= TOL * rb.abs().max()
+    assert packed and max(int(torch.Size(s).numel()) for s in packed) <= chunk * 64, packed
+    assert not any(vocab in s for s in packed)
+
+
+def test_adapted_head_never_goes_to_liger(tiny_tokenizer, monkeypatch):
+    """With an lm_head LoRA the loss never hands Liger a merged weight: it takes the chunked path, even where Liger
+    could run (Liger is faked as usable here)."""
+    import importlib
+
+    from rulzllm.model import inject_lora
+
+    from test_model_common import lora_cfg, randomize
+
+    L = importlib.import_module("rulzllm.model.loss")
+    calls = []
+    monkeypatch.setattr(L, "liger_usable", lambda h: (True, "ok"))
+    monkeypatch.setattr(L, "liger_ce_sum", lambda *a, **k: calls.append(1) or torch.zeros(()))
+    vocab = len(tiny_tokenizer)
+    model = tiny_model(vocab)
+    hidden, labels = torch.randn(1, 12, 64), _batch(vocab, b=1, s=12)
+    L.loss_sum(model, Info(), hidden, labels, loss="liger")
+    assert calls == [1]  # a plain head goes to Liger
+    ls = inject_lora(model, lora_cfg(targets=["lm_head", "q_proj"]), Info())
+    randomize(ls, seed=1)
+    got, _ = L.loss_sum(model, Info(), hidden, labels, loss="liger")
+    assert calls == [1]
+    ref, _ = _reference(model, hidden, labels)
+    assert abs(got.item() - ref.item()) <= TOL * abs(ref.item())
+
+
 def test_lm_head_lora_goes_through_the_loss(tiny_tokenizer):
     """An lm_head adapter (untied models) changes the loss in the chunked path, as in the model's own logits."""
     from rulzllm.model import inject_lora, loss_sum

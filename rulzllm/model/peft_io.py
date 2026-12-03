@@ -17,12 +17,21 @@ its lora_B (B' = B * scale / (lora_alpha / rank)) and use_rslora is written fals
 converts silently and is applied at 1/sqrt(r) of its strength (M0: 8.6 nats off). Only LoRA factors are written
 (PEFT would also save full copies of a targeted embedding). `exclude_modules` lists every module PEFT's suffix
 matching of target_modules would also wrap but that has no adapter (M0 fix 7a item 9).
+
+Module paths follow the layout a user gets from `AutoModelForCausalLM.from_pretrained(<base>)`, which is what PEFT,
+LLM Suite and the GGUF converter load the adapter onto. For most models that is our own layout. A Gemma 4 checkpoint
+is multimodal: we train its text class (`model.layers.N...`, loaded through key_mapping) while AutoModelForCausalLM
+builds Gemma4ForConditionalGeneration (`model.language_model.layers.N...`, plus vision / audio towers), so the export
+renames `model.` to `model.language_model.` and its exclude_modules are computed on that model's own module list
+(built on the meta device from the base config), so PEFT wraps no vision or audio module. load_peft reads both
+layouts.
 """
 from __future__ import annotations
 
 import json
 import re
 from pathlib import Path
+from typing import Callable
 
 import torch
 from safetensors import safe_open
@@ -30,10 +39,13 @@ from torch import nn
 
 from rulzllm.common.atomic import save_safetensors, writing
 
+from .load import TEXT_CLASSES
 from .lora import (LoraEmbedding, LoraLinear, LoraSet, candidate_modules, head_and_embedding_names, lora_scale,
-                   peft_extra_matches, suffix_match, wrap, _run_device)
+                   peft_extra_matches, routing_modules, suffix_match, wrap, _run_device)
 from .quantize import is_linear_like
 from .seam import tied_embeddings
+
+MM_TEXT_PREFIX = "model.language_model."  # where a multimodal checkpoint keeps the text decoder
 
 PEFT_PREFIX = "base_model.model."
 PEFT_VERSION = "0.22.0"
@@ -96,10 +108,40 @@ def _json_number(x: float) -> int | float:
     return int(x) if float(x).is_integer() else float(x)
 
 
+# ------------------------------------------------------------------------------------------------------- layout
+def to_multimodal_name(name: str) -> str:
+    """Our text-class path -> the multimodal checkpoint's path ("model.layers.3.mlp" ->
+    "model.language_model.layers.3.mlp"; lm_head stays where it is)."""
+    return MM_TEXT_PREFIX + name[len("model."):] if name.startswith("model.") else name
+
+
+def export_rename(info) -> Callable[[str], str]:
+    """How our module paths are written for this base: renamed into the multimodal layout when the base checkpoint is
+    one of the multimodal families load() reads through key_mapping (Gemma 4), unchanged otherwise."""
+    return to_multimodal_name if getattr(info, "model_type", "") in TEXT_CLASSES else (lambda n: n)
+
+
+def user_module_names(base_path) -> list[str] | None:
+    """Module paths of the model `AutoModelForCausalLM.from_pretrained(base_path)` gives a user, built from the base
+    config on the meta device (no weights read, no memory). None when the base config cannot be read."""
+    if base_path is None:
+        return None
+    try:
+        from transformers import AutoConfig, AutoModelForCausalLM
+
+        config = AutoConfig.from_pretrained(str(base_path))
+        with torch.device("meta"):
+            model = AutoModelForCausalLM.from_config(config)
+    except Exception:  # noqa: BLE001  (no config to read: fall back to our own layout)
+        return None
+    return [n for n, _ in model.named_modules() if n]
+
+
 # ------------------------------------------------------------------------------------------------------- export
 def save_peft(lora_set: LoraSet, info, base_path, out_dir) -> Path:
     """Write `out_dir`/adapter_config.json + adapter_model.safetensors (fp32 factors, plain LoRA with every layer's
-    scale folded into lora_B; see the module docstring). Each file is written whole or not at all. Returns out_dir."""
+    scale folded into lora_B; module paths in the layout AutoModelForCausalLM gives users of the base; see the module
+    docstring). Each file is written whole or not at all. Returns out_dir."""
     out = Path(out_dir)
     if not lora_set.layers:
         raise ValueError("no LoRA layers to export")
@@ -108,26 +150,39 @@ def save_peft(lora_set: LoraSet, info, base_path, out_dir) -> Path:
                     for n, m in lora_set.layers.items()):
         raise ValueError("an lm_head / embedding adapter on a tied model cannot be exported (llama.cpp refuses or "
                          "crashes on it)")
+    rename = export_rename(info)
+    ours = {name: rename(name) for name in lora_set.layers}
+    targets = sorted({n.rsplit(".", 1)[-1] for n in lora_set.layers})
+    user = user_module_names(base_path)
+    if user is not None:
+        missing = sorted(set(ours.values()) - set(user))
+        if missing:
+            raise ValueError(f"exported module paths do not exist in the base model's own layout: {missing[:5]}")
+        mine = set(ours.values())
+        exclude = [n for n in user if n not in mine and not any(n.startswith(m + ".") for m in mine)
+                   and suffix_match(n, targets)]
+    else:
+        exclude = [rename(n) for n in lora_set.peft_exclude]
     r, alpha = int(lora_set.rank), float(lora_set.alpha)
     tensors: dict[str, torch.Tensor] = {}
     rank_pattern: dict[str, int] = {}
     for name, m in lora_set.layers.items():
+        key = ours[name]
         fold = m.scale / lora_scale(m.rank, alpha, False)
         a = m.lora_A.detach().to("cpu", torch.float32).contiguous()
         b = m.lora_B.detach().to("cpu", torch.float32)
         b = (b if fold == 1.0 else b * fold).contiguous()
         if m.rank != r:
-            rank_pattern[re.escape(name)] = int(m.rank)
+            rank_pattern[re.escape(key)] = int(m.rank)
         if isinstance(m, LoraEmbedding):
-            tensors[f"{PEFT_PREFIX}{name}.lora_embedding_A"] = a
-            tensors[f"{PEFT_PREFIX}{name}.lora_embedding_B"] = b
+            tensors[f"{PEFT_PREFIX}{key}.lora_embedding_A"] = a
+            tensors[f"{PEFT_PREFIX}{key}.lora_embedding_B"] = b
         else:
-            tensors[f"{PEFT_PREFIX}{name}.lora_A.weight"] = a
-            tensors[f"{PEFT_PREFIX}{name}.lora_B.weight"] = b
-    targets = sorted({n.rsplit(".", 1)[-1] for n in lora_set.layers})
+            tensors[f"{PEFT_PREFIX}{key}.lora_A.weight"] = a
+            tensors[f"{PEFT_PREFIX}{key}.lora_B.weight"] = b
     cfg = peft_config_dict(r=r, lora_alpha=_json_number(alpha), target_modules=targets,
                            base_model_name_or_path=str(base_path) if base_path is not None else None,
-                           exclude_modules=list(lora_set.peft_exclude), rank_pattern=rank_pattern)
+                           exclude_modules=exclude, rank_pattern=rank_pattern)
     out.mkdir(parents=True, exist_ok=True)
     save_safetensors(tensors, out / WEIGHTS_FILE, metadata={"format": "pt"})
     with writing(out / CONFIG_FILE) as tmp:
@@ -161,14 +216,23 @@ def _excluded(name: str, exclude) -> bool:
     return suffix_match(name, exclude)
 
 
-def _targeted(name: str, module: nn.Module, targets, head_names: set[str]) -> bool:
+def _targeted(name: str, module: nn.Module, targets, is_head: bool) -> bool:
     """PEFT's target_modules: a string is a regex for the whole path ("all-linear" = every Linear but the output
     layer); a list matches exactly or by suffix."""
     if isinstance(targets, str):
         if targets == "all-linear":
-            return is_linear_like(module) and name not in head_names
+            return is_linear_like(module) and not is_head
         return re.fullmatch(targets, name) is not None
     return suffix_match(name, targets)
+
+
+def _file_layout(model: nn.Module, by_module: dict) -> Callable[[str], str]:
+    """Our module path -> the path an adapter file uses. A file written for a multimodal checkpoint's layout
+    (model.language_model.*, as save_peft exports Gemma 4 and as PEFT saves it on Gemma4ForConditionalGeneration)
+    loaded into our text class: renamed; otherwise the same path."""
+    ours_mm = any(n.startswith(MM_TEXT_PREFIX) for n, _ in model.named_modules())
+    file_mm = any(k.startswith(MM_TEXT_PREFIX) for k in by_module)
+    return to_multimodal_name if file_mm and not ours_mm else (lambda n: n)
 
 
 def _read_state(folder: Path) -> dict[str, torch.Tensor]:
@@ -215,16 +279,21 @@ def load_peft(model: nn.Module, folder) -> LoraSet:
         part = m.group("part").split(".")[0].replace("lora_embedding_", "lora_")
         by_module.setdefault(m.group("mod"), {})[part] = t
 
+    fname = _file_layout(model, by_module)  # our path -> the path the file uses (text or multimodal layout)
     head_names = head_and_embedding_names(model)
     names = [n for n, mod in candidate_modules(model)
-             if _targeted(n, mod, targets, head_names) and not _excluded(n, exclude)]
-    missing, extra = sorted(set(names) - set(by_module)), sorted(set(by_module) - set(names))
+             if _targeted(fname(n), mod, targets, n in head_names) and not _excluded(fname(n), exclude)]
+    selected = {fname(n) for n in names}
+    missing, extra = sorted(selected - set(by_module)), sorted(set(by_module) - selected)
     if missing or extra:
         raise ValueError(f"adapter {folder} does not fit the model: selected but not in the file {missing[:5]}, in "
                          f"the file but not selected / not a Linear or Embedding {extra[:5]}")
     if tied_embeddings(model) and head_names.intersection(names):
         raise ValueError(f"adapter has {sorted(head_names.intersection(names))} on a model whose lm_head is tied to "
                          f"its input embedding: not supported")
+    routers = sorted(routing_modules(model).intersection(names))
+    if routers:
+        raise ValueError(f"adapter has MoE routing Linears {routers[:4]}: routers are never adapted here")
 
     for p in model.parameters():
         p.requires_grad_(False)
@@ -232,10 +301,11 @@ def load_peft(model: nn.Module, folder) -> LoraSet:
     layers: dict[str, nn.Module] = {}
     with torch.no_grad():
         for name in names:
-            rank = int(pattern_value(cfg.get("rank_pattern"), name, r))
-            a_val = float(pattern_value(cfg.get("alpha_pattern"), name, alpha))
+            key = fname(name)
+            rank = int(pattern_value(cfg.get("rank_pattern"), key, r))
+            a_val = float(pattern_value(cfg.get("alpha_pattern"), key, alpha))
             w = wrap(model, name, rank, a_val, rslora, run_dev)
-            a, b = by_module[name].get("lora_A"), by_module[name].get("lora_B")
+            a, b = by_module[key].get("lora_A"), by_module[key].get("lora_B")
             if a is None or b is None:
                 raise ValueError(f"{name}: the file lacks lora_A or lora_B")
             if tuple(a.shape) != tuple(w.lora_A.shape) or tuple(b.shape) != tuple(w.lora_B.shape):

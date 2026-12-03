@@ -89,6 +89,37 @@ def test_tiled_mlp_and_kept_layers_same_gradients(model_dir, reference, keep):
     assert _max_rel(reference["grads"], grads) <= TOL
 
 
+def test_tiled_moe_block_with_a_batch_of_two(tiny_tokenizer):
+    """Qwen3.6's sparse MoE block flattens its input with .view(-1, H): with two rows, a sequence slice is a strided
+    view, so the tiles must be made contiguous. Same loss and LoRA gradients as untiled."""
+    from rulzllm.model import apply_memory, hidden_states, inject_lora, loss_sum
+
+    from test_model_common import tiny_qwen36
+
+    vocab = len(tiny_tokenizer)
+    g = torch.Generator().manual_seed(4)
+    ids = torch.randint(0, vocab, (2, 10), generator=g)
+
+    def run(model, ls):
+        model.train()
+        loss, n = loss_sum(model, Info(), hidden_states(model, ids), ids, loss="chunked", chunk=16)
+        (loss / n).backward()
+        return float(loss.detach()), {k: p.grad.detach().clone() for k, p in ls.named_parameters()}
+
+    ref = tiny_qwen36(vocab, moe=True)
+    lr = inject_lora(ref, lora_cfg(rank=4, alpha=8.0), Info())
+    randomize(lr, seed=5)
+    loss0, g0 = run(ref, lr)
+    m = tiny_qwen36(vocab, moe=True)
+    lm = inject_lora(m, lora_cfg(rank=4, alpha=8.0), Info())
+    lm.load_raw(lr.raw_state())
+    apply_memory(m, memory_cfg(tile_mlp=4), Info(vocab=vocab))
+    loss1, g1 = run(m, lm)
+    assert all(layer.mlp._rz_slices == 3 for layer in m.model.layers)  # 10 tokens in tiles of 4
+    assert abs(loss1 - loss0) <= TOL * abs(loss0)
+    assert _max_rel(g0, g1) <= TOL
+
+
 def test_eval_under_no_grad_bypasses_the_seam(model_dir, reference):
     from rulzllm.model import apply_memory, hidden_states
 

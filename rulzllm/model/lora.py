@@ -12,7 +12,8 @@ gave a 0.16 logit gap). scale = alpha / rank, or alpha / sqrt(rank) with rsLoRA.
 `targets: all-linear` = every Linear inside the decoder layers (attention, MLP, linear-attention projections); never
 lm_head or the embeddings unless listed (a list of module-name suffixes, PEFT's matching; "all-linear" may be one of
 its entries). Listing lm_head or the embedding on a tied model is refused: the head IS the embedding there, and
-llama.cpp refuses or crashes on such adapters (M0 export matrix). MoE routers are never wrapped.
+llama.cpp refuses or crashes on such adapters (M0 export matrix). MoE routing Linears (Gemma 4's router.proj,
+Qwen3.6's shared_expert_gate) are never wrapped: all-linear skips them and a target list that names them is refused.
 
 Fixes from the M0 review (contract 7a): factors are created on the base layer's device, or on the run device for a
 block-swapped layer whose frozen weights rest in RAM (item 2); PEFT's rank / alpha patterns are regexes (item 6, in
@@ -220,9 +221,25 @@ def suffix_match(name: str, keys: Iterable[str]) -> bool:
     return any(name == k or name.endswith("." + k) for k in keys)
 
 
-def _is_router(name: str) -> bool:
-    last = name.rsplit(".", 1)[-1]
-    return last == "gate" or "router" in last
+def routing_modules(model: nn.Module) -> set[str]:
+    """Paths of the Linears that route tokens in MoE layers. They are never adapted: a LoRA on a router changes
+    which experts a token reaches, and llama.cpp's converter has no place for it.
+
+    * any path component containing "router" (Gemma 4: layers.N.router.proj, nn.Linear(hidden, num_experts));
+    * `shared_expert_gate` (Qwen3.6 MoE: mlp.shared_expert_gate, nn.Linear(hidden, 1), the shared expert's gate);
+    * `gate` inside a block that has experts (Qwen3-MoE style mlp.gate when it is a Linear)."""
+    out: set[str] = set()
+    for name, m in model.named_modules():
+        if not name or not (is_linear_like(m) or isinstance(m, LORA_TYPES)):
+            continue
+        parent_name, _, leaf = name.rpartition(".")
+        if any("router" in part for part in name.split(".")) or leaf == "shared_expert_gate":
+            out.add(name)
+        elif leaf == "gate":
+            parent = model.get_submodule(parent_name) if parent_name else model
+            if hasattr(parent, "experts"):
+                out.add(name)
+    return out
 
 
 def _wrapped_inner(name: str, wrapped: Iterable[str]) -> bool:
@@ -250,13 +267,18 @@ def select_targets(model: nn.Module, targets, exclude: Iterable[str] = ()) -> li
     _, _, layers_path = find_decoder(model)
     entries = ["all-linear"] if targets == "all-linear" else list(targets)
     cands = candidate_modules(model)
+    routers = routing_modules(model)
     chosen: dict[str, None] = {}
     for entry in entries:
         if entry == "all-linear":
             hit = [n for n, m in cands if is_linear_like(m) and layer_index_of(n, layers_path) is not None
-                   and not _is_router(n)]
+                   and n not in routers]
         else:
             hit = [n for n, m in cands if suffix_match(n, [entry])]
+            bad = [n for n in hit if n in routers]
+            if bad:
+                raise ValueError(f"lora.targets entry {entry!r} selects MoE routing Linears ({', '.join(bad[:4])}"
+                                 f"{' ...' if len(bad) > 4 else ''}): routers are never adapted")
         if not hit:
             raise ValueError(f"lora.targets entry {entry!r} matches no Linear or Embedding of the model")
         chosen.update(dict.fromkeys(hit))

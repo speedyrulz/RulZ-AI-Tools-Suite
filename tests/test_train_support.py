@@ -66,6 +66,40 @@ def assert_same_tensors(a: dict, b: dict) -> None:
         assert torch.equal(a[k], b[k]), f"{k} differs (max {float((a[k] - b[k]).abs().max()):.3e})"
 
 
+def model_copy(dst: Path, tiny_model_dir: Path, **config_over) -> Path:
+    """A private copy of the tiny model folder (tests that change its files or its config.json)."""
+    import shutil
+
+    shutil.copytree(tiny_model_dir, dst)
+    if config_over:
+        cfg = json.loads((dst / "config.json").read_text(encoding="utf-8"))
+        cfg.update(config_over)
+        (dst / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    return dst
+
+
+def fake_gpu_calibration(monkeypatch, kept: int = 2) -> list[int]:
+    """Stand in for keep_blocks auto's CUDA calibration (the CPU keeps 0): it "measures" `kept` layers. Returns the
+    list of steps at which it ran."""
+    from rulzllm import train
+    from rulzllm.model import set_kept_blocks
+
+    calls: list[int] = []
+
+    def fake(self):
+        if self.cfg.memory.keep_blocks != "auto":
+            return
+        calls.append(self.step)
+        self.kept_source = "calibrated"
+        self.calibration = {"kept": kept, "reason": "stand-in for a GPU calibration"}
+        set_kept_blocks(self.mem, kept)
+        self.status.update(force=True, kept_blocks=self.mem.kept, kept_source="calibrated",
+                           calibration=self.calibration)
+
+    monkeypatch.setattr(train.Trainer, "calibrate_kept", fake)
+    return calls
+
+
 def stop_at(step: int):
     """An on_step callback that puts a STOP file into the job dir after `step`."""
     def cb(trainer, s):

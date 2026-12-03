@@ -27,6 +27,11 @@ def test_training_hash_ignores_output_settings():
     b = config.training_hash(config.from_dict({**base, "output_dir": "y", "train": {"save_every": 5}}))
     c = config.training_hash(config.from_dict({**base, "train": {"lr": 2e-4}}))
     assert a == b != c
+    # the same data in another folder, and 2 vs 2.0, do not change the hash; the data's kind does
+    moved = config.training_hash(config.from_dict({**base, "data": {"sources": ["elsewhere/a"]}, "train": {"epochs": 2}}))
+    as_float = config.training_hash(config.from_dict({**base, "train": {"epochs": 2.0}}))
+    kind = config.training_hash(config.from_dict({**base, "data": {"sources": [{"path": "a", "kind": "chat"}]}}))
+    assert moved == as_float == a != kind
 
 
 def test_status_states(tmp_path):

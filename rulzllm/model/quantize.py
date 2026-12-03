@@ -42,11 +42,22 @@ def quantized_modules(model: nn.Module) -> dict[str, quant.QuantLinear]:
     return {n: m for n, m in model.named_modules() if isinstance(m, quant.QuantLinear)}
 
 
+EXPERT_TENSORS = ("gate_up_proj", "down_proj", "gate_proj", "up_proj")
+
+
 def expert_parameters(model: nn.Module) -> list[str]:
-    """Parameters of 3 or more dims inside the decoder layers: fused routed-expert weights (MoE). M1 neither
-    quantizes nor trains them (M8)."""
+    """Fused routed-expert weights (MoE) inside the decoder layers: 3-D parameters of an `experts` module or named
+    like HF's fused expert tensors (gate_up_proj [E, 2I, H], down_proj [E, H, I]). Not every 3-D parameter is one:
+    linear attention's conv1d.weight [C, 1, K] is not. M1 neither quantizes nor trains them (M8)."""
     _, _, path = find_decoder(model)
-    return [n for n, p in model.named_parameters() if n.startswith(path + ".") and p.dim() >= 3]
+    out = []
+    for n, p in model.named_parameters():
+        if not n.startswith(path + ".") or p.dim() != 3:
+            continue
+        mod, _, leaf = n.rpartition(".")
+        if mod.rsplit(".", 1)[-1] == "experts" or ".experts." in f".{mod}." or leaf in EXPERT_TENSORS:
+            out.append(n)
+    return out
 
 
 def quantize_decoder(model: nn.Module, base_format: str, *, min_dim: int = MIN_DIM, log=None) -> int:
