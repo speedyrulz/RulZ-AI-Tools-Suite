@@ -32,6 +32,8 @@ def test_training_hash_ignores_output_settings():
     as_float = config.training_hash(config.from_dict({**base, "train": {"epochs": 2.0}}))
     kind = config.training_hash(config.from_dict({**base, "data": {"sources": [{"path": "a", "kind": "chat"}]}}))
     assert moved == as_float == a != kind
+    # the model folder's path is left out too (the trainer compares the weights themselves on resume)
+    assert config.training_hash(config.from_dict({**base, "model": {"path": "/workspace/m"}})) == a
 
 
 def test_status_states(tmp_path):

@@ -17,6 +17,7 @@ without rendering anything twice.
 """
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass
 
 IGNORE = -100
@@ -44,22 +45,35 @@ def render_ids(tokenizer, messages: list[dict], tools: list | None, *, add_gener
     return [int(x) for x in ids]
 
 
-class Renderer:
-    """Renders prefixes `messages[:n]` of one conversation, each (n, generation prompt) once."""
+def as_ids(ids) -> array:
+    """Token ids as a compact array('i') (4 bytes a token instead of a list's object per token)."""
+    return ids if isinstance(ids, array) and ids.typecode == "i" else array("i", ids)
 
-    def __init__(self, tokenizer, messages: list[dict], tools: list | None):
+
+class Renderer:
+    """Renders prefixes `messages[:n]` of one conversation as array('i') token ids, each (n, generation prompt) once.
+
+    Renders up to `cache_limit` tokens are kept for reuse (the labelling renders every assistant turn's prefix twice
+    and the long-session code re-labels a cut prefix); longer ones are returned but not kept, so a 100k-token,
+    200-turn session does not hold every long prefix in memory. None keeps everything."""
+
+    def __init__(self, tokenizer, messages: list[dict], tools: list | None, *, cache_limit: int | None = None):
         self.tokenizer = tokenizer
         self.messages = messages
         self.tools = tools
-        self._cache: dict[tuple[int, bool], list[int]] = {}
+        self.cache_limit = cache_limit
+        self._cache: dict[tuple[int, bool], array] = {}
 
-    def render(self, n: int, generation_prompt: bool = False) -> list[int]:
+    def render(self, n: int, generation_prompt: bool = False) -> array:
         """Token ids of the first `n` messages (raises TemplateError when the template refuses them)."""
         key = (n, generation_prompt)
-        if key not in self._cache:
-            self._cache[key] = render_ids(self.tokenizer, self.messages[:n], self.tools,
-                                          add_generation_prompt=generation_prompt)
-        return self._cache[key]
+        ids = self._cache.get(key)
+        if ids is None:
+            ids = as_ids(render_ids(self.tokenizer, self.messages[:n], self.tools,
+                                    add_generation_prompt=generation_prompt))
+            if self.cache_limit is None or len(ids) <= self.cache_limit:
+                self._cache[key] = ids
+        return ids
 
     def assistant_indices(self, upto: int | None = None) -> list[int]:
         """Indices of the assistant messages before `upto` (all when None)."""
@@ -76,11 +90,12 @@ class Labelled:
     turns_unstable: int   # not prefix-stable (or a prefix the template refused): left untrained
 
 
-def label_turns(renderer: Renderer, full: list[int], upto: int | None = None) -> Labelled:
+def label_turns(renderer: Renderer, full, upto: int | None = None) -> Labelled:
     """Labels for `full` (the render of messages[:upto], or of all messages): every assistant message before `upto`
     whose prefix renders (with and without the generation prompt) are exact token prefixes of `full` is trained from
     the end of the generation prompt through its end token; any other turn stays -100 and counts as unstable. The
     first label is always -100 (nothing predicts the first token)."""
+    full = as_ids(full)  # the prefix checks compare arrays with arrays (an array never equals a list)
     labels = [IGNORE] * len(full)
     trained = unstable = 0
     for i in renderer.assistant_indices(upto):

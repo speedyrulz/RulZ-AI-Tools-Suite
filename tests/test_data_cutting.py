@@ -32,12 +32,79 @@ def test_cut_at_last_fitting_turn(tiny_tokenizer):
     assert limit < full
     enc = cutting.encode_conversation(tiny_tokenizer, msgs, tools, max_tokens=limit, long_sessions="cut")
     assert enc.cut == cutting.CUT_AT_TURN and enc.full_length == full
-    assert enc.input_ids == r.render(asst[1] + 1) and len(enc.input_ids) <= limit
+    assert enc.input_ids == list(r.render(asst[1] + 1)) and len(enc.input_ids) <= limit
     assert (enc.turns_total, enc.turns_trained, enc.turns_unstable, enc.turns_cut_off) == (5, 2, 0, 3)
     assert decoded_spans(tiny_tokenizer, enc.input_ids, enc.labels) == [_turn_text(0), _turn_text(1)]
 
     r2 = cutting.encode_conversation(tiny_tokenizer, msgs, tools, max_tokens=ends[0] - 1, long_sessions="cut")
     assert isinstance(r2, cutting.Refusal) and r2.reason == cutting.REFUSE_LONG_FIRST_TURN and r2.full_length == full
+
+
+def test_cut_stops_measuring_past_the_limit(tiny_tokenizer, monkeypatch):
+    """A long session cut early does not render every later prefix: the result equals the exhaustive scan's (last
+    turn whose end fits), with far fewer renders."""
+    from rulzllm.data import cutting, template
+
+    msgs, tools = _long_re(turns=30, filler=2)
+    r = template.Renderer(tiny_tokenizer, msgs, tools)
+    asst = r.assistant_indices()
+    ends = [len(r.render(i + 1)) for i in asst]
+    limit = (ends[4] + ends[5]) // 2
+    expected_last = max(i for i, e in zip(asst, ends) if e <= limit)
+    assert expected_last == asst[4]
+    calls = []
+    real = template.render_ids
+
+    def counting(tok, m, t, **kw):
+        calls.append(len(m))
+        return real(tok, m, t, **kw)
+
+    monkeypatch.setattr(template, "render_ids", counting)
+    enc = cutting.encode_conversation(tiny_tokenizer, msgs, tools, max_tokens=limit, long_sessions="cut")
+    assert enc.input_ids == list(r.render(expected_last + 1)) and enc.turns_cut_off == len(asst) - 5
+    # full render + ends up to a few turns past the limit + the generation-prompt prefixes of the 5 kept turns
+    assert len(calls) <= 1 + (5 + cutting.CUT_LOOKAHEAD + 2) + 5 < len(asst)
+
+
+def test_cut_follows_a_shrinking_render_within_the_look_ahead(tiny_tokenizer):
+    """Qwen3 drops earlier reasoning once a new user message follows, so a later prefix can render shorter: two turns
+    overflow (A0's long reasoning is still shown), then a user message hides it and A2 fits. The cut ends at A2."""
+    from rulzllm.data import cutting, template
+
+    long_r = "the river ran past the mill " * 30
+    msgs = [{"role": "user", "content": "Find the key."},
+            {"role": "assistant", "content": "Looking.", "reasoning_content": long_r},
+            {"role": "tool", "content": "int main() { return 0; }"},
+            {"role": "assistant", "content": "Still looking.", "reasoning_content": "Next."},
+            {"role": "user", "content": "Any luck?"},
+            {"role": "assistant", "content": "Yes: ALICE.", "reasoning_content": "Found it."},
+            {"role": "user", "content": "Explain."},
+            {"role": "assistant", "content": "Because " + "the miller counted sacks " * 40}]
+    r = template.Renderer(tiny_tokenizer, msgs, None)
+    ends = {i: len(r.render(i + 1)) for i in r.assistant_indices()}
+    limit = ends[5]
+    assert ends[1] > limit and ends[3] > limit and ends[7] > limit  # A0 and A1 overflow, A2 fits, A3 overflows
+    enc = cutting.encode_conversation(tiny_tokenizer, msgs, None, max_tokens=limit, long_sessions="cut")
+    assert isinstance(enc, cutting.Encoded) and enc.cut == cutting.CUT_AT_TURN
+    assert enc.input_ids == list(r.render(6))
+    assert (enc.turns_total, enc.turns_trained, enc.turns_unstable, enc.turns_cut_off) == (4, 1, 2, 1)
+    assert decoded_spans(tiny_tokenizer, enc.input_ids, enc.labels) == [
+        "<think>\nFound it.\n</think>\n\nYes: ALICE.<|im_end|>\n"]
+
+
+def test_renderer_cache_is_bounded(tiny_tokenizer):
+    from array import array
+
+    from rulzllm.data import template
+
+    msgs, tools = _long_re(turns=4, filler=3)
+    limit = len(template.render_ids(tiny_tokenizer, msgs[:3], tools)) + 1
+    r = template.Renderer(tiny_tokenizer, msgs, tools, cache_limit=limit)
+    short = r.render(3)
+    long_ids = r.render(len(msgs))
+    assert isinstance(short, array) and short.typecode == "i" and len(short) <= limit < len(long_ids)
+    assert (3, False) in r._cache and (len(msgs), False) not in r._cache
+    assert r.render(len(msgs)) == long_ids  # rendered again, same ids
 
 
 def test_drop_refuses_long_sessions(tiny_tokenizer):

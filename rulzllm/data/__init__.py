@@ -81,11 +81,22 @@ def _int_bytes(values) -> bytes:
     return arr.tobytes()
 
 
+def _config_without_paths(cfg_data) -> dict:
+    """The data config as a dict with each source reduced to its kind. Where the files sit does not change a token
+    (sample ids use file names, and the samples' ids, tokens and labels are hashed anyway), so the same data copied to
+    a rental keeps its fingerprint; rulzllm.config.training_hash leaves the paths out the same way."""
+    data = dict(dataclasses.asdict(cfg_data) if dataclasses.is_dataclass(cfg_data) else cfg_data)
+    data["sources"] = [{"kind": s.get("kind", "auto") if isinstance(s, dict) else "auto"}
+                       for s in data.get("sources") or []]
+    return data
+
+
 def fingerprint(train: list[Sample], held_out: list[Sample], cfg_data, chat_template, *, max_tokens: int) -> str:
-    """sha256 over the data config, the limit, the chat template text and, per split in order, every sample's id,
-    input_ids and labels. Resume refuses a changed fingerprint, so a template or tokenizer change can never resume
-    silently onto different tokens. `chat_template` may be None (a tokenizer without one) or a dict of templates."""
-    data = dataclasses.asdict(cfg_data) if dataclasses.is_dataclass(cfg_data) else cfg_data
+    """sha256 over the data config (source paths left out), the limit, the chat template text and, per split in
+    order, every sample's id, input_ids and labels. Resume refuses a changed fingerprint, so a template or tokenizer
+    change can never resume silently onto different tokens, while the same files in another folder (a rental) still
+    resume. `chat_template` may be None (a tokenizer without one) or a dict of templates."""
+    data = _config_without_paths(cfg_data)
     h = hashlib.sha256()
     h.update(FINGERPRINT_VERSION.encode("utf-8") + b"\x00")
     h.update(json.dumps(data, sort_keys=True, default=str).encode("utf-8") + b"\x00")

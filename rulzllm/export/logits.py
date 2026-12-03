@@ -32,11 +32,12 @@ from pathlib import Path
 
 import numpy as np
 
-from .gguf import ExportError, base_gguf, find_llama_cpp, weight_files
+from .gguf import ExportError, base_gguf, find_llama_cpp, own_process_group, weight_files
 
 GAP_FACTOR = 2.0       # pass when gap <= GAP_FACTOR * G
 EFFECT_FACTOR = 100.0  # and effect >= EFFECT_FACTOR * G
 TOP_K = 10
+CLAMP_NATS = 16.0      # llama-perplexity clamps log-probs more than this below the maximum (stored as NaN here)
 RAM_HEADROOM = 1.25    # fp32 weights x this: activations, the adapter, Python
 
 DEFAULT_PROMPTS = (
@@ -145,13 +146,14 @@ def run_llama(binary: Path, model_gguf: Path, lora_gguf: Path | None, text: str,
         text_file.write_text(text, encoding="utf-8")
         cmd = [str(binary), "-m", str(model_gguf), "-f", str(text_file), "-c", str(n_ctx), "-b", str(n_ctx),
                "--chunks", str(chunks), "-t", str(threads), "--kl-divergence-base", str(out), "--seed", "0",
-               "-fa", "off", "-ctk", "f32", "-ctv", "f32"]
+               "-fa", "off", "-ctk", "f32", "-ctv", "f32",
+               "-ngl", "0", "--device", "none"]  # never a GPU, also on Vulkan / HIP / SYCL builds
         if lora_gguf is not None:
             cmd += ["--lora", str(lora_gguf)]
         env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1")
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
-                               timeout=timeout)
+                               timeout=timeout, **own_process_group())
         except subprocess.TimeoutExpired as e:
             raise ExportError(f"llama-perplexity did not finish within {timeout} s") from e
         if p.returncode != 0 or not out.is_file():
@@ -189,12 +191,16 @@ def hf_logprobs(model, ll: LlamaLogprobs, bos_id: int | None) -> np.ndarray:
 
 
 def max_topk_gap(hf: np.ndarray, other: np.ndarray, k: int = TOP_K) -> float:
-    """max |hf - other| over HF's top-k tokens at every position; `other` may hold NaN (clamped entries, ignored)."""
+    """max |hf - other| over HF's top-k tokens at every position; a NaN in `other` at a top-k token (clamped by
+    llama.cpp) counts as CLAMP_NATS."""
     v = min(hf.shape[-1], other.shape[-1])
     hf, other = hf[..., :v], other[..., :v]
     top = np.argsort(-hf, axis=-1)[..., :k]
     diff = np.abs(np.take_along_axis(hf, top, -1) - np.take_along_axis(other, top, -1))
-    return float(np.nanmax(diff))
+    # NaN at one of HF's top tokens means llama.cpp put it more than 16 nats down (clamped): a gap of at least the
+    # clamp, never a skipped entry.
+    diff = np.where(np.isnan(diff), CLAMP_NATS, diff)
+    return float(diff.max())
 
 
 def judge(g: float, gap: float, effect: float, resolution: float) -> dict:

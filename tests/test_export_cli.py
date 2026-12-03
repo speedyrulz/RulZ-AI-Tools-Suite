@@ -64,10 +64,12 @@ def test_main_exit_codes_and_flags(tiny_model_dir, tmp_path, capsys):
 
 def test_latest_step_and_checkpoint_boundary(tiny_model_dir, tmp_path, capsys):
     job = make_job(tmp_path, tiny_model_dir, write_fake_llama(tmp_path / "ll"))
-    with pytest.raises(ExportError, match="no checkpoints"):
+    with pytest.raises(ExportError, match="no complete checkpoints"):
         cli._latest_step(job)
     for n in (25, 50, 9):
         (job / "checkpoints" / f"step-{n}").mkdir(parents=True)
+        (job / "checkpoints" / f"step-{n}" / "trainer_state.json").write_text("{}", encoding="utf-8")
+    (job / "checkpoints" / "step-60").mkdir()  # unfinished (no trainer_state.json): skipped for the next older
     (job / "checkpoints" / "step-final").mkdir()
     assert cli._latest_step(job) == 50
     with pytest.raises(ExportError, match="does not exist"):
@@ -105,3 +107,5 @@ def test_cli_with_check_writes_logits_check_json(tmp_path_factory):
     assert code == 0
     data = json.loads((job / "export" / "logits_check.json").read_text(encoding="utf-8"))
     assert data["passed"] is True and len(list((job / "export").glob("*.gguf"))) == 1
+    per_step = json.loads((job / "export" / "logits_check-adapter.json").read_text(encoding="utf-8"))
+    assert per_step == data

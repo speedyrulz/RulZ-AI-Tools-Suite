@@ -82,6 +82,16 @@ def test_build_is_deterministic_and_machine_independent(tmp_path, tiny_tokenizer
     assert one.fingerprint == two.fingerprint and one.train == two.train
     assert [s.sample_id for s in one.train] == [s.sample_id for s in moved.train]
     assert [s.sample_id for s in one.held_out] == [s.sample_id for s in moved.held_out] and one.held_out
+    # the same file in another folder (a rental) keeps the fingerprint, so a resume there is allowed
+    assert moved.fingerprint == one.fingerprint
+    # changed content does not
+    write_jsonl(b / "chat.jsonl", rows[:-1] + [{"messages": [{"role": "user", "content": "Question 39?"},
+                                                              {"role": "assistant", "content": "Another answer."}]}])
+    edited = build_dataset(_cfg([{"path": str(b / "chat.jsonl")}]), tiny_tokenizer, max_tokens=4096)
+    assert edited.fingerprint != one.fingerprint
+    # and the data settings still count (only the paths are left out)
+    other = build_dataset(_cfg([{"path": str(a / "chat.jsonl")}], text_window=2048), tiny_tokenizer, max_tokens=4096)
+    assert other.fingerprint != one.fingerprint
 
 
 def test_fingerprint_follows_template_and_labels(tmp_path, tiny_tokenizer):
