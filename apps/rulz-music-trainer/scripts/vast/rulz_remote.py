@@ -806,7 +806,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--attach-key", action="store_true", help="add your ssh key to the instance (rented before it)")
     p = command("pull", cmd_pull)
     p.add_argument("name", nargs="?", help="job name; default: the running or last job")
-    p.add_argument("--what", action="append", choices=("logs", "samples", "exports", "checkpoints", "all"),
+    p.add_argument("--what", action="append", choices=("logs", "samples", "exports", "checkpoints", "delta", "all"),
                    help="repeatable; default logs")  # MT: MT's kinds; removed --tests (LoRA tests)
     p.add_argument("--step", type=int, help="only this step's files")
     p.add_argument("--dest", help="default: ~/.rulz_music_vast/runs/<instance>")

@@ -17,9 +17,11 @@ from typing import Any, Callable, Iterable
 import numpy as np
 import torch
 
+from ...common.finetune import DeltaIdentity, FineTuneError, LoraFactors
 from ...common.lora import LoRALinear, adapter_label, inject_lora
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
+from . import finetune as ace_finetune
 
 log = logging.getLogger("rulzmusic")
 
@@ -106,6 +108,11 @@ class AceStepSettings:
             if not (lo <= val <= hi):
                 raise ValueError(f"loudness_lufs must be between {lo:g} and {hi:g} LUFS, not {self.loudness_lufs!r}")
             self.loudness_lufs = val
+
+
+def _cfg_value(cfg: Any, name: str, default: Any = None) -> Any:
+    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
+    return default if value is None else value
 
 
 def torch_dtype(name: str) -> torch.dtype:
@@ -326,6 +333,7 @@ class AceStepAcousticStage(Stage):
         self._model_factory = model_factory
         self.model: torch.nn.Module | None = None
         self.injected: dict[str, LoRALinear] = {}
+        self._loaded_settings: AceStepSettings | None = None  # the settings the model was loaded with (cfg overrides)
         self.null_condition: torch.Tensor | None = None  # [1, 1, hidden], float32 on the CPU
 
     # ---- cache
@@ -512,6 +520,7 @@ class AceStepAcousticStage(Stage):
                      for k in ("rank", "alpha", "dropout", "gradient_checkpointing", "adapter", "dora", "lokr_factor",
                                "base_precision")}
         s = replace(s, **{k: v for k, v in overrides.items() if v is not None})  # __post_init__ validates them
+        ft_mode = ace_finetune.is_enabled(cfg)
         model = self._build_model()
         model.requires_grad_(False)
         model.config.use_cache = False
@@ -527,12 +536,17 @@ class AceStepAcousticStage(Stage):
         model.decoder.to(device)
         model.null_condition_emb = torch.nn.Parameter(model.null_condition_emb.detach().to(device),
                                                       requires_grad=False)
-        self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout, kind=s.adapter,
-                                    factor=s.lokr_factor, dora=s.dora)
-        if not self.injected:
-            raise ValueError(f"no decoder module matches the adapter targets {tuple(s.targets)}")
-        log.info("adapter: %s on %d modules", adapter_label(s.adapter, s.rank, s.alpha, s.lokr_factor, dora=s.dora),
-                 len(self.injected))
+        self._loaded_settings = s
+        if ft_mode:  # a full fine-tune trains the bare layers (finetune_targets): no adapter goes in
+            self.injected = {}
+            log.info("full fine-tune: the decoder is loaded frozen, no adapter (targets %s)", tuple(s.targets))
+        else:
+            self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout,
+                                        kind=s.adapter, factor=s.lokr_factor, dora=s.dora)
+            if not self.injected:
+                raise ValueError(f"no decoder module matches the adapter targets {tuple(s.targets)}")
+            log.info("adapter: %s on %d modules",
+                     adapter_label(s.adapter, s.rank, s.alpha, s.lokr_factor, dora=s.dora), len(self.injected))
         if s.gradient_checkpointing:
             model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         self.model = model
@@ -540,6 +554,54 @@ class AceStepAcousticStage(Stage):
         self.timestep_mu = float(model.config.timestep_mu)
         self.timestep_sigma = float(model.config.timestep_sigma)
         return {"dit": model}
+
+    # ---- full fine-tune (M10): the shared family interface, see rulzmusic/common/finetune.py
+    def finetune_supported(self) -> bool:
+        return True
+
+    def finetune_targets(self, nets: dict[str, torch.nn.Module]
+                         ) -> tuple[dict[str, torch.nn.Module], list[tuple[str, str]], DeltaIdentity]:
+        """The root `{"decoder": model.decoder}`, the ordered slots `("decoder", "layers.<i>....<target>")` of the bare
+        Linear / QuantLinear layers `inject_lora` would wrap for the configured targets (default q/k/v/o; after int8
+        quantization when the run uses int8, so a quantized layer stays a QuantLinear), and the identity: family
+        "acestep15", the variant, and `<precision>/<model dtype>:<hash>` where the hash covers the exact DiT weight
+        files (name, size, safetensors header, sampled content; without files, the selected layers' stored bytes).
+        Call after `load_trainable` in fine-tune mode; refuses a model that has adapters injected."""
+        model = nets["dit"]
+        if self.injected:
+            raise FineTuneError("the model has adapters injected: load it in fine-tune mode (finetune.enabled)")
+        s = self._loaded_settings or self.settings
+        slots = ace_finetune.find_slots(model.decoder, s.targets)
+        if self.files is not None:
+            weights = ace_finetune.weights_fingerprint(weight_files(self.files.dit_dir))
+        else:
+            weights = ace_finetune.model_fingerprint(model.decoder, slots)
+        ident = ace_finetune.identity_for(s.variant, s.base_precision, s.model_dtype, weights)
+        return {ace_finetune.ROOT: model.decoder}, slots, ident
+
+    def finetune_reserve_bytes(self, cfg: Any = None) -> int:
+        """An ESTIMATE (not a measurement) of the GPU bytes needed besides the trained window and the resident trunk:
+        the decoder's activations for the longest training clip (`max_seconds` of audio, `cfg.batch_size`, the model's
+        dtype, gradient checkpointing as set), the sample renders (a fixed 4 GiB) and a margin; always > 0. See
+        finetune.reserve_bytes for the arithmetic."""
+        s = self._loaded_settings or self.settings
+        batch = _cfg_value(cfg, "batch_size", 1)
+        checkpointing = bool(_cfg_value(cfg, "gradient_checkpointing", s.gradient_checkpointing))
+        dims = ace_finetune.model_dims(s.variant, self.model, None if self.files is None else self.files.dit_dir)
+        dtype_bytes = torch.empty(0, dtype=torch_dtype(s.model_dtype)).element_size()
+        return ace_finetune.reserve_bytes(frames=self.max_frames, batch_size=int(batch), dims=dims,
+                                          dtype_bytes=dtype_bytes, checkpointing=checkpointing)
+
+    def finetune_export(self, factors: dict[int, dict[tuple[str, str], LoraFactors]], out_dir: Path, name: str, *,
+                        step: int, final: bool, partial: bool, meta: dict) -> list[Path]:
+        """One LoRA per rank through the normal ACE export: `<name>-ft-r<rank>.safetensors` and the PEFT folder
+        `<name>-ft-r<rank>_peft` (`<name>-ft-step<step:06d>-r<rank>` when not final); both are returned. Keys are
+        `base_model.model.<decoder module>.lora_A/.lora_B` with alpha = rank folded (scale 1); a layer smaller than the
+        rank carries its own capped rank (PEFT rank_pattern). Works without a loaded model."""
+        from . import export as ace_export
+
+        return ace_export.finetune_export(factors, out_dir, name, variant=self.settings.variant, step=step,
+                                          final=final, partial=partial, meta=meta)
 
     # ---- examples
     def make_example(self, cached: dict, window: Window, rng: np.random.Generator, drop_cond: bool) -> dict:

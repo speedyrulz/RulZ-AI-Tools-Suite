@@ -26,6 +26,7 @@ How one example is made (official code at github.com/Stability-AI/stable-audio-3
 """
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 import logging
@@ -280,6 +281,7 @@ class StableAudio3Stage(Stage):
         self._model_factory = model_factory
         self._model_config = model_config
         self.license_path = Path(license_path) if license_path is not None else None
+        self.license_text: str | None = None  # from a delta file, when there are no model files
         self._silence: torch.Tensor | None = None
         self.model: nn.Module | None = None
         self.lora_layers: list[tuple[str, nn.Module]] = []
@@ -471,6 +473,16 @@ class StableAudio3Stage(Stage):
         model.requires_grad_(False)
         model.eval()
         model.to(resolve_device(s.device))
+        from . import finetune as ft
+
+        if ft.finetune_enabled(cfg):  # full fine-tune: the bare frozen model, no parametrizations
+            self.lora_layers = []
+            self._finetune_mode = True
+            self.model = model
+            self.trained_settings = s
+            log.info("fine-tune: %s loaded frozen in %s, no adapter added", s.variant, s.model_dtype)
+            return {"dit": model}
+        self._finetune_mode = False
         self.lora_layers = inject_adapters(model, s)
         if not self.lora_layers:
             raise ValueError(f"no layer matches the adapter targets {tuple(s.targets)}")
@@ -547,7 +559,13 @@ class StableAudio3Stage(Stage):
             keep = ~drop.to(device).bool().view(-1, 1, 1)
             inputs["cross_attn_cond"] = torch.where(keep, inputs["cross_attn_cond"],
                                                     torch.zeros_like(inputs["cross_attn_cond"]))
-        out = model.model(x_t.transpose(1, 2), t, **inputs, cfg_dropout_prob=0.0, padding_mask=None)
+        # A fine-tune leaves the frozen layers (the two Conv1d among them) in the model dtype, while a LoRA's
+        # parametrizations hand them float32 weights: run the forward in that dtype so a float32 input meets bf16.
+        dt = torch_dtype(self.trained_settings.model_dtype) if self.trained_settings is not None else torch.float32
+        amp = (torch.autocast(device_type=device.type, dtype=dt)
+               if getattr(self, "_finetune_mode", False) and dt != torch.float32 else contextlib.nullcontext())
+        with amp:
+            out = model.model(x_t.transpose(1, 2), t, **inputs, cfg_dropout_prob=0.0, padding_mask=None)
         return out.float().transpose(1, 2)
 
     @staticmethod
@@ -696,6 +714,64 @@ class StableAudio3Stage(Stage):
         norms = export.live_row_norms(self.model) if settings.adapter == "dora-rows" else None
         return export.write_exports(Path(out_dir), name, tensors, baked, shapes, settings, meta,
                                     self.license_file(), norms)
+
+    # ---- full fine-tune (M10)
+    def finetune_supported(self) -> bool:
+        return True
+
+    def finetune_targets(self, nets: dict) -> tuple[dict[str, nn.Module], list[tuple[str, str]], Any]:
+        """Roots {"model": model.model, "conditioner": model.conditioner (only with include_conditioner)}, the
+        ordered slots of the bare Linear layers the official LoRA selection (settings.targets) picks, and the
+        identity (family, variant, checkpoint header hash + variant + precision). Conv1d layers are skipped and
+        counted in the log. Call it after load_trainable in fine-tune mode."""
+        from . import finetune as ft
+
+        model = nets["dit"]
+        settings = self.trained_settings or self.settings
+        roots, slots, skipped = ft.discover(model, settings)
+        if not slots:
+            raise ft.FineTuneError(f"no Linear layer matches the fine-tune targets {tuple(settings.targets)}")
+        weights = sum(roots[r].get_submodule(n).weight.numel() for r, n in slots)
+        log.info("fine-tune targets: %d Linear layers (%.1fM weights) in %s; %d Conv1d layer(s) skipped",
+                 len(slots), weights / 1e6, "+".join(roots), skipped)
+        ckpt = self.files.ckpt_path if self.files is not None else None
+        return roots, slots, ft.identity(settings, ckpt)
+
+    def finetune_reserve_bytes(self, cfg: Any = None) -> int:
+        """An ESTIMATE (see finetune.reserve_bytes): activations of the longest crop, the encoders a render keeps
+        resident, a margin."""
+        from . import finetune as ft
+
+        try:
+            config = self.model_config()
+        except RuntimeError:
+            config = None
+        return ft.reserve_bytes(self.trained_settings or self.settings, config, self.max_frames)
+
+    def finetune_export(self, factors: dict, out_dir: Path, name: str, *, step: int, final: bool, partial: bool,
+                        meta: dict) -> list[Path]:
+        """One plain LoRA per rank (ComfyUI file, official `_sa3` file, notice, licence), named
+        `<name>-ft-r<rank>` or `<name>-ft-step<NNNNNN>-r<rank>`; works without a loaded model."""
+        from . import finetune as ft
+
+        return ft.export_factors(factors, Path(out_dir), name, step=step, final=final, partial=partial, meta=meta,
+                                 settings=self.trained_settings or self.settings, license_path=self._license_or_none(),
+                                 license_text=self.license_text)
+
+    def _license_or_none(self) -> Path | None:
+        path = self.license_path if self.license_path is not None else (
+            self.files.license_path if self.files is not None else None)
+        return Path(path) if path is not None and Path(path).is_file() else None
+
+    def finetune_license_text(self) -> str | None:
+        """The licence text, for the delta file (so a later extraction needs no model files); None when unknown."""
+        path = self._license_or_none()
+        return path.read_text(encoding="utf-8") if path is not None else self.license_text
+
+    def use_delta_metadata(self, meta: dict) -> None:
+        """Offline extraction: take what the delta file stored (the licence text)."""
+        if meta.get("license_text"):
+            self.license_text = meta["license_text"]
 
     def license_file(self) -> Path:
         path = self.license_path if self.license_path is not None else (

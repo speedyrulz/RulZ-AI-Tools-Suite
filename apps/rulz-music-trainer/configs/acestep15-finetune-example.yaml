@@ -1,0 +1,52 @@
+# ACE-Step 1.5 full fine-tune (the decoder's attention projections, not a LoRA).
+# Run: python -m rulzmusic.train configs/acestep15-finetune-example.yaml
+# Writes finetune-delta.safetensors and <name>-ft-r<rank> LoRA files (with the _peft folder) in output_dir; no checkpoints.
+family: acestep15
+dataset: D:/music/my-style        # audio files with ACE-Step sidecars: song.mp3, song.lyrics.txt, song.caption.txt, song.json
+output_dir: D:/runs/my-style-ft
+name: my-style
+
+model:
+  variant: base                   # base or sft; base_precision: int8 keeps the frozen layers in about half the memory
+  max_seconds: 30
+  gradient_checkpointing: true
+  audio_source: mix
+  # no rank / alpha / adapter / dora: a fine-tune trains the weights themselves (LoKr and DoRA are refused)
+
+train:
+  steps: 600
+  lr: 1.0e-5                      # the fine-tune's rate (left out, it is 1e-5); unmeasured for music
+  lr_scheduler: cosine
+  warmup_steps: 30
+  batch_size: 1                   # must stay 1 for ACE-Step 1.5
+  grad_accum: 4
+  timestep_mode: reference
+  caption_dropout: 0.1
+  save_every: 200                 # a save writes the delta and extracts the LoRAs (waits for a cycle's end with 2+ windows)
+  seed: 0
+
+finetune:
+  enabled: true
+  window_gb: 0                    # 0: automatic (the GPU memory free after the model loads, less the reserve)
+  reserve_gb: 0                   # 0: the family's measured reserve
+  window_steps: 100               # steps per window before the next one (only with 2+ windows; at least 25)
+  extract_ranks: [64]             # one LoRA per rank at each save
+  anchor: 0.01                    # pull toward the original weights each step; 0 is off
+  save_delta: true
+  resume: ""                      # a saved finetune-delta.safetensors to continue from (fresh optimizer and schedule)
+  optimizer: adafactor            # adafactor or adamw
+
+samples:
+  every: 200
+  at_start: true                  # the step-0 render is the untouched base model
+  seconds: 30
+  steps: 50
+  guidance: 7.0
+  prompts: []
+
+probes:
+  seeds: [42, 7, 1234, 99]
+  held_out: null
+  neutral: "acoustic folk song with a solo singer and guitar"
+  scores: [clap, memorization, lyrics, aesthetics]
+  device: auto

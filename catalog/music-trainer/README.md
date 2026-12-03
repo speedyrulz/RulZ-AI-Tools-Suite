@@ -249,6 +249,54 @@ The runs train one after another, each for the full steps (a race of 3 takes abo
 follows the current run and shows the race's progress; **Stop** ends the current run (it saves and exports as usual)
 and cancels the rest. Only one job uses the GPU at a time: training, a race, preparation or encoding.
 
+## Full fine-tune
+
+Instead of a LoRA, the **Full fine-tune** card on the Train page (or `finetune: {enabled: true}` in a config) trains the
+model's own Linear weights: for ACE-Step 1.5 the decoder's attention projections, for Stable Audio 3 the DiT's Linear
+layers. It needs much more GPU memory than a LoRA, so the weights are trained **a window of layers at a time**:
+
+- **Window size** is **Auto** by default: the GPU memory that is free after the model has loaded, less a **reserve**
+  for activations and sample renders (the family's measured figure, or the one you enter). Enter a size in GB to
+  choose it yourself. When every weight fits in one window nothing rotates; otherwise each window trains
+  **Steps per window** optimizer steps (at least 25), then the next one comes up with a **fresh optimizer** (the
+  Monitor counts the resets) and the learning-rate schedule goes on.
+- Turning it on sets the learning rate to 1e-5 and the optimizer to Adafactor (both can be changed; the 1e-5 comes from
+  RulZ AI Trainer's measurements on an image model and has not been measured for music). **Anchor** pulls the weights
+  a little toward the original model after each step (0 turns it off).
+- LoRA rank, alpha, LoKr, DoRA and races do not apply and are switched off. `resume_from` is refused (checkpoints
+  hold adapters): to continue, pick a saved **delta** under *Continue from a delta*. That starts a new schedule with
+  a fresh optimizer; it is not an exact resume. Remote render is off for such a run (a PC would not have the weights).
+- A run writes **no checkpoint folders**. It writes `finetune-delta.safetensors` in the run folder (the change of the
+  weights from the base model, bf16, several GB; replaced at each save), and, from it, one LoRA per **extract rank**
+  (default 64) through the family's usual export: `<name>-ft-r64.safetensors` (ACE-Step: also the `_peft` folder;
+  Stable Audio 3: also the official file, notice and licence). Saves happen at **Save every** steps, at a stop and at
+  the end; with several windows a periodic save waits for the end of a cycle so every layer has trained alike. A save
+  inside a cycle (a stop, or a run that ends mid-cycle) is labelled **partial**.
+- **Extract a LoRA from a delta** (Train page, or `python -m rulzmusic.extract_finetune <delta> --rank 32 64
+  [--out DIR] [--config CFG]`) makes LoRA files at other ranks from a saved delta without loading the model.
+
+Measured on an RTX 5090 (32 GB), 30 s clips, batch 1 (2026-12-02):
+
+| Model | Trained weights | Window | Speed | Delta file |
+| --- | --- | --- | --- | --- |
+| ACE-Step 1.5 base (2B), attention | 604M in 192 layers | one window of 6.75 GiB (of 21.9 GiB available) | about 0.45 s per step | 1.2 GB |
+| ACE-Step 1.5, base in int8 | the same | one window | about 0.45 s per step | 1.2 GB |
+| Stable Audio 3 Small | 459M in 190 layers (2 Conv1d skipped) | one window of 5.1 GiB | about 0.36 s per step | 0.9 GB |
+
+Each save extracts the LoRAs on the CPU (about a minute for two ranks of ACE-Step 2B). Weights that do not fit one
+window (ACE-Step XL, Stable Audio 3 Medium, or a smaller card) rotate; a forced 3-window run rotated on schedule.
+Extracted ACE-Step and Stable Audio 3 files were checked against ComfyUI's own key map: every layer matched.
+
+A LoRA extracted from a fine-tune is the best low-rank approximation of the weight change. In one short comparison
+(ACE-Step 2B, 10 songs, 200 steps) the fine-tune at 1e-5 and a rank-64 LoRA at 1e-4 moved the renders toward the
+held-out songs by about as much (CLAP 0.36 to 0.52 and 0.55; the seed spread is about 0.04), so do not assume either is
+better. Configs:
+`configs/acestep15-finetune-example.yaml` and `configs/stableaudio3-finetune-example.yaml`.
+
+On vast.ai the delta is its own download kind (**Fine-tune delta**, never downloaded unless you ask, and raised to
+"when the run ends" when you choose to destroy the instance, like checkpoints); the extracted LoRA files are under
+**Exported LoRA**. A delta to continue from is sent to the instance like a checkpoint to resume from.
+
 ## Training on vast.ai
 
 The app can train on a GPU rented from [vast.ai](https://vast.ai) instead of this PC. The PC keeps the dataset, the
@@ -409,7 +457,8 @@ python -m rulzmusic.train my-run.yaml --encode-only
 ```
 
 `configs/acestep15-example.yaml` lists the settings; `configs/stableaudio3-example.yaml` does the same for Stable
-Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences).
+Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences). The
+`*-finetune-example.yaml` files are the same runs as full fine-tunes (see Full fine-tune above).
 
 ## Status of version 0.11
 

@@ -172,7 +172,7 @@ def _downloads(st, runs):
     settings = st.get("settings", {})
     if not isinstance(settings, dict) or not isinstance(settings.get("download", {}), dict):
         raise ValueError("Invalid download settings")
-    defaults = {"logs": "during", "samples": "during", "exports": "end", "checkpoints": "off"}
+    defaults = {"logs": "during", "samples": "during", "exports": "end", "checkpoints": "off", "delta": "off"}
     defaults.update(settings.get("download", {}))
     races = st.get("races", {})
     if not isinstance(races, dict):
