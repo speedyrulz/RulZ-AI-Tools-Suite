@@ -6,6 +6,7 @@ from typing import Any
 
 from nicegui import run, ui
 
+from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
 from .common import (
     copy_path,
     flag_label,
@@ -57,8 +58,10 @@ def _to_row(rec: dict[str, Any]) -> dict[str, Any]:
 class LibraryTab:
     """Main inventory table with facet filter chips and a detail inspector panel."""
 
-    def __init__(self, library: Any) -> None:
+    def __init__(self, library: Any, actions: ActionDialogs | None = None) -> None:
         self.library = library
+        self.actions = actions or ActionDialogs(library)
+        self.busy = False
         self.search: str = ''
         self.root_id: str = ''
         self.kind: str = ''
@@ -110,6 +113,12 @@ class LibraryTab:
                     self._detail_box = detail_card
 
         self.refresh()
+
+    def set_busy(self, busy: bool) -> None:
+        """An action or a scan is running: file actions stay off until it ends."""
+        if busy != self.busy:
+            self.busy = busy
+            self.refresh_detail()
 
     def set_search(self, text: str) -> None:
         self.search = (text or '').strip()
@@ -321,6 +330,21 @@ class LibraryTab:
                 if h_state != 'done':
                     ui.button('Hash file', icon='tag', on_click=lambda k=key: self._hash_one(k)) \
                         .props('flat dense no-caps')
+
+            # File actions (rename, move, delete)
+            reason = action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')
+            with ui.row().classes('w-full items-center flex-wrap gap-2'):
+                rename_btn = ui.button('Rename', icon='edit', on_click=lambda k=key: self.actions.open_rename(k),
+                                       color=None).props('outline dense no-caps')
+                move_btn = ui.button('Move', icon='drive_file_move', on_click=lambda k=key: self.actions.open_move(k),
+                                     color=None).props('outline dense no-caps')
+                delete_btn = ui.button('Delete', icon='delete_outline',
+                                       on_click=lambda k=key: self.actions.open_delete(k), color=None) \
+                    .props('unelevated dense no-caps').classes('rz-danger-btn')
+                if reason:
+                    for btn in (rename_btn, move_btn, delete_btn):
+                        btn.disable()
+                        btn.tooltip(reason)
 
             ui.separator()
 

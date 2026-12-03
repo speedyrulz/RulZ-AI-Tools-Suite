@@ -190,6 +190,18 @@ body {
 .rz-banner { border-radius: 8px; padding: 10px 14px; font-size: 13px; }
 .rz-banner.info { background: var(--rz-surface); border: 1px solid var(--rz-border-strong); color: var(--rz-text-2); }
 .rz-banner.info .q-icon { color: var(--rz-red-bright); }
+.rz-banner.err { background: var(--rz-danger-bg); border: 1px solid var(--rz-danger-border); color: var(--rz-danger-text); }
+.rz-banner.err .q-icon { color: var(--rz-danger); }
+.rz-banner.warn { background: var(--rz-surface); border: 1px solid var(--rz-warn); color: var(--rz-warn-text); }
+.rz-banner.warn .q-icon { color: var(--rz-warn); }
+/* destructive buttons: danger fill, border and text (never the accent red, which is the one primary button) */
+.q-btn.rz-danger-btn {
+  background: var(--rz-danger-bg); color: var(--rz-danger-text); border: 1px solid var(--rz-danger-border);
+}
+.q-btn.rz-danger-btn:hover { background: var(--rz-danger-hover); }
+.q-btn.rz-danger-btn .q-icon { color: var(--rz-danger-text); }
+.rz-file-row { border-bottom: 1px solid var(--rz-border); }
+.rz-file-row:last-child { border-bottom: none; }
 .rz-link { color: var(--rz-link); text-decoration: none; }
 .rz-link:hover { text-decoration: underline; }
 .rz-meta-key { color: var(--rz-muted); font-size: 12px; word-break: break-word; }
@@ -250,7 +262,13 @@ class PageLook:
         self.dark_mode.set_value(dark)
         if save:
             # one field, applied under the library's lock to the current settings (never edit the live object)
-            self._library.update_settings(dark=dark)
+            try:
+                self._library.update_settings(dark=dark)
+            except Exception as exc:  # the look still changes; only saving it failed
+                try:
+                    ui.notify('Could not save the theme: %s' % exc, type='warning')
+                except Exception:
+                    pass
             try:
                 app.config.dark = dark
             except Exception:

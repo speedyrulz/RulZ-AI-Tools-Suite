@@ -45,7 +45,8 @@ def pick_distro(settings: Settings, cancel=None) -> str:
     When `cancel` is set the search stops and gives ''."""
     if settings.wsl_distro:
         return settings.wsl_distro
-    names = wsl.distros()
+    # cancellable, and a wsl.exe that does not answer raises wsl.WslTimeout ("WSL did not answer"), not []
+    names = wsl.distros(cancel, raise_timeout=True)
     for name in names:
         if cancel is not None and cancel.is_set():
             return ''
@@ -59,18 +60,25 @@ def pick_distro(settings: Settings, cancel=None) -> str:
     return names[0] if names else ''
 
 
-def _wsl_roots(settings: Settings) -> list[Root]:
-    distro = pick_distro(settings)
-    if not distro:
+def _wsl_roots(settings: Settings, cancel=None) -> list[Root]:
+    try:
+        distro = pick_distro(settings, cancel)
+    except wsl.WslTimeout:
+        log.warning('WSL did not answer: WSL folders not detected')
+        return []
+    if not distro or (cancel is not None and cancel.is_set()):
         return []
     roots: list[Root] = []
-    comfy = [line['path'] for line in agent_lines(distro, ['find-comfyui']) if line.get('type') == 'comfyui']
+    comfy = [line['path'] for line in agent_lines(distro, ['find-comfyui'], cancel)
+             if line.get('type') == 'comfyui']
     for i, base in enumerate(comfy):
         models = base.rstrip('/') + '/models'
         roots.append(Root(id='wsl-comfyui' if i == 0 else 'wsl-comfyui-%d' % (i + 1),
                           label='ComfyUI models (WSL)' if i == 0 else 'ComfyUI models %d (WSL)' % (i + 1),
                           side='wsl', path=models, kind='comfyui'))
-    hf = [line['path'] for line in agent_lines(distro, ['find-hf-cache']) if line.get('type') == 'hf_cache']
+    if cancel is not None and cancel.is_set():
+        return []
+    hf = [line['path'] for line in agent_lines(distro, ['find-hf-cache'], cancel) if line.get('type') == 'hf_cache']
     for i, path in enumerate(hf):
         roots.append(Root(id='wsl-hf-cache' if i == 0 else 'wsl-hf-cache-%d' % (i + 1),
                           label='Hugging Face cache (WSL)' if i == 0 else 'Hugging Face cache %d (WSL)' % (i + 1),
@@ -130,11 +138,11 @@ def _win_hf_roots() -> list[Root]:
     return roots
 
 
-def detect_roots(settings: Settings, wsl: bool = True) -> list[Root]:
+def detect_roots(settings: Settings, wsl: bool = True, cancel=None) -> list[Root]:
     """Every default folder that exists (wsl=False: Windows folders only). One source failing does not stop the
-    others."""
+    others. A set `cancel` (the app is closing) stops the WSL discovery runs."""
     roots: list[Root] = []
-    wsl_source = (lambda: _wsl_roots(settings)) if wsl else (lambda: [])
+    wsl_source = (lambda: _wsl_roots(settings, cancel)) if wsl else (lambda: [])
     for source in (wsl_source, lambda: [_trainer_root()], lambda: [_llm_root()], _win_hf_roots):
         try:
             for r in source():

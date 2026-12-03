@@ -38,7 +38,7 @@ def sha_of(path):
 @pytest.fixture(autouse=True)
 def no_real_detection(monkeypatch):
     """A Library with no roots runs detection on first start: never against this PC's WSL in tests."""
-    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: [])
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True, cancel=None: [])
 
 
 @pytest.fixture
@@ -80,7 +80,8 @@ def test_scan_lists_files_with_headers_and_kinds(libs, models):
     assert face['rel'] == 'loras/face.safetensors' and face['side'] == 'win' and face['tensors'] == 1
     assert face['meta']['ss_seed'] == '1' and face['header_ok'] is True and face['error'] == ''
     assert face['key'] == 'win:' + face['path'] and face['root_label'] == 'Test models'
-    assert face['sha256'] is None and face['hash_state'] == 'none' and face['actions_allowed'] is False
+    # 0.2.0: actions are allowed outside Hugging Face caches (see test_fileops_service.py for the other cases)
+    assert face['sha256'] is None and face['hash_state'] == 'none' and face['actions_allowed'] is True
     assert face['hf'] is None and face['civitai'] is None and face['run'] is None and face['is_link'] is False
     assert recs['sdxl.safetensors']['kind'] == 'checkpoint'
     assert recs['tiny.gguf']['kind'] == 'llm' and recs['tiny.gguf']['base_model'] == 'Tiny Llama'
@@ -549,7 +550,7 @@ def test_save_settings_persists(libs, tmp_path):
 def test_first_start_detects_roots_saves_and_scans(tmp_path, make_st, monkeypatch):
     models = tmp_path / 'detected'
     make_st(models / 'a.safetensors')
-    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: [win_root(models)])
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True, cancel=None: [win_root(models)])
     lib = Library(data_dir=tmp_path / 'data')
     try:
         lib._init_thread.join(10)
@@ -782,7 +783,7 @@ def test_detection_skips_roots_that_overlap(libs, tmp_path, monkeypatch):
     (parent / 'sub').mkdir(parents=True)
     other = tmp_path / 'o'
     other.mkdir()
-    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: [
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True, cancel=None: [
         win_root(parent, 'a', label='Parent'), win_root(parent / 'sub', 'b', label='Sub'),
         win_root(other, 'c', label='Other')])
     far = tmp_path / 'far'
@@ -852,7 +853,7 @@ def test_discovery_runs_get_an_idle_timeout_and_stop_on_cancel(monkeypatch):
         seen.append((distro, args[0], idle_timeout, cancel))
         return 0
 
-    monkeypatch.setattr(wsl, 'distros', lambda: ['A', 'B'])
+    monkeypatch.setattr(wsl, 'distros', lambda *a, **k: ['A', 'B'])
     monkeypatch.setattr(wsl, 'run_agent', fake_run)
     stop = threading.Event()
     assert sources.pick_distro(Settings(), stop) == 'A'
@@ -929,7 +930,7 @@ def test_close_during_startup_aborts_waiters_and_skips_the_sync(tmp_path, monkey
 
 def test_detect_roots_without_a_distro_asks_for_windows_folders_only(libs, monkeypatch):
     asked = []
-    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: asked.append((wsl, s.wsl_distro)) or [])
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True, cancel=None: asked.append((wsl, s.wsl_distro)) or [])
     lib = libs([win_root('C:/x')])
     lib.detect_roots()
     assert asked == [(False, '')]

@@ -33,8 +33,10 @@ class HashQueue:
         self._lock = threading.Lock()
         self._pending: dict[str, int] = {}  # key -> size
         self._pending_real: dict[tuple, str] = {}  # (side, real_path) -> key
+        self._rows_real: dict[str, tuple] = {}  # queued key -> (side, real_path)
         self._current: str | None = None
         self._current_real: tuple | None = None
+        self._blocked: dict[tuple, int] = {}  # (side, real_path) -> holders: a file action owns these files
         self._current_done = 0
         self._done_bytes = 0
         self._total_bytes = 0
@@ -65,8 +67,11 @@ class HashQueue:
                 real = (r['side'], r['real_path'])
                 if r['key'] in self._pending or real in self._pending_real or real == self._current_real:
                     continue
+                if real in self._blocked:
+                    continue
                 self._pending[r['key']] = int(r['size'] or 0)
                 self._pending_real[real] = r['key']
+                self._rows_real[r['key']] = real
                 self._total_bytes += int(r['size'] or 0)
                 added += 1
             if self._pending and self._worker is None and not self._closed:
@@ -86,8 +91,46 @@ class HashQueue:
         with self._lock:
             self._pending.clear()
             self._pending_real.clear()
+            self._rows_real.clear()
         self._cancel.set()
         self._gate.set()
+
+    def release(self, side: str, real_path: str, timeout: float = 120.0) -> bool:
+        """Let go of one real file before a file action touches it: drop its queued keys, keep it from being
+        queued again until unblock(), and if it is being hashed cancel that job and wait until the worker has left
+        the file (an open handle blocks a Windows rename). False when the worker did not leave it in time."""
+        real = (side, real_path)
+        with self._lock:
+            self._blocked[real] = self._blocked.get(real, 0) + 1
+            for key in [k for k, r in self._pending_keys_real() if r == real]:
+                self._pending.pop(key, None)
+            self._pending_real.pop(real, None)
+        end = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                if self._current_real != real:
+                    return True
+                self._cancel.set()  # the worker clears it when it takes the next file, under this lock
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.02)
+
+    def unblock(self, side: str, real_path: str) -> None:
+        real = (side, real_path)
+        with self._lock:
+            n = self._blocked.get(real, 0) - 1
+            if n > 0:
+                self._blocked[real] = n
+            else:
+                self._blocked.pop(real, None)
+
+    def _pending_keys_real(self) -> list:
+        """(key, (side, real_path)) of the queued keys (caller holds the lock)."""
+        out = []
+        for key in self._pending:
+            row = self._rows_real.get(key)
+            out.append((key, row))
+        return out
 
     def wait_idle(self, timeout: float) -> bool:
         """Wait for the worker thread to end (after cancel()). False when it is still running after timeout."""
@@ -139,20 +182,34 @@ class HashQueue:
                         break
                     key = min(self._pending, key=self._pending.get)
                     size = self._pending.pop(key)
+                    self._rows_real.pop(key, None)
                     self._current = key
                     self._current_done = 0
                     self._cancel.clear()
                 row = None
+                distro = None
                 try:
                     if key.startswith('wsl:'):
-                        self._distro()  # wait for the startup (distro resolved, rows synced) before the row is read
+                        # asked once per job; waits for the startup (distro resolved, rows synced) before the row
+                        # is read. '' = no distro, cancelled or the startup did not finish: the row is skipped,
+                        # nothing is written to it (it may not be synced to the distro yet).
+                        distro = self._distro()
+                        if not distro:
+                            if not self._cancel.is_set() and not self._closed:
+                                self._error('%s: skipped, WSL is not available' % key)
+                            continue
                     if not self._closed:
                         row = self.index.get(key)  # None when the row is gone: skipped
                     if row is not None:
+                        real = (row['side'], row['real_path'])
                         with self._lock:
-                            self._current_real = (row['side'], row['real_path'])
-                            self._pending_real.pop(self._current_real, None)
-                        self._hash_one(row)
+                            self._pending_real.pop(real, None)
+                            if real in self._blocked:  # a file action owns it now: not hashed
+                                row = None
+                            else:
+                                self._current_real = real
+                    if row is not None:
+                        self._hash_one(row, distro)
                 except Exception as e:  # one bad file must not stop the queue
                     log.exception('hashing %s failed', key)
                     self._error('%s: %s' % (key, e))
@@ -174,14 +231,14 @@ class HashQueue:
             except Exception:
                 log.exception('after-hashing hook failed')
 
-    def _hash_one(self, row: dict) -> None:
+    def _hash_one(self, row: dict, distro: str | None = None) -> None:
         side, path, real = row['side'], row['path'], row['real_path']
         log.info('hashing %s', row['key'])
         started = time.monotonic()
         if side == 'win':
             result = self._hash_windows(path)
         else:
-            result = self._hash_wsl(path, self._distro())  # the distro is fixed for the process
+            result = self._hash_wsl(path, distro if distro is not None else self._distro())
         if result is None:  # cancelled
             return
         if 'error' in result:

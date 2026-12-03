@@ -48,6 +48,7 @@ class Settings:
     roots: list[Root] = field(default_factory=list)  # empty = run sources.detect_roots() on first start
     hash_auto: bool = True  # hash new or changed files after each scan
     civitai_auto: bool = False  # look up every hashed file on Civitai (sends only the SHA-256)
+    holding_days: int = 30  # held (deleted) files are removed for good after this many days at a start; 0 = never
 
 
 def data_dir() -> Path:
@@ -91,6 +92,9 @@ def settings_from_dict(data) -> Settings:
     for name in ('dark', 'hash_auto', 'civitai_auto'):
         if isinstance(data.get(name), bool):
             setattr(s, name, data[name])
+    days = data.get('holding_days')
+    if isinstance(days, int) and not isinstance(days, bool) and 0 <= days <= 36500:
+        s.holding_days = days
     roots = []
     seen = set()
     for item in data.get('roots') or []:

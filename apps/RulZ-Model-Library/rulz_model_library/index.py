@@ -199,6 +199,50 @@ class Index:
         self._bump()
         return cur.rowcount
 
+    # ---- rows after a file action (rows only; the action itself changed the file)
+
+    MOVABLE = ('key', 'side', 'path', 'name', 'folder', 'root_id', 'root_label', 'rel', 'real_path', 'is_link',
+               'size', 'mtime', 'sha256', 'hash_state', 'hash_error', 'sha_size', 'sha_mtime')
+
+    def move_row(self, old_key: str, new_fields: dict, keep_old: bool = False) -> None:
+        """Store the row of old_key under new_fields['key'] with those fields changed; everything else (header
+        data, hash, run) is carried over. keep_old: add the new row and keep the old one (a copy whose original
+        could not be moved to the holding folder). Raises KeyError when old_key has no row."""
+        bad = [k for k in new_fields if k not in self.MOVABLE]
+        if bad or 'key' not in new_fields:
+            raise ValueError('move_row: bad fields %s' % bad)
+        conn = self._conn()
+        try:
+            row = conn.execute('SELECT * FROM files WHERE key=?', (old_key,)).fetchone()
+            if row is None:
+                raise KeyError(old_key)
+            d = dict(row)
+            for k, v in new_fields.items():
+                d[k] = (1 if v else 0) if k == 'is_link' else v
+            if not keep_old:
+                conn.execute('DELETE FROM files WHERE key=?', (old_key,))
+            cols = ', '.join(d)
+            conn.execute('INSERT OR REPLACE INTO files(%s) VALUES (%s)' % (cols, ', '.join('?' for _ in d)),
+                         list(d.values()))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        self._bump()
+
+    def delete_key(self, key: str) -> int:
+        """Drop one row (the file went to the holding folder)."""
+        conn = self._conn()
+        cur = conn.execute('DELETE FROM files WHERE key=?', (key,))
+        conn.commit()
+        self._bump()
+        return cur.rowcount
+
+    def sha_stat(self, key: str) -> tuple:
+        """(sha_size, sha_mtime): the size and mtime the stored hash was made at."""
+        row = self._conn().execute('SELECT sha_size, sha_mtime FROM files WHERE key=?', (key,)).fetchone()
+        return (row['sha_size'], row['sha_mtime']) if row else (None, None)
+
     # ---- reading
 
     def all_files(self) -> list[dict]:

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import subprocess
 import sys
@@ -28,17 +27,56 @@ def _decode(raw: bytes) -> str:
     return text.replace('\x00', '').lstrip('\ufeff')
 
 
-def distros() -> list[str]:
-    """Installed WSL distros, the default one first; [] when WSL is not there."""
+class WslTimeout(Exception):
+    """wsl.exe did not answer in time."""
+
+
+DISTROS_TIMEOUT = 15.0
+
+
+def _list_cancellable(cancel: threading.Event, timeout: float) -> tuple[int, bytes]:
+    """wsl.exe -l -q that a set `cancel` stops at once (returns (-1, b''))."""
+    proc = subprocess.Popen(['wsl.exe', '-l', '-q'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0)
+    end = time.monotonic() + timeout
     try:
-        proc = subprocess.run(['wsl.exe', '-l', '-q'], capture_output=True, timeout=15, check=False,
-                              creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0)
+        while True:
+            try:
+                out, _ = proc.communicate(timeout=0.2)
+                return proc.returncode, out or b''
+            except subprocess.TimeoutExpired:
+                if cancel.is_set():
+                    return -1, b''
+                if time.monotonic() > end:
+                    raise
+    finally:
+        if proc.poll() is None:
+            _kill(proc)
+            proc.wait()
+
+
+def distros(cancel: threading.Event | None = None, raise_timeout: bool = False) -> list[str]:
+    """Installed WSL distros, the default one first; [] when WSL is not there (or `cancel` was set). With
+    raise_timeout a wsl.exe that does not answer within DISTROS_TIMEOUT raises WslTimeout instead of giving []."""
+    if cancel is not None and cancel.is_set():
+        return []
+    try:
+        if cancel is None:
+            proc = subprocess.run(['wsl.exe', '-l', '-q'], capture_output=True, timeout=DISTROS_TIMEOUT,
+                                  check=False, creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0)
+            code, raw = proc.returncode, proc.stdout
+        else:
+            code, raw = _list_cancellable(cancel, DISTROS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        if raise_timeout:
+            raise WslTimeout('wsl.exe -l did not answer')
+        return []
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
-    if proc.returncode != 0:
+    if code != 0:
         return []
     out = []
-    for line in _decode(proc.stdout or b'').splitlines():
+    for line in _decode(raw or b'').splitlines():
         name = line.strip().lstrip('\ufeff').strip()
         if name and name not in out:
             out.append(name)
@@ -83,16 +121,21 @@ def agent_command(distro: str, args: list[str]) -> list[str]:
 
 def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
               cancel: threading.Event | None = None, idle_timeout: float | None = None,
-              stall_timeout: float | None = None) -> int:
+              stall_timeout: float | None = None, cancel_grace: float = 0.0) -> int:
     """Run the agent, calling on_line for each JSON line it prints. Returns its exit code (-1: could not start,
     killed because cancel was set, or killed with an error line sent to on_line first because
     - it printed nothing for idle_timeout seconds (the helper or its pipe is gone), or
     - its progress did not grow for stall_timeout seconds (stuck in a read, while its heartbeat goes on).
     Progress is the 'done' (hash: bytes read) or 'files' (scan: files listed) of a progress line; any line that is
-    not a progress line (a file, an error) counts as progress. No shell, no console window."""
+    not a progress line (a file, an error) counts as progress. No shell, no console window.
+
+    cancel_grace > 0: the agent's stdin is kept open, and a cancel first closes it (the agent's fileop then stops
+    by itself and cleans up after itself); only when it has not ended within cancel_grace seconds is it killed. Its
+    lines are still read meanwhile."""
     cmd = agent_command(distro, args)
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                stdin=subprocess.PIPE if cancel_grace > 0 else subprocess.DEVNULL,
                                 creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0)
     except (OSError, ValueError) as e:
         log.warning('could not start the WSL agent: %s', e)
@@ -123,6 +166,14 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         while not stop.is_set():
             if cancel is not None and cancel.is_set():
                 killed.set()
+                if cancel_grace > 0 and proc.stdin is not None:
+                    try:
+                        proc.stdin.close()  # the agent sees EOF and stops cleanly
+                    except OSError:
+                        pass
+                    end = time.monotonic() + cancel_grace
+                    while proc.poll() is None and time.monotonic() < end and not stop.is_set():
+                        stop.wait(0.1)
                 _kill(proc)
                 return
             if stall_timeout and time.monotonic() - progress[1] > stall_timeout:
@@ -164,6 +215,11 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
             proc.wait()
         if proc.stdout:
             proc.stdout.close()
+        if proc.stdin:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         drainer.join(2)
     if stalled.is_set() and not killed.is_set():
         log.warning('WSL agent %s made no progress for %s s: killed', args[:1], stall_timeout)
