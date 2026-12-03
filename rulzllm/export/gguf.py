@@ -294,13 +294,26 @@ def base_weights_bytes(base_path: Path) -> int:
     return sum(p.stat().st_size for p in weight_files(base_path))
 
 
+# Files the converter reads besides config and weights: the vocab and metadata it embeds in the GGUF.
+TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json", "merges.txt",
+                        "vocab.txt", "added_tokens.json", "special_tokens_map.json", "generation_config.json",
+                        "chat_template.jinja", "chat_template.json")
+
+
 def base_fingerprint(base_path: str | os.PathLike) -> str:
-    """sha256 over config.json and every safetensors file (name and full content), 16 hex chars: the cache key.
-    Reads the weights once (about a minute for 16 GB); a different base never reuses a cached GGUF."""
+    """sha256 over config.json, every tokenizer / metadata file the converter reads (name and content) and every
+    safetensors file (name and full content), 16 hex chars: the cache key. The conversion embeds the vocab and
+    metadata, so a changed tokenizer or chat template must not reuse a cached GGUF. Reads the weights once (about
+    a minute for 16 GB)."""
     base_path = Path(base_path)
     h = hashlib.sha256()
     cfg = base_path / "config.json"
     h.update(cfg.read_bytes() if cfg.is_file() else b"")
+    for name in TOKENIZER_FILE_NAMES:
+        f = base_path / name
+        if f.is_file():
+            h.update(b"|" + name.encode("utf-8") + b"|")
+            h.update(f.read_bytes())
     for p in weight_files(base_path):
         h.update(p.name.encode("utf-8"))
         with open(p, "rb") as f:

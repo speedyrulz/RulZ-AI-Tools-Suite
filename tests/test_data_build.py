@@ -167,6 +167,41 @@ def test_text_writing_and_duplicates(tmp_path, tiny_tokenizer):
     assert sorted(covered) == list(range(1, len(doc)))
 
 
+def test_text_documents_are_wholly_train_or_held_out(tmp_path, tiny_tokenizer):
+    """Adjacent windows of one document share their overlap, so a document's windows all land on one side; explicit
+    ids take a window id (its whole document) or a document name as the report lists it."""
+    from rulzllm.data import build_dataset
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    for d in range(16):
+        (docs / f"d{d:02d}.txt").write_text(f"Document {d}. " + "the river ran past the mill " * 25,
+                                            encoding="utf-8")
+    cfg = _cfg([{"path": str(docs)}], text_window=64, text_overlap=8, held_out={"every": 3})
+    build = build_dataset(cfg, tiny_tokenizer, max_tokens=4096)
+    side = {}
+    for s in build.train:
+        side.setdefault(s.source, set()).add("train")
+    for s in build.held_out:
+        side.setdefault(s.source, set()).add("held")
+    assert len(side) == 16 and all(len(v) == 1 for v in side.values())
+    assert all(sum(1 for s in build.train + build.held_out if s.source == src) >= 3 for src in side)
+    held_names = sorted({f"docs/{s.source.replace(chr(92), '/').rsplit('/', 1)[-1]}" for s in build.held_out})
+    info = build.report["held_out"]
+    assert build.train and build.held_out and info["documents"] == held_names and info["groups"] == 16
+    src = build.report["sources"][0]
+    assert src["held_out"] == len(build.held_out) and src["train"] == len(build.train)
+
+    train_names = sorted({f"docs/{s.source.replace(chr(92), '/').rsplit('/', 1)[-1]}" for s in build.train})
+    window_of_first = next(s.sample_id for s in build.train if s.source.endswith(train_names[0].split("/")[-1]))
+    picked = build_dataset({**cfg, "held_out": {"every": 0, "ids": [window_of_first, train_names[-1]]}},
+                           tiny_tokenizer, max_tokens=4096)
+    assert sorted({f"docs/{s.source.replace(chr(92), '/').rsplit('/', 1)[-1]}" for s in picked.held_out}) == [
+        train_names[0], train_names[-1]]
+    assert picked.report["held_out"]["documents"] == [train_names[0], train_names[-1]]
+    assert picked.report["held_out"]["ids_unmatched"] == []
+
+
 def test_middle_mode_and_text_window_capped(tmp_path, tiny_tokenizer):
     from rulzllm.data import DataError, build_dataset
 

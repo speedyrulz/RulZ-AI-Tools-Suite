@@ -8,7 +8,8 @@
 
 The parts: formats.py reads and detects the sources, template.py is the chat-template rule (which tokens are
 trained), cutting.py fits long conversations and windows plain text, heldout.py splits by a stable hash grouped by
-task, batching.py plans the steps, report.py counts. This module ties them together and owns the two public types.
+task (and plain-text windows by document, so a document is wholly train or held out), batching.py plans the steps,
+report.py counts. This module ties them together and owns the two public types.
 
 Sample ids are sha256 of (source name, row or window index, content hash), 16 hex characters. The source name is the
 file's name (or <folder>/<path inside it> for a text folder), not the absolute path, so the held-out pick of a dataset
@@ -115,6 +116,7 @@ def build_dataset(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
                         f"at max_tokens)")
 
     samples: list[Sample] = []
+    documents: list[str | None] = []  # a plain-text window's document name (its held-out group), else None
     owner: list[report.SourceReport] = []
     seen: set[str] = set()
     reports: list[report.SourceReport] = []
@@ -133,11 +135,12 @@ def build_dataset(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
         else:
             new = _conversation_samples(src, kind, tokenizer, rep, seen, max_tokens=max_tokens,
                                         long_sessions=cfg.long_sessions)
-        samples += new
+        samples += [s for s, _ in new]
+        documents += [doc for _, doc in new]
         owner += [rep] * len(new)
 
-    held, info = heldout.split([(s.sample_id, s.task_id) for s in samples], every=int(cfg.held_out.every),
-                               ids=list(cfg.held_out.ids or []))
+    held, info = heldout.split([(s.sample_id, s.task_id, doc) for s, doc in zip(samples, documents)],
+                               every=int(cfg.held_out.every), ids=list(cfg.held_out.ids or []))
     train, held_out = [], []
     for i, (s, rep) in enumerate(zip(samples, owner)):
         is_held = i in held
@@ -152,7 +155,8 @@ def build_dataset(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
 
 
 def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
-                          *, max_tokens: int, long_sessions: str) -> list[Sample]:
+                          *, max_tokens: int, long_sessions: str) -> list[tuple[Sample, None]]:
+    """(sample, None) per kept row: a conversation has no text document."""
     out = []
     for row in src.rows:
         sid = sample_id(src.name, row.index, row.content_hash)
@@ -166,14 +170,15 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
             continue
         seen.add(sid)
         rep.keep_conversation(enc)
-        out.append(Sample(sample_id=sid, source=str(src.file), kind=kind, task_id=row.task_id,
-                          input_ids=tuple(enc.input_ids), labels=tuple(enc.labels), n_trained=enc.n_trained,
-                          cut=enc.cut))
+        out.append((Sample(sample_id=sid, source=str(src.file), kind=kind, task_id=row.task_id,
+                           input_ids=tuple(enc.input_ids), labels=tuple(enc.labels), n_trained=enc.n_trained,
+                           cut=enc.cut), None))
     return out
 
 
 def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, seen: set[str], *, window: int,
-                  overlap: int) -> list[Sample]:
+                  overlap: int) -> list[tuple[Sample, str]]:
+    """(window sample, document name) per window; the document name is the held-out group of all its windows."""
     out = []
     for doc in src.docs:
         ids = cutting.document_ids(tokenizer, doc.text)
@@ -192,5 +197,5 @@ def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, 
             continue
         seen.update(s.sample_id for s in made)
         rep.keep_document(len(ids), [(len(s.input_ids), s.n_trained) for s in made])
-        out += made
+        out += [(s, doc.name) for s in made]
     return out

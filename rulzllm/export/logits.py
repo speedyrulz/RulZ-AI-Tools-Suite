@@ -9,8 +9,10 @@ top-10 tokens at every position llama.cpp saved:
 - effect: HF with the adapter against HF without it. How much the adapter changes the model.
 
 Pass when gap <= 2 x G and effect >= 100 x G (relative, so it holds for real models). G has a floor of half a step of
-llama-perplexity's uint16 log-prob file (it stores values in steps of up to 16/65535 nats): rounding alone can make a
-measured G luckily small.
+llama-perplexity's uint16 log-prob file (it stores values in steps of up to 16/65535 nats): a G below that
+resolution is noise, and rounding alone can make a measured G luckily small. The floor is explicit: the result has
+`g_floor_applied` and `resolution`, a line is logged when it applies, and a gap between 2 x G and 2 x G_effective
+(which the floor alone lets through) gets `verdict: "pass (at measurement resolution)"`; `passed` stays True.
 
 How llama.cpp's numbers are read: `llama-perplexity --kl-divergence-base FILE` writes the token ids it evaluated and
 the log-softmax of every position in the second half of each chunk (the M0 spike `spikes/export/llama_logits.py`,
@@ -195,6 +197,23 @@ def max_topk_gap(hf: np.ndarray, other: np.ndarray, k: int = TOP_K) -> float:
     return float(np.nanmax(diff))
 
 
+def judge(g: float, gap: float, effect: float, resolution: float) -> dict:
+    """The verdict from the three numbers and the log-prob file's resolution (its largest uint16 step, in nats)."""
+    g_eff = max(g, resolution / 2.0)
+    floor = g_eff > g
+    gap_limit, effect_min = GAP_FACTOR * g_eff, EFFECT_FACTOR * g_eff
+    passed = bool(gap <= gap_limit and effect >= effect_min)
+    if not passed:
+        verdict = "fail"
+    elif floor and gap > GAP_FACTOR * g:
+        verdict = "pass (at measurement resolution)"
+    else:
+        verdict = "pass"
+    return {"passed": passed, "verdict": verdict, "G": g, "G_effective": g_eff, "g_floor_applied": floor,
+            "resolution": resolution, "gap": gap, "effect": effect, "gap_limit": gap_limit,
+            "effect_min": effect_min, "gap_over_G": gap / g_eff, "effect_over_G": effect / g_eff}
+
+
 def _prompt_text(prompts, tokenizer, need_tokens: int) -> str:
     """The prompts joined, repeated until the tokenizer counts at least `need_tokens` (llama.cpp needs n_chunk
     full chunks)."""
@@ -209,9 +228,10 @@ def logits_check(base_path, peft_dir, gguf_adapter, *, llama_cpp_dir=None, promp
                  log=print) -> dict:
     """Compare llama.cpp (base GGUF + `gguf_adapter`) with HF + PEFT on the unquantized base at `base_path`.
 
-    Returns {passed, gap, G, G_effective, effect, gap_limit, effect_min, gap_over_G, effect_over_G, positions,
-    prompts, mode, base_gguf, adapter_gguf, llama_perplexity}. Raises ExportError when llama-perplexity or a
-    converter is missing, or the free RAM cannot hold the HF base in fp32 (checked before anything is converted)."""
+    Returns {passed, verdict, g_floor_applied, resolution, gap, G, G_effective, effect, gap_limit, effect_min,
+    gap_over_G, effect_over_G, positions, prompts, mode, base_gguf, adapter_gguf, llama_perplexity}. Raises
+    ExportError when llama-perplexity or a converter is missing, or the free RAM cannot hold the HF base in fp32
+    (checked before anything is converted)."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -248,19 +268,12 @@ def logits_check(base_path, peft_dir, gguf_adapter, *, llama_cpp_dir=None, promp
     g = max_topk_gap(hf_base, ll_base.logp)
     gap = max_topk_gap(hf_lora, ll_lora.logp)
     effect = max_topk_gap(hf_lora, hf_base)
-    g_eff = max(g, float(max(ll_base.step.max(), ll_lora.step.max())) / 2.0)
-    gap_limit, effect_min = GAP_FACTOR * g_eff, EFFECT_FACTOR * g_eff
-    passed = bool(gap <= gap_limit and effect >= effect_min)
+    res = judge(g, gap, effect, float(max(ll_base.step.max(), ll_lora.step.max())))
+    if res["g_floor_applied"]:
+        log(f"logits check: measured G {g:.2e} is below the log-prob file's resolution; using "
+            f"{res['G_effective']:.2e} (half a step) as G")
     return {
-        "passed": passed,
-        "G": g,
-        "G_effective": g_eff,
-        "gap": gap,
-        "effect": effect,
-        "gap_limit": gap_limit,
-        "effect_min": effect_min,
-        "gap_over_G": gap / g_eff,
-        "effect_over_G": effect / g_eff,
+        **res,
         "positions": int(np.prod(hf_lora.shape[:-1])),
         "prompts": list(prompts),
         "mode": "exact: -fa off -ctk f32 -ctv f32",

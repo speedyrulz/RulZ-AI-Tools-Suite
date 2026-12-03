@@ -37,6 +37,25 @@ def test_samples_without_task_group_alone():
     assert held == {i for i, (sid, _) in enumerate(keys) if _ref_pick(f"sample:{sid}", 8)}
 
 
+def test_text_windows_group_by_document():
+    """Windows of one document share a group (doc:<name>); a window id or the document name holds out all of them."""
+    from rulzllm.data import heldout
+
+    keys = [(f"w{d:02d}{w}", None, f"docs/d{d:02d}.txt") for d in range(30) for w in range(3)]
+    held, info = heldout.split(keys, every=4)
+    expected_docs = {f"docs/d{d:02d}.txt" for d in range(30) if _ref_pick(f"doc:docs/d{d:02d}.txt", 4)}
+    assert expected_docs and held == {i for i, (_, _, doc) in enumerate(keys) if doc in expected_docs}
+    assert info["documents"] == sorted(expected_docs) and info["groups"] == 30 and info["tasks"] == []
+    train_doc = next(f"docs/d{d:02d}.txt" for d in range(30) if f"docs/d{d:02d}.txt" not in expected_docs)
+    other_doc = next(f"docs/d{d:02d}.txt" for d in reversed(range(30)) if f"docs/d{d:02d}.txt" not in expected_docs)
+    window_id = next(sid for sid, _, doc in keys if doc == train_doc)
+    held2, info2 = heldout.split(keys, every=0, ids=[window_id, other_doc])
+    assert held2 == {i for i, (_, _, doc) in enumerate(keys) if doc in (train_doc, other_doc)}
+    assert info2["documents"] == sorted({train_doc, other_doc}) and info2["ids_unmatched"] == []
+    # a task id outranks the document (not produced by the build, but the rule is fixed)
+    assert heldout.group_key("s", "t1", "docs/a.txt") == "task:t1"
+
+
 def test_explicit_ids_and_every_zero():
     from rulzllm.data import heldout
 

@@ -251,3 +251,20 @@ def test_real_conversion_matches_the_adapter_tensors(real_base, real_peft, tmp_p
     # a second export next to it does not overwrite
     again = to_gguf(real_peft, real_base, tmp_path / "adapter.gguf", llama_cpp_dir=None)
     assert again.name == "adapter-2.gguf" and out.is_file()
+
+
+def test_base_gguf_key_includes_tokenizer_and_metadata_files(tiny_model_dir, tmp_path):
+    a = tmp_path / "a"
+    shutil.copytree(tiny_model_dir, a)
+    before = G.base_fingerprint(a)
+    for name in ("tokenizer_config.json", "generation_config.json", "tokenizer.json"):
+        f = a / name
+        if not f.is_file():
+            continue
+        orig = f.read_bytes()
+        f.write_bytes(orig + b" ")
+        assert G.base_fingerprint(a) != before, name
+        f.write_bytes(orig)
+        assert G.base_fingerprint(a) == before
+    (a / "chat_template.jinja").write_text("{{ x }}", encoding="utf-8")
+    assert G.base_fingerprint(a) != before

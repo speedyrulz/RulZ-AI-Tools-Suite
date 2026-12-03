@@ -77,6 +77,52 @@ def test_middle_keeps_head_and_latest_turns(tiny_tokenizer):
     assert isinstance(r, cutting.Refusal) and r.reason == cutting.REFUSE_LONG_MIDDLE
 
 
+# Shows the last assistant turn's reasoning only in short chats (5 messages or fewer): keeping MORE turns can render
+# SHORTER, so the render length is not monotonic in the number of turns kept.
+SHORT_CHAT_REASONING_TEMPLATE = (
+    r"{%- for m in messages %}{{- '<|im_start|>' + m.role + '\n' }}"
+    r"{%- if m.role == 'assistant' and loop.last and messages|length <= 5 and m.reasoning_content %}"
+    r"{{- '<think>' + m.reasoning_content + '</think>' }}{%- endif %}"
+    r"{{- m.content + '<|im_end|>\n' }}{%- endfor %}"
+    r"{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}")
+
+
+def test_middle_does_not_assume_monotonic_lengths(tiny_tokenizer):
+    """With 1 or 2 trailing units kept the final turn shows its long reasoning and does not fit; with 3 it renders
+    without and fits. A bisection over the count (2 too long, then 1 too long) would refuse the sample; the scan
+    keeps 3 units, and every kept turn is prefix-stable."""
+    import copy
+
+    from rulzllm.data import cutting, template
+
+    tok = copy.deepcopy(tiny_tokenizer)
+    tok.chat_template = SHORT_CHAT_REASONING_TEMPLATE
+    words = "the river ran past the mill "
+    msgs = [{"role": "system", "content": "You are a reverse engineer."},
+            {"role": "user", "content": "Find the key."},
+            {"role": "assistant", "content": "Look at main."}, {"role": "tool", "content": words * 40},
+            {"role": "assistant", "content": "Look at check."}, {"role": "tool", "content": "xor 0x5A"},
+            {"role": "assistant", "content": "Look at the table."}, {"role": "tool", "content": "13 37"},
+            {"role": "assistant", "content": "The key is ALICE-5A13.", "reasoning_content": words * 40}]
+    head, units = cutting.turn_units(msgs)
+    assert head == 2 and len(units) == 4
+
+    def kept(k):
+        return msgs[:head] + [msgs[i] for u in units[len(units) - k:] for i in u]
+
+    lens = {k: len(template.render_ids(tok, kept(k), None)) for k in range(1, 5)}
+    limit = lens[3]
+    assert lens[1] > limit and lens[2] > limit and lens[4] > limit  # not monotonic: 1 and 2 are longer than 3
+    enc = cutting.encode_conversation(tok, msgs, None, max_tokens=limit, long_sessions="middle")
+    assert isinstance(enc, cutting.Encoded) and enc.cut == cutting.MIDDLE_DROPPED
+    assert enc.input_ids == template.render_ids(tok, kept(3), None)
+    assert (enc.turns_total, enc.turns_trained, enc.turns_unstable, enc.turns_cut_off) == (4, 3, 0, 1)
+    assert decoded_spans(tok, enc.input_ids, enc.labels) == [
+        "Look at check.<|im_end|>\n", "Look at the table.<|im_end|>\n", "The key is ALICE-5A13.<|im_end|>\n"]
+    r = cutting.encode_conversation(tok, msgs, None, max_tokens=limit - 1, long_sessions="middle")
+    assert isinstance(r, cutting.Refusal) and r.reason == cutting.REFUSE_LONG_MIDDLE
+
+
 def test_turn_units_keep_questions_with_answers():
     from rulzllm.data import cutting
 

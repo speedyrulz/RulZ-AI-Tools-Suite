@@ -9,9 +9,10 @@ Long conversations (plan section 3: at 16k most RE sessions are longer than the 
   template rule; the turns after it are not trained. Refused when not even the first assistant turn fits.
 - `drop`: a sample over the limit is refused (the RE kit's behaviour: every trained session ends with its answer).
 - `middle`: keep the head (system, tools and everything before the first assistant message), drop whole middle turns,
-  keep the latest turns that fit. Lossy: it trains on contexts the model never sees at inference, so it is off by
-  default. A turn is an assistant message with its tool results; a later user message starts the turn it is answered
-  in, so a kept answer always keeps its question.
+  keep the latest turns that fit (the most that fit, found by trying every count from the most down, since the render
+  length need not grow with the turns kept). Lossy: it trains on contexts the model never sees at inference, so it is
+  off by default. A turn is an assistant message with its tool results; a later user message starts the turn it is
+  answered in, so a kept answer always keeps its question.
 Each of them renders what it keeps with the chat template and applies the prefix rule (template.py) to that render.
 
 Plain text: windows of `window` tokens; each window after the first repeats the previous window's last `overlap`
@@ -21,8 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .template import (IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Renderer, TemplateError, label_turns, refusal_reason,
-                       render_ids)
+from .template import IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Renderer, TemplateError, label_turns, refusal_reason
 
 CUT_AT_TURN = "cut_at_turn"
 MIDDLE_DROPPED = "middle_dropped"
@@ -122,41 +122,32 @@ def turn_units(messages: list[dict]) -> tuple[int, list[list[int]]]:
 
 def _middle(tokenizer, messages: list[dict], tools: list | None, full: list[int], total: int,
             max_tokens: int) -> Encoded | Refusal:
-    """Keep the head and the most trailing units whose render fits. The count is found by bisection; every count it
-    settles on was rendered and fits, so the result is within the limit even where the render length does not grow
-    strictly with the number of turns kept."""
+    """Keep the head and the most trailing units that fit and still give a trainable turn.
+
+    The counts are tried from the most units (all but the first) down to one, and the first that fits wins. No
+    bisection: a template may render a longer conversation shorter (one that drops earlier reasoning once later
+    messages follow, or keeps the last turn's reasoning only in short chats), so the render length need not grow with
+    the number of units kept, and a bisection could drop more turns than needed or refuse a sample that fits. A count
+    whose render fits but has no prefix-stable turn is skipped for the next smaller one."""
     head, units = turn_units(messages)
     if not units:
         return Refusal(REFUSE_LONG, len(full))
-    renders: dict[int, list[int] | None] = {}
-
-    def kept(k: int) -> list[dict]:
-        idx = list(range(head)) + [i for u in units[len(units) - k:] for i in u]
-        return [messages[i] for i in idx]
-
-    def fits(k: int) -> bool:
-        if k not in renders:
-            try:
-                renders[k] = render_ids(tokenizer, kept(k), tools)
-            except TemplateError:
-                renders[k] = None
-        ids = renders[k]
-        return ids is not None and len(ids) <= max_tokens
-
-    lo, hi = 0, len(units) - 1  # all units is the whole conversation, which does not fit
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if fits(mid):
-            lo = mid
-        else:
-            hi = mid - 1
-    if lo == 0 or not fits(lo):
-        return Refusal(REFUSE_LONG_MIDDLE, len(full))
-    msgs = kept(lo)
-    r = Renderer(tokenizer, msgs, tools)
-    ids = r.render(len(msgs))
-    kept_turns = len(r.assistant_indices())
-    return _finish(ids, label_turns(r, ids), MIDDLE_DROPPED, len(full), total, total - kept_turns)
+    refusal = Refusal(REFUSE_LONG_MIDDLE, len(full))
+    for k in range(len(units) - 1, 0, -1):  # all units is the whole conversation, which does not fit
+        msgs = [messages[i] for i in list(range(head)) + [i for u in units[len(units) - k:] for i in u]]
+        r = Renderer(tokenizer, msgs, tools)
+        try:
+            ids = r.render(len(msgs))
+        except TemplateError:
+            continue
+        if len(ids) > max_tokens:
+            continue
+        kept_turns = len(r.assistant_indices())
+        enc = _finish(ids, label_turns(r, ids), MIDDLE_DROPPED, len(full), total, total - kept_turns)
+        if isinstance(enc, Encoded):
+            return enc
+        refusal = enc
+    return refusal
 
 
 # ----------------------------------------------------------------------------------------------- plain text
