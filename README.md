@@ -953,7 +953,7 @@ W8A8 path with `RULZ_W8A8_TRITON=0`), forward / forward+backward ms:
 | layer (K -> N) | path | RTX 5060 Ti | RTX 4060 Ti |
 |---|---|---|---|
 | 3072 -> 8192 (ffn up) | bf16 weight | 4.1 / 8.3 | 4.8 / 8.9 |
-| | W8A8 fused, bf16 backward (default) | **1.9** / 6.7 | **2.3** / 7.2 |
+| | W8A8 fused, bf16 backward (the default before 4.33.0) | **1.9** / 6.7 | **2.3** / 7.2 |
 | | W8A8 fused, int8 backward | 1.9 / 4.7 | 2.3 / 5.6 |
 | | W8A8 fused, Hadamard as a separate matmul (previous) | 2.0 / 6.7 | 2.4 / 7.3 |
 | | W8A8 eager, bf16 backward | 2.9 / 7.5 | 3.5 / 8.3 |
@@ -1008,9 +1008,9 @@ as it is (no transposed copy per call). Its output is bit-identical to the `torc
 RTX 5090 (Krea 2 layer shapes at 1 and 2 MP): 17.2 -> 13.8 ms for that part of the backward. In a Krea 2 Raw
 int8_convrot run at 1 MP with every block checkpointed, a step went from 1.42 to 1.34 s (-5.6%) and the peak memory
 from 16.61 to 16.38 GB, with the same loss. In that run the `int8` backward was already faster than `bf16` (1.59 s per
-step). Against the default (`bf16` backward, auto kept blocks), on another RTX 5090 with the same model, rank 32 and
-adamw8bit at 1 MP: 1.389 -> 1.141 s per step (-18%), the loss within run-to-run noise over 60 steps (not raced for
-likeness yet).
+step). Against the then default (`bf16` backward, auto kept blocks), on another RTX 5090 with the same model, rank 32
+and adamw8bit at 1 MP: 1.389 -> 1.141 s per step (-18%), the loss within run-to-run noise over 60 steps; the 2026-12-02
+likeness race (above) made `int8` the default in 4.33.0.
 The same kernel for the exact `bf16` backward was measured too and not used: it was 14% slower than cuBLAS, and
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
@@ -1164,7 +1164,11 @@ it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it
 - It does nothing for a folder or any other model, and nothing for a file without that config (the log says so once).
 - The kernel is approximate (about 1.6% relative error per call): the picture differs a little from the setting-off
   render by design, as ComfyUI's does. The CPU tests check the switching and fallbacks with a pure-torch stand-in of the
-  maths (`rulztrainer/int8_attention.py`, `reference()`), not the real kernel, which needs a GPU: untested here.
+  maths (`rulztrainer/int8_attention.py`, `reference()`), not the real kernel. On a GPU only through
+  `scripts/check_int8_attention.py` (2026-12-02, RTX 5090, comfy-kitchen 0.2.42, the int8 H3 Image file): the file
+  asked for INT8 attention in 50 layers, the kernel ran without a fallback, both renders were clean and differ by
+  18 dB from each other (same subject, shifted framing). Not compared with ComfyUI's render, not run inside a training
+  run.
 
 ## Settings a model cannot use
 
@@ -5310,8 +5314,12 @@ pictures to the text encoder ("<Picture 1>: " vision blocks of Qwen3-VL), which 
 text-only equivalent in ComfyUI is a plain text encode with *Add Guide for MiniMax H3* at frame 0 and -1 (Fizgig's
 previews do the same). Checked without weights against diffusers' `MiniMaxH3Transformer3DModel` on its fl2va layout
 and against Fizgig's H3 port (tests/test_h3_keyframes.py, tiny random models in fp32: at most 1.4e-6 on outputs up to
-4.6 against diffusers, 1.2e-7 against Fizgig); **not yet run on the real weights**.
-`scripts/check_h3_keyframes.py` renders one such clip on a GPU and compares it with ComfyUI's frames.
+4.6 against diffusers, 1.2e-7 against Fizgig). On the real weights only through the stand-alone script (2026-12-02,
+RTX 5090, int8 FL2VA file, 39 frames at 512 x 768, 30 steps): about 25 s and 28.5 GB, the first frame 28.6 dB and the
+last 35.6 dB from the start and end pictures. **Not yet run inside a training run** (sample rounds next to the
+training model) and not compared with ComfyUI's frames.
+`scripts/check_h3_keyframes.py` renders one such clip on a GPU and compares it with ComfyUI's frames; pass
+`--tokenizer-path` only with MiniMaxAI/MiniMax-H3's `tokenizer/` folder (left empty it is downloaded).
 
 **MiniMax H3 clip samples on reference pictures** (Ref2VA, `sample_reference_images`; off by default). Give *Sample
 reference pictures* one line per sample prompt (by index, never repeated: an empty or missing line leaves that
@@ -5347,7 +5355,10 @@ see the pictures, and these samples render on this machine, never on a remote re
 (tests/test_h3_reference.py, tiny random models in fp32): the transformer against diffusers' ref2va layout with two
 pictures of other aspects (at most 1.7e-6 on outputs up to 4.7), the prompt encoding against diffusers'
 `get_qwen3vl_prompt_embeds` (identical numbers), the picture patches against transformers' image processor; the real
-vision tower was loaded from the nvfp4 file and run on the CPU. **Not yet run on the real weights end to end.**
+vision tower was loaded from the nvfp4 file and run on the CPU. On the real weights only through the stand-alone script
+(2026-12-02, RTX 5090, int8 Ref2VA file, one reference, 39 frames at 512 x 768, 30 steps): the tower loaded from the
+int8 text-encoder file, about 25 s and 28.5 GB, the subject kept the reference's look. **Not yet run inside a training
+run** and not compared with ComfyUI's frames.
 `scripts/check_h3_reference.py` renders one such clip on a GPU and compares it with ComfyUI's frames.
 
 **Run on the real models** (one RTX 5090, 32 GB, November 2026). The test set was 16 short clips made from 16
