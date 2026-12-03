@@ -141,7 +141,8 @@ def test_agent_command_on_windows(monkeypatch):
     monkeypatch.setattr(wsl, 'IS_WINDOWS', True)
     cmd = wsl.agent_command('Ubuntu-24.04', ['hash', '/home/u/a b.safetensors'])
     # --exec, never "--": "--" sends the line through the distro's shell, where a file name can run commands
-    assert cmd[:6] == ['wsl.exe', '-d', 'Ubuntu-24.04', '--exec', 'python3', wsl.to_wsl_path(str(AGENT))]
+    # -B: no __pycache__ written from WSL into the Windows install folder
+    assert cmd[:7] == ['wsl.exe', '-d', 'Ubuntu-24.04', '--exec', 'python3', '-B', wsl.to_wsl_path(str(AGENT))]
     assert '--' not in cmd
     assert cmd[-2:] == ['hash', '/home/u/a b.safetensors']
 
@@ -172,3 +173,115 @@ def test_distros_decodes_utf16_with_nuls(monkeypatch):
     P.returncode = 1
     monkeypatch.setattr(wsl.subprocess, 'run', lambda *a, **k: P())
     assert wsl.distros() == []
+
+
+def test_run_agent_kills_a_helper_that_goes_quiet(monkeypatch, tmp_path):
+    script = tmp_path / 'stalled.py'
+    script.write_text('import time\nprint("{\\"type\\": \\"progress\\"}", flush=True)\ntime.sleep(60)\n')
+    monkeypatch.setattr(wsl, 'agent_command', lambda d, a: [sys.executable, str(script)])
+    got = []
+    t0 = time.time()
+    rc = wsl.run_agent('x', ['hash', 'f'], got.append, idle_timeout=1.0)
+    assert rc == -1 and time.time() - t0 < 20
+    assert got[0] == {'type': 'progress'}
+    assert got[-1] == {'type': 'error', 'path': '', 'message': 'the WSL helper stopped responding'}
+
+
+def test_run_agent_idle_timeout_is_per_silence_not_per_run(monkeypatch, tmp_path):
+    script = tmp_path / 'chatty.py'
+    script.write_text('import time\nfor i in range(8):\n    print("{\\"type\\": \\"progress\\"}", flush=True)\n'
+                      '    time.sleep(0.4)\n')
+    monkeypatch.setattr(wsl, 'agent_command', lambda d, a: [sys.executable, str(script)])
+    got = []
+    assert wsl.run_agent('x', [], got.append, idle_timeout=1.5) == 0  # runs 3 s, never silent for 1.5 s
+    assert len(got) == 8
+
+
+def test_hash_and_scan_use_their_idle_timeouts(monkeypatch, tmp_path, make_st):
+    from rulz_model_library import hashing, scan
+    from rulz_model_library.config import Root
+    seen = {}
+
+    def fake(distro, args, on_line, cancel=None, idle_timeout=None):
+        seen[args[0]] = idle_timeout
+        if args[0] == 'scan':
+            on_line({'type': 'done', 'count': 0})
+        return 0
+
+    monkeypatch.setattr(wsl, 'run_agent', fake)
+    scan.scan_root(Root('r', 'R', 'wsl', '/x', 'custom'), 'U', lambda rec: None, [])
+    q = hashing.HashQueue(None, lambda: 'U')
+    q._hash_wsl('/x/a.safetensors', 'U')
+    assert seen == {'scan': 600.0, 'hash': 120.0}
+
+
+def test_agent_heartbeat_exits_when_the_pipe_is_closed(monkeypatch):
+    """The app kills wsl.exe when the helper stalls; the Linux side must notice the closed pipe and stop."""
+    import os
+    sys.path.insert(0, str(AGENT.parent))
+    import wsl_agent
+
+    class Closed:
+        def write(self, s):
+            raise BrokenPipeError()
+
+        def flush(self):
+            pass
+
+    exited = []
+    monkeypatch.setattr(wsl_agent, 'PROGRESS_EVERY', 0.05)
+    monkeypatch.setattr(wsl_agent.os, '_exit', lambda code: exited.append(code))
+    monkeypatch.setattr(wsl_agent.sys, 'stdout', Closed())
+    with wsl_agent.Heartbeat(lambda: {'type': 'progress'}):
+        end = time.time() + 5
+        while not exited and time.time() < end:
+            time.sleep(0.02)
+    assert exited == [0]
+
+
+def test_agent_keeps_printing_progress_during_a_slow_read(tmp_path):
+    """A hash prints progress on a timer, not only when a block has been read."""
+    import os
+    sys.path.insert(0, str(AGENT.parent))
+    import wsl_agent
+    p = tmp_path / 'f.bin'
+    p.write_bytes(b'x' * 1000)
+    lines = []
+
+    class Slow:
+        def __init__(self, f):
+            self.f = f
+
+        def read(self, n):
+            time.sleep(0.4)
+            return self.f.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+    import builtins
+    real_open = builtins.open
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(wsl_agent, 'PROGRESS_EVERY', 0.1)
+        mp.setattr(wsl_agent, 'emit', lambda obj: lines.append(obj))
+        mp.setattr(wsl_agent, 'open', lambda path, mode: Slow(real_open(path, mode)), raising=False)
+        assert wsl_agent.cmd_hash([str(p)]) == 0
+    finally:
+        mp.undo()
+    assert sum(1 for x in lines if x['type'] == 'progress') >= 2 and lines[-1]['type'] == 'hash'
+
+
+def test_agent_writes_no_bytecode(tmp_path):
+    """Run from a copy of the code: nothing may appear next to it (the real one sits in the Windows install)."""
+    import shutil
+    code = tmp_path / 'code'
+    code.mkdir()
+    for name in ('wsl_agent.py', 'headers.py'):
+        shutil.copy(AGENT.parent / name, code / name)
+    proc = subprocess.run([sys.executable, str(code / 'wsl_agent.py'), 'ping'], capture_output=True, text=True)
+    assert proc.returncode == 0 and '"ok": true' in proc.stdout
+    assert not (code / '__pycache__').exists()

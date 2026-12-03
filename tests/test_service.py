@@ -1,6 +1,7 @@
 """The Library facade end to end on fake model files in tmp_path (Windows side real, WSL side through a fake agent)."""
 import hashlib
 import json
+import threading
 import time
 
 import pytest
@@ -424,7 +425,7 @@ class FakeWsl:
         self.calls = []
         monkeypatch.setattr(wsl, 'run_agent', self.run_agent)
 
-    def run_agent(self, distro, args, on_line, cancel=None):
+    def run_agent(self, distro, args, on_line, cancel=None, idle_timeout=None):
         self.calls.append((distro, args))
         if args[0] == 'scan':
             kind, _, root = args[1].partition('=')
@@ -473,7 +474,7 @@ def test_wsl_scan_without_done_line_keeps_rows(libs, monkeypatch):
     scan_and_wait(lib)
     assert len(lib.files()) == 2
 
-    def cut_off(distro, args, on_line, cancel=None):
+    def cut_off(distro, args, on_line, cancel=None, idle_timeout=None):
         on_line({'type': 'error', 'path': '/x', 'message': 'permission denied'})
         return 0
 
@@ -556,7 +557,7 @@ def test_first_start_detects_roots_saves_and_scans(tmp_path, make_st, monkeypatc
         wait_until(lambda: len(lib.files()) == 1)
         saved = json.loads((tmp_path / 'data' / 'settings.json').read_text())
         assert [r['id'] for r in saved['roots']] == ['win-llm']
-        assert lib.detect_roots()[0].path == str(models)
+        assert lib.detect_roots() == []  # already listed: detection offers only folders that are new
     finally:
         lib.close()
 
@@ -596,3 +597,166 @@ def test_scan_reuses_headers_of_unchanged_files(libs, models, monkeypatch):
     scan_and_wait(lib)
     assert [c for c in calls if not c.endswith('bad.safetensors')] == []  # only the damaged file is read again
     assert len(lib.files()) == 4
+
+
+# ---- review fixes: distro, overlapping roots, cancel, distro list
+
+def test_changing_the_distro_drops_wsl_rows_and_their_hashes(libs, models, monkeypatch):
+    fake = FakeWsl(monkeypatch)
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root, win_root(models)], wsl_distro='Ubuntu-24.04')
+    scan_and_wait(lib)
+    hash_and_wait(lib)
+    wsl_keys = [r['key'] for r in lib.files() if r['side'] == 'wsl']
+    assert len(wsl_keys) == 2 and all(lib.file(k)['hash_state'] == 'done' for k in wsl_keys)
+    win_before = len([r for r in lib.files() if r['side'] == 'win'])
+    s = lib.settings()
+    s.wsl_distro = 'Debian'  # edited in place, like the settings tab does
+    lib.save_settings(s)
+    assert [r for r in lib.files() if r['side'] == 'wsl'] == []  # rows only: nothing is reused from the old distro
+    assert len([r for r in lib.files() if r['side'] == 'win']) == win_before
+    scan_and_wait(lib)
+    assert fake.calls[-1][0] == 'Debian'
+    again = [lib.file(k) for k in wsl_keys]
+    assert all(r and r['sha256'] is None and r['hash_state'] == 'none' for r in again)
+    # the same distro again changes nothing
+    lib.save_settings(lib.settings())
+    assert len([r for r in lib.files() if r['side'] == 'wsl']) == 2
+
+
+def test_auto_detected_distro_change_is_noticed_when_a_scan_starts(libs, monkeypatch):
+    FakeWsl(monkeypatch)
+    picked = {'name': 'Ubuntu-24.04'}
+    monkeypatch.setattr(sources, 'pick_distro', lambda s: picked['name'])
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root])
+    scan_and_wait(lib)
+    key = lib.files()[0]['key']
+    hash_and_wait(lib)
+    assert lib.file(key)['hash_state'] == 'done'
+    picked['name'] = 'Debian'
+    lib._distro_cache = None
+    lib._index.set_hash_error('wsl', lib.file(key)['real_path'], 'marker')  # a row that must not survive
+    scan_and_wait(lib)
+    row = lib.file(key)
+    assert row['hash_state'] == 'none' and row['sha256'] is None and row['hash_error'] == ''
+
+
+def test_a_scan_that_straddles_a_distro_change_writes_no_old_rows(libs, monkeypatch):
+    gate = threading.Event()
+    go = threading.Event()
+
+    def slow(distro, args, on_line, cancel=None, idle_timeout=None):
+        go.set()
+        gate.wait(10)
+        for path, data in WSL_FILES.items():
+            on_line({'type': 'file', 'root': '/home/u/ComfyUI/models', 'path': path, 'size': len(data),
+                     'mtime': 1.0, 'is_link': False, 'real_path': path, 'format': 'safetensors', 'error': '',
+                     'header': None})
+        on_line({'type': 'done', 'count': 2})
+        return 0
+
+    monkeypatch.setattr(wsl, 'run_agent', slow)
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root], wsl_distro='Ubuntu-24.04')
+    lib.rescan()
+    assert go.wait(10)
+    s = lib.settings()
+    s.wsl_distro = 'Debian'
+    lib.save_settings(s)
+    gate.set()
+    wait_until(lambda: not lib.scan_status()['running'])
+    assert lib.files() == []
+
+
+def test_overlapping_roots_are_refused(libs, tmp_path, monkeypatch):
+    parent = tmp_path / 'models'
+    child = parent / 'loras'
+    sibling = tmp_path / 'models2'  # same prefix, not inside
+    for d in (child, sibling):
+        d.mkdir(parents=True)
+    lib = libs([Root('win-llm', 'LLM models', 'win', str(parent), 'llm')])
+    with pytest.raises(ValueError, match='inside LLM models, which is already scanned'):
+        lib.add_root('win', str(child))
+    with pytest.raises(ValueError, match='already in the list'):
+        lib.add_root('win', str(parent).upper())
+    assert lib.add_root('win', str(sibling)).path == str(sibling)
+    lib2 = libs([Root('win-x', 'Child root', 'win', str(child), 'custom')])
+    with pytest.raises(ValueError, match='contains Child root, which is already scanned'):
+        lib2.add_root('win', str(parent))
+    assert len(lib2.roots()) == 1
+
+
+def test_overlapping_wsl_roots_are_refused_and_other_side_is_free(libs, tmp_path, monkeypatch):
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root], wsl_distro='Ubuntu-24.04')
+    monkeypatch.setattr(service.os.path, 'isdir', lambda p: True)
+    with pytest.raises(ValueError, match=r'inside ComfyUI models \(WSL\), which is already scanned'):
+        lib.add_root('wsl', '/home/u/ComfyUI/models/loras/')
+    with pytest.raises(ValueError, match='contains ComfyUI models'):
+        lib.add_root('wsl', '/home/u/ComfyUI')
+    assert lib.add_root('wsl', '/home/u/ComfyUI/models2').path == '/home/u/ComfyUI/models2'
+    assert lib.add_root('win', str(tmp_path)).side == 'win'  # a Windows folder is never "inside" a WSL one
+
+
+def test_detection_skips_roots_that_overlap(libs, tmp_path, monkeypatch):
+    parent = tmp_path / 'p'
+    (parent / 'sub').mkdir(parents=True)
+    other = tmp_path / 'o'
+    other.mkdir()
+    monkeypatch.setattr(sources, 'detect_roots', lambda s: [
+        win_root(parent, 'a', label='Parent'), win_root(parent / 'sub', 'b', label='Sub'),
+        win_root(other, 'c', label='Other')])
+    far = tmp_path / 'far'
+    far.mkdir()
+    lib = libs([win_root(far, 'z')])  # a root exists, so no first-start detection runs
+    assert [r.id for r in lib.detect_roots()] == ['a', 'c']
+    lib2 = libs([win_root(other, 'x')])
+    assert [r.id for r in lib2.detect_roots()] == ['a']
+
+
+def test_cancel_scan_stops_it_and_keeps_rows(libs, monkeypatch):
+    FakeWsl(monkeypatch)
+    root = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+    lib = libs([root], wsl_distro='Ubuntu-24.04')
+    scan_and_wait(lib)
+    assert len(lib.files()) == 2
+    started = threading.Event()
+
+    def hang(distro, args, on_line, cancel=None, idle_timeout=None):
+        started.set()
+        assert cancel is not None and cancel.wait(10)
+        return -1
+
+    monkeypatch.setattr(wsl, 'run_agent', hang)
+    lib.cancel_scan()  # nothing running: no effect on the next scan
+    lib.rescan()
+    assert started.wait(10)
+    lib.cancel_scan()
+    wait_until(lambda: not lib.scan_status()['running'])
+    assert len(lib.files()) == 2  # incomplete scan: the old rows stay
+
+
+def test_wsl_distros_never_blocks_and_refreshes_in_the_background(libs, monkeypatch):
+    release = threading.Event()
+    calls = []
+
+    def slow():
+        calls.append(1)
+        release.wait(10)
+        return ['Ubuntu-24.04', 'Debian']
+
+    monkeypatch.setattr(Library, '_list_distros', staticmethod(slow))
+    lib = libs([])
+    t0 = time.time()
+    assert lib.wsl_distros() == [] and time.time() - t0 < 1  # the first fill is still running
+    release.set()
+    wait_until(lambda: lib.wsl_distros() == ['Ubuntu-24.04', 'Debian'])
+    n = len(calls)
+    assert lib.wsl_distros() == ['Ubuntu-24.04', 'Debian'] and len(calls) == n  # fresh: no new call
+    release.clear()
+    at, names = lib._distros_cache
+    lib._distros_cache = (at - service.DISTROS_MAX_AGE - 1, names)
+    assert lib.wsl_distros() == ['Ubuntu-24.04', 'Debian']  # old list returned at once
+    wait_until(lambda: len(calls) == n + 1)
+    release.set()

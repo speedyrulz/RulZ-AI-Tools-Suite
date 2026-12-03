@@ -114,7 +114,11 @@ body {
 }
 .q-table thead tr th, .q-table tbody td, .q-table__bottom, .q-table thead tr:last-child th { border-color: var(--rz-border); }
 .q-table__bottom { color: var(--rz-muted); }
-.q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover):before { background: var(--rz-hover); }
+/* Quasar draws the hover as a layer over the cell: it must be translucent or it hides the text */
+.q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover):before { background: var(--rz-track); }
+/* long file names wrap, so Run and Flags stay on screen next to the detail panel */
+.rulz-table tbody td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 160px; max-width: 260px; }
+.rulz-table tbody td { white-space: normal; }
 .q-table tbody tr.selected > td:after, .q-table--dark tbody tr.selected > td:after { background: var(--rz-red-soft); }
 .rulz-table tbody tr { cursor: pointer; }
 

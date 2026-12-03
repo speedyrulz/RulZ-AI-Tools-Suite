@@ -448,10 +448,10 @@ def test_full_page_renders_and_interacts() -> None:
             # Settings tab: add folder and detect folders
             page.settings_tab._path_input.value = r'C:\CustomModels'
             page.settings_tab._label_input.value = 'Custom'
-            page.settings_tab._add_folder()
+            await page.settings_tab._add_folder()
             assert any(c[0] == 'add_root' for c in lib.calls)
 
-            page.settings_tab._detect_folders()
+            await page.settings_tab._detect_folders()
             assert ('detect_roots', None) in lib.calls
             page_holder['client'].__exit__(None, None, None)
 

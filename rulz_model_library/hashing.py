@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 CHUNK = 8 * 1024 * 1024
 MAX_ERRORS = 30
+WSL_IDLE_TIMEOUT = 120.0  # the agent prints progress every 0.5 s
 
 
 class HashQueue:
@@ -164,11 +165,16 @@ class HashQueue:
         side, path, real = row['side'], row['path'], row['real_path']
         log.info('hashing %s', row['key'])
         started = time.monotonic()
+        distro = ''
         if side == 'win':
             result = self._hash_windows(path)
         else:
-            result = self._hash_wsl(path)
+            distro = self._distro()  # once per job: a settings change mid-hash must not mix distros
+            result = self._hash_wsl(path, distro)
         if result is None:  # cancelled
+            return
+        if side == 'wsl' and self._distro() != distro:
+            log.info('the WSL distro changed while %s was hashed: result dropped', row['key'])
             return
         if 'error' in result:
             self._error('%s: %s' % (row['name'], result['error']))
@@ -212,8 +218,7 @@ class HashQueue:
             return {'error': 'the file changed while it was hashed'}
         return {'sha256': h.hexdigest(), 'size': st.st_size, 'mtime': st.st_mtime}
 
-    def _hash_wsl(self, path: str) -> dict | None:
-        distro = self._distro()
+    def _hash_wsl(self, path: str, distro: str) -> dict | None:
         if not distro:
             return {'error': 'WSL is not available'}
         why = ''
@@ -232,7 +237,7 @@ class HashQueue:
                 elif t == 'stderr':
                     notes.append('exit %s: %s' % (line.get('code'), line.get('message') or ''))
 
-            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel)
+            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel, idle_timeout=WSL_IDLE_TIMEOUT)
             if self._cancel.is_set():
                 return None
             if result:

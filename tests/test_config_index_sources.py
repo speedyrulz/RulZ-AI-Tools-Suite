@@ -226,3 +226,41 @@ def test_hf_cache_dedup(tmp_path, monkeypatch):
     monkeypatch.setenv('HF_HUB_CACHE', str(hub))
     monkeypatch.setenv('HUGGINGFACE_HUB_CACHE', str(hub))
     assert len([r for r in sources._win_hf_roots() if r.path == str(hub)]) == 1
+
+
+def test_set_hash_leaves_rows_a_scan_has_moved_on(tmp_path):
+    """A hash made at an older size or mtime must not overwrite what a newer scan recorded."""
+    ix = Index(tmp_path / 'i.sqlite')
+    s = ix.begin_scan()
+    ix.upsert_file(rec(key='win:C:\\m\\real', real_path='C:\\m\\real'), s)
+    ix.upsert_file(rec(key='win:C:\\m\\link', real_path='C:\\m\\real', is_link=True, size=11, mtime=100.0), s)
+    # the file changed after the hash was started: the rows of the new stat are not touched
+    keys = ix.set_hash('win', 'C:\\m\\real', 'a' * 64, 10, 100.0004)  # inside the 1e-3 tolerance
+    assert keys == ['win:C:\\m\\real']
+    real, link = ix.get('win:C:\\m\\real'), ix.get('win:C:\\m\\link')
+    assert real['hash_state'] == 'done' and real['size'] == 10 and real['mtime'] == 100.0
+    assert link['sha256'] is None and link['hash_state'] == 'none' and link['size'] == 11
+    # scan records a newer mtime, then the old hash arrives: nothing changes
+    ix.upsert_file(rec(key='win:C:\\m\\real', real_path='C:\\m\\real', mtime=250.0), ix.begin_scan())
+    assert ix.get('win:C:\\m\\real')['hash_state'] == 'stale'
+    assert ix.set_hash('win', 'C:\\m\\real', 'b' * 64, 10, 100.0) == []
+    row = ix.get('win:C:\\m\\real')
+    assert row['hash_state'] == 'stale' and row['sha256'] == 'a' * 64 and row['mtime'] == 250.0
+    assert row['sha_mtime'] == 100.0004  # the first hash's stat
+    ix.close()
+
+
+def test_index_side_rows_and_meta(tmp_path):
+    ix = Index(tmp_path / 'i.sqlite')
+    s = ix.begin_scan()
+    ix.upsert_file(rec(key='win:C:\\m\\a'), s)
+    ix.upsert_file(rec(key='wsl:/h/a', side='wsl', path='/h/a', real_path='/h/a'), s)
+    assert ix.count_side('wsl') == 1
+    assert ix.delete_side('wsl') == 1
+    assert [r['key'] for r in ix.all_files()] == ['win:C:\\m\\a']
+    assert ix.get_meta('wsl_distro') is None
+    ix.set_meta('wsl_distro', 'Ubuntu')
+    ix.set_meta('wsl_distro', 'Debian')
+    assert ix.get_meta('wsl_distro') == 'Debian'
+    ix.close()
+    assert Index(tmp_path / 'i.sqlite').get_meta('wsl_distro') == 'Debian'

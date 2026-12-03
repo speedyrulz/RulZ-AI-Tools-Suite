@@ -5,10 +5,13 @@ ever deleted here; model files are never touched."""
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -23,11 +26,13 @@ CREATE INDEX IF NOT EXISTS files_sha ON files(sha256);
 CREATE INDEX IF NOT EXISTS files_real ON files(side, real_path);
 CREATE TABLE IF NOT EXISTS civitai (sha256 TEXT PRIMARY KEY, json TEXT, checked_at REAL);
 CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL, finished REAL, roots_json TEXT);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
 MTIME_TOLERANCE = 0.002
+HASH_MTIME_TOLERANCE = 1e-3
 FILE_COLUMNS = ('key', 'side', 'path', 'name', 'folder', 'root_id', 'root_label', 'rel', 'size', 'mtime', 'format',
                 'kind', 'base_model', 'meta', 'tensors', 'header_ok', 'error', 'is_link', 'real_path', 'sig', 'hf')
 
@@ -166,6 +171,26 @@ class Index:
         self._bump()
         return cur.rowcount
 
+    def delete_side(self, side: str) -> int:
+        """Drop every row of one side (rows only; files are never touched)."""
+        conn = self._conn()
+        cur = conn.execute('DELETE FROM files WHERE side=?', (side,))
+        conn.commit()
+        self._bump()
+        return cur.rowcount
+
+    def count_side(self, side: str) -> int:
+        return int(self._conn().execute('SELECT COUNT(*) AS n FROM files WHERE side=?', (side,)).fetchone()['n'])
+
+    def get_meta(self, key: str) -> str | None:
+        row = self._conn().execute('SELECT v FROM meta WHERE k=?', (key,)).fetchone()
+        return row['v'] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        conn = self._conn()
+        conn.execute('INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)', (key, value))
+        conn.commit()
+
     def delete_root(self, root_id: str) -> int:
         conn = self._conn()
         cur = conn.execute('DELETE FROM files WHERE root_id=?', (root_id,))
@@ -195,16 +220,23 @@ class Index:
     # ---- hashes and runs
 
     def set_hash(self, side: str, real_path: str, sha256: str, size: int, mtime: float) -> list[str]:
-        """Store a hash for every row that is this real file (links included). The size and mtime it was made at
-        are kept, and the rows take them as their own."""
+        """Store a hash for every row that is this real file (links included) and whose current size and mtime are
+        the ones the hash was made at. A row a scan has since updated to a newer size or mtime is left alone (the
+        scan already made its old hash stale). Returns the keys that took the hash."""
         conn = self._conn()
-        keys = [r['key'] for r in conn.execute('SELECT key FROM files WHERE side=? AND real_path=?',
-                                               (side, real_path))]
-        conn.execute("UPDATE files SET sha256=?, hash_state='done', hash_error=NULL, sha_size=?, sha_mtime=?, "
-                     "size=?, mtime=? WHERE side=? AND real_path=?",
-                     (sha256, size, mtime, size, mtime, side, real_path))
-        conn.commit()
-        self._bump()
+        where = "side=? AND real_path=? AND size=? AND ABS(mtime-?) < ?"
+        args = (side, real_path, size, mtime, HASH_MTIME_TOLERANCE)
+        keys = [r['key'] for r in conn.execute('SELECT key FROM files WHERE ' + where, args)]
+        total = int(conn.execute('SELECT COUNT(*) AS n FROM files WHERE side=? AND real_path=?',
+                                 (side, real_path)).fetchone()['n'])
+        if len(keys) < total:
+            log.info('hash of %s was made at an older size or time than %d of its rows now have: left alone',
+                     real_path, total - len(keys))
+        if keys:
+            conn.execute("UPDATE files SET sha256=?, hash_state='done', hash_error=NULL, sha_size=?, sha_mtime=? "
+                         "WHERE " + where, (sha256, size, mtime) + args)
+            conn.commit()
+            self._bump()
         return keys
 
     def set_hash_error(self, side: str, real_path: str, message: str) -> None:
