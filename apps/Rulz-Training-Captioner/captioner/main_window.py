@@ -1,6 +1,7 @@
 import os
 import subprocess
 import threading
+import uuid
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
@@ -9,13 +10,15 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
                                QPlainTextEdit, QProgressBar, QPushButton, QSlider, QToolBar, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
-from . import check, config, edits, theme
+from . import check, config, edits, ignore_ui, theme, vast
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .gridview import CaptionEditor, ImageGrid
 from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
-                    caption_path, collect_images, load_entries, read_caption, unique_new)
+                    caption_path, collect_images, load_entries, read_caption, tidy, unique_new, write_caption)
 from .settings_dialog import SettingsDialog
+from .vast_dialog import VastDialog
+from .vast_engine import VastEngine
 
 MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_split", "ctx_size", "ngl",
                 "slots_per_server", "extra_args", "base_port", "disable_thinking", "thinking_budget")
@@ -50,6 +53,8 @@ class MainWindow(QMainWindow):
         self.servers = ServerManager()
         self.server_sig = None
         self.engine = CaptionEngine()
+        self.vast = VastEngine()  # Caption on vast.ai: the same signals as the local engine
+        self.job_engine = self.engine  # the engine of the current (or last) job
         self.bridge = ServerBridge()
         self.adder = AddBridge()
         self.adding = 0    # folder scans running in the background
@@ -86,6 +91,12 @@ class MainWindow(QMainWindow):
         self.engine.warning.connect(self._on_warning)
         self.engine.progress.connect(self._on_progress)
         self.engine.finished.connect(self._on_finished)
+        self.vast.item.connect(self._on_vast_item)
+        self.vast_job_run = None  # the vast.ai run whose results the window takes now
+        self.vast.progress.connect(self._on_progress)
+        self.vast.finished.connect(self._on_finished)
+        self.vast.status.connect(lambda m: self.statusBar().showMessage(m))
+        self.vast.log.connect(self._log)
         self.bridge.log.connect(self._log)
         self.bridge.ready.connect(self._servers_ready)
         self.bridge.error.connect(self._servers_error)
@@ -100,6 +111,8 @@ class MainWindow(QMainWindow):
         self._update_stats()
         self._update_undo()
         self.grid.setFocus()  # start on the content, not on a control
+        if vast.open_runs():  # a vast.ai run the app was closed during (no box and no API call otherwise)
+            QTimer.singleShot(0, lambda: self.open_vast_runs(at_start=True))
 
     # ------------------------------------------------------------------ UI
     def _act(self, text, slot, shortcut=None):
@@ -121,6 +134,10 @@ class MainWindow(QMainWindow):
         self.a_start_srv = self._act("Start Servers", self.start_servers_only)
         self.a_stop_srv = self._act("Stop Servers", self.stop_servers)
         self.a_settings = self._act("Settings…", self.open_settings, "Ctrl+,")
+        self.a_vast = self._act("Caption on vast.ai…", self.caption_on_vast)
+        self.a_vast_runs = self._act("vast.ai runs…", self.open_vast_runs)
+        self.a_vast_fav = self._act("Favorite this vast.ai machine…", lambda: self.ignore_open_run_machine(True))
+        self.a_vast_ignore = self._act("Ignore this vast.ai machine…", self.ignore_open_run_machine)
         self.a_stop.setEnabled(False)
         self.a_undo = self._act("Undo", self.undo, "Ctrl+Z")
         self.a_redo = self._act("Redo", self.redo, "Ctrl+Y")
@@ -141,8 +158,8 @@ class MainWindow(QMainWindow):
         for a in (self.a_cap_all, self.a_cap_sel, self.a_stop):
             c.addAction(a)
         sv = m.addMenu("&Server")
-        for a in (self.a_start_srv, self.a_stop_srv, self.a_settings):
-            sv.addAction(a)
+        for a in (self.a_start_srv, self.a_stop_srv, self.a_settings, None, self.a_vast, self.a_vast_runs, self.a_vast_fav, self.a_vast_ignore):
+            sv.addSeparator() if a is None else sv.addAction(a)
 
     def _build_toolbar(self):
         tb = QToolBar("Main")
@@ -401,8 +418,8 @@ class MainWindow(QMainWindow):
         if rows:
             # don't spend GPU time on images that are off the list
             gone = {self.model.items[r]["path"] for r in rows}
-            if self.engine.active:
-                self.engine.drop(gone)
+            if self.job_engine.active:
+                self.job_engine.drop(gone)
             if self.pending_job:  # a job still waiting for the model
                 paths, *rest = self.pending_job
                 paths = [p for p in paths if p not in gone]
@@ -415,6 +432,8 @@ class MainWindow(QMainWindow):
             if self.engine.active:
                 self.engine.drop(list(self.model.index_of))  # replies on their way are unwanted too
                 self.engine.cancel()  # nothing left to caption
+            if self.vast.active:  # the rented instance finishes; its results are ignored
+                self.vast.drop(list(self.model.index_of))
             self.pending_job = None  # nor for a job waiting for the model (which goes on loading)
             self.model.clear()
 
@@ -667,12 +686,11 @@ class MainWindow(QMainWindow):
                 self.grid.commitData(ed)
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
 
-    def caption(self, which):
-        if self.engine.active or self.starting:
-            return
-        self._commit_open_editors()
-        self._apply_search()  # Caption All takes what the grid shows: a search still being typed counts
-        s = self.current_settings()
+    def _busy(self):
+        return self.engine.active or self.starting or self.vast.active
+
+    def _job_rows(self, which, s):
+        """The rows Caption All (which="all") or Caption Selected would caption."""
         if which == "selected":
             rows = self._selected_rows()
         else:  # everything currently visible in the grid
@@ -681,6 +699,25 @@ class MainWindow(QMainWindow):
             # a caption file that couldn't be read may well hold a caption: leave it alone too
             rows = [r for r in rows if not self.model.items[r]["caption"].strip()
                     and not self.model.items[r].get("unreadable")]
+        return rows
+
+    def _begin_job(self, rows, engine, label):
+        """Mark rows queued and start the job's bookkeeping (snapshots, undo group, Stop button)."""
+        self.model.set_statuses(rows, QUEUED)
+        self.snapshots = {self.model.items[r]["path"]: self.model.items[r]["caption"] for r in rows}
+        self.failures = self.warnings = 0
+        self.job_group, self.job_saved = self.model.history.group(label), set()
+        self.job_engine = engine
+        self.a_stop.setEnabled(True)
+        self._update_undo()
+
+    def caption(self, which):
+        if self._busy():
+            return
+        self._commit_open_editors()
+        self._apply_search()  # Caption All takes what the grid shows: a search still being typed counts
+        s = self.current_settings()
+        rows = self._job_rows(which, s)
         paths = [self.model.items[r]["path"] for r in rows]
         if not paths:
             self.statusBar().showMessage("Nothing to caption", 3000)
@@ -688,13 +725,8 @@ class MainWindow(QMainWindow):
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
-        self.model.set_statuses(rows, QUEUED)
-        self.snapshots = {self.model.items[r]["path"]: self.model.items[r]["caption"] for r in rows}
-        self.failures = self.warnings = 0
-        self.job_group, self.job_saved = self.model.history.group("captioning"), set()
+        self._begin_job(rows, self.engine, "captioning")
         self.run_managed = s["backend"] == "managed"
-        self.a_stop.setEnabled(True)
-        self._update_undo()
         # the settings go with the job: ones changed while the model loads apply to the next job, not
         # to this one (whose servers were started with the old ones)
         job = (paths, self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), s)
@@ -720,6 +752,8 @@ class MainWindow(QMainWindow):
         self.a_start_srv.setEnabled(not self.run_managed)
 
     def stop_caption(self):
+        if self.vast.active:
+            return self._stop_vast()
         self.engine.cancel()
         self.servers.cancel()
         self.pending_job = None
@@ -729,9 +763,11 @@ class MainWindow(QMainWindow):
         self.model.set_statuses(range(len(self.model.items)), IDLE, only=(QUEUED, BUSY))
 
     def _on_captioned(self, path, text):
+        """Save a job's caption. Returns True when the result is dealt with for good (saved, or deliberately not
+        saved: the user's edit or a newer file kept, the image off the list), False when it could not be saved."""
         row = self.model.index_of.get(path)
-        if row is None or self.engine.is_dropped(path):  # removed during the job (maybe added again)
-            return
+        if row is None or self.job_engine.is_dropped(path):  # removed during the job (maybe added again)
+            return True
         # an inline editor open on this card holds the old text: commit it now, so it can't
         # overwrite the model's caption later and any typing in it counts as an edit below
         ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
@@ -742,7 +778,7 @@ class MainWindow(QMainWindow):
         if before is not None and self.model.items[row]["caption"] != before:
             self.model.set_status(path, IDLE)
             self._log(f"Kept your edit of {os.path.basename(path)} (model caption not saved): {text}")
-            return
+            return True
         # and the file itself: another program (or the other image of a pair sharing one caption file)
         # may have written it since it was read
         try:
@@ -752,21 +788,23 @@ class MainWindow(QMainWindow):
             self.model.set_status(path, ERROR)
             self._log(f"FAILED {os.path.basename(path)}: couldn't read the caption file already there, "
                       f"so it wasn't replaced ({e})")
-            return
+            return False
         if exists and on_disk != self.model.items[row]["caption"]:
             self.model.show_caption(row, on_disk)
             self._log(f"Kept {os.path.basename(caption_path(path))}: it changed on disk while "
                       f"{os.path.basename(path)} was being captioned (model caption not saved): {text}")
-            return
+            return True
         try:
             self.model.set_caption(row, text, force=True, group=self.job_group)
             self.job_saved.add(path)
+            return True
         except RuntimeError as e:  # captioned, but the .txt couldn't be written: that image failed
             self.failures += 1
             self._log(f"FAILED {os.path.basename(path)}: {e}")
+            return False
 
     def _on_failed(self, path, err):
-        if self.engine.is_dropped(path):
+        if self.job_engine.is_dropped(path):
             return
         self.failures += 1
         self.model.set_status(path, ERROR)
@@ -784,7 +822,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Captioning {done}/{total}")
 
     def _on_finished(self):
-        if self.engine.active:  # late signal of the previous job, after the next one started
+        if self.job_engine.active:  # late signal of the previous job, after the next one started
             return
         self._reset_queued()
         self._update_undo()
@@ -793,22 +831,290 @@ class MainWindow(QMainWindow):
         self.a_start_srv.setEnabled(True)
         notes = [f"{self.failures} failed"] if self.failures else []
         notes += [f"{self.warnings} warning(s)"] if self.warnings else []
-        reason = self.engine.stop_reason
-        msg = ("Captioning stopped: no server responding" if reason else "Captioning finished") + \
-            (f" — {', '.join(notes)} (see log)" if notes else "")
+        remote = self.job_engine is self.vast
+        reason = self.job_engine.stop_reason
+        if remote:
+            msg = "Caption on vast.ai ended" if reason else "Caption on vast.ai finished"
+        else:
+            msg = "Captioning stopped: no server responding" if reason else "Captioning finished"
+        msg += f" — {', '.join(notes)} (see log)" if notes else ""
         self.statusBar().showMessage(msg, 8000)
         if notes or reason:
             self.log_dock.show()
         if reason:
             self._log(reason.replace("\n\n", " "))
-            QMessageBox.warning(self, "Captioning stopped", reason)
+            QMessageBox.warning(self, "Caption on vast.ai" if remote else "Captioning stopped", reason)
 
     def closeEvent(self, e):
         if self.engine.active and QMessageBox.question(self, "Quit", "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
             e.ignore()
             return
+        if self.vast.active:
+            if QMessageBox.question(
+                    self, "Quit", "A Caption on vast.ai run is going. Quit anyway?\n\nThe instance finishes "
+                    f"captioning, then stops itself {vast.IDLE_MINUTES} minutes after the last contact from this "
+                    "app (its disk, with the captions, keeps billing until you destroy it). Next time the app "
+                    "starts it offers to download the captions. If the instance is still starting, it is "
+                    "destroyed instead (nothing of yours is on it yet).") != QMessageBox.Yes:
+                e.ignore()
+                return
+            self.vast.abandon()
         self.current_settings()
         config.save_settings(self.s)
         self.engine.cancel()
         self.servers.stop()
         e.accept()
+
+    # ------------------------------------------------------------------ Caption on vast.ai
+    def caption_on_vast(self):
+        if self._busy():
+            self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
+            return
+        self._commit_open_editors()
+        self._apply_search()
+        s = self.current_settings()
+        sel, every = self._job_rows("selected", s), self._job_rows("all", s)
+        dlg = VastDialog(s, len(sel), len(every), self)
+        accepted = dlg.exec()
+        changed = False
+        if dlg.saved_key:
+            self.s["vast_api_key"], changed = dlg.saved_key, True
+        if dlg.hf_token.text().strip() != self.s.get("hf_token", ""):
+            self.s["hf_token"], changed = dlg.hf_token.text().strip(), True
+        if changed:
+            config.save_settings(self.s)
+        if not accepted or self._busy():
+            return
+        job = dlg.job()
+        rows = sel if job["which"] == "selected" else every
+        rows = [r for r in rows if not self.model.items[r].get("unreadable")]
+        if not rows:
+            self.statusBar().showMessage("Nothing to caption", 3000)
+            return
+        self._begin_job(rows, self.vast, "captioning on vast.ai")
+        self.run_managed = False
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)
+        self.log_dock.show()
+        paths = [self.model.items[r]["path"] for r in rows]
+        self._log(f"Caption on vast.ai: {len(paths)} image(s), {job['offer']['n']}x {job['offer']['gpu']} at "
+                  f"${job['offer']['dph']:.3f}/h, {job['model']['repo']}/{job['model']['file']}, after: {job['after']}")
+        self.vast_job_run = uuid.uuid4().hex[:12]
+        self.vast.start(dict(job, run_id=self.vast_job_run, paths=paths, system=self.sys_edit.toPlainText(),
+                             user=self.user_edit.toPlainText().strip(), s=s))
+
+    def _stop_vast(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("Stop Caption on vast.ai")
+        box.setText("Stop downloading captions and end the instance now?\n\nDestroy: the instance and every "
+                    "caption not yet on this PC are gone, and billing ends.\nStop: the GPU billing ends; the disk "
+                    "(with the captions) keeps billing, and the instance may not start again if its GPU gets "
+                    "rented. Server ▸ vast.ai runs can download the rest later.")
+        destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
+        stop = box.addButton("Stop", QMessageBox.AcceptRole)
+        box.addButton("Keep going", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() in (destroy, stop):
+            self.vast.cancel("destroy" if box.clickedButton() is destroy else "stop")
+            self.statusBar().showMessage("Ending the vast.ai run…")
+
+    def open_vast_runs(self, at_start=False):
+        """Offer what to do with a run that is still open: download its captions, destroy it, or leave it."""
+        if self._busy():
+            if not at_start:
+                self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
+            return
+        runs = vast.open_runs()
+        if not runs:
+            if not at_start:
+                QMessageBox.information(self, "vast.ai runs", "There is no open Caption on vast.ai run.")
+            return
+        run = runs[0]
+        key, _ = vast.api_key(self.s)
+        if run.get("instance_id") is None:
+            return self._unresolved_run(run, key, len(runs))
+        o = run.get("offer") or {}
+        box = QMessageBox(self)
+        box.setWindowTitle("vast.ai run still open")
+        box.setText(f"A Caption on vast.ai run is still open: {len(run.get('ids', {}))} image(s) on "
+                    f"{o.get('n', '?')}x {o.get('gpu', '?')} (instance {run.get('instance_id') or 'not known yet'}, "
+                    f"label {run['label']}).\n\nDownload remaining captions now: the instance is started if it was "
+                    "stopped, the captions are written next to the images whose caption file has not changed since "
+                    "the run started, then it is destroyed or stopped as chosen at the start.\nDestroy: the "
+                    "instance and the captions not yet on this PC are gone.\nLeave it: ask again next time (a "
+                    "stopped instance keeps billing for its disk)."
+                    + (f"\n\n{len(runs) - 1} more run(s) are open." if len(runs) > 1 else ""))
+        download = box.addButton("Download remaining captions now", QMessageBox.AcceptRole)
+        destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
+        box.addButton("Leave it", QMessageBox.RejectRole)
+        favorite = box.addButton("Favorite", QMessageBox.ActionRole)
+        ignore = box.addButton("Ignore this machine", QMessageBox.ActionRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked in (ignore, favorite):  # only changes the shared lists; the run and the instance are untouched
+            self.ignore_run_machine(run, key, favorite=clicked is favorite)
+            return self.open_vast_runs(at_start)
+        if clicked not in (download, destroy):
+            return
+        if not key:
+            QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
+                                "you paste one).")
+            return
+        if clicked is destroy and QMessageBox.question(
+                self, "Destroy instance", "Destroy the instance? Captions not yet on this PC are lost.") != QMessageBox.Yes:
+            return
+        self.failures = self.warnings = 0
+        self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
+        self.snapshots = {}
+        self.job_engine = self.vast
+        self.run_managed = False
+        self.a_stop.setEnabled(True)
+        self._update_undo()
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)
+        self.log_dock.show()
+        self.vast_job_run = run["run_id"]
+        self.vast.recover(run, key, "destroy" if clicked is destroy else "download")
+
+    def ignore_open_run_machine(self, favorite=False):
+        """Server menu: ignore (or favorite) the machine of the open run. Stops and destroys nothing."""
+        runs = vast.open_runs()
+        if not runs:
+            QMessageBox.information(self, "vast.ai machines", "There is no open Caption on vast.ai run.")
+            return
+        self.ignore_run_machine(runs[0], vast.api_key(self.s)[0], favorite=bool(favorite))
+
+    def ignore_run_machine(self, run, key, favorite=False):
+        """Add the machine of this run to the shared ignored list (or the favorites). The machine id is the one
+        saved when the instance was rented, else the instance record's machine_id from vast.ai; the favorite's
+        $/hour is the saved offer's, else the instance's. Returns True when it is listed."""
+        o = run.get("offer") or {}
+        mid = vast.vast_ignore.machine_key(o.get("machine_id"))
+        host, dph = o.get("host_id"), o.get("dph")
+        if (mid is None or (favorite and dph is None)) and key and run.get("instance_id") is not None:
+            try:
+                info = vast.VastApi(key).instance(run["instance_id"]) or {}
+            except Exception:  # noqa: BLE001
+                info = {}
+            if mid is None:
+                mid, host = vast.vast_ignore.machine_key(info.get("machine_id")), info.get("host_id")
+            if dph is None:
+                dph = info.get("dph_total")
+        gpu = f"{o['n']}x {o['gpu']}" if o.get("n", 1) > 1 and o.get("gpu") else str(o.get("gpu") or "")
+        what = f"Machine {mid} ({gpu or 'GPU not known'}) "
+        if favorite:
+            ok = ignore_ui.favorite_machine(self, mid, what + "will be listed first in every RulZ app. The instance "
+                                            "keeps running.", gpu=gpu, host_id=host, dph=dph)
+        else:
+            ok = ignore_ui.ignore_machine(self, mid, what + "will not be offered again. The instance keeps "
+                                          "running.", gpu=gpu, host_id=host)
+        if ok:
+            self._log(f"vast.ai: machine {mid} added to the {'favorites' if favorite else 'ignored list'} "
+                      "(the instance was not touched)")
+        return ok
+
+    def _unresolved_run(self, run, key, n_runs):
+        """A run whose rental answer was unclear: the app never learnt whether an instance exists. It stays listed
+        until it is found or the user forgets it."""
+        box = QMessageBox(self)
+        box.setWindowTitle("vast.ai run not resolved")
+        box.setText(f"vast.ai's answer to a rental was unclear, so the app does not know whether an instance with "
+                    f"the label {run['label']} exists (and bills).\n\nLook for it again: if it is found, its "
+                    "captions are downloaded or it is destroyed as usual.\nForget this run: only after you have "
+                    f"checked the vast.ai console (console.vast.ai, Instances) for the label {run['label']} and "
+                    "destroyed it if it is there.\nLeave it: ask again next time."
+                    + (f"\n\n{n_runs - 1} more run(s) are open." if n_runs > 1 else ""))
+        look = box.addButton("Look for it again", QMessageBox.AcceptRole)
+        forget = box.addButton("Forget this run", QMessageBox.DestructiveRole)
+        box.addButton("Leave it", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is forget:
+            if QMessageBox.question(
+                    self, "Forget this run", f"Have you checked the vast.ai console for an instance labelled "
+                    f"{run['label']} and destroyed it if it was there? The app will not look for it again.") \
+                    == QMessageBox.Yes:
+                vast.forget_run(run)
+                self._log(f"vast.ai: run {run['label']} forgotten (checked in the vast.ai console by you)")
+            return
+        if clicked is not look:
+            return
+        if not key:
+            QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
+                                "you paste one).")
+            return
+        self.failures = self.warnings = 0
+        self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
+        self.snapshots = {}
+        self.job_engine = self.vast
+        self.run_managed = False
+        self.a_stop.setEnabled(True)
+        self._update_undo()
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)
+        self.log_dock.show()
+        self.vast_job_run = run["run_id"]
+        self.vast.recover(run, key, "download")
+
+    def _on_vast_item(self, item):
+        """One result of a vast.ai run, handled like a local engine's signal, then acknowledged (journalled), so
+        the run is only closed once it is written and a replay never repeats it. Results of an older run (a signal
+        still queued when a new run started) are ignored."""
+        if item["run"] != self.vast_job_run:
+            return
+        path = item["path"]
+        done = True
+        if item["kind"] == "caption":
+            done = (self._on_recovered if self.vast.recovering else self._on_captioned)(path, item["text"])
+            if item["cut"]:
+                self._on_warning(path, CUT_OFF)
+        else:
+            self._on_failed(path, item["text"])
+        # acknowledged only when written (or deliberately kept as it was); a caption that could not be written
+        # stays replayable and keeps the instance from being destroyed automatically
+        (self.vast.ack if done else self.vast.nack)(item["run"], item["id"])
+
+    def _on_recovered(self, path, text):
+        """A caption from a run the app was closed during: written only when the caption file is still as it was
+        when the run started; images no longer in the list are written by path (and logged)."""
+        name = os.path.basename(path)
+        text = tidy(text)  # as set_caption saves it, so "already written" compares like with like
+        if self.vast.is_dropped(path):
+            return True
+        row = self.model.index_of.get(path)
+        if row is not None:  # an open caption box holds what is being typed: that counts as the caption now
+            ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
+            if ed is not None:
+                self.grid.commitData(ed)
+                self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+        try:
+            stored = self.vast.hash_of(path)
+            on_disk, exists = read_caption(path)
+        except KeyError:
+            return True  # not an image of this run
+        except OSError as e:
+            self.failures += 1
+            self._log(f"FAILED {name}: couldn't read the caption file already there, so it wasn't replaced ({e})")
+            return False
+        if exists and on_disk == text:
+            return True  # written before the app closed
+        in_list = None
+        if row is not None:  # the caption the window holds must be unchanged too (an edit not yet on disk)
+            it = self.model.items[row]
+            in_list = vast.text_hash(it["caption"]) if (it.get("has_file") or it["caption"]) else None
+        if (vast.text_hash(on_disk) if exists else None) != stored or (row is not None and in_list != stored):
+            self._log(f"Kept {os.path.basename(caption_path(path))}: it changed since the vast.ai run started "
+                      f"(model caption not saved): {text}")
+            return True
+        try:
+            if row is not None:
+                self.model.set_caption(row, text, force=True, group=self.job_group)
+                self.job_saved.add(path)
+            else:
+                write_caption(path, text)
+                self._log(f"Wrote the caption of {path} (the image is not in the list): {text}")
+            return True
+        except (RuntimeError, OSError) as e:
+            self.failures += 1
+            self._log(f"FAILED {name}: {e}")
+            return False

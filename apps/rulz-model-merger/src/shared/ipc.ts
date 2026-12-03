@@ -32,6 +32,7 @@ import type {
   QuantKeysStatus,
   QuantRentalCheck,
   QuantVastOffer,
+  VastMachinesList,
   QuickQuantRecipe
 } from './quant'
 import type { GridTemplateInfo as QuantWorkflowInfo } from './grid'
@@ -177,6 +178,14 @@ export interface IpcInvoke {
   'quant:vastDryRun': (req: QuantMeasureRequest) => QuantVastOffer
   /** Asks vast.ai whether a rental of this job (found by its label) is gone; also run for unfinished runs at app start. */
   'quant:checkRental': (jobId: string) => QuantRentalCheck
+  /** The shared lists of ignored and favorite vast.ai machines (read fresh; an unreadable file gives empty lists plus `error`). */
+  'machines:list': () => VastMachinesList
+  /** Ignores a machine (never stops or destroys anything); takes it off the favorites. Refuses when the file is damaged or newer. */
+  'machines:ignore': (machineId: number, note?: string, gpu?: string | null) => VastMachinesList
+  'machines:unignore': (machineId: number) => VastMachinesList
+  /** Stars a machine (dph = total $/hour seen); takes it off the ignored list. */
+  'machines:favorite': (machineId: number, note?: string, gpu?: string | null, dph?: number | null) => VastMachinesList
+  'machines:unfavorite': (machineId: number) => VastMachinesList
   /** Diffusion-model files for the Sweep's "Model file" columns (relative to diffusion_models), from disk. */
   'grid:listModelFiles': () => string[]
 }

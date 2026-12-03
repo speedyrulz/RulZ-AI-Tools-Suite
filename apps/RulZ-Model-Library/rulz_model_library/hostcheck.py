@@ -6,6 +6,10 @@ model list and paths of this PC and press buttons.
 The browser still sends that site's name in the Host header, so refusing every name that is not a loopback name
 closes the hole. Covers plain HTTP and the websocket NiceGUI talks over.
 
+An ``Origin`` header, when present, must name an allowed host too (same rule): a page on another site that reaches
+the app (a form post, a websocket opened from its script) sends its own origin, which is refused. Requests without an
+``Origin`` header pass as before.
+
 Extra names (a hosts-file alias, a reverse proxy in front of the app) can be allowed with the environment variable
 ``RULZ_ML_ALLOWED_HOSTS`` (comma separated); ``*`` turns the check off.
 """
@@ -14,6 +18,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+from urllib.parse import urlsplit
 
 LOOPBACK_NAMES = {'localhost', 'localhost.localdomain', 'ip6-localhost', 'ip6-loopback'}
 
@@ -50,6 +55,19 @@ def allowed(header: str, extra: frozenset[str] = frozenset()) -> bool:
         return False
 
 
+def origin_allowed(origin: str, extra: frozenset[str] = frozenset()) -> bool:
+    """An Origin header (``http://localhost:8785``) names an allowed host. ``null`` and anything without a host
+    are refused."""
+    origin = (origin or '').strip()
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ('http', 'https') or not parts.netloc or '@' in parts.netloc:
+        return False
+    return allowed(parts.netloc, extra)
+
+
 def extra_hosts_from_env() -> frozenset[str] | None:
     """Names from RULZ_ML_ALLOWED_HOSTS; None when it says ``*`` (no check at all)."""
     raw = os.environ.get('RULZ_ML_ALLOWED_HOSTS', '')
@@ -71,11 +89,13 @@ class LocalHostOnly:
             await self.app(scope, receive, send)
             return
         host = ''
+        origin = None
         for key, value in scope.get('headers') or []:
-            if key == b'host':
+            if key == b'host' and not host:
                 host = value.decode('latin-1')
-                break
-        if allowed(host, self.extra):
+            elif key == b'origin' and origin is None:
+                origin = value.decode('latin-1')
+        if allowed(host, self.extra) and (origin is None or origin_allowed(origin, self.extra)):
             await self.app(scope, receive, send)
             return
         if scope['type'] == 'websocket':

@@ -23,9 +23,9 @@
   {
     "file": "rulzmusic/common/oom_recovery.py",
     "source": "apps/RulzTrainer/rulztrainer/oom_recovery.py",
-    "source_version": "4.9.0",
-    "status": "same",
-    "source_sha256": "ac8efcadac759ad055270d18ae85bf3eb0f00387121038731448e5c20140f091"
+    "source_version": "4.33.0",
+    "status": "adapted",
+    "source_sha256": "af820a75e8136b52ec63dbece2b88c3b407ff424141ed5f18a5644ab2c151594"
   },
   {
     "file": "rulzmusic/common/machine.py",
@@ -79,9 +79,9 @@
   {
     "file": "rulzmusic/common/quant.py",
     "source": "apps/RulzTrainer/rulztrainer/quant.py",
-    "source_version": "4.12.1",
-    "status": "same",
-    "source_sha256": "423ca6c981b655c52eacc2a5774e2daeb5b20eb6c4edfbeb8ab07ac07a156715"
+    "source_version": "4.33.0",
+    "status": "adapted",
+    "source_sha256": "7e9343dd7d9a10ee23e11144ee09b75bcd773e33d0d95df6d4ff4d96ce199831"
   },
   {
     "file": "rulzmusic/common/finetune.py",

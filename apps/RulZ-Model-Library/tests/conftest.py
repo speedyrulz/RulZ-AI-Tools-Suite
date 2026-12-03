@@ -23,6 +23,13 @@ def _ml_home(tmp_path, monkeypatch):
     monkeypatch.setattr(Library, '_list_distros', staticmethod(lambda: []))
     # Same for the distro the Library resolves once at start: no WSL unless a test says so.
     monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda settings, cancel=None: ''))
+    # File actions: never this PC's real holding folders (C:\.rulz-model-trash, ~/.rulz-model-trash), and no
+    # auto-empty at start unless a test turns it on.
+    hold_win = tmp_path / 'holding-win'
+    hold_wsl = tmp_path / 'holding-wsl'
+    monkeypatch.setenv('RULZ_ML_HOLDING_WIN', str(hold_win))
+    monkeypatch.setenv('RULZ_ML_HOLDING_WSL', str(hold_wsl).replace('\\', '/'))
+    monkeypatch.setattr(Library, 'AUTO_EMPTY', False)
 
 
 def _make_safetensors(path, tensors=None, metadata=None, payload=None, cut=0, header_len=None):

@@ -104,11 +104,25 @@ class StableAudio3Codec:
             device = str(resolve_device(self.device_name))
             self._autoencoder = load_autoencoder(str(self.config_path), str(self.ckpt_path), device=device)
             self._autoencoder.eval().requires_grad_(False)
+        elif self._offloaded:  # kept in system RAM by offload(): back to the device, no disk read
+            self._autoencoder.to(str(resolve_device(self.device_name)))
+        self._offloaded = False
         return self._autoencoder
+
+    _offloaded = False
 
     def release(self) -> None:
         if self.ckpt_path is not None:
             self._autoencoder = None
+            self._offloaded = False
+
+    def offload(self) -> None:
+        """Move SAME to system RAM, freeing its VRAM, without dropping it: the next encode or decode moves it back
+        instead of reading model.safetensors again (render sets during training). Only for SAME loaded from model
+        files; an autoencoder passed in stays where it is."""
+        if self.ckpt_path is not None and self._autoencoder is not None:
+            self._autoencoder.to("cpu")
+            self._offloaded = True
 
     @torch.no_grad()
     def encode(self, wave: torch.Tensor, chunked: bool | None = None) -> torch.Tensor:

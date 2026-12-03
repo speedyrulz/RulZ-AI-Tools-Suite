@@ -3,16 +3,16 @@
 A LoRA trainer for local music models, with a guided WebUI. It is a sister app of RulZ AI Trainer and installs and
 runs on its own.
 
-Version 0.11 trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small
-music, Small sound effects and Medium; Stability AI Community License) with LoRA or DoRA: you give it a folder of
+It trains **ACE-Step 1.5** (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and **Stable Audio 3** (Small music,
+Small sound effects and Medium; Stability AI Community License) with LoRA or DoRA, or [fully fine-tunes](#full-fine-tune)
+either one: you give it a folder of
 songs, it writes the lyrics, captions, BPM and key that are missing, splits songs into vocal and instrumental stems,
 finds near-duplicate songs, renders and scores probe songs while it trains, lets you compare checkpoints by ear (blind
 if you like) and race settings against each other, and exports a LoRA that loads in ComfyUI. It trains on this PC's
 GPU or on GPUs rented from vast.ai, and a Fleet tab queues runs and races over several of them.
 A run on vast.ai can render its sample and probe songs on this PC's GPUs while the rented GPU keeps training. It can
 send you a text message when work ends, watch numbers on rented GPUs, keep track of what vast.ai costs, and put this PC
-to sleep or shut it down once all work is done. More models
-(MiniMax-Music3, HeartMuLa, YuE2) are planned.
+to sleep or shut it down once all work is done. More models (MiniMax-Music3, HeartMuLa, YuE2) are planned.
 
 | Monitor | Dataset |
 | --- | --- |
@@ -308,6 +308,11 @@ that account (the app offers to add this PC's key). Set
 - **Rent GPUs** lists offers with their hourly price, rents one from a confirmed click, and starts, stops or destroys
   this app's own instances. Before renting it reads the price again and refuses if it went up by more than 0.5%.
   Instances bill while they sit idle, and a stopped one still bills for its disk.
+- **Favorite and ignored machines** (0.13.0): the star on an offer marks its machine as a favorite (listed first from
+  then on), and **Ignore** hides the machine from every later search, each with an optional note. "N ignored · Show"
+  brings hidden ones back with **Un-ignore**; **Your instances** has **Favorite** and **Ignore this machine** for a
+  rented machine (it keeps running); the **vast.ai machines** card lists both. The lists are shared with every RulZ app
+  that rents on vast.ai (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
 - **Send to vast.ai** (Train page, or the wizard's vast.ai switch) sends one run to an instance: one you pick or a new
   rental. The dialog shows what goes up (the dataset, with its stems in `.rulz_stems/`; the encode cache stays here),
   which settings change for the instance (paths become instance paths; the rights note and the held-out songs are

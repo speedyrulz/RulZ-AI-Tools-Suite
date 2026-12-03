@@ -280,7 +280,7 @@ def test_agent_writes_no_bytecode(tmp_path):
     import shutil
     code = tmp_path / 'code'
     code.mkdir()
-    for name in ('wsl_agent.py', 'headers.py'):
+    for name in ('wsl_agent.py', 'headers.py', 'fsops.py'):  # the agent imports both from its own folder
         shutil.copy(AGENT.parent / name, code / name)
     proc = subprocess.run([sys.executable, str(code / 'wsl_agent.py'), 'ping'], capture_output=True, text=True)
     assert proc.returncode == 0 and '"ok": true' in proc.stdout

@@ -48,6 +48,8 @@ DEFAULT_SETTINGS = {
     "last_dir": "",
     "last_prompt": "Natural language",
     "theme": "",  # "dark" or "light"; blank until the first-run "Choose your look" prompt is answered
+    "vast_api_key": "",  # Caption on vast.ai; blank = VAST_API_KEY or the vastai CLI's key file
+    "hf_token": "",      # optional, sent only into a vast.ai instance's environment (the models need none)
 }
 
 DEFAULT_PROMPTS = [

@@ -4,17 +4,22 @@ A local web app that lists the AI model files on your PC across Windows and WSL,
 the background, finds duplicates and damaged copies, identifies files on Civitai and in the Hugging Face cache, and
 links LoRAs to the RulZ AI Trainer run that produced them.
 
-**Version 0.1.0 never changes files on disk.** It only reads your model folders and writes to its own data folder. Its
-only file actions are **Open folder** and **Copy path**. Rename, move, and delete are planned for a future release.
+Since 0.2.0 it can also **rename, move and delete** model files. Delete never removes anything at once: files go to a
+private holding folder on the same drive, where you can restore them, and are removed for good only when you empty
+it or after 30 days (you choose the number in **Settings**). Hugging Face cache files are look-only.
 
 Part of the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite): the easiest way to install it is
 through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Library).
 
-![The library: every model file with its kind, base model, hash state and training run](docs/screenshots/01-library.png)
+![The library: every model file with its kind, base model, hash state and training run, and Rename, Move and Delete for the selected file](docs/screenshots/01-library.png)
 
-| Duplicates | Problems | Settings |
+| Move | Holding | Duplicates |
 | --- | --- | --- |
-| ![Duplicates](docs/screenshots/02-duplicates.png) | ![Problems](docs/screenshots/03-problems.png) | ![Settings](docs/screenshots/04-settings.png) |
+| ![Move a file to another source](docs/screenshots/06-move.png) | ![Holding: deleted files wait here until restored or emptied](docs/screenshots/05-holding.png) | ![Duplicates](docs/screenshots/02-duplicates.png) |
+
+| Problems | Settings |
+| --- | --- |
+| ![Problems](docs/screenshots/03-problems.png) | ![Settings](docs/screenshots/04-settings.png) |
 
 ## Quick start
 
@@ -81,20 +86,52 @@ files under 1 MB are skipped).
 - **Duplicates:** identical files grouped by SHA-256, biggest wasted space first, with each copy's source and path.
 - **Problems:** damaged headers (`Damaged?`), same-name files with different contents (`Copies differ`), and Hugging
   Face cache hash mismatches (`Hash mismatch`).
-- **Settings:** manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, and
-  switch between dark and light themes.
+- **Holding:** files you deleted, and the originals of files moved to another drive, with their original path, size,
+  and the date they will be removed for good. **Restore** puts them back; **Empty** and **Empty all** remove them for
+  good.
+- **Settings:** manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, set how
+  many days deleted files are kept, and switch between dark and light themes.
+
+## File actions
+
+Select a file in **Library** and use **Rename**, **Move** or **Delete**; the **Duplicates** tab also has **Delete this
+copy** on each copy (never on the last one). Every action first shows a plan: every file it touches with its size,
+where it goes, warnings, or why it is refused. Nothing happens until you confirm, and if the files changed since you
+looked, the app shows the new plan and asks again.
+
+- **Side files travel with the model:** a preview image, `.json`, `.yaml`, `.txt`, `.civitai.info` and similar files
+  with the model's name are renamed, moved, held and restored together with it. When two models share a name (for
+  example `x.safetensors` and `x.gguf`), their side files stay where they are.
+- **Never overwrites:** an action is refused as a whole when any target name already exists, on Windows and in WSL.
+- **Rename** keeps the file's extension, so the file stays in the library. ComfyUI workflows that use the old name
+  need the new one.
+- **Move within one drive** is a plain move. **Move to another drive, or between Windows and WSL**, copies the files,
+  reads the copy back and checks it against an independent SHA-256 of the original (the file is hashed first if it has
+  no current hash). Only then does the original go to the holding folder. If the copy does not match, the copy is
+  removed and the original is kept: this can mean disk or memory damage, and **Hash the original again** lets you
+  retry. A move can be cancelled; the half-made copy is removed.
+- **Delete** moves the files to the holding folder on the same drive: `<drive>:\.rulz-model-trash` on Windows,
+  `~/.rulz-model-trash` in WSL. It frees no space until the entry is emptied or reaches its age limit. Holding
+  folders are private to your user account; drives without file permissions (FAT/exFAT) and network paths cannot hold
+  files, so delete is not offered there.
+- **Auto-empty:** at each start, held entries older than the number of days in **Settings** (default 30; 0 = keep
+  until you empty them) are removed for good. Damaged or incomplete entries are shown in **Holding** and never
+  removed automatically.
+- Every action is written to `actions.log` in the data folder.
 
 ## Privacy and safety
 
-- **Read-only on model folders:** 0.1.0 never renames, moves, edits, or deletes your model files.
+- **Your files:** the app changes model files only through the actions above, after you confirm a plan. It never
+  deletes anything because of a hash mismatch or a damaged header: those are only reported.
 - **Civitai lookups:** only the file's SHA-256 hash is sent to `civitai.com`, and only when you click **Look up on
   Civitai** or turn on automatic lookup in **Settings**. No file names, paths, or contents are ever uploaded.
 - **Localhost only:** the server binds to `127.0.0.1` by default and checks the HTTP `Host` header to block DNS
-  rebinding. To allow another hostname, set `RULZ_ML_ALLOWED_HOSTS=name1,name2` (`*` disables the check).
+  rebinding, and refuses requests whose `Origin` names another site. To allow another hostname, set
+  `RULZ_ML_ALLOWED_HOSTS=name1,name2` (`*` disables the check).
 
 ## Data folder
 
-The index, settings, and log (`settings.json`, `index.sqlite`, `app.log`) are stored locally:
+The index, settings, and logs (`settings.json`, `index.sqlite`, `app.log`, `actions.log`) are stored locally:
 
 | Platform | Data folder |
 | --- | --- |

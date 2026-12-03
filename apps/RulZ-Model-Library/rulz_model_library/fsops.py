@@ -1,0 +1,1918 @@
+"""Every primitive that changes a model file (standard library only, Python 3.8+).
+
+Imported by fileops.py (Windows side, in the app's process) and by wsl_agent.py (inside WSL), so both sides run the
+same code. It branches on os.name, never on which side the app thinks it is.
+
+Rules kept here:
+- One no-overwrite rename (rename_noreplace). Never shutil.move, never a plain os.rename/os.replace of a model file on
+  Linux, never rmtree.
+- Incoming paths are absolute and have no '..' segment; root checks use real paths, never a lexical shortcut.
+- A copy to another filesystem is verified against an independent hash before its final rename (copy_verify); on any
+  failure only the partial file this call created is deleted, never the source, never a file that was there before.
+- The holding folder is private to the user (Windows: a protected ACL for the user, SYSTEM and Administrators;
+  Linux: mode 0700) and is refused when someone else owns it. A journal is written before the first file moves;
+  Empty unlinks only the files its journal lists, directly inside the entry folder, never following a link (on Linux
+  relative to a directory descriptor opened with O_NOFOLLOW), and removes the entry folder with os.rmdir.
+
+run_op(request) is the one entry point both sides use; it raises OpError(code, message).
+"""
+from __future__ import annotations
+
+import ctypes
+import errno
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import stat
+import time
+
+IS_WINDOWS = os.name == 'nt'
+
+# The same list as headers.FORMATS (a test checks): a renamed file must keep one, so it stays in the index.
+MODEL_EXTS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.onnx')
+SIDE_SUFFIXES = ('.preview.png', '.preview.jpg', '.preview.jpeg', '.preview.webp', '.png', '.jpg', '.jpeg', '.webp',
+                 '.json', '.yaml', '.yml', '.txt', '.md', '.civitai.info', '.info', '.metadata.json', '.sha256')
+HOLDING_NAME = '.rulz-model-trash'
+# all used with fullmatch (or search with \Z): '$' would also match before a trailing newline
+ENTRY_ID = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{8}\Z')
+OP_ID = re.compile(r'[0-9a-f]{12}\Z')
+PARTIAL = re.compile(r'\.rulz-partial-[0-9a-f]{12}\Z')
+HEX64 = re.compile(r'[0-9a-f]{64}\Z')
+CHUNK = 8 * 1024 * 1024
+FREE_MARGIN = 1 << 30  # a copy needs its size plus this much free space on the destination
+MTIME_TOLERANCE = 0.002  # index mtime vs disk (same as index.MTIME_TOLERANCE)
+MAX_NAME_BYTES = 255
+JOURNAL_MAX = 4 * 1024 * 1024
+RESERVED = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % i for i in range(1, 10)} | {'LPT%d' % i for i in range(1, 10)}
+BAD_CHARS = set('<>:"|?*/\\\0')
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+MISMATCH = 'the copy does not match (possible disk or memory damage); the original is kept'
+NO_SAFE_RENAME = 'this drive cannot rename without the risk of overwriting'
+NOT_PRIVATE = ('The holding folder %s was not made by this app for you (someone else owns it, or others may change '
+               'it). It is not used: move it away and try again.')
+
+
+class OpError(Exception):
+    """A refused or failed operation. code: exists, changed, outside, nospace, mismatch, cancelled, unsupported,
+    invalid, cross, unsafe, os."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _match(rx, s) -> bool:
+    return isinstance(s, str) and rx.match(s) is not None
+
+
+# ------------------------------------------------------------------ names
+
+def model_ext(name: str) -> str:
+    """The model extension of a file name as written ('' when it is not a model file)."""
+    low = name.lower()
+    for ext in MODEL_EXTS:
+        if low.endswith(ext) and len(name) > len(ext):
+            return name[-len(ext):]
+    return ''
+
+
+def check_segment(name) -> str:
+    """A plain file or folder name, valid on Windows and Linux alike. Raises OpError('invalid')."""
+    if not isinstance(name, str) or not name:
+        raise OpError('invalid', 'Give a name.')
+    if name in ('.', '..'):
+        raise OpError('invalid', 'That name is not allowed.')
+    bad = sorted({c for c in name if c in BAD_CHARS or ord(c) < 32 or ord(c) == 127})
+    if bad:
+        shown = ' '.join(repr(c)[1:-1] for c in bad)
+        raise OpError('invalid', 'A name cannot contain %s.' % shown)
+    if name != name.strip(' '):
+        raise OpError('invalid', 'A name cannot start or end with a space.')
+    if name.endswith('.'):
+        raise OpError('invalid', 'A name cannot end with a dot.')
+    if len(name.encode('utf-8', errors='surrogateescape')) > MAX_NAME_BYTES:
+        raise OpError('invalid', 'That name is too long.')
+    if name.split('.')[0].rstrip(' ').upper() in RESERVED:
+        raise OpError('invalid', '%s is a reserved name on Windows.' % name.split('.')[0])
+    return name
+
+
+def check_name(name, keep_ext: str) -> str:
+    """A new model file name: a plain name that ends with the same model extension (any case) as before."""
+    check_segment(name)
+    if keep_ext and not (name.lower().endswith(keep_ext.lower()) and len(name) > len(keep_ext)):
+        raise OpError('invalid', 'The name must end with %s, so the file stays a model file.' % keep_ext.lower())
+    return name
+
+
+def check_folder(rel) -> list:
+    """A folder relative to a root ('' = the root itself): segments checked like names, no '..', not absolute, no
+    drive. Returns the segments."""
+    if rel is None:
+        rel = ''
+    if not isinstance(rel, str):
+        raise OpError('invalid', 'Give a folder.')
+    if rel.startswith(('/', '\\')) or re.match(r'[A-Za-z]:', rel):
+        raise OpError('invalid', 'Give the folder relative to the chosen source, not as a full path.')
+    parts = [p for p in re.split(r'[\\/]', rel) if p != '']
+    for p in parts:
+        if p == '..':
+            raise OpError('invalid', 'The folder cannot contain "..".')
+        check_segment(p)
+    return parts
+
+
+def _plain(name) -> str:
+    """A file name read from a journal: one plain name. No separators, not '.' or '..', and on Windows no ':' (a
+    drive-relative name like 'D:x' or an alternate data stream) and nothing splitdrive would read as a drive."""
+    if not isinstance(name, str) or not name or name in ('.', '..') or any(c in name for c in '/\\\0'):
+        raise OpError('invalid', 'the holding entry lists a bad file name')
+    if IS_WINDOWS and (':' in name or os.path.splitdrive(name)[0]):
+        raise OpError('invalid', 'the holding entry lists a bad file name')
+    return name
+
+
+def _child(folder: str, name: str) -> str:
+    """folder/name, which must be directly inside folder (checked on the joined path, after Windows path rules)."""
+    _plain(name)
+    p = os.path.join(folder, name)
+    if _norm(os.path.dirname(os.path.abspath(p))) != _norm(os.path.abspath(folder)) or \
+            os.path.basename(os.path.abspath(p)) != name:
+        raise OpError('invalid', 'the holding entry lists a bad file name')
+    return p
+
+
+# ------------------------------------------------------------------ paths
+
+def _norm(p: str) -> str:
+    return os.path.normcase(os.path.normpath(p))
+
+
+def is_inside(child: str, parent: str) -> bool:
+    c, p = _norm(child), _norm(parent)
+    return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
+
+
+def check_path(path, what: str = 'That path') -> str:
+    """An incoming path: absolute, no NUL, no '..' segment (a lexical '..' after a link would be judged in the wrong
+    folder), on Windows no ':' past the drive. Returns it normalised (only '.' and doubled separators go)."""
+    if not isinstance(path, str) or not path or '\0' in path or not os.path.isabs(path):
+        raise OpError('invalid', '%s must be a full path.' % what)
+    if any(seg == '..' for seg in re.split(r'[\\/]', path)):
+        raise OpError('invalid', '%s cannot contain "..".' % what)
+    if IS_WINDOWS:
+        if path.startswith(('\\\\?\\', '\\\\.\\', '//?/', '//./')):
+            raise OpError('invalid', '%s is not a plain path.' % what)
+        drive, rest = os.path.splitdrive(path)
+        if not drive or ':' in rest:  # '\\models\\x' is relative to the current drive on Windows
+            raise OpError('invalid', '%s is not a plain path.' % what)
+    return os.path.normpath(path)
+
+
+def real_of(path: str) -> str:
+    """The real path of the folder that holds path, joined with path's own name: a link is checked where the link
+    itself is, not where it points."""
+    p = check_path(path)
+    folder, name = os.path.split(p)
+    return os.path.join(os.path.realpath(folder), name)
+
+
+def real_folder(folder: str) -> str:
+    """The real path of a folder that may not exist yet: its nearest existing part resolved (links and junctions,
+    the last part too), the missing rest appended."""
+    p = check_path(folder, 'That folder')
+    base = nearest_existing(p)
+    real = os.path.realpath(base)
+    return os.path.join(real, os.path.relpath(p, base)) if _norm(base) != _norm(p) else real
+
+
+def _root_reals(roots) -> list:
+    return [(r, os.path.realpath(r)) for r in roots or [] if isinstance(r, str) and r]
+
+
+def require_inside(path: str, roots, what: str = 'That file') -> str:
+    """The root (as given) whose real path holds path (a link judged where it is); OpError('outside') otherwise."""
+    real = real_of(path)
+    for r, rr in _root_reals(roots):
+        if is_inside(real, rr):
+            return r
+    raise OpError('outside', '%s is not inside a folder the app may change.' % what)
+
+
+def require_inside_dir(folder: str, roots, what: str = 'That folder') -> str:
+    """Like require_inside for a folder, with the folder itself resolved too (a linked or junctioned folder is
+    judged where it leads)."""
+    real = real_folder(folder)
+    for r, rr in _root_reals(roots):
+        if is_inside(real, rr):
+            return r
+    raise OpError('outside', '%s is not inside a folder the app may change.' % what)
+
+
+def nearest_existing(path: str) -> str:
+    p = os.path.abspath(path)
+    while not os.path.lexists(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    return p
+
+
+def same_fs(a: str, b: str) -> bool:
+    """a's own filesystem (lstat: a link counts where it is) is the one of folder b (or its nearest existing
+    parent)."""
+    return os.lstat(a).st_dev == os.stat(nearest_existing(b)).st_dev
+
+
+def free_bytes(path: str) -> int:
+    return int(shutil.disk_usage(nearest_existing(path)).free)
+
+
+def _is_reparse(st) -> bool:
+    return bool((getattr(st, 'st_file_attributes', 0) or 0) & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _plain_dir(path: str) -> bool:
+    """A real folder: not a link, not a Windows junction or other reparse point."""
+    try:
+        lst = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(lst.st_mode) and not stat.S_ISLNK(lst.st_mode) and not _is_reparse(lst)
+
+
+def _stat_dict(path: str) -> dict:
+    try:
+        lst = os.lstat(path)
+    except OSError:
+        return {'exists': False}
+    out = {'exists': True, 'is_link': stat.S_ISLNK(lst.st_mode), 'st_dev': lst.st_dev,
+           'is_file': stat.S_ISREG(lst.st_mode)}
+    try:
+        st = os.stat(path)
+        out.update(size=st.st_size, mtime=st.st_mtime, mtime_ns=st.st_mtime_ns, is_file=stat.S_ISREG(st.st_mode))
+    except OSError:
+        out.update(size=0, mtime=0.0, mtime_ns=0, broken=True)
+    return out
+
+
+def check_expect(path: str, size, mtime) -> os.stat_result:
+    """The file is still the one the index knows (size and mtime within the index tolerance)."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        raise OpError('changed', 'The file is not there any more: rescan first.')
+    if not stat.S_ISREG(st.st_mode):
+        raise OpError('invalid', 'That is not a regular file.')
+    if size is None or mtime is None:
+        raise OpError('invalid', 'the expected size and time are missing')
+    if int(size) != st.st_size or abs(float(mtime) - st.st_mtime) >= MTIME_TOLERANCE:
+        raise OpError('changed', 'The file changed on disk since the last scan: rescan first.')
+    return st
+
+
+# ------------------------------------------------------------------ side files
+
+def side_files(path: str):
+    """(side files, shared): the regular files next to the model named <stem> + one of SIDE_SUFFIXES, as
+    [(path, suffix as written)]. When another model file in the folder has the same stem in any case (x.safetensors
+    and X.safetensors on Linux, or x.gguf) the side files are shared: then none are returned and shared names that
+    model file."""
+    folder, name = os.path.split(path)
+    ext = model_ext(name)
+    if not ext:
+        return [], ''
+    stem = name[:-len(ext)]
+    low_stem = stem.lower()
+    suffixes = {s.lower() for s in SIDE_SUFFIXES}
+    found, shared = [], ''
+    try:
+        me = os.lstat(path)
+    except OSError:
+        me = None
+    try:
+        with os.scandir(folder) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return [], ''
+    for e in entries:
+        if not e.name.lower().startswith(low_stem):
+            continue
+        try:
+            # the model itself, also when the path was given in another case on Windows (os.lstat: DirEntry.stat()
+            # reports inode 0 on Windows)
+            if e.name == name or (e.name.lower() == name.lower() and me is not None
+                                  and os.path.samestat(os.lstat(e.path), me)):
+                continue  # (a hard link under another name, x.sft next to x.safetensors, is a sibling model)
+        except OSError:
+            continue
+        rest = e.name[len(stem):]
+        other_ext = model_ext(e.name)
+        if other_ext and e.name[:-len(other_ext)].lower() == low_stem:
+            shared = e.name
+            continue
+        if rest.lower() not in suffixes or PARTIAL.search(e.name) or other_ext:
+            continue
+        try:
+            if e.is_symlink() or not e.is_file(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        found.append((e.path, rest))
+    if shared:
+        return [], shared
+    return found, ''
+
+
+# ------------------------------------------------------------------ the no-overwrite rename
+
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+_UNSUPPORTED = {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, getattr(errno, 'ENOTSUP', errno.EOPNOTSUPP)}
+_LINK_UNSUPPORTED = {errno.EPERM, errno.EOPNOTSUPP, getattr(errno, 'ENOTSUP', errno.EOPNOTSUPP), errno.ENOSYS,
+                     errno.EINVAL, errno.EMLINK}
+_renameat2 = None  # None = not looked up yet, False = missing
+
+
+class _Unsupported(Exception):
+    pass
+
+
+def _load_renameat2():
+    global _renameat2
+    if _renameat2 is None:
+        try:
+            fn = ctypes.CDLL(None, use_errno=True).renameat2
+            fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            fn.restype = ctypes.c_int
+            _renameat2 = fn
+        except (OSError, AttributeError, TypeError):
+            _renameat2 = False
+    return _renameat2
+
+
+def _renameat2_noreplace(src: str, dst: str) -> None:
+    """renameat2(RENAME_NOREPLACE). Raises _Unsupported when the call or the filesystem cannot do it,
+    FileExistsError when dst exists."""
+    fn = _load_renameat2()
+    if not fn:
+        raise _Unsupported()
+    ctypes.set_errno(0)
+    if fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst), _RENAME_NOREPLACE) == 0:
+        return
+    e = ctypes.get_errno()
+    if e == errno.EEXIST:
+        raise FileExistsError(e, os.strerror(e), dst)
+    if e in _UNSUPPORTED:
+        raise _Unsupported()
+    raise OSError(e, os.strerror(e), src)
+
+
+def rename_noreplace(src: str, dst: str) -> None:
+    """Rename src to dst on one filesystem, never replacing an existing dst (FileExistsError). A link is renamed as
+    a link. OpError('unsupported') when the filesystem offers no safe way."""
+    if IS_WINDOWS:
+        # os.rename refuses an existing target on Windows; a case-only rename of the same file is allowed.
+        os.rename(src, dst)
+        return
+    try:
+        _renameat2_noreplace(src, dst)
+        return
+    except _Unsupported:
+        pass
+    # renameat2 is not supported here (old kernel, or WSL's drvfs): a hard link refuses an existing name too.
+    try:
+        os.link(src, dst, follow_symlinks=False)
+    except FileExistsError:
+        raise
+    except OSError as e:
+        if e.errno in _LINK_UNSUPPORTED:
+            raise OpError('unsupported', NO_SAFE_RENAME)
+        raise
+    try:
+        os.unlink(src)
+    except OSError:
+        try:  # take the new name away again (it is the same file), so the file keeps exactly one name
+            if os.path.samestat(os.lstat(dst), os.lstat(src)):
+                os.unlink(dst)
+        except OSError:
+            pass
+        raise
+
+
+def _rename_err(e: BaseException, dst: str) -> OpError:
+    if isinstance(e, OpError):
+        return e
+    if isinstance(e, FileExistsError):
+        return OpError('exists', 'Something already has that name: %s' % os.path.basename(dst))
+    if isinstance(e, OSError) and e.errno == errno.EXDEV:
+        return OpError('cross', 'The folder is on another drive.')
+    return OpError('os', str(e))
+
+
+def _targets_free(pairs) -> None:
+    """Refuse when any target exists (the whole action, before anything changes). A case-only rename of the same
+    file on a case-insensitive filesystem is not a clash."""
+    clash = []
+    seen = set()
+    for src, dst in pairs:
+        key = _norm(dst)
+        if key in seen:
+            clash.append(os.path.basename(dst))
+            continue
+        seen.add(key)
+        if os.path.lexists(dst):
+            try:
+                same = _norm(src) == _norm(dst) and os.path.samestat(os.lstat(src), os.lstat(dst))
+            except OSError:
+                same = False
+            if not same:
+                clash.append(os.path.basename(dst))
+    if clash:
+        raise OpError('exists', 'Already there: %s. Nothing was changed.' % ', '.join(clash))
+
+
+def _add_note(e: BaseException, note: str) -> None:
+    if isinstance(e, OpError):
+        e.message += ' ' + note
+        e.args = (e.message,)
+
+
+def _move_all(pairs, before=None) -> list:
+    """rename_noreplace each (src, dst), calling before(src) right before each; on a failure put the ones already
+    moved back and raise (naming any that could not be put back)."""
+    done = []
+    try:
+        for src, dst in pairs:
+            if before is not None:
+                before(src)
+            try:
+                rename_noreplace(src, dst)
+            except Exception as e:
+                raise _rename_err(e, dst)
+            done.append((src, dst))
+    except BaseException as e:
+        stuck = []
+        for src, dst in reversed(done):
+            try:
+                rename_noreplace(dst, src)
+            except Exception:
+                stuck.append(dst)
+        if stuck:
+            _add_note(e, 'Could not put back (still at): %s' % ', '.join(stuck))
+        raise
+    return done
+
+
+def makedirs_inside(folder: str, roots, notify=None) -> list:
+    """Create folder (and missing parents) when it lies inside one of roots; after each new folder its real path
+    must still be inside that root. Returns the folders created (deepest last); notify('dir-created', path) each."""
+    root = require_inside_dir(folder, roots)
+    real_root = os.path.realpath(root)
+    missing = []
+    p = check_path(folder, 'That folder')
+    while not os.path.lexists(p):
+        missing.append(p)
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    created = []
+    try:
+        for m in reversed(missing):
+            os.mkdir(m)
+            created.append(m)
+            if notify:
+                notify('dir-created', m)
+            if not is_inside(os.path.realpath(m), real_root):
+                raise OpError('outside', 'That folder leads outside the chosen source.')
+        if not os.path.isdir(folder) or not is_inside(os.path.realpath(folder), real_root):
+            raise OpError('outside', 'That folder leads outside the chosen source.')
+    except BaseException:
+        remove_dirs(created, notify)
+        raise
+    return created
+
+
+def remove_dirs(created, notify=None) -> list:
+    """os.rmdir the given folders, deepest first (only empty ones go). Returns the ones that could not be removed."""
+    left = []
+    for d in reversed(created or []):
+        try:
+            os.rmdir(d)
+            if notify:
+                notify('dir-removed', d)
+        except FileNotFoundError:
+            if notify:
+                notify('dir-removed', d)
+        except OSError:
+            left.append(d)
+    return left
+
+
+# ------------------------------------------------------------------ hashing and verified copies
+
+def _readinto(f, buf, phase: str) -> int:
+    """One read (tests replace this to simulate damaged reads)."""
+    return f.readinto(buf)
+
+
+def _check_cancel(cancel) -> None:
+    if cancel is not None and cancel.is_set():
+        raise OpError('cancelled', 'Cancelled.')
+
+
+def sha256_file(path: str, cancel=None, progress=None, phase: str = 'hash') -> tuple:
+    """(sha256, os.stat before reading). OpError('changed') when the file changed while it was read."""
+    st = os.stat(path)
+    h = hashlib.sha256()
+    buf = bytearray(CHUNK)
+    view = memoryview(buf)
+    with open(path, 'rb', buffering=0) as f:
+        while True:
+            _check_cancel(cancel)
+            n = _readinto(f, buf, phase)
+            if not n:
+                break
+            h.update(view[:n])
+            if progress:
+                progress(n, phase)
+    st2 = os.stat(path)
+    if st2.st_size != st.st_size or st2.st_mtime_ns != st.st_mtime_ns:
+        raise OpError('changed', 'The file changed while it was read.')
+    return h.hexdigest(), st
+
+
+def partial_path(dst_dir: str, final_name: str, op_id: str) -> str:
+    if not _match(OP_ID, op_id):
+        raise OpError('invalid', 'bad operation id')
+    return os.path.join(dst_dir, final_name + '.rulz-partial-' + op_id)
+
+
+def remove_partial(path: str, ident=None) -> bool:
+    """Delete one partial copy: the name must end with .rulz-partial-<12 hex> and it must be a regular file (not a
+    link, not a folder). ident = (st_dev, st_ino) recorded when this copy created it: the file there must still be
+    that file (a file someone put at that name since is left alone: OpError('changed')). Without ident nothing is
+    removed unless the caller is the copy itself (ident is then always given). True when removed or not there."""
+    if not isinstance(path, str) or not PARTIAL.search(os.path.basename(path)):
+        raise OpError('invalid', 'not a partial copy')
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    if not stat.S_ISREG(st.st_mode):
+        raise OpError('invalid', 'the partial copy is not a regular file: left alone')
+    if ident is None or (st.st_dev, st.st_ino) != tuple(ident):
+        raise OpError('changed', 'The file at %s is not the partial copy this action made: left alone.' % path)
+    os.unlink(path)
+    return True
+
+
+def _drop_cache(fd: int) -> None:
+    """Ask the kernel to forget the cached pages, so the re-read comes from the disk (Linux; best effort)."""
+    fadvise = getattr(os, 'posix_fadvise', None)
+    if fadvise is not None:
+        try:
+            fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+
+
+def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_sha256: str, expect_size,
+                expect_mtime, cancel=None, progress=None, commit: bool = True, notify=None) -> dict:
+    """Copy src to dst_dir/final_name through partial, verified:
+
+    the bytes read are hashed, the partial is fsynced and read back and hashed again, and both hashes must equal the
+    independent expected_sha256; the source must be unchanged. Then the partial gets the source's mtime and (commit)
+    is renamed to final_name without overwriting. On any failure only the partial is deleted, and only when this call
+    created it (an existing file of that name is never touched); the source is never touched. Progress counts both
+    passes (2 x size). notify('partial-created' / 'partial-removed', path) reports the partial's life."""
+    if not _match(HEX64, expected_sha256):
+        raise OpError('invalid', 'a copy needs an independent expected SHA-256')
+    final = os.path.join(dst_dir, final_name)
+    if _norm(os.path.dirname(os.path.abspath(partial))) != _norm(os.path.abspath(dst_dir)) or \
+            not PARTIAL.search(partial) or os.path.basename(partial)[:-len('.rulz-partial-') - 12] != final_name:
+        raise OpError('invalid', 'bad partial path')
+    if os.path.lexists(final):
+        raise OpError('exists', 'Already there: %s. Nothing was changed.' % final_name)
+    st0 = check_expect(src, expect_size, expect_mtime)
+    if free_bytes(dst_dir) < st0.st_size + FREE_MARGIN:
+        raise OpError('nospace', 'Not enough free space on the destination (the file plus 1 GiB is needed).')
+    created = False
+    ident = None  # no identity known: remove_partial leaves the file alone
+    try:
+        h1 = hashlib.sha256()
+        buf = bytearray(CHUNK)
+        view = memoryview(buf)
+        try:
+            out = open(partial, 'xb', buffering=0)  # never an existing file
+        except FileExistsError:
+            raise OpError('exists', 'A file named like this copy is already there: %s. It was left alone.'
+                          % os.path.basename(partial))
+        created = True
+        fst = os.fstat(out.fileno())
+        ident = (fst.st_dev, fst.st_ino)  # the file this call made: only that is ever removed
+        if notify:
+            notify('partial-created', partial, ident)
+        with out:
+            with open(src, 'rb', buffering=0) as f:
+                while True:
+                    _check_cancel(cancel)
+                    n = _readinto(f, buf, 'copy')
+                    if not n:
+                        break
+                    h1.update(view[:n])
+                    w = 0
+                    while w < n:
+                        w += out.write(view[w:n])
+                    if progress:
+                        progress(n, 'copy')
+            out.flush()
+            os.fsync(out.fileno())
+            _drop_cache(out.fileno())
+        h2 = hashlib.sha256()
+        with open(partial, 'rb', buffering=0) as f:
+            _drop_cache(f.fileno())
+            got = 0
+            while True:
+                _check_cancel(cancel)
+                n = _readinto(f, buf, 'verify')
+                if not n:
+                    break
+                h2.update(view[:n])
+                got += n
+                if progress:
+                    progress(n, 'verify')
+        st1 = os.stat(src)
+        if st1.st_size != st0.st_size or st1.st_mtime_ns != st0.st_mtime_ns:
+            raise OpError('changed', 'The file changed while it was copied; the original is kept.')
+        if got != st0.st_size or h1.hexdigest() != expected_sha256 or h2.hexdigest() != expected_sha256:
+            raise OpError('mismatch', MISMATCH)
+        os.utime(partial, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+        if commit:
+            try:
+                rename_noreplace(partial, final)
+            except Exception as e:
+                raise _rename_err(e, final)
+    except BaseException as e:
+        if created:
+            try:
+                remove_partial(partial, ident)
+                if notify:
+                    notify('partial-removed', partial)
+            except (OSError, OpError) as err:
+                _add_note(e, 'The partial copy %s could not be removed (%s).' % (partial, err))
+        raise
+    return {'sha256': expected_sha256, 'size': st0.st_size, 'partial': partial, 'final': final, 'ident': ident,
+            'src': {'name': os.path.basename(src), 'size': st0.st_size, 'mtime_ns': st0.st_mtime_ns,
+                    'ino': st0.st_ino, 'dev': st0.st_dev}}
+
+
+# ------------------------------------------------------------------ private holding folders
+
+def _win_api():
+    from ctypes import wintypes  # noqa: F401  (Windows only)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    return k32, adv
+
+
+def _win_sid_string(psid) -> str:
+    k32, adv = _win_api()
+    s = ctypes.c_wchar_p()
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    if not adv.ConvertSidToStringSidW(psid, ctypes.byref(s)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return s.value
+    finally:
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        k32.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+
+
+_user_sid = None
+
+
+def win_user_sid() -> str:
+    """The SID of the user this process runs as (S-1-5-21-...)."""
+    global _user_sid
+    if _user_sid is None:
+        k32, adv = _win_api()
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        adv.GetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+                                            ctypes.POINTER(ctypes.c_uint32)]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        token = ctypes.c_void_p()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            size = ctypes.c_uint32()
+            adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser
+            buf = ctypes.create_string_buffer(size.value)
+            if not adv.GetTokenInformation(token, 1, buf, size, ctypes.byref(size)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            psid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]  # TOKEN_USER.User.Sid
+            _user_sid = _win_sid_string(psid)
+        finally:
+            k32.CloseHandle(token)
+    return _user_sid
+
+
+def _win_mkdir_private(path: str) -> None:
+    """CreateDirectoryW with a protected ACL: full control for the user, SYSTEM and Administrators only, inherited
+    by everything inside; the user as owner. No window in which the folder has the drive root's open ACL."""
+    k32, adv = _win_api()
+    sid = win_user_sid()
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [('nLength', ctypes.c_uint32), ('lpSecurityDescriptor', ctypes.c_void_p),
+                    ('bInheritHandle', ctypes.c_int)]
+
+    k32.CreateDirectoryW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    dacl = 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)' % sid
+    for sddl in ('O:%s%s' % (sid, dacl), dacl):  # setting the owner can be refused: the DACL is what matters
+        psd = ctypes.c_void_p()
+        if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(psd), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            sa = SecurityAttributes(ctypes.sizeof(SecurityAttributes), psd, 0)
+            if k32.CreateDirectoryW(path, ctypes.byref(sa)):
+                return
+            err = ctypes.get_last_error()
+        finally:
+            k32.LocalFree(psd)
+        if err == 183:  # ERROR_ALREADY_EXISTS
+            raise FileExistsError(errno.EEXIST, 'exists', path)
+        if err != 1307:  # ERROR_INVALID_OWNER: try again without setting the owner
+            raise ctypes.WinError(err)
+    raise ctypes.WinError(1307)
+
+
+SID_SYSTEM = 'S-1-5-18'
+SID_ADMINS = 'S-1-5-32-544'
+# access bits that let someone change a folder's contents or its protection
+WRITE_BITS = (0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x02000000 | 0x10000000
+              | 0x40000000)  # add file/subdir, write EA/attributes, delete child, DELETE, WRITE_DAC, WRITE_OWNER,
+#                              MAXIMUM_ALLOWED, GENERIC_ALL, GENERIC_WRITE
+
+
+def _win_is_admin() -> bool:
+    """The user is a member of the Administrators group (S-1-5-32-544), elevated or not: the token's groups are read, a deny-only
+    Administrators entry (a non-elevated admin's filtered token) counts too."""
+    try:
+        k32, adv = _win_api()
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        adv.GetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+                                            ctypes.POINTER(ctypes.c_uint32)]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        token = ctypes.c_void_p()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            return False
+        try:
+            size = ctypes.c_uint32()
+            adv.GetTokenInformation(token, 2, None, 0, ctypes.byref(size))  # TokenGroups
+            buf = ctypes.create_string_buffer(size.value)
+            if not adv.GetTokenInformation(token, 2, buf, size, ctypes.byref(size)):
+                return False
+            count = ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint32))[0]
+            ptr = ctypes.sizeof(ctypes.c_void_p)  # TOKEN_GROUPS: DWORD GroupCount, then aligned SID_AND_ATTRIBUTES
+            base = ctypes.addressof(buf) + ptr
+            entry = 2 * ptr  # { PSID Sid; DWORD Attributes } padded to pointer size
+            for i in range(count):
+                psid = ctypes.c_void_p.from_address(base + i * entry).value
+                if psid and _win_sid_string(ctypes.c_void_p(psid)) == SID_ADMINS:
+                    return True
+            return False
+        finally:
+            k32.CloseHandle(token)
+    except (AttributeError, OSError):
+        return False
+
+
+def _win_security(path: str) -> tuple:
+    """(owner SID string, DACL protected?, DACL problem text) of a file or folder. The DACL problem is '' when the DACL
+    is present and every allow entry that grants any change right is for the user, SYSTEM or Administrators (deny
+    entries are fine); a missing or NULL DACL (everyone may do everything) and any other kind of allow entry are a
+    problem."""
+    k32, adv = _win_api()
+    adv.GetNamedSecurityInfoW.argtypes = [ctypes.c_wchar_p, ctypes.c_int, ctypes.c_uint32,
+                                          ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                          ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                          ctypes.POINTER(ctypes.c_void_p)]
+    adv.GetSecurityDescriptorControl.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint16),
+                                                 ctypes.POINTER(ctypes.c_uint32)]
+    adv.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int]
+    adv.GetAce.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+
+    class AclSizeInformation(ctypes.Structure):
+        _fields_ = [('AceCount', ctypes.c_uint32), ('AclBytesInUse', ctypes.c_uint32),
+                    ('AclBytesFree', ctypes.c_uint32)]
+
+    owner = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    psd = ctypes.c_void_p()
+    # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, SE_FILE_OBJECT
+    rc = adv.GetNamedSecurityInfoW(path, 1, 0x1 | 0x4, ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                   ctypes.byref(psd))
+    if rc != 0:
+        raise ctypes.WinError(rc)
+    try:
+        control = ctypes.c_uint16()
+        rev = ctypes.c_uint32()
+        if not adv.GetSecurityDescriptorControl(psd, ctypes.byref(control), ctypes.byref(rev)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        owner_sid = _win_sid_string(owner)
+        protected = bool(control.value & 0x1000)  # SE_DACL_PROTECTED
+        if not control.value & 0x4 or not dacl.value:  # SE_DACL_PRESENT; a NULL DACL grants everyone everything
+            return owner_sid, protected, 'it has no access list (everyone may change it)'
+        info = AclSizeInformation()
+        if not adv.GetAclInformation(dacl, ctypes.byref(info), ctypes.sizeof(info), 2):  # AclSizeInformation
+            raise ctypes.WinError(ctypes.get_last_error())
+        trusted = {win_user_sid(), SID_SYSTEM, SID_ADMINS}
+        for i in range(info.AceCount):
+            ace = ctypes.c_void_p()
+            if not adv.GetAce(dacl, i, ctypes.byref(ace)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            ace_type = ctypes.cast(ace, ctypes.POINTER(ctypes.c_uint8))[0]
+            if ace_type == 1:  # ACCESS_DENIED_ACE_TYPE: takes rights away, never a risk
+                continue
+            if ace_type != 0:  # object or callback entries are not made by this app: not trusted
+                return owner_sid, protected, 'it has an unusual access entry'
+            mask = ctypes.cast(ace.value + 4, ctypes.POINTER(ctypes.c_uint32))[0]
+            sid = _win_sid_string(ctypes.c_void_p(ace.value + 8))
+            if mask & WRITE_BITS and sid not in trusted:
+                return owner_sid, protected, 'someone else (%s) may change it' % sid
+        return owner_sid, protected, ''
+    finally:
+        k32.LocalFree(psd)
+
+
+def _win_owner_ok(owner: str) -> bool:
+    """The user, or Administrators when the user is a member of that group (elevated or not). An elevated process's
+    new folders are owned by Administrators when Windows refuses the user as owner (_win_mkdir_private falls back to
+    exactly that), and the same user running normally later must still be able to use them."""
+    return owner == win_user_sid() or (owner == SID_ADMINS and _win_is_admin())
+
+
+def _mount_fstype(path: str) -> str:
+    """The filesystem type of the mount that holds path's real location (Linux, from /proc/self/mountinfo)."""
+    real = os.path.realpath(nearest_existing(path))
+    best, fstype = '', ''
+    try:
+        with open('/proc/self/mountinfo', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                pre, sep, post = line.partition(' - ')
+                fields = pre.split()
+                if not sep or len(fields) < 5:
+                    continue
+                mp = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), fields[4])
+                if is_inside(real, mp) and len(mp) >= len(best):
+                    best, fstype = mp, (post.split() or [''])[0]
+    except OSError:
+        return ''
+    return fstype
+
+
+def _on_drvfs(path: str) -> bool:
+    """path really lies on a Windows drive mounted into WSL (drvfs: fstype 9p, drvfs or v9fs), whatever its name."""
+    return not IS_WINDOWS and _mount_fstype(path) in ('9p', 'drvfs', 'v9fs')
+
+
+def _posix_private(st, strict: bool = True) -> bool:
+    """Owned by this user, and no group/other bits at all (strict) or no group/other write."""
+    return st.st_uid == os.getuid() and not (st.st_mode & (0o077 if strict else 0o022))
+
+
+def holding_problem(holding: str) -> str:
+    """'' when an existing holding folder is safe to use: a plain folder (no link, no junction) private to this user.
+    Windows: owned by the user (or Administrators when running elevated), ACL protected and present, and no allow
+    entry gives anyone but the user, SYSTEM and Administrators a right to change it. Linux: owned by the user with no
+    group/other bits (0700). On a real drvfs mount (WSL's view of a Windows drive) ownership means nothing: the app
+    makes and checks those folders from the Windows side."""
+    try:
+        lst = os.lstat(holding)
+    except OSError as e:
+        return 'The holding folder %s cannot be read: %s' % (holding, e)
+    if stat.S_ISLNK(lst.st_mode) or _is_reparse(lst) or not stat.S_ISDIR(lst.st_mode):
+        return 'The holding folder %s is a link or not a folder: it is not used.' % holding
+    if IS_WINDOWS:
+        try:
+            owner, protected, dacl_problem = _win_security(holding)
+        except OSError as e:
+            return 'The holding folder %s cannot be checked: %s' % (holding, e)
+        if not _win_owner_ok(owner) or not protected or dacl_problem:
+            return NOT_PRIVATE % holding + (' (%s)' % dacl_problem if dacl_problem else '')
+        return ''
+    if _on_drvfs(holding):
+        return ''
+    if not _posix_private(lst):
+        return NOT_PRIVATE % holding
+    return ''
+
+
+NO_ACLS = ('This drive cannot hold deleted files (no file permissions on %s drives); delete is not available here.')
+
+
+def volume_info(path: str) -> tuple:
+    """(filesystem name, keeps file permissions?) of the volume that holds path (Windows: GetVolumeInformationW and
+    FILE_PERSISTENT_ACLS). Elsewhere ('', True): Linux folders get mode 0700, and /mnt/<x> is checked from Windows."""
+    if not IS_WINDOWS:
+        return '', True
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.GetVolumePathNameW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    k32.GetVolumeInformationW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_void_p,
+                                          ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_wchar_p,
+                                          ctypes.c_uint32]
+    root = ctypes.create_unicode_buffer(1024)
+    if not k32.GetVolumePathNameW(nearest_existing(path), root, 1024):
+        raise ctypes.WinError(ctypes.get_last_error())
+    flags = ctypes.c_uint32()
+    fs = ctypes.create_unicode_buffer(64)
+    if not k32.GetVolumeInformationW(root.value, None, 0, None, None, ctypes.byref(flags), fs, 64):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return fs.value, bool(flags.value & 0x8)  # FILE_PERSISTENT_ACLS
+
+
+def holding_volume_problem(holding: str) -> str:
+    """'' when a private holding folder can be made at holding (checked before anything is copied or moved)."""
+    try:
+        fs, acls = volume_info(holding)
+    except OSError as e:
+        return 'The drive of the holding folder %s cannot be checked: %s' % (holding, e)
+    if not acls:
+        return NO_ACLS % (fs or 'FAT/exFAT')
+    return ''
+
+
+def make_holding(holding: str) -> None:
+    """Create a holding folder private to this user (its parent must exist)."""
+    if IS_WINDOWS:
+        _win_mkdir_private(holding)
+    else:
+        os.mkdir(holding, 0o700)
+        os.chmod(holding, 0o700)  # the umask may have taken bits away, never added: make it exact
+
+
+def ensure_holding(holding: str) -> str:
+    """Make the holding folder (private) when it is missing; '' when it is usable, else the problem."""
+    holding = check_path(holding, 'The holding folder')
+    if not os.path.lexists(holding):
+        problem = holding_volume_problem(holding)
+        if problem:
+            return problem
+        parent = os.path.dirname(holding)
+        if not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        try:
+            make_holding(holding)
+        except FileExistsError:
+            pass
+    return holding_problem(holding)
+
+
+# ------------------------------------------------------------------ the holding folder
+
+def default_holding(path: str) -> str:
+    """The holding folder for a file: <drive>:\\.rulz-model-trash on Windows; on Linux /mnt/<x>/.rulz-model-trash
+    when the file's real folder is under /mnt/<x>, else ~/.rulz-model-trash when it is on the home folder's
+    filesystem."""
+    p = check_path(path, 'That file')
+    if IS_WINDOWS:
+        drive = os.path.splitdrive(p)[0]
+        if not drive or drive.startswith(('\\\\', '//')) or len(drive) != 2:
+            raise OpError('unsupported', 'No holding folder for network paths.')
+        try:
+            if ctypes.windll.kernel32.GetDriveTypeW(drive + '\\') == 4:  # DRIVE_REMOTE
+                raise OpError('unsupported', 'No holding folder for network paths.')
+        except (AttributeError, OSError):
+            pass
+        return drive + '\\' + HOLDING_NAME
+    real_dir = os.path.realpath(os.path.dirname(p))  # a linked parent folder counts where it leads
+    m = re.match(r'/mnt/([A-Za-z])(/|\Z)', real_dir)
+    if m:
+        return '/mnt/%s/%s' % (m.group(1), HOLDING_NAME)
+    home = os.path.expanduser('~')
+    try:
+        if os.stat(real_dir).st_dev == os.stat(home).st_dev:
+            return os.path.join(home, HOLDING_NAME)
+    except OSError:
+        pass
+    raise OpError('unsupported', 'No holding folder on this drive.')
+
+
+def _holding_ok(holding: str, path: str, all_roots, create: bool) -> str:
+    """Check (and with create, make privately) the holding folder for path: not inside any root (by real path, the
+    folder itself resolved), a private plain folder, on the same filesystem as the file."""
+    holding = check_path(holding, 'The holding folder')
+    real = real_folder(holding)
+    for r, rr in _root_reals(all_roots):
+        if is_inside(real, rr):
+            raise OpError('invalid', 'The holding folder would be inside a scanned folder.')
+    if create and not os.path.lexists(holding):
+        problem = ensure_holding(holding)
+    elif os.path.lexists(holding):
+        problem = holding_problem(holding)
+    else:  # a dry run: the folder would be made later; can it be made private on that drive at all?
+        problem = holding_volume_problem(holding)
+    if problem:
+        raise OpError('unsafe', problem)
+    if os.path.lexists(holding):
+        dev = os.lstat(holding).st_dev
+    else:
+        dev = os.stat(nearest_existing(holding)).st_dev
+    if dev != os.lstat(path).st_dev:
+        raise OpError('unsupported', 'The holding folder is on another drive than the file.')
+    return holding
+
+
+def new_entry_id() -> str:
+    return time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + os.urandom(4).hex()
+
+
+def _write_journal(holding: str, eid: str, data: dict, create: bool) -> None:
+    """Whole file or nothing: a temporary file (made by this call, exclusively), fsynced, then renamed into place.
+    A new journal never replaces anything; an update replaces the entry's own journal (not a model file). Only the
+    temporary file this call made is ever removed."""
+    final = os.path.join(holding, eid + '.json')
+    tmp = os.path.join(holding, '.%s.json.tmp-%s' % (eid, os.urandom(4).hex()))
+    made = False
+    try:
+        with open(tmp, 'xb') as f:
+            made = True
+            f.write(json.dumps(data, indent=1).encode('utf-8'))
+            f.flush()
+            os.fsync(f.fileno())
+        if create:
+            rename_noreplace(tmp, final)
+        else:
+            os.replace(tmp, final)
+        made = False  # renamed: nothing of ours left at tmp
+    finally:
+        if made:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def load_journal(holding: str, eid, side: str) -> dict:
+    if not _match(ENTRY_ID, eid):
+        raise OpError('invalid', 'That is not a holding entry.')
+    path = os.path.join(holding, eid + '.json')
+    try:
+        lst = os.lstat(path)
+        if not stat.S_ISREG(lst.st_mode) or lst.st_size > JOURNAL_MAX:
+            raise OpError('invalid', 'The holding entry journal is not a plain file.')
+        with open(path, 'rb') as f:
+            data = json.loads(f.read().decode('utf-8'), parse_constant=_no_constant)
+    except FileNotFoundError:
+        raise OpError('invalid', 'That holding entry is not there any more.')
+    except (OSError, ValueError) as e:
+        if isinstance(e, OpError):
+            raise
+        raise OpError('invalid', 'The holding entry journal cannot be read: %s' % e)
+    if not isinstance(data, dict) or data.get('version') != 1 or data.get('id') != eid:
+        raise OpError('invalid', 'The holding entry journal is not valid.')
+    if data.get('side') != side:
+        raise OpError('otherside', 'That holding entry belongs to the other side.')
+    files = data.get('files')
+    if not isinstance(files, list) or not files or not all(isinstance(f, dict) for f in files):
+        raise OpError('invalid', 'The holding entry journal lists no files.')
+    seen = set()
+    for f in files:
+        key = _norm(_plain(f.get('name')))
+        if key in seen:  # the same name twice (on Windows in any case): the journal is not valid
+            raise OpError('invalid', 'The holding entry journal lists a file twice.')
+        seen.add(key)
+        if not isinstance(f.get('orig_path'), str):
+            raise OpError('invalid', 'The holding entry journal is not valid.')
+    held_at = data.get('held_at')
+    if held_at is not None and not _finite_time(held_at):
+        raise OpError('invalid', 'The holding entry journal has no valid time.')
+    return data
+
+
+def _no_constant(name):
+    raise ValueError('%s is not allowed in a journal' % name)
+
+
+def _finite_time(t) -> bool:
+    """A real unix time: a finite, non-negative number (not a bool, not NaN or Infinity)."""
+    return isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and t >= 0
+
+
+def _entry_dir(holding: str, eid: str) -> str:
+    """<holding>/<eid>, whose real path must be directly inside the real holding folder, as a plain folder (no link,
+    no junction)."""
+    entry = os.path.join(holding, eid)
+    real_h = os.path.realpath(holding)
+    real_e = os.path.realpath(entry)
+    if _norm(os.path.dirname(real_e)) != _norm(real_h) or os.path.basename(real_e) != eid:
+        raise OpError('outside', 'The holding entry folder is not inside the holding folder.')
+    if os.path.lexists(entry) and not _plain_dir(entry):
+        raise OpError('invalid', 'The holding entry is not a plain folder.')
+    return entry
+
+
+def _same_file(st, want: dict) -> bool:
+    if st.st_size != want.get('size') or st.st_mtime_ns != want.get('mtime_ns'):
+        return False
+    if want.get('ino') is not None and (st.st_ino != want['ino'] or st.st_dev != want.get('dev')):
+        return False
+    return True
+
+
+def ident_of(path: str) -> dict:
+    """What a file is right now, for binding an action to what was shown: lstat size, mtime_ns, inode, device."""
+    lst = os.lstat(path)
+    return {'size': lst.st_size, 'mtime_ns': lst.st_mtime_ns, 'ino': lst.st_ino, 'dev': lst.st_dev}
+
+
+def _verifier(paths, verify):
+    """None without verify. Otherwise the files must be exactly the ones in verify ([{'name', 'size', 'mtime_ns',
+    'ino'?, 'dev'?}], from the plan the user confirmed or from a verified copy), each unchanged (lstat: a file
+    swapped for a link counts as changed); returns check_one(path) to call again right before each file moves.
+    OpError('changed') otherwise, before anything moves."""
+    if verify is None:
+        return None
+    want = {}
+    for v in verify if isinstance(verify, list) else []:
+        if isinstance(v, dict) and isinstance(v.get('name'), str):
+            want[v['name']] = v
+    now = {os.path.basename(p) for p in paths}
+    if set(want) != now:
+        raise OpError('changed', 'The files changed since they were checked (%s): nothing was changed.'
+                      % ', '.join(sorted(set(want) ^ now)))
+
+    def check_one(p):
+        name = os.path.basename(p)
+        try:
+            lst = os.lstat(p)
+        except FileNotFoundError:
+            raise OpError('changed', '%s is not there any more: nothing more was changed.' % name)
+        if not (stat.S_ISREG(lst.st_mode) or stat.S_ISLNK(lst.st_mode)) or not _same_file(lst, want[name]):
+            raise OpError('changed', '%s changed since it was checked: nothing more was changed.' % name)
+
+    for p in paths:
+        check_one(p)
+    return check_one
+
+
+def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots, all_roots, expect_size,
+         expect_mtime, dry: bool = False, verify=None) -> dict:
+    """Move a model file and its side files into a new holding entry (journal first, state moving -> held).
+
+    verify: the exact files a verified copy was made of ([{'name','size','mtime_ns', 'ino'?, 'dev'?}]). Then the
+    files found now must be exactly those, each unchanged, checked again right before it moves; anything changed,
+    added or missing refuses the hold (code 'changed') and nothing moves."""
+    path = check_path(path, 'That file')
+    require_inside(path, roots)
+    if not os.path.lexists(path):
+        raise OpError('changed', 'The file is not there any more: rescan first.')
+    is_link = os.path.islink(path)
+    check_expect(path, expect_size, expect_mtime)
+    if reason not in ('delete', 'move-source'):
+        raise OpError('invalid', 'bad reason')
+    holding = holding or default_holding(path)
+    holding = _holding_ok(holding, path, all_roots, create=not dry)
+    sides, shared = side_files(path)
+    files = []
+    for p, is_model in [(path, True)] + [(s, False) for s, _ in sides]:
+        st = os.stat(p)  # a link row: the size and time of the file it points to, as the scan reads them
+        files.append({'orig_path': p, 'name': os.path.basename(p), 'size': st.st_size, 'mtime': st.st_mtime,
+                      'sha256': (sha256 if is_model and _match(HEX64, sha256) else None),
+                      'is_link': bool(is_model and is_link), 'model': is_model, 'ident': ident_of(p)})
+    check_one = _verifier([f['orig_path'] for f in files], verify)
+    plan = {'holding': holding, 'files': files, 'shared': shared}
+    if dry:
+        return plan
+    while True:
+        eid = new_entry_id()
+        entry = os.path.join(holding, eid)
+        try:
+            os.mkdir(entry, 0o700)  # private inside a private folder (Windows: the folder's ACL is inherited)
+            break
+        except FileExistsError:
+            time.sleep(0.01)
+    journal = {'version': 1, 'id': eid, 'side': side, 'state': 'moving', 'reason': reason, 'held_at': time.time(),
+               'root_id': root_id or '', 'files': files}
+    try:
+        _write_journal(holding, eid, journal, create=True)
+    except BaseException:
+        remove_dirs([entry])
+        raise
+    pairs = [(f['orig_path'], _child(entry, f['name'])) for f in files]
+    try:
+        _move_all(pairs, before=check_one)
+    except BaseException:
+        # everything was put back: drop the empty entry (journal last, so a crash in between leaves it listed)
+        try:
+            if not os.listdir(entry):
+                os.rmdir(entry)
+                os.unlink(os.path.join(holding, eid + '.json'))
+        except OSError:
+            pass
+        raise
+    journal['state'] = 'held'
+    try:
+        _write_journal(holding, eid, journal, create=False)
+    except OSError as e:  # the files are in; the entry shows as stuck in 'moving', which is safe
+        plan['warning'] = 'the holding journal could not be updated: %s' % e
+    plan.update(id=eid, entry=entry, held_at=journal['held_at'])
+    return plan
+
+
+def _candidate_holdings(roots) -> list:
+    out = []
+    if IS_WINDOWS:
+        for r in roots or []:
+            drive = os.path.splitdrive(os.path.abspath(r))[0]
+            if len(drive) == 2:
+                out.append(drive + '\\' + HOLDING_NAME)
+    else:
+        out.append(os.path.join(os.path.expanduser('~'), HOLDING_NAME))
+        for r in roots or []:
+            m = re.match(r'/mnt/([A-Za-z])(/|\Z)', os.path.abspath(r))
+            if m:
+                out.append('/mnt/%s/%s' % (m.group(1), HOLDING_NAME))
+    seen, uniq = set(), []
+    for h in out:
+        if _norm(h) not in seen:
+            seen.add(_norm(h))
+            uniq.append(h)
+    return uniq
+
+
+def _dir_files(folder: str) -> list:
+    out = []
+    try:
+        with os.scandir(folder) as it:
+            for e in sorted(it, key=lambda e: e.name):
+                try:
+                    size = e.stat(follow_symlinks=False).st_size
+                except OSError:
+                    size = 0
+                out.append({'name': e.name, 'orig_path': '', 'size': size, 'mtime': None, 'sha256': None,
+                            'is_link': e.is_symlink(), 'model': bool(model_ext(e.name)), 'present': True})
+    except OSError:
+        pass
+    return out
+
+
+def held_list(holdings, side: str) -> list:
+    """Every entry of this side in the given holding folders, with each file present or missing and a problem text
+    for entries stuck in 'moving', with files missing, with a journal that cannot be read, entry folders without a
+    journal, and every entry of a holding folder that is not private. Entries of the other side are left out.
+    Nothing is cleaned up."""
+    out = []
+    for holding in holdings or []:
+        try:
+            holding = check_path(holding, 'The holding folder')
+            names = sorted(os.listdir(holding))
+        except (OSError, OpError):
+            continue
+        unsafe = holding_problem(holding)
+        journals = set()
+        for n in names:
+            if not n.endswith('.json') or not _match(ENTRY_ID, n[:-5]):
+                continue
+            eid = n[:-5]
+            journals.add(eid)
+            try:
+                j = load_journal(holding, eid, side)
+                entry = _entry_dir(holding, eid)
+            except OpError as e:
+                if e.code == 'otherside':
+                    continue
+                try:
+                    files = _dir_files(_entry_dir(holding, eid))
+                except OpError:
+                    files = []
+                out.append({'holding': holding, 'id': eid, 'side': side, 'state': 'damaged', 'reason': '',
+                            'root_id': '', 'held_at': None, 'files': files,
+                            'problem': unsafe or ('This entry cannot be used: %s Its files are left alone.'
+                                                  % e.message)})
+                continue
+            files, missing = [], []
+            for f in j['files']:
+                ident = None
+                try:
+                    ident = ident_of(_child(entry, f['name']))  # what is there now (Empty is bound to it)
+                except (OpError, OSError):
+                    pass
+                present = ident is not None
+                if not present:
+                    missing.append(f['name'])
+                files.append({'name': f['name'], 'orig_path': f['orig_path'], 'size': f.get('size') or 0,
+                              'mtime': f.get('mtime'), 'sha256': f.get('sha256'), 'is_link': bool(f.get('is_link')),
+                              'model': bool(f.get('model')), 'present': present, 'ident': ident})
+            problem = unsafe
+            if not problem and j.get('state') != 'held':
+                problem = ('The move into the holding folder did not finish: some files may still be in their '
+                           'old place.')
+            elif not problem and missing:
+                problem = 'Files missing from the holding folder: %s' % ', '.join(missing)
+            held_at = j.get('held_at')
+            out.append({'holding': holding, 'id': eid, 'side': side, 'state': j.get('state'),
+                        'reason': j.get('reason') or '', 'root_id': j.get('root_id') or '',
+                        'held_at': held_at if _finite_time(held_at) else None, 'files': files,
+                        'problem': problem})
+        for n in names:  # entry folders with no journal: shown, never touched
+            if _match(ENTRY_ID, n) and n not in journals and _plain_dir(os.path.join(holding, n)):
+                files = _dir_files(os.path.join(holding, n))
+                if files:
+                    out.append({'holding': holding, 'id': n, 'side': side, 'state': 'orphan', 'reason': '',
+                                'root_id': '', 'held_at': None, 'files': files,
+                                'problem': unsafe or 'This folder has no journal: its files are left alone (move '
+                                                     'them back by hand if you need them).'})
+    return out
+
+
+def restore(holding: str, side: str, eid, new_name, roots, dry: bool = False, verify=None) -> dict:
+    """Put an entry's files back (or the model under a new checked name, side files following it). Every target must
+    be inside one of roots (its real folder, links and junctions resolved); refused as a whole when any target
+    exists. A missing parent folder is recreated inside its root."""
+    holding = check_path(holding, 'The holding folder')
+    problem = holding_problem(holding)
+    if problem:
+        raise OpError('unsafe', problem)
+    j = load_journal(holding, eid, side)
+    entry = _entry_dir(holding, eid)
+    models = [f for f in j['files'] if f.get('model')]
+    model = models[0] if models else j['files'][0]
+    ext = model_ext(model['name'])
+    old_stem = model['name'][:-len(ext)] if ext else model['name']
+    new_stem = None
+    if new_name:
+        check_name(new_name, ext)
+        new_stem = new_name[:-len(ext)] if ext else new_name
+    pairs, skipped = [], []
+    for f in j['files']:
+        src = _child(entry, f['name'])
+        if not os.path.lexists(src):
+            skipped.append(f['name'])
+            continue
+        orig = check_path(f['orig_path'], 'The original place')
+        folder = os.path.dirname(orig)
+        if new_stem is None:
+            dst = orig
+        elif f is model:
+            dst = os.path.join(folder, new_name)
+        else:
+            suffix = f['name'][len(old_stem):] if f['name'].lower().startswith(old_stem.lower()) else ''
+            dst = os.path.join(folder, new_stem + suffix) if suffix else orig
+        pairs.append((src, dst))
+    if not pairs:
+        raise OpError('invalid', 'None of the files of that entry are in the holding folder.')
+    for _, d in pairs:  # every target inside an enabled root, its existing folder resolved too
+        require_inside_dir(os.path.dirname(d), roots, 'The original folder')
+        require_inside(d, roots, 'The original place')
+    _targets_free(pairs)
+    parents = sorted({os.path.dirname(d) for _, d in pairs})
+    blocked = [p for p in parents if os.path.lexists(p) and not os.path.isdir(p)]
+    if blocked:
+        raise OpError('exists', 'Something that is not a folder has the name of the original folder: %s.'
+                      % ', '.join(blocked))
+    need = [p for p in parents if not os.path.isdir(p)]
+    sizes = {_child(entry, f['name']): f.get('size') or 0 for f in j['files']}
+    plan = {'files': [{'path': d, 'from': s, 'size': sizes.get(s, 0), 'ident': ident_of(s)} for s, d in pairs],
+            'skipped': skipped,
+            'root_id': j.get('root_id') or '', 'recreate': need}
+    if dry:
+        return plan
+    check_one = _verifier([s for s, _ in pairs], verify)  # exactly the files the user confirmed
+    if verify is not None:  # ... each to exactly the place the user confirmed (the journal may have changed since)
+        dests = {v.get('name'): v.get('dest') for v in verify if isinstance(v, dict)}
+        for src, dst in pairs:
+            want = dests.get(os.path.basename(src))
+            if not isinstance(want, str) or _norm(want) != _norm(dst):
+                raise OpError('changed', 'Where %s goes back to changed since you looked: nothing was restored.'
+                              % os.path.basename(src))
+    created = []
+    try:
+        for p in need:
+            created += makedirs_inside(p, roots)
+        _move_all(pairs, before=check_one)
+    except BaseException:
+        remove_dirs(created)
+        raise
+    try:
+        os.rmdir(entry)
+    except OSError as e:
+        plan['warning'] = 'The entry folder holds other files and was left: %s' % e
+        return plan
+    try:
+        os.unlink(os.path.join(holding, eid + '.json'))
+    except OSError as e:
+        plan['warning'] = 'The entry journal could not be removed: %s' % e
+    return plan
+
+
+def _check_entry_files(j: dict, lstat_name) -> list:
+    """Validate every listed file of an entry before anything is removed. lstat_name(name) -> stat or None."""
+    targets = []
+    for f in j['files']:
+        name = _plain(f['name'])
+        lst = lstat_name(name)
+        if lst is None:
+            continue
+        if stat.S_ISDIR(lst.st_mode):
+            raise OpError('invalid', '%s in the holding entry is a folder: left alone.' % name)
+        if stat.S_ISLNK(lst.st_mode) and not f.get('is_link'):
+            raise OpError('invalid', '%s in the holding entry is a link, not the file that was held: left alone.'
+                          % name)
+        if _is_reparse(lst) and not f.get('is_link'):
+            raise OpError('invalid', '%s in the holding entry is a link, not the file that was held: left alone.'
+                          % name)
+        if not stat.S_ISREG(lst.st_mode) and not stat.S_ISLNK(lst.st_mode):
+            raise OpError('invalid', '%s in the holding entry is not a plain file: left alone.' % name)
+        targets.append((name, lst.st_size if stat.S_ISREG(lst.st_mode) else 0, lst))
+    return targets
+
+
+def _check_expected(targets, expect) -> None:
+    """Empty removes only what the user confirmed: the files present must be exactly the confirmed ones ([{'name',
+    'size', 'mtime_ns', 'ino', 'dev'}] from the listing the dialog showed), each the very same file."""
+    if expect is None:
+        return
+    want = {}
+    for v in expect if isinstance(expect, list) else []:
+        if isinstance(v, dict) and isinstance(v.get('name'), str):
+            want[v['name']] = v
+    have = {name: lst for name, _, lst in targets}
+    if set(have) != set(want) or not all(_same_file(have[n], want[n]) for n in have):
+        raise OpError('changed', 'The files in this entry changed since you looked: check the new list and confirm '
+                                 'again. Nothing was removed.')
+
+
+def _check_eligible(j: dict, older_than, present) -> None:
+    """For the auto-empty: the entry must still be 'held', older than the cutoff, with every file present."""
+    t = j.get('held_at')
+    if j.get('state') != 'held' or not _finite_time(t) or not _finite_time(older_than) or t > older_than \
+            or t > time.time():
+        raise OpError('changed', 'The entry changed since it was listed: left alone.')
+    if not all(present(f['name']) for f in j['files']):
+        raise OpError('changed', 'Files of the entry are missing: left alone.')
+
+
+def empty(holding: str, side: str, eid, older_than=None, expect=None) -> dict:
+    """The only permanent delete: unlink the files the journal lists, directly inside the entry folder, never
+    following a link; then rmdir the entry folder and unlink the journal. The whole entry is checked before the
+    first unlink. older_than (the auto-empty): the entry must at this moment still be 'held', held before that time
+    and complete, else it is left alone. expect (Empty by the user): the files present must be exactly the ones the
+    user confirmed, unchanged."""
+    holding = check_path(holding, 'The holding folder')
+    if not _match(ENTRY_ID, eid):
+        raise OpError('invalid', 'That is not a holding entry.')
+    problem = holding_problem(holding)
+    if problem:
+        raise OpError('unsafe', problem)
+    j = load_journal(holding, eid, side)
+    entry = _entry_dir(holding, eid)
+    if IS_WINDOWS:
+        return _empty_by_path(holding, eid, entry, j, older_than, expect)
+    return _empty_by_fd(holding, eid, j, older_than, expect)
+
+
+def _empty_by_path(holding, eid, entry, j, older_than, expect=None) -> dict:
+    def lstat_name(name):
+        try:
+            return os.lstat(_child(entry, name))
+        except FileNotFoundError:
+            return None
+
+    if older_than is not None:
+        _check_eligible(j, older_than, lambda n: lstat_name(n) is not None)
+    targets = _check_entry_files(j, lstat_name)
+    _check_expected(targets, expect)
+    freed = 0
+    for name, size, checked in targets:
+        p = _child(entry, name)
+        lst = os.lstat(p)  # once more, right before: still not a folder, not a link that was not held as one
+        if stat.S_ISDIR(lst.st_mode) or ((stat.S_ISLNK(lst.st_mode) or _is_reparse(lst))
+                                         and not _journal_is_link(j, name)):
+            raise OpError('invalid', '%s in the holding entry changed: left alone.' % name)
+        _win_delete_if_same(p, _want(checked, expect, name))  # deletes that very file, through its own handle
+        freed += size
+    out = {'id': eid, 'freed': freed, 'removed': [t[0] for t in targets]}
+    if os.path.lexists(entry):
+        try:
+            os.rmdir(entry)
+        except OSError as e:
+            out['warning'] = 'The entry folder holds other files and was left alone: %s' % e
+            return out  # the journal stays, so the entry stays listed
+    os.unlink(os.path.join(holding, eid + '.json'))
+    return out
+
+
+def _want(checked, expect, name: str) -> dict:
+    """The identity a file must still have when it is deleted: the confirmed one (expect), else the one checked."""
+    for v in expect or []:
+        if isinstance(v, dict) and v.get('name') == name:
+            return v
+    return {'size': checked.st_size, 'mtime_ns': checked.st_mtime_ns, 'ino': checked.st_ino, 'dev': checked.st_dev}
+
+
+def _win_delete_if_same(path: str, want: dict) -> None:
+    """Windows: open the file itself (a link as the link: FILE_FLAG_OPEN_REPARSE_POINT) with DELETE access, check
+    through that handle that it is the expected file (size, mtime_ns, inode, device as os.fstat reads them), then
+    mark that very handle for deletion (FileDispositionInfo). A file swapped in after the check is never deleted."""
+    import msvcrt
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+                                ctypes.c_uint32, ctypes.c_void_p]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    # DELETE | FILE_READ_ATTRIBUTES; share read/write/delete; OPEN_EXISTING;
+    # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS
+    h = k32.CreateFileW(path, 0x00010000 | 0x0080, 0x1 | 0x2 | 0x4, None, 3, 0x00200000 | 0x02000000, None)
+    if h in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(h, os.O_RDONLY)
+    except OSError:
+        k32.CloseHandle(h)
+        raise
+    try:
+        if not _same_file(os.fstat(fd), want):
+            raise OpError('changed', '%s in the holding entry changed: it and the rest were left alone.'
+                          % os.path.basename(path))
+        flag = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile = TRUE
+        if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 4, ctypes.byref(flag), 1):  # FileDispositionInfo
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        os.close(fd)  # closes the handle: the file goes now
+
+
+def _journal_is_link(j: dict, name: str) -> bool:
+    return any(f.get('name') == name and f.get('is_link') for f in j['files'])
+
+
+def _empty_by_fd(holding, eid, j, older_than, expect=None) -> dict:
+    """Linux: every lstat and unlink relative to a descriptor of the entry folder, opened with O_NOFOLLOW (a folder
+    swapped for a link after the checks cannot redirect the unlinks). The opened folders themselves are checked
+    (fstat): the holding folder private to the user, the entry folder the user's with no group/other write."""
+    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    drvfs = _on_drvfs(holding)
+    hfd = os.open(holding, flags)
+    try:
+        if not drvfs and not _posix_private(os.fstat(hfd)):
+            raise OpError('unsafe', NOT_PRIVATE % holding)
+        try:
+            efd = os.open(eid, flags, dir_fd=hfd)
+        except FileNotFoundError:
+            efd = None
+        except OSError as e:
+            raise OpError('invalid', 'The holding entry is not a plain folder: %s' % e)
+        try:
+            if efd is not None and not drvfs and not _posix_private(os.fstat(efd), strict=False):
+                raise OpError('unsafe', 'The holding entry folder %s is not private to you: left alone.' % eid)
+            def lstat_name(name):
+                if efd is None:
+                    return None
+                try:
+                    return os.stat(_plain(name), dir_fd=efd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return None
+
+            if older_than is not None:
+                _check_eligible(j, older_than, lambda n: lstat_name(n) is not None)
+            targets = _check_entry_files(j, lstat_name)
+            _check_expected(targets, expect)
+            freed = 0
+            for name, size, checked in targets:
+                # right before its own unlink: still the very file that was checked and confirmed (fstatat with
+                # AT_SYMLINK_NOFOLLOW, relative to the entry folder's descriptor)
+                now = os.stat(name, dir_fd=efd, follow_symlinks=False)
+                if not _same_file(now, _want(checked, expect, name)):
+                    raise OpError('changed', '%s in the holding entry changed: it and the rest were left alone.'
+                                  % name)
+                os.unlink(name, dir_fd=efd)
+                freed += size
+        finally:
+            if efd is not None:
+                os.close(efd)
+        out = {'id': eid, 'freed': freed, 'removed': [t[0] for t in targets]}
+        if efd is not None:
+            try:
+                os.rmdir(eid, dir_fd=hfd)
+            except OSError as e:
+                out['warning'] = 'The entry folder holds other files and was left alone: %s' % e
+                return out
+        os.unlink(eid + '.json', dir_fd=hfd)
+        return out
+    finally:
+        os.close(hfd)
+
+
+# ------------------------------------------------------------------ the operations (one entry point)
+
+def _roots(req, key='roots') -> list:
+    r = req.get(key) or []
+    if not isinstance(r, list) or not all(isinstance(x, str) for x in r):
+        raise OpError('invalid', 'bad %s' % key)
+    return r
+
+
+def _pairs_for(path: str, dest_dir: str, new_name: str):
+    """(model and side-file pairs, shared): the model goes to dest_dir/new_name, side files follow its stem."""
+    ext = model_ext(os.path.basename(path))
+    if not ext:
+        raise OpError('invalid', 'That is not a model file.')
+    new_stem = new_name[:-len(ext)]
+    sides, shared = side_files(path)
+    pairs = [(path, os.path.join(dest_dir, new_name))]
+    for p, suffix in sides:
+        dst = os.path.join(dest_dir, new_stem + suffix)
+        if dst != p:  # foo.safetensors -> foo.SAFETENSORS on Linux: foo.png stays foo.png (no rename to itself)
+            pairs.append((p, dst))
+    return pairs, shared
+
+
+def _file_list(pairs) -> list:
+    out = []
+    for i, (src, dst) in enumerate(pairs):
+        st = _stat_dict(src)
+        try:
+            ident = ident_of(src)
+        except OSError:
+            ident = None
+        out.append({'path': src, 'target': dst, 'size': st.get('size', 0), 'model': i == 0, 'ident': ident})
+    return out
+
+
+def op_stat(req) -> dict:
+    path = check_path(req['path'])
+    allowed = _roots(req) + _roots(req, 'dest_roots') + _roots(req, 'all_roots')
+    require_inside(path, allowed)
+    out = _stat_dict(path)
+    if out['exists']:
+        sides, shared = side_files(path)
+        out['side_files'] = [{'path': p, 'size': _stat_dict(p).get('size', 0)} for p, _ in sides]
+        out['shared'] = shared
+    for d in req.get('dev_of') or []:
+        try:
+            require_inside_dir(d, allowed)
+            out.setdefault('dev', {})[d] = os.stat(nearest_existing(d)).st_dev
+        except (OSError, OpError):
+            pass
+    return out
+
+
+def op_rename(req, dry: bool) -> dict:
+    roots = _roots(req)
+    path = check_path(req['path'], 'That file')
+    require_inside(path, roots)
+    if not os.path.lexists(path):
+        raise OpError('changed', 'The file is not there any more: rescan first.')
+    check_expect(path, req.get('expect_size'), req.get('expect_mtime'))
+    folder, old = os.path.split(path)
+    ext = model_ext(old)
+    new = check_name(req.get('new_name'), ext)
+    if new == old:
+        raise OpError('invalid', 'That is the name it has now.')
+    pairs, shared = _pairs_for(path, folder, new)
+    _targets_free(pairs)
+    plan = {'files': _file_list(pairs), 'target': pairs[0][1], 'shared': shared}
+    if dry:
+        return plan
+    check_one = _verifier([src for src, _ in pairs], req.get('verify'))  # exactly what the user confirmed
+    _move_all(pairs, before=check_one)
+    st = os.stat(pairs[0][1])
+    plan.update(path=pairs[0][1], size=st.st_size, mtime=st.st_mtime)
+    return plan
+
+
+def op_move(req, dry: bool) -> dict:
+    """A move on one filesystem (OpError('cross') when the folder is on another one)."""
+    roots = _roots(req)
+    path = check_path(req['path'], 'That file')
+    dest_dir = check_path(req['dest_dir'], 'That folder')
+    require_inside(path, roots)
+    require_inside_dir(dest_dir, roots)
+    if not os.path.lexists(path):
+        raise OpError('changed', 'The file is not there any more: rescan first.')
+    check_expect(path, req.get('expect_size'), req.get('expect_mtime'))
+    folder, name = os.path.split(path)
+    if _norm(real_folder(dest_dir)) == _norm(os.path.realpath(folder)):
+        raise OpError('invalid', 'The file is already in that folder.')
+    if os.path.lexists(dest_dir) and not os.path.isdir(dest_dir):
+        raise OpError('invalid', 'The target is not a folder.')
+    if os.path.islink(path) and not os.path.isabs(os.readlink(path)):
+        raise OpError('invalid', 'This link names its file relative to its folder and would point to the wrong place '
+                                 'from another folder: move the file it points to, or rename the link instead.')
+    if not same_fs(path, dest_dir):
+        raise OpError('cross', 'The folder is on another drive.')
+    pairs, shared = _pairs_for(path, dest_dir, name)
+    _targets_free(pairs)
+    plan = {'files': _file_list(pairs), 'target': pairs[0][1], 'shared': shared}
+    if dry:
+        return plan
+    check_one = _verifier([src for src, _ in pairs], req.get('verify'))  # exactly what the user confirmed
+    created = makedirs_inside(dest_dir, roots)
+    try:
+        if not same_fs(path, dest_dir):
+            raise OpError('cross', 'The folder is on another drive.')
+        _targets_free(pairs)
+        _move_all(pairs, before=check_one)
+    except BaseException:
+        remove_dirs(created)
+        raise
+    st = os.stat(pairs[0][1])
+    plan.update(path=pairs[0][1], size=st.st_size, mtime=st.st_mtime)
+    return plan
+
+
+def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
+    """A verified copy of the model and its side files into dest_dir (another filesystem). Every file is copied and
+    verified into its partial first; only then are the partials renamed to their final names. notify(kind, path)
+    reports partials and folders as this op creates and removes them ('partial-created', 'partial-removed',
+    'dir-created', 'dir-removed'), so a caller that has to clean up after a killed helper removes only those."""
+    roots = _roots(req) + _roots(req, 'dest_roots')
+    src = check_path(req['src'], 'That file')
+    dest_dir = check_path(req['dest_dir'], 'That folder')
+    require_inside(src, roots)
+    require_inside_dir(dest_dir, roots)
+    if os.path.islink(src):
+        raise OpError('invalid', 'A link cannot be moved to another drive: move the file it points to.')
+    if not os.path.lexists(src):
+        raise OpError('changed', 'The file is not there any more: rescan first.')
+    check_expect(src, req.get('expect_size'), req.get('expect_mtime'))
+    if os.path.lexists(dest_dir) and not os.path.isdir(dest_dir):
+        raise OpError('invalid', 'The target is not a folder.')
+    if _norm(real_folder(dest_dir)) == _norm(os.path.realpath(os.path.dirname(src))):
+        raise OpError('invalid', 'The file is already in that folder.')
+    name = os.path.basename(src)
+    pairs, shared = _pairs_for(src, dest_dir, name)
+    _targets_free(pairs)
+    files = _file_list(pairs)
+    total = sum(f['size'] for f in files)
+    if free_bytes(dest_dir) < total + FREE_MARGIN:
+        raise OpError('nospace', 'Not enough free space on the destination (the files plus 1 GiB are needed).')
+    op_id = req.get('op_id')
+    partials = [partial_path(dest_dir, os.path.basename(d), op_id) for _, d in pairs]
+    taken = [os.path.basename(p) for p in partials if os.path.lexists(p)]
+    if taken:
+        raise OpError('exists', 'Files named like this copy are already there: %s. They were left alone.'
+                      % ', '.join(taken))
+    plan = {'files': files, 'target': pairs[0][1], 'shared': shared, 'partials': partials}
+    if dry:
+        return plan
+    expected = req.get('sha256')
+    if not _match(HEX64, expected):
+        raise OpError('invalid', 'a copy needs an independent expected SHA-256')
+    _verifier([s for s, _ in pairs], req.get('verify'))  # exactly the files the user confirmed
+    created = makedirs_inside(dest_dir, roots, notify)
+    staged, committed, results, sources, idents = [], [], {}, [], {}
+    try:
+        # side files first (small; each with its own fresh hash pass), then the model
+        order = list(range(1, len(pairs))) + [0]
+        for i in order:
+            s, d = pairs[i]
+            if i == 0:
+                sha, exp_size, exp_mtime = expected, req.get('expect_size'), req.get('expect_mtime')
+            else:
+                sha, st = sha256_file(s, cancel, progress, 'hash')
+                exp_size, exp_mtime = st.st_size, st.st_mtime
+            r = copy_verify(s, dest_dir, os.path.basename(d), partials[i], sha, exp_size, exp_mtime, cancel,
+                            progress, commit=False, notify=notify)
+            staged.append(i)
+            idents[i] = r['ident']
+            results[i] = sha
+            sources.append(r['src'])
+        _check_cancel(cancel)
+        for i in order:  # the commit: no cancel from here on
+            try:
+                rename_noreplace(partials[i], pairs[i][1])
+            except Exception as e:
+                raise _rename_err(e, pairs[i][1])
+            committed.append(i)
+            if notify:
+                notify('partial-removed', partials[i])
+    except BaseException as e:
+        notes = []
+        for i in reversed(committed):  # an already renamed copy goes back to its partial name, then away
+            try:
+                rename_noreplace(pairs[i][1], partials[i])
+                if notify:
+                    notify('partial-created', partials[i], idents.get(i))
+            except Exception:
+                staged.remove(i)  # cannot take it back: a verified copy stays (the source is untouched)
+                notes.append('a verified copy stays at %s' % pairs[i][1])
+        for i in staged:
+            try:
+                remove_partial(partials[i], idents.get(i))  # only the very file this copy made
+                if notify:
+                    notify('partial-removed', partials[i])
+            except (OSError, OpError) as err:
+                notes.append('the partial copy %s could not be removed (%s)' % (partials[i], err))
+        for d in remove_dirs(created, notify):
+            notes.append('the folder %s could not be removed' % d)
+        if notes:
+            _add_note(e, 'Note: %s.' % '; '.join(notes))
+        raise
+    out = []
+    for i, (s, d) in enumerate(pairs):
+        st = os.stat(d)
+        out.append({'from': s, 'path': d, 'size': st.st_size, 'mtime': st.st_mtime, 'sha256': results.get(i),
+                    'model': i == 0})
+    plan.update(path=pairs[0][1], size=out[0]['size'], mtime=out[0]['mtime'], copied=out, sources=sources,
+                created_dirs=created)
+    return plan
+
+
+def op_cleanup_dirs(req) -> dict:
+    """os.rmdir folders a killed copy created (deepest first; only empty ones; each inside the allowed roots)."""
+    allowed = _roots(req) + _roots(req, 'dest_roots')
+    paths = req.get('paths') or []
+    if not isinstance(paths, list):
+        raise OpError('invalid', 'bad paths')
+    ok = []
+    for p in paths:
+        p = check_path(p, 'That folder')
+        require_inside_dir(os.path.dirname(p), allowed)
+        if not _plain_dir(p):
+            continue
+        ok.append(p)
+    ok.sort(key=lambda d: len(_norm(d).rstrip(os.sep).split(os.sep)))  # remove_dirs goes deepest first
+    left = remove_dirs(ok)
+    return {'left': left}
+
+
+def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
+    """Run one file operation. req['op'] is one of stat, rename, move, copy, hold, held-list, restore, empty,
+    cleanup-partial, cleanup-dirs, free; req['dry_run'] plans it without changing anything. Raises OpError."""
+    if not isinstance(req, dict):
+        raise OpError('invalid', 'bad request')
+    op = req.get('op')
+    dry = bool(req.get('dry_run'))
+    side = req.get('side')
+    if side not in ('win', 'wsl'):
+        raise OpError('invalid', 'bad side')
+    try:
+        if op == 'stat':
+            return op_stat(req)
+        if op == 'rename':
+            return op_rename(req, dry)
+        if op == 'move':
+            return op_move(req, dry)
+        if op == 'copy':
+            return op_copy(req, dry, progress, cancel, notify)
+        if op == 'hold':
+            return hold(req['path'], req.get('holding') or None, side, req.get('root_id') or '',
+                        req.get('reason') or 'delete', req.get('sha256'), _roots(req),
+                        _roots(req, 'all_roots') or _roots(req), req.get('expect_size'), req.get('expect_mtime'),
+                        dry, req.get('verify'))
+        if op == 'held-list':
+            holdings = req.get('holdings')
+            if not holdings:
+                holdings = [req['holding']] if req.get('holding') else \
+                    _candidate_holdings(_roots(req) + _roots(req, 'all_roots'))
+            return {'entries': held_list(holdings, side)}
+        if op == 'restore':
+            return restore(req['holding'], side, req.get('id'), req.get('new_name') or '', _roots(req), dry,
+                           req.get('verify'))
+        if op == 'empty':
+            ids = req.get('ids') or []
+            if not isinstance(ids, list):
+                raise OpError('invalid', 'bad ids')
+            older = req.get('older_than')
+            if older is not None and not _finite_time(older):
+                raise OpError('invalid', 'bad older_than')
+            results = []
+            for eid in ids:
+                try:
+                    expect = (req.get('expect') or {}).get(eid) if isinstance(req.get('expect'), dict) else None
+                    results.append(dict(empty(req['holding'], side, eid, older, expect), ok=True))
+                except (OpError, OSError) as e:
+                    results.append({'id': eid, 'ok': False, 'code': getattr(e, 'code', 'os'),
+                                    'error': getattr(e, 'message', None) or str(e)})
+            return {'results': results}
+        if op == 'cleanup-partial':
+            path = check_path(req['path'], 'That file')
+            require_inside(path, _roots(req) + _roots(req, 'dest_roots'))
+            dev, ino = req.get('dev'), req.get('ino')
+            ident = (dev, ino) if isinstance(dev, int) and isinstance(ino, int) else None
+            return {'removed': remove_partial(path, ident)}
+        if op == 'cleanup-dirs':
+            return op_cleanup_dirs(req)
+        if op == 'free':
+            path = check_path(req['path'])
+            require_inside_dir(path, _roots(req) + _roots(req, 'dest_roots') + _roots(req, 'all_roots'))
+            return {'free': free_bytes(path)}
+    except KeyError as e:
+        raise OpError('invalid', 'missing %s' % e)
+    raise OpError('invalid', 'unknown operation %r' % (op,))

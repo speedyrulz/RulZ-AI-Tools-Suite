@@ -1,0 +1,795 @@
+"""Caption on vast.ai, the PC side: rent, upload, pull the captions back, then destroy or stop the instance.
+
+The worker thread:
+  1. writes the run to vast_runs.json before the create call (so a crash can't hide a rental),
+  2. creates the instance (an unclear answer stays an open run: recovery looks the label up) and starts a detached
+     local reaper that destroys it if the app dies before the instance's own watchdog is confirmed running,
+  3. waits for ssh and the watchdog, starts setup.sh (llama.cpp, the model, llama-server), encodes the images here
+     (backend.encode_image) and uploads them with the runner. The run is saved as "started" before the runner may
+     start, so from then on nothing is destroyed unless every caption is safely on this PC,
+  4. every ~20 s touches the instance's heartbeat and pulls new lines of results.jsonl into a local journal
+     (fsynced), then hands them to the window one by one (`item`); the window writes the caption and acknowledges
+     it, and the acknowledged ids are journalled too (applied.txt), so a replay never repeats one,
+  5. at the end: destroy only when every uploaded image has a good caption on this PC and the window has handled
+     all of them; otherwise stop, and the run stays open for Server > vast.ai runs.
+Any unexpected error after the create call stops the instance (or destroys it when nothing was started on it)
+and keeps the run open.
+"""
+import base64
+import json
+import os
+import tarfile
+import tempfile
+import threading
+import time
+
+from PySide6.QtCore import QObject, Signal
+
+from . import backend, vast, vast_reaper
+
+POLL_S = 20
+READY_TIMEOUT_S = 25 * 60
+ARM_TIMEOUT_S = 6 * 60   # the watchdog's kill-switch check retries for up to ~3.5 minutes
+SSH_TRIES = 30
+CAP_MARGIN_S = 90        # the last pull starts this long before the hour cap
+NO_CONTACT_CHECK_S = 300  # without ssh this long, ask vast.ai whether the instance still runs
+REAPER_START_S = 30     # the detached reaper must say "watching" within this
+REAPER_DISARM_S = 30    # and answer "armed" with "disarmed" within this (it looks every 5 s)
+HANDSHAKE_STEP_S = 0.1
+TOUCH_S = 60             # heartbeat during long steps on this PC
+FIND_TRIES = 5           # an unresolved create: look for its label this often before giving up for now
+
+
+class Cancelled(Exception):
+    pass
+
+
+class VastEngine(QObject):
+    item = Signal(object)          # one result for the window: {run, id, path, kind ("caption"/"failed"), text, cut}
+    progress = Signal(int, int)
+    finished = Signal()
+    status = Signal(str)           # a short line for the status bar
+    log = Signal(str)
+
+    ACK_TIMEOUT_S = 120
+    MAX_RESULT_BYTES = 256_000  # per image: a result line is a caption of a few KB (retries append no more lines)
+
+    def __init__(self, api_factory=vast.VastApi, remote_factory=vast.Remote, sleep=time.sleep, clock=time.time,
+                 reaper_starter=vast_reaper.start):
+        super().__init__()
+        self.api_factory, self.remote_factory = api_factory, remote_factory
+        self.sleep, self.clock, self.reaper_starter = sleep, clock, reaper_starter
+        self.active = False
+        self.recovering = False
+        self.stop_reason = ""
+        self.run = None
+        self.run_id = None
+        self._action = None     # "destroy" / "stop": the user ended the run and chose this
+        self._abandon = False   # the app is closing: leave the instance to its watchdog
+        self._lock = threading.Lock()
+        self._acks = threading.Condition(self._lock)
+        self._dropped = set()
+        self._emitted, self._acked, self._unwritten = set(), set(), set()
+        self._hashes = {}
+        self._marker = None
+        self._reaper = None
+        self._thread = None
+
+    # ------------------------------------------------------------------ UI thread
+    def start(self, job):
+        """job: run_id, key, offer (a vast.offer_row), model, slots, ctx, after ("destroy"/"stop"), cap_hours,
+        paths, system, user, s (settings), hf_token. False when a run is already going."""
+        if self.active:
+            return False
+        self._begin(job["run_id"], False)
+        self._thread = threading.Thread(target=self._guard, args=(self.run_new, job), daemon=True)
+        self._thread.start()
+        return True
+
+    def recover(self, run, key, action="download"):
+        """action: "download" (start the instance if stopped, pull what is left, then finish as chosen at the
+        start) or "destroy". False when a run is already going."""
+        if self.active:
+            return False
+        self._begin(run["run_id"], True)
+        self._thread = threading.Thread(target=self._guard, args=(self.run_recover, run, key, action), daemon=True)
+        self._thread.start()
+        return True
+
+    def _begin(self, run_id, recovering):
+        self.active, self.recovering, self.stop_reason, self.run_id = True, recovering, "", run_id
+        self._action, self._abandon, self._marker, self._reaper = None, False, None, None
+        with self._lock:
+            self._dropped, self._emitted, self._acked, self._unwritten = set(), set(), set(), set()
+        self._hashes = {}
+
+    def cancel(self, action):
+        """Stop pulling and destroy or stop the instance now (action "destroy" or "stop")."""
+        self._action = action
+        with self._acks:
+            self._acks.notify_all()
+
+    def abandon(self):
+        """The app closes: stop pulling and leave the instance; it stops itself 30 minutes later."""
+        self._abandon = True
+        with self._acks:
+            self._acks.notify_all()
+
+    def drop(self, paths):
+        with self._lock:
+            self._dropped.update(paths)
+
+    def is_dropped(self, path):
+        with self._lock:
+            return path in self._dropped
+
+    def hash_of(self, path):
+        """The caption file's hash when the run started (None = there was none); KeyError when not in the run."""
+        return self._hashes[path]
+
+    def ack(self, run_id, ident):
+        """The window has handled this result for good (written, kept the user's edit, or logged a failed image).
+        It counts only once it is journalled (applied.txt, fsynced), so a later replay skips it; when the journal
+        can't be written it counts as not written (nack): the run then ends with a stop and stays open."""
+        if run_id != self.run_id:
+            return
+        try:
+            path = vast.run_dir(run_id) / "applied.txt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="ascii") as f:
+                f.write(f"{ident}\n")
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError as e:
+            self.log.emit(f"vast.ai: could not note a written caption ({e}); the run stays open")
+            return self.nack(run_id, ident)
+        with self._acks:
+            self._acked.add(ident)
+            self._unwritten.discard(ident)
+            self._acks.notify_all()
+
+    def nack(self, run_id, ident):
+        """The window could not write this caption (the caption file could not be read or written). It stays
+        replayable and the instance is not destroyed automatically."""
+        if run_id != self.run_id:
+            return
+        with self._acks:
+            self._unwritten.add(ident)
+            self._acks.notify_all()
+
+    # ------------------------------------------------------------------ worker thread
+    def _guard(self, fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001
+            self.stop_reason = self.stop_reason or f"Caption on vast.ai stopped: {e}"
+        finally:
+            self.active = False
+            self.finished.emit()
+
+    def _say(self, text):
+        self.status.emit(text)
+        self.log.emit("vast.ai: " + text)
+
+    def _save(self, run):
+        vast.save_run(run)
+
+    def run_new(self, job):
+        model, s = job["model"], job["s"]
+        run_id = job["run_id"]
+        label = vast.new_label()
+        ids = {}
+        for n, path in enumerate(job["paths"]):
+            try:
+                h = vast.caption_fingerprint(path)
+            except OSError as e:
+                self._emit(run_id, f"x{n:06d}", path, "failed",
+                           f"couldn't read the caption file already there, so it is left alone ({e})")
+                continue
+            ids[f"{n:06d}"] = {"path": path, "hash": h}
+        self._hashes = {v["path"]: v["hash"] for v in ids.values()}
+        if not ids:
+            self.stop_reason = "No image could be prepared, so nothing was rented."
+            return
+        offer = job["offer"]
+        cap_s = int(float(job["cap_hours"]) * 3600)
+        deadline = int(self.clock() + cap_s)  # this PC's last pull; the instance counts its own cap from its boot
+        api = self.api_factory(job["key"])
+        disk = vast.disk_gb(model, len(ids), s["max_image_side"])
+        try:  # every check before the run is recorded: a bad value rents nothing and leaves no record
+            payload = vast.create_payload(model, cap_s, label, disk, job.get("hf_token") or "")
+            setup = vast.setup_script(model, offer["n"], job["slots"], job["ctx"], s)
+        except ValueError as e:
+            self.stop_reason = str(e)
+            return
+        run = {"run_id": run_id, "label": label, "instance_id": None, "state": "creating", "after": job["after"],
+               "created": int(self.clock()), "deadline": deadline, "model": {k: model[k] for k in (
+                   "key", "repo", "file", "mmproj", "size", "mmproj_size")},
+               "offer": {k: offer[k] for k in ("id", "gpu", "n", "dph", "machine_id", "host_id") if k in offer}, "ids": ids, "manifest": [],
+               "settings": {k: s[k] for k in ("prefix", "suffix", "single_line")}, "started": False,
+               "uploaded": False}
+        self.run = run
+        try:
+            self._save(run)  # before the create call: a crash after it still leaves the label to look up
+        except OSError as e:
+            self.stop_reason = f"The run could not be recorded ({e}), so nothing was rented."
+            return
+        self._say(f"Renting {offer['n']}x {offer['gpu']} at ${offer['dph']:.3f}/h…")
+        try:
+            iid = api.create(offer["id"], payload, label)
+        except vast.UnclearCreate as e:
+            # an instance may exist after all: the run stays open, so Server > vast.ai runs looks the label up
+            self.stop_reason = f"Renting may have failed: {e}. Server > vast.ai runs can look for it again."
+            return
+        except Exception as e:  # noqa: BLE001
+            run["state"] = "closed"
+            self._save_quietly(run)
+            self.stop_reason = f"Renting failed: {e}"
+            return
+        run.update(instance_id=iid, state="active")
+        self._say(f"Instance {iid} rented ({label}); waiting for it to start")
+        self._session(api, run, job=job, deadline=deadline, setup=setup)
+
+    def run_recover(self, run, key, action):
+        self.run = run
+        self._hashes = {v["path"]: v["hash"] for v in run.get("ids", {}).values()}
+        self._load_applied(run)
+        api = self.api_factory(key)
+        iid = run.get("instance_id")
+        if iid is None:  # the app went away during the create call, or its answer was unclear
+            found = None
+            for n in range(FIND_TRIES):
+                found = api.find_by_label(run["label"])
+                if found:
+                    break
+                if n + 1 < FIND_TRIES:
+                    self.sleep(10)
+            if not found:  # never closed from here: a late rental could still appear (Forget is the user's call)
+                self.stop_reason = (f"No instance labelled {run['label']} was found on vast.ai. The run stays listed "
+                                    "under Server > vast.ai runs: check the vast.ai console for that label, then look "
+                                    "again or forget the run.")
+                return
+            iid = run["instance_id"] = found[0]
+            run["state"] = "active"
+            self._save(run)
+        if action == "destroy":
+            self._say(f"Destroying instance {iid}")
+            if api.destroy(iid):
+                run["state"] = "closed"
+                self._save(run)
+                self.log.emit(f"vast.ai: instance {iid} destroyed")
+            else:
+                self.stop_reason = f"Destroying instance {iid} could not be confirmed. Destroy it on vast.ai now."
+            return
+        self._trim_local(run)
+        self._replay(run)  # captions pulled before the app closed, not yet written
+        if not run.get("started"):  # the app went away before the runner could start: nothing to download
+            self._say(f"Instance {iid} never got the images; destroying it")
+            return self._end(api, run, "destroy")
+        info = api.instance(iid)
+        if info is None:
+            run["state"] = "closed"
+            self._save(run)
+            self.stop_reason = (f"Instance {iid} no longer exists on vast.ai, so captions that were not downloaded "
+                                "before are lost. Nothing is billing.")
+            return
+        deadline = run["deadline"]
+        if str(info.get("actual_status") or "") != "running":
+            self._say(f"Starting instance {iid} to download its captions")
+            if not api.start(iid):
+                self.stop_reason = (f"Instance {iid} could not be started; its GPU may be rented by someone else. "
+                                    "Try again later, or destroy it (its disk keeps billing while it is stopped).")
+                return
+            deadline = int(self.clock() + vast.RECOVERY_HOURS * 3600)  # the watchdog's window after a restart
+        self._session(api, run, job=None, deadline=deadline)
+
+    # ------------------------------------------------------------------ one instance
+    def _session(self, api, run, job, deadline, setup=None):
+        try:
+            folder = vast.run_dir(run["run_id"])
+            folder.mkdir(parents=True, exist_ok=True)
+            if job is not None:
+                self._save(run)  # the instance id
+                self._start_reaper(run["instance_id"], job["key"], folder)
+            self._trim_local(run)
+            remote = self._wait_ready(api, run["instance_id"], folder / "known_hosts", deadline)
+            self._touch(remote)
+            if job is not None:
+                self._arm(remote)
+                self._disarm_reaper()  # only then may anything of the user's go onto the instance
+                self._start_setup(remote, setup, folder)
+                self._upload(remote, run, job)
+            self._poll(api, run, remote, deadline)
+        except Cancelled:
+            if not self._abandon:
+                self._user_action(api, run)
+        except Exception as e:  # noqa: BLE001
+            if not self._abandon:
+                self._fail_safe(api, run, e)
+
+    def _fail_safe(self, api, run, err):
+        """Something unexpected after the create call: stop the GPU billing, keep the run open (or destroy the
+        instance when the runner can't have started on it). Never raises."""
+        iid = run.get("instance_id")
+        started = run.get("started")
+        self.stop_reason = f"Caption on vast.ai stopped: {err}"
+        try:
+            ok = api.stop(iid) if started else api.destroy(iid)
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok and not started:
+            run["state"] = "closed"
+            self._mark_reaper("done")
+            self.stop_reason += f" Instance {iid} was destroyed (nothing had started on it)."
+        elif ok:
+            run["state"] = "stopped"
+            self.stop_reason += (f" Instance {iid} was stopped; its disk (with any captions) keeps billing. Use "
+                                 "Server > vast.ai runs to download them or destroy it.")
+        else:
+            run["state"] = "active"
+            self.stop_reason += (f" Ending instance {iid} could not be confirmed: check it on vast.ai now. It stops "
+                                 "itself 30 minutes after the last contact.")
+        self._save_quietly(run)
+
+    def _save_quietly(self, run):
+        try:
+            self._save(run)
+        except OSError as e:
+            self.log.emit(f"vast.ai: could not save the run state ({e})")
+
+    def _start_reaper(self, iid, key, folder):
+        """Start the detached reaper and wait for it to say it is watching. If it doesn't, the run stops here
+        (fail closed: the instance is destroyed, nothing of the user's is on it)."""
+        self._marker = folder / "reaper.marker"
+        if not vast_reaper.write(self._marker, "active"):
+            raise RuntimeError("the reaper's marker file could not be written")
+        deadline = time.time() + READY_TIMEOUT_S + ARM_TIMEOUT_S + 600
+        try:
+            self._reaper = self.reaper_starter(iid, key, self._marker, deadline, folder / "reaper.log")
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"the local reaper did not start ({e})") from None
+        if not self._marker_becomes(("watching",), REAPER_START_S):
+            raise RuntimeError("the local reaper did not start watching")
+
+    def _reaper_gone(self):
+        try:
+            return self._reaper is not None and self._reaper.poll() is not None
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _marker_becomes(self, states, seconds):
+        """Wait (real time, short) for the marker to show one of `states`; False when the reaper is gone or the
+        time runs out first."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            st = vast_reaper.state(self._marker)
+            if st in states:
+                return True
+            if st in ("destroying", "destroyed") or self._reaper_gone():
+                return vast_reaper.state(self._marker) in states
+            time.sleep(HANDSHAKE_STEP_S)
+        return False
+
+    def _disarm_reaper(self):
+        """Arming is a handshake: "armed" is written atomically, and only when the reaper answers "disarmed" (so it
+        will never destroy) does the run go on. If it is destroying already, or doesn't answer, the run stops here
+        (the instance is then destroyed: nothing of the user's is on it yet)."""
+        if not vast_reaper.write(self._marker, "armed"):
+            raise RuntimeError("the reaper could not be told to stand down (marker not written)")
+        if not self._marker_becomes(("disarmed",), REAPER_DISARM_S):
+            raise RuntimeError("the local reaper did not stand down ("
+                               + (vast_reaper.state(self._marker) or "no answer") + ")")
+        self._reaper = None
+
+    def _mark_reaper(self, text):
+        if self._marker is not None:
+            vast_reaper.write(self._marker, text)
+
+    def _touch(self, remote):
+        remote.ssh(f"mkdir -p {vast.REMOTE}&&touch {vast.REMOTE}/hb", 60)
+
+    def _wait_ready(self, api, iid, known_hosts, deadline):
+        end = self.clock() + READY_TIMEOUT_S  # (the hour cap is the instance's to enforce; this is the start)
+        errors = 0
+        down_since = None
+        while True:
+            self._check_stop()
+            if self.clock() > end:
+                raise RuntimeError("the instance did not start within 25 minutes")
+            try:
+                info = api.instance(iid)
+                errors = 0
+            except vast.VastError:
+                errors += 1
+                if errors >= 5:
+                    raise
+                self.sleep(10)
+                continue
+            if info is None:
+                raise RuntimeError("the instance disappeared from vast.ai")
+            state = str(info.get("actual_status") or "")
+            if state in ("exited", "offline"):  # also seen for a while right after a start: give it 3 minutes
+                down_since = down_since or self.clock()
+                if self.clock() - down_since > 180:
+                    raise RuntimeError(f"vast.ai reports the instance as {state}: {info.get('status_msg') or ''}")
+            else:
+                down_since = None
+            host, port = info.get("ssh_host"), info.get("ssh_port")
+            if state == "running" and host and port:
+                remote = self.remote_factory(host, port, known_hosts)  # checks host and port
+                last = ""
+                for _ in range(SSH_TRIES):
+                    self._check_stop()
+                    rc, _, err = remote.ssh("true", timeout=40)
+                    if rc == 0:
+                        self._say("Connected over ssh")
+                        return remote
+                    msg = (err or b"").decode("utf-8", "replace").strip().splitlines()
+                    msg = msg[-1][:300] if msg else f"exit code {rc}"
+                    if msg != last:  # say each new ssh error once, so a wrong key or address shows in the log
+                        self.log.emit(f"vast.ai: ssh {host}:{port} not ready yet: {msg}")
+                        last = msg
+                    self.sleep(10)
+                raise RuntimeError(f"ssh to the instance never worked ({last}). Is your ssh key on your vast.ai "
+                                   "account?")
+            self.status.emit(f"Waiting for the instance to start ({state or 'pending'})…")
+            self.sleep(10)
+
+    def _check_stop(self):
+        if self._abandon or self._action:
+            raise Cancelled()
+
+    def _arm(self, remote):
+        """Wait until the instance's watchdog runs (its kill-switch check passed). A failed status ends here."""
+        end = self.clock() + ARM_TIMEOUT_S
+        while True:
+            self._check_stop()
+            rc, out, _ = remote.ssh(vast.poll_command(), 60)
+            fields, _ = vast.parse_poll(out) if rc == 0 else (None, b"")
+            if fields is not None:
+                if fields["status"] == "failed":
+                    raise RuntimeError("the instance could not start: " + (fields["message"] or "unknown reason"))
+                if fields["watchdog"]:
+                    self._say("The instance's watchdog runs")
+                    return
+            if self.clock() > end:
+                raise RuntimeError("the instance's watchdog did not start")
+            self.status.emit("Waiting for the instance's watchdog…")
+            self.sleep(10)
+
+    def _start_setup(self, remote, setup, folder):
+        path = folder / "setup.sh"
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(setup)
+        if remote.put(path, f"{vast.REMOTE}/setup.sh", 300)[0] != 0:
+            raise RuntimeError("copying setup.sh to the instance failed")
+        rc, _, err = remote.ssh(f"cd {vast.REMOTE}&&touch hb&&(setsid nohup bash setup.sh>setup.out 2>&1 "
+                                "</dev/null &)", 60)
+        if rc != 0:
+            raise RuntimeError("starting setup on the instance failed: " + err.decode("utf-8", "replace")[-200:])
+        self._say("Setup started on the instance (llama.cpp and the model download)")
+
+    def _upload(self, remote, run, job):
+        s = job["s"]
+        max_side = int(s["max_image_side"])
+        manifest_ids = []
+        last_touch = self.clock()
+        # cleanup errors (a file a virus scanner still holds) must not fail an upload that worked
+        with tempfile.TemporaryDirectory(prefix="rulz-vast-", ignore_cleanup_errors=True) as tmp:
+            img_dir = os.path.join(tmp, "images")
+            os.mkdir(img_dir)
+            items = list(run["ids"].items())
+            for n, (ident, item) in enumerate(items, 1):
+                self._check_stop()
+                if self.is_dropped(item["path"]):
+                    continue
+                try:
+                    data = base64.b64decode(backend.encode_image(item["path"], max_side))
+                except Exception as e:  # noqa: BLE001
+                    self._emit(run["run_id"], ident, item["path"], "failed", str(e))
+                    continue
+                with open(os.path.join(img_dir, ident + ".jpg"), "wb") as f:
+                    f.write(data)
+                manifest_ids.append(ident)
+                if self.clock() - last_touch >= TOUCH_S:  # contact for the watchdog during a long encode
+                    self._touch(remote)
+                    last_touch = self.clock()
+                if n % 25 == 0 or n == len(items):
+                    self.status.emit(f"Preparing images {n}/{len(items)}…")
+            if not manifest_ids:
+                raise RuntimeError("no image could be prepared")
+            manifest = {"ids": manifest_ids, "system": job["system"], "user": job["user"], "slots": int(job["slots"]),
+                        "settings": {k: s[k] for k in ("temperature", "max_tokens", "disable_thinking",
+                                                       "thinking_budget")}}
+            with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
+            with open(os.path.join(tmp, "runner.py"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(vast.runner_source())
+            self._touch(remote)
+            tar = os.path.join(tmp, "upload.tar")
+            with tarfile.open(tar, "w") as t:
+                for name in ("manifest.json", "runner.py", "images"):
+                    t.add(os.path.join(tmp, name), arcname=name)
+            self._touch(remote)
+            run["manifest"] = manifest_ids
+            self._save(run)
+            size_mb = os.path.getsize(tar) / 1e6
+            for _ in range(3):
+                self._check_stop()
+                self._say(f"Uploading {len(manifest_ids)} images ({size_mb:,.0f} MB)…")
+                if remote.ssh(f"mkdir -p {vast.REMOTE}")[0] == 0 and \
+                        remote.put(tar, f"{vast.REMOTE}/upload.tar")[0] == 0:
+                    break
+            else:
+                raise RuntimeError("uploading the images failed three times")
+        self._check_stop()
+        # the boundary: from here the runner may caption, so the run must never be destroyed unchecked
+        run["started"] = True
+        self._save(run)
+        rc, _, err = remote.ssh(f"cd {vast.REMOTE}&&tar -xf upload.tar&&rm -f upload.tar&&touch hb ready", 300)
+        if rc != 0:
+            raise RuntimeError("unpacking the images on the instance failed: "
+                               + err.decode("utf-8", "replace")[-200:])
+        run["uploaded"] = True
+        self._save(run)
+        self.progress.emit(0, len(manifest_ids))
+        self._say("Images uploaded; captioning starts when the model has loaded")
+
+    # ------------------------------------------------------------------ results
+    def _results_path(self, run):
+        return vast.run_dir(run["run_id"]) / "results.jsonl"
+
+    def _local(self, run):
+        try:
+            with open(self._results_path(run), "rb") as f:
+                return f.read()
+        except OSError:
+            return b""
+
+    def _trim_local(self, run):
+        """Cut a half-written last line (a crash while appending), so the next pull starts at a line."""
+        path = self._results_path(run)
+        data = self._local(run)
+        end = data.rfind(b"\n") + 1
+        if end < len(data):
+            with open(path, "r+b") as f:
+                f.truncate(end)
+
+    def _load_applied(self, run):
+        try:
+            with open(vast.run_dir(run["run_id"]) / "applied.txt", encoding="ascii", errors="replace") as f:
+                done = {line.strip() for line in f if line.strip()}
+        except OSError:
+            done = set()
+        with self._lock:
+            self._acked |= done
+
+    def _replay(self, run):
+        self._emit_lines(run, vast.complete_lines(self._local(run)))
+
+    def _append(self, run, data):
+        """Keep the pulled lines on this PC (fsynced) before anything is done with them."""
+        path = self._results_path(run)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "ab") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+
+    def _emit(self, run_id, ident, path, kind, text, cut=False):
+        with self._lock:
+            self._emitted.add(ident)
+        self.item.emit({"run": run_id, "id": ident, "path": path, "kind": kind, "text": text, "cut": cut})
+
+    def _emit_lines(self, run, data):
+        s = run["settings"]
+        for rec in vast.records(data):
+            ident = str(rec["id"])
+            entry = run["ids"].get(ident)
+            if entry is None:
+                continue
+            with self._lock:
+                if ident in self._acked or ident in self._emitted:
+                    continue
+                if entry["path"] in self._dropped:
+                    self._acked.add(ident)  # off the list: nothing to write, nothing to wait for
+                    continue
+            kind, text, cut = self.result(rec, s)
+            self._emit(run["run_id"], ident, entry["path"], kind, text, cut)
+
+    @staticmethod
+    def result(rec, s):
+        """(kind, text, cut): one result line read as the local engine reads a reply."""
+        err = rec.get("error")
+        if err:
+            return "failed", backend.OUT_OF_TOKENS if err == "OUT_OF_TOKENS" else str(err), False
+        try:
+            text = backend.clean_caption(rec.get("content") or "", s)
+        except RuntimeError as e:
+            return "failed", str(e), False
+        return "caption", text, rec.get("finish_reason") == "length"
+
+    def _success_and_failed(self, run):
+        s = run["settings"]
+        good, bad = set(), set()
+        for rec in vast.records(self._local(run)):
+            ident = str(rec["id"])
+            (good if self.result(rec, s)[0] == "caption" else bad).add(ident)
+        return good, bad - good
+
+    def count_ok(self, run):
+        """Every uploaded image has a good caption (not an error) in the journal on this PC."""
+        wanted = set(run.get("manifest") or [])
+        return bool(wanted) and wanted <= self._success_and_failed(run)[0]
+
+    def _wait_acks(self):
+        """Wait (bounded) until the window has answered every result handed to it. True only when each one was
+        handled for good (none unwritten). Ends early on a cancel or when the app closes."""
+        end = time.monotonic() + self.ACK_TIMEOUT_S
+        with self._acks:
+            while not self._emitted <= (self._acked | self._unwritten):
+                left = end - time.monotonic()
+                if left <= 0 or self._abandon or self._action:
+                    return False
+                self._acks.wait(min(left, 1.0))
+            return not self._unwritten
+
+    def _pull(self, remote, run):
+        """One poll: heartbeat, status and new result lines. Returns the status fields, None (no contact), or
+        "cancel" when the user ended the run or the app is closing meanwhile (nothing is handed on then)."""
+        offset = len(self._local(run))
+        rc, out, _ = remote.ssh(vast.poll_command(offset), timeout=180)
+        if self._abandon or self._action:
+            return "cancel"
+        fields, chunk = vast.parse_poll(out) if rc == 0 else (None, b"")
+        if fields is None:
+            return None
+        data = vast.complete_lines(chunk)
+        if data and offset + len(data) > max(1, len(run.get("manifest") or ())) * self.MAX_RESULT_BYTES:
+            # the instance is someone else's machine: a results file far bigger than any set of captions is
+            # not kept on this PC (the run ends with a stop and stays open)
+            raise RuntimeError("the instance sent far more results than there are images")
+        if data:
+            self._append(run, data)
+            self._emit_lines(run, data)
+        # more to pull now; a cut-off last line with nothing whole before it is not "more" (it would spin)
+        fields["more"] = bool(data) and offset + len(data) < fields["size"]
+        return fields
+
+    def _poll(self, api, run, remote, deadline):
+        manifest = set(run.get("manifest") or [])
+        lost_since = None
+        last_check = 0
+        last_line = ""
+        while True:
+            if self._abandon:
+                self.log.emit("vast.ai: the app closed during the run; the instance finishes captioning and then "
+                              "stops itself after 30 minutes without contact")
+                return
+            if self._action:
+                return self._user_action(api, run)
+            if self.clock() >= deadline - CAP_MARGIN_S:
+                self._pull_rest(remote, run)
+                if self._abandon or self._action:
+                    continue
+                return self._end(api, run, run["after"], reason="The hour cap was reached.")
+            fields = self._pull(remote, run)
+            if fields == "cancel":
+                continue
+            now = self.clock()
+            if fields is None:
+                lost_since = lost_since or now
+                mins = int((now - lost_since) / 60)
+                self.status.emit(f"No contact with the instance for {mins} min; trying again…")
+                if now - lost_since >= NO_CONTACT_CHECK_S and now - last_check >= NO_CONTACT_CHECK_S:
+                    last_check = now
+                    try:
+                        info = api.instance(run["instance_id"])
+                    except vast.VastError:
+                        info = {}
+                    if info is None or str(info.get("actual_status") or "running") not in ("running", "loading"):
+                        self.stop_reason = (f"Instance {run['instance_id']} is no longer running (it may have "
+                                            "stopped itself). Use Server > vast.ai runs to download what is left.")
+                        return
+                self.sleep(POLL_S)
+                continue
+            lost_since = None
+            good, bad = self._success_and_failed(run)
+            done = len((good | bad) & manifest)
+            if manifest:
+                self.progress.emit(done, len(manifest))
+            line = self._describe(fields, done, len(manifest))
+            self.status.emit(line)
+            if line != last_line:
+                self.log.emit("vast.ai: " + line)
+                last_line = line
+            if fields["status"] in ("done", "failed") and not fields["more"]:
+                note = "" if fields["status"] == "done" else f"The run on vast.ai failed: {fields['message']}"
+                # a run that failed before any result (no kill switch, a failed download, the model did not fit)
+                # has nothing on its disk worth keeping
+                empty = fields["status"] == "failed" and fields["size"] == 0 and not self._local(run)
+                return self._end(api, run, run["after"], reason=note, empty=empty)
+            if not fields["more"]:
+                self.sleep(POLL_S)
+
+    @staticmethod
+    def _describe(fields, done, total):
+        st, msg = fields["status"] or "starting", fields["message"]
+        if st == "running":
+            return f"Captioning on vast.ai {done}/{total}"
+        return f"vast.ai: {st}" + (f" ({msg})" if msg else "")
+
+    def _pull_rest(self, remote, run):
+        """Pull until nothing new is left (the hour cap). Stops at once on a cancel or when the app closes."""
+        for _ in range(20):
+            fields = self._pull(remote, run)
+            if fields is None or fields == "cancel" or not fields["more"]:
+                return
+
+    # ------------------------------------------------------------------ the end of a run
+    def _user_action(self, api, run):
+        self._end(api, run, self._action or run["after"], forced=True)
+
+    def _end(self, api, run, action, reason="", forced=False, empty=False):
+        """Destroy or stop. An automatic destroy needs every image's good caption on this PC and handled by the
+        window (or nothing started, or a failed run with no result at all); a destroy the user picked on Cancel is
+        done as asked."""
+        handled = self._wait_acks()
+        if self._abandon and not forced:
+            return
+        if self._action and not forced:  # the user ended the run while it was finishing
+            action, forced = self._action, True
+        iid = run["instance_id"]
+        ok = self.count_ok(run)
+        if action == "destroy" and ((ok and handled) or forced or empty or not run.get("started")):
+            self._say(f"Destroying instance {iid}")
+            if api.destroy(iid):
+                run["state"] = "closed"
+                self._save_quietly(run)
+                self._mark_reaper("done")
+                self.log.emit(f"vast.ai: instance {iid} destroyed")
+                if reason:
+                    self.stop_reason = self.stop_reason or reason
+            else:
+                self.stop_reason = (f"{reason} Destroying instance {iid} could not be confirmed. Destroy it on "
+                                    "vast.ai now, or it keeps billing.").strip()
+            return
+        stopped = api.stop(iid)
+        good, bad = self._success_and_failed(run)
+        manifest = set(run.get("manifest") or [])
+        failed = sorted(bad & manifest)
+        missing = sorted(manifest - good - bad)
+        for ident in failed[:50]:
+            self.log.emit(f"vast.ai: no caption for {run['ids'][ident]['path']}")
+        why = []
+        if failed:
+            why.append(f"{len(failed)} image(s) got no caption (see the log)")
+        if missing:
+            why.append(f"{len(missing)} image(s) have no result on this PC yet")
+        if self._unwritten:
+            why.append(f"{len(self._unwritten)} caption(s) could not be written on this PC (see the log)")
+        elif not handled:
+            why.append("not every caption was written yet")
+        detail = ("; ".join(why) + ". ") if why else ""
+        if ok and handled and action == "stop":
+            msg = (f"Instance {iid} was stopped as you chose. It keeps billing for its disk until you destroy it on "
+                   "vast.ai, and may not start again if its GPU gets rented.")
+            run["state"] = "kept"
+        elif action == "destroy":
+            msg = (f"{detail}So instance {iid} was stopped instead of destroyed. A stopped instance keeps billing "
+                   "for its disk. Use Server > vast.ai runs to download the rest or destroy it.")
+            run["state"] = "stopped"
+        else:
+            msg = (f"{detail}Instance {iid} was stopped. Use Server > vast.ai runs to download the rest or destroy "
+                   "it (its disk keeps billing).")
+            run["state"] = "stopped"
+        if not stopped:
+            msg = (f"{detail}Stopping instance {iid} could not be confirmed; check it on vast.ai now. "
+                   "It stops itself 30 minutes after the last contact.")
+            run["state"] = "active"
+        else:
+            self._mark_reaper("done")
+        self._save_quietly(run)
+        self.log.emit("vast.ai: " + msg)
+        if run["state"] != "kept" or reason:
+            self.stop_reason = (reason + " " + msg).strip()

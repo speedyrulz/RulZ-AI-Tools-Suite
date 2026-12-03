@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { createSlugger, prepareReadme, resolveReadmeUrl } from '@shared/readme'
+import type { Root, RootContent } from 'hast'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import rehypeRaw from 'rehype-raw'
+import { createSlugger, prepareReadme, readmeUrlTransform, resolveReadmeUrl } from '@shared/readme'
 
 describe('prepareReadme', () => {
   it('drops a centered <picture> logo and the leading title', () => {
@@ -54,3 +59,46 @@ describe('createSlugger', () => {
     expect(slug('Using two GPUs')).toBe('using-two-gpus-1')
   })
 })
+
+describe('readmeUrlTransform', () => {
+  const blocked = (): string => ''
+
+  it("keeps an image on the launcher's own catalog files", () => {
+    const src = 'rulz://catalog/model-merger/repo/docs/screenshots/01-server-dark.png?v=abc'
+    expect(readmeUrlTransform(src, 'src', blocked)).toBe(src)
+  })
+
+  it('leaves links and other protocols to the default filter', () => {
+    expect(readmeUrlTransform('rulz://catalog/x/repo/a.png', 'href', blocked)).toBe('')
+    expect(readmeUrlTransform('rulz://other/a.png', 'src', blocked)).toBe('')
+    expect(readmeUrlTransform('javascript:alert(1)', 'src', defaultUrlTransform)).toBe('')
+    expect(readmeUrlTransform('https://example.com/a.png', 'src', defaultUrlTransform)).toBe('https://example.com/a.png')
+  })
+
+  it('lets README images through react-markdown, Markdown and HTML alike', () => {
+    const base = 'rulz://catalog/model-merger/repo/'
+    const md = '![Server](docs/a.png)\n\n<img src="docs/b.png" alt="B">\n\n![x](javascript:alert(1))\n\n[link](rulz://catalog/x)'
+    const html = renderToStaticMarkup(
+      createElement(
+        ReactMarkdown,
+        {
+          rehypePlugins: [rehypeRaw, () => (tree: Root) => visitImages(tree, base)],
+          urlTransform: (url: string, key: string) => readmeUrlTransform(url, key, defaultUrlTransform)
+        },
+        md
+      )
+    )
+    expect(html).toContain(`src="${base}docs/a.png"`)
+    expect(html).toContain(`src="${base}docs/b.png"`)
+    expect(html).not.toContain('javascript:')
+    // The link keeps no rulz: href (React's own <link rel="preload"> hints for the images may name them).
+    expect(html).toMatch(/<a( href="")?>link<\/a>/)
+  })
+})
+
+/** Resolves image srcs against the catalog base, as the launcher's own rehype step does. */
+function visitImages(node: Root | RootContent, base: string): void {
+  if (node.type === 'element' && node.tagName === 'img' && typeof node.properties.src === 'string')
+    node.properties.src = resolveReadmeUrl(node.properties.src, base)
+  if ('children' in node) node.children.forEach((c) => visitImages(c, base))
+}

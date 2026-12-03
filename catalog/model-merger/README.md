@@ -4,11 +4,11 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**Version 0.11 merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes
-diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and
-checks the result against the original, renders sweeps
-of a merge (or of several model files) with your own ComfyUI workflow, shows them on a Results page made for
-comparing, and keeps a history of everything you merged, quantized, verified or rendered.**
+**It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes diffusion
+models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and checks the
+result against the original, renders sweeps of a merge (or of several model files) with your own ComfyUI workflow,
+shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
+rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
 
@@ -257,6 +257,12 @@ setting up the machine and downloading.
 - **Check price** asks vast.ai for the cheapest matching offer without renting anything and shows the GPU, its hourly
   price and the estimated cost. A price is only shown for exactly the options and files on screen; any change asks for
   a new check.
+- **Favorite and ignored machines** (0.16.0): the engine never rents a machine on your ignored list, and picks a
+  favorite machine instead of the cheapest offer when the favorite costs at most 15% more per hour. Mark a machine
+  with **Favorite** or **Ignore this machine** on the checked offer or on a vast.ai run's details; Settings,
+  **vast.ai machines**, lists both with **Remove favorite** and **Un-ignore**. The lists mark the machine, not the
+  offer, and are shared with every RulZ app that rents on vast.ai (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
+  If the list cannot be read, the run goes ahead without it and the price check and run log say so.
 - **The tick:** "Rent and spend up to $X, plus traffic." The rental starts only with this tick, given for exactly the
   request being started, and it is used up when the run starts: every rental needs a new tick. The spend cap is what
   stops the run; traffic is billed on top of it.

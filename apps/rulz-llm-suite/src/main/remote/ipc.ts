@@ -4,6 +4,7 @@
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { cleanAutoStop, type RentalManager } from './rentals'
 import { cleanOfferFilter } from './vastApi'
+import { addFavorite, addIgnored, machineKey, readMachines, removeFavorite, removeIgnored } from './ignoredMachines'
 
 type Handled = 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel'
 export type RemoteChannel = Exclude<keyof RemoteIpcInvoke, Handled>
@@ -32,6 +33,22 @@ function obj(v: unknown, what: string): Record<string, unknown> {
   return v as Record<string, unknown>
 }
 
+function machineId64(v: unknown): number {
+  const n = machineKey(v)
+  if (n === null) throw new Error('That machine id is not valid.')
+  return n
+}
+function markRequest(req: unknown): { machineId: number; note: string; gpu: string; hostId: number | null; dph: number | null } {
+  const r = obj(req, 'machine request')
+  return {
+    machineId: machineId64(r.machineId),
+    note: text(r.note ?? '', 200),
+    gpu: typeof r.gpu === 'string' ? r.gpu.slice(0, 80) : '',
+    hostId: machineKey(r.hostId),
+    dph: typeof r.dph === 'number' && Number.isFinite(r.dph) && r.dph >= 0 && r.dph < 100000 ? r.dph : null
+  }
+}
+
 export function remoteHandlers(m: RentalManager): RemoteHandlers {
   return {
     'remote:state': () => m.state(),
@@ -47,6 +64,13 @@ export function remoteHandlers(m: RentalManager): RemoteHandlers {
 
     'remote:searchOffers': (filter) => m.searchOffers(cleanOfferFilter(obj(filter, 'filter'))),
     'remote:instances': () => m.instances(),
+
+    // The machine lists are a shared file, not rental state: these only add or remove an entry.
+    'remote:machineLists': () => readMachines(),
+    'remote:ignoreMachine': (req) => addIgnored(markRequest(req)),
+    'remote:unignoreMachine': (machineId) => removeIgnored(machineId64(machineId)),
+    'remote:favoriteMachine': (req) => addFavorite(markRequest(req)),
+    'remote:unfavoriteMachine': (machineId) => removeFavorite(machineId64(machineId)),
 
     'remote:rent': (req) => {
       const r = obj(req, 'rent request')

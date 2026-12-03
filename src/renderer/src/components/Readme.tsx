@@ -1,10 +1,10 @@
 import { Github, Loader2 } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
-import { createSlugger, prepareReadme, resolveReadmeUrl, withAssetVersion } from '@shared/readme'
+import { createSlugger, prepareReadme, readmeUrlTransform, resolveReadmeUrl, withAssetVersion } from '@shared/readme'
 import type { ReadmeDoc } from '@shared/types'
 import { invoke } from '../lib/api'
 
@@ -121,6 +121,7 @@ export const Readme = memo(function Readme({
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           rehypePlugins={rehypePlugins as never}
+          urlTransform={(url, key) => readmeUrlTransform(url, key, defaultUrlTransform)}
           components={{
             a: ({ href, children }) => (
               <a

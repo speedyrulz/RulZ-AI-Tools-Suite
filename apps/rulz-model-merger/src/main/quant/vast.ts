@@ -155,10 +155,15 @@ export function vastSourceName(req: QuantMeasureRequest): string {
 }
 
 /** Map UI rental and build options to mqo's job contract (CONTRACTS.md: vast + build blocks). */
-export function vastJobBlocks(req: QuantMeasureRequest): Record<string, unknown> {
+const idList = (ids: number[]): number[] => [...new Set(ids.filter((n) => Number.isSafeInteger(n) && n > 0))].sort((a, b) => a - b)
+
+/** `ignoreMachines` / `favoriteMachines`: vast.ai machine ids from the shared list; the engine skips the first and prefers the second. Missing = none. */
+export function vastJobBlocks(req: QuantMeasureRequest, ignoreMachines: number[] = [], favoriteMachines: number[] = []): Record<string, unknown> {
   const v = req.vast
   if (!v) throw new Error('Rental options are required.')
   const result: Record<string, unknown> = {
+    ignore_machines: idList(ignoreMachines),
+    favorite_machines: idList(favoriteMachines.filter((n) => !ignoreMachines.includes(n))),
     vast: {
       gpu_names: v.gpuNames,
       max_dph: v.maxDph,
@@ -504,11 +509,13 @@ export type VastLine =
 
 /** Parse the offer printed by mqo (`Offer <id>: <gpu>, $<rate>/hour; estimate <h> hours, $<usd> (limit $<cap>)`). */
 export function parseVastOffer(line: string): QuantVastOffer | null {
-  const m = /Offer\s+(\d+):\s*(.+?),\s*\$([\d.]+)\/hour;\s*estimate\s+([\d.]+)\s+hours,\s*\$([\d.]+)\s*\(limit\s+\$([\d.]+)\)/i.exec(line)
+  const m = /Offer\s+(\d+):\s*(.+?),\s*\$([\d.]+)\/hour;\s*estimate\s+([\d.]+)\s+hours,\s*\$([\d.]+)\s*\(limit\s+\$([\d.]+)\)(?:,\s*machine\s+(\d+))?/i.exec(line)
   if (!m) return null
-  const [dph, estimateHours, estimateUsd, capUsd] = m.slice(3).map(Number)
+  const [dph, estimateHours, estimateUsd, capUsd] = m.slice(3, 7).map(Number)
   if (![dph, estimateHours, estimateUsd, capUsd].every(Number.isFinite)) return null
-  return { offerId: m[1], gpuName: m[2], dph, estimateHours, estimateUsd, capUsd }
+  const machine = m[7] ? Number(m[7]) : null
+  const known = machine !== null && Number.isSafeInteger(machine) && machine > 0
+  return { offerId: m[1], ...(known ? { machineId: machine } : {}), gpuName: m[2], dph, estimateHours, estimateUsd, capUsd }
 }
 
 const fileName = (p: string): string => p.split('/').pop() ?? p
