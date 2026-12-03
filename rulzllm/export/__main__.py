@@ -1,0 +1,143 @@
+"""`python -m rulzllm.export <job dir> [--step N] [--gguf] [--check] [--out DIR] [--peft-dir DIR]`
+
+Exports one checkpoint of a training job into `<job>/export/` (or `--out`): the PEFT folder, the GGUF adapter and
+`logits_check.json`. Without `--gguf` / `--check` the job config's `export.gguf` / `export.logits_check` decide.
+
+`--peft-dir` skips the checkpoint and exports an already-written PEFT folder (used by the tests, and handy for an
+adapter trained elsewhere). Otherwise the PEFT folder comes from `checkpoints/step-N/` (see `_lora_from_checkpoint`).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+from .gguf import ExportError, to_gguf, unique_path
+
+
+def _latest_step(job_dir: Path) -> int:
+    steps = [int(m.group(1)) for p in (job_dir / "checkpoints").glob("step-*")
+             if (m := re.fullmatch(r"step-(\d+)", p.name))]
+    if not steps:
+        raise ExportError(f"no checkpoints/step-N folder in {job_dir}")
+    return max(steps)
+
+
+def _resolve_base(model_path: str) -> Path:
+    """The local folder of the original, unquantized base: `model.path` itself when it is a folder, else the HF cache
+    snapshot of that repo id (offline lookup; it must have been downloaded for training)."""
+    p = Path(model_path)
+    if p.is_dir():
+        return p
+    try:
+        from huggingface_hub import snapshot_download
+
+        return Path(snapshot_download(model_path, local_files_only=True))
+    except Exception as e:  # noqa: BLE001
+        raise ExportError(f"cannot find the base model {model_path!r} on disk: {e}") from e
+
+
+def _lora_from_checkpoint(job_dir: Path, step: int, cfg):
+    """TODO(agent D): read `checkpoints/step-N/` (raw LoRA factors from LoraSet.raw_state(), the LoRA config) and
+    return what `rulzllm.model.peft_io.save_peft` needs, or write the PEFT folder directly. The checkpoint format is
+    defined by rulzllm/checkpoint.py, which does not exist yet; this is the one place that reads it."""
+    ckpt = job_dir / "checkpoints" / f"step-{step}"
+    if not ckpt.is_dir():
+        raise ExportError(f"checkpoint {ckpt} does not exist")
+    raise NotImplementedError("reading a trainer checkpoint is not built yet (rulzllm.checkpoint, agent D); "
+                              "pass --peft-dir with a PEFT folder meanwhile")
+
+
+def _peft_folder_from_checkpoint(job_dir: Path, step: int, cfg, base_path: Path, out_dir: Path) -> Path:
+    """Write the PEFT folder for a checkpoint with `save_peft` (rsLoRA folded, factors only)."""
+    try:
+        from rulzllm.model import peft_io
+    except ImportError as e:
+        raise ExportError("rulzllm.model.peft_io is not available yet") from e
+    lora_set, info = _lora_from_checkpoint(job_dir, step, cfg)
+    return peft_io.save_peft(lora_set, info, base_path, out_dir)
+
+
+def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool | None = None,
+               do_check: bool | None = None, out_dir=None, base_path=None, cache_dir=None, appdata=None,
+               log=print) -> dict:
+    """Export one checkpoint of `job_dir`. Returns {step, out_dir, peft_dir, gguf, logits_check (the dict or None)}.
+
+    peft_dir: an already-written PEFT folder (copied into the export folder); None reads the checkpoint.
+    do_gguf / do_check: None takes the job config's export.gguf / export.logits_check."""
+    from rulzllm import config as rcfg
+
+    job_dir = Path(job_dir)
+    cfg_file = job_dir / "config.yaml"
+    if not cfg_file.is_file():
+        raise ExportError(f"{cfg_file} not found (the trainer copies the run's config into the job folder)")
+    cfg = rcfg.load(cfg_file)
+    do_gguf = cfg.export.gguf if do_gguf is None else do_gguf
+    do_check = cfg.export.logits_check if do_check is None else do_check
+    if do_check:
+        do_gguf = True  # the check compares the GGUF adapter
+    base = Path(base_path) if base_path else _resolve_base(cfg.model.path)
+    out_dir = Path(out_dir) if out_dir else job_dir / "export"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if peft_dir is not None:
+        step_tag = f"step{step}" if step is not None else "adapter"
+        peft_out = Path(peft_dir)
+        if peft_out.resolve() != (out_dir / "peft").resolve():
+            dst = out_dir / "peft"
+            if dst.exists():
+                dst = unique_path(dst)
+            shutil.copytree(peft_out, dst)
+            peft_out = dst
+    else:
+        step = step if step is not None else _latest_step(job_dir)
+        step_tag = f"step{step}"
+        peft_out = _peft_folder_from_checkpoint(job_dir, step, cfg, base, out_dir / "peft")
+
+    result: dict = {"step": step, "out_dir": str(out_dir), "peft_dir": str(peft_out), "gguf": None,
+                    "logits_check": None}
+    if do_gguf:
+        log(f"export: converting {peft_out} to a GGUF adapter")
+        gguf = to_gguf(peft_out, base, out_dir / f"{cfg.name}-{step_tag}-lora-f32.gguf",
+                       llama_cpp_dir=cfg.export.llama_cpp_dir, appdata=appdata)
+        result["gguf"] = str(gguf)
+        log(f"export: wrote {gguf}")
+        if do_check:
+            from .logits import logits_check
+
+            check = logits_check(base, peft_out, gguf, llama_cpp_dir=cfg.export.llama_cpp_dir,
+                                 cache_dir=cache_dir, appdata=appdata, log=log)
+            (out_dir / "logits_check.json").write_text(json.dumps(check, indent=2) + "\n", encoding="utf-8")
+            result["logits_check"] = check
+            log(f"export: logits check {'PASSED' if check['passed'] else 'FAILED'} "
+                f"(gap {check['gap']:.2e}, G {check['G']:.2e}, effect {check['effect']:.2e})")
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m rulzllm.export", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("job_dir", type=Path)
+    ap.add_argument("--step", type=int, default=None, help="checkpoint step (default: the latest)")
+    ap.add_argument("--gguf", action="store_true", help="write the GGUF adapter")
+    ap.add_argument("--check", action="store_true", help="run the logits check (implies --gguf)")
+    ap.add_argument("--out", type=Path, default=None, help="output folder (default: <job dir>/export)")
+    ap.add_argument("--peft-dir", type=Path, default=None, help="export this PEFT folder instead of a checkpoint")
+    a = ap.parse_args(argv)
+    # No flag: the job config decides. --gguf alone: adapter without the check. --check: both.
+    do_gguf = True if (a.gguf or a.check) else None
+    do_check = True if a.check else (False if a.gguf else None)
+    try:
+        res = export_job(a.job_dir, a.step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=a.out)
+    except (ExportError, NotImplementedError) as e:
+        print(f"export failed: {e}", file=sys.stderr)
+        return 1
+    check = res["logits_check"]
+    return 0 if check is None or check["passed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

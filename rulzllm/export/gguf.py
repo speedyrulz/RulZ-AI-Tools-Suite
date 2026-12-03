@@ -1,0 +1,339 @@
+"""GGUF export: find llama.cpp, convert a PEFT adapter to a GGUF adapter, convert the base once for the logits check.
+
+llama.cpp's converters are run as subprocesses (never imported). The adapter conversion is f32 and exact: the checks
+in the M0 matrix (`_research/llm-trainer-m0-contract.md` section 2) say which adapters convert faithfully and which
+break silently or loudly. `check_adapter` refuses the breaking ones with a plain message BEFORE the converter runs,
+because rsLoRA left as rsLoRA converts without an error and is 8.6 nats wrong.
+
+Rules shared by every file written here: written as `<name>.part` then renamed, and an existing file is never
+overwritten (the new file gets `-2`, `-3`, ...).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+FALLBACK_LLAMA_CPP = Path(r"C:\coding\llama.cpp")
+SUITE_SETTINGS_DIRNAME = "RulZ LLM Suite"
+CONVERT_HF = "convert_hf_to_gguf.py"
+CONVERT_LORA = "convert_lora_to_gguf.py"
+# Under a llama.cpp checkout or an engine folder: where binaries usually are (checked in this order).
+BIN_SUBDIRS = ("", "bin", "build/bin/Release", "build/bin", "build-cpu/bin/Release", "build-cpu/bin")
+# Base models smaller than this are converted as f32 (tiny test models), real ones as f16.
+F32_BASE_LIMIT_BYTES = 1024 * 1024 * 1024
+
+
+class ExportError(RuntimeError):
+    """The export or the check could not run or failed (llama.cpp missing, converter error, not enough RAM)."""
+
+
+class ExportRefused(ExportError):
+    """The adapter is of a kind that cannot be exported to GGUF faithfully; the message says what to change."""
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# llama.cpp discovery
+# ---------------------------------------------------------------------------------------------------------------
+
+@dataclass
+class LlamaCpp:
+    """What was found of llama.cpp. `candidates` is the search order with where each came from."""
+
+    candidates: list[tuple[str, Path]] = field(default_factory=list)  # (source, folder), in search order
+    convert_hf: Path | None = None
+    convert_lora: Path | None = None
+    scripts_dir: Path | None = None
+
+    def find_binary(self, name: str = "llama-perplexity") -> Path | None:
+        """`name` in the first candidate that has it. The env value RULZ_LLAMA_PERPLEXITY wins for llama-perplexity.
+        The check always runs with CUDA_VISIBLE_DEVICES=-1, so a CUDA build in an engine folder is used on the CPU."""
+        if name == "llama-perplexity":
+            env = os.environ.get("RULZ_LLAMA_PERPLEXITY")
+            if env:
+                return Path(env) if Path(env).is_file() else None
+        for _src, folder in self.candidates:
+            for sub in BIN_SUBDIRS:
+                for ext in (".exe", ""):
+                    p = folder / sub / f"{name}{ext}" if sub else folder / f"{name}{ext}"
+                    if p.is_file():
+                        return p
+        found = shutil.which(name)
+        return Path(found) if found else None
+
+    def report(self) -> str:
+        """One readable block: what was searched, what was found, what is missing."""
+        lines = ["llama.cpp search (in order):"]
+        for src, folder in self.candidates:
+            lines.append(f"  {src}: {folder}" + ("" if folder.is_dir() else "  (not a folder)"))
+        lines.append(f"  {CONVERT_LORA}: {self.convert_lora or 'MISSING'}")
+        lines.append(f"  {CONVERT_HF}: {self.convert_hf or 'MISSING'}")
+        perp = self.find_binary("llama-perplexity")
+        lines.append(f"  llama-perplexity: {perp or 'MISSING'}")
+        return "\n".join(lines)
+
+
+def suite_settings_path(appdata: str | os.PathLike | None = None) -> Path:
+    """LLM Suite keeps `settings.json` in its Electron userData folder, %APPDATA%/RulZ LLM Suite (productName)."""
+    base = appdata if appdata is not None else os.environ.get("APPDATA")
+    if not base:
+        base = str(Path.home() / "AppData" / "Roaming")
+    return Path(base) / SUITE_SETTINGS_DIRNAME / "settings.json"
+
+
+def suite_engine_path(appdata: str | os.PathLike | None = None) -> Path | None:
+    """`enginePath` from LLM Suite's settings file, or None when the file or key is missing or unreadable."""
+    p = suite_settings_path(appdata)
+    try:
+        value = json.loads(p.read_text(encoding="utf-8")).get("enginePath")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return Path(value) if isinstance(value, str) and value.strip() else None
+
+
+_DEFAULT = object()
+
+
+def find_llama_cpp(configured: str | os.PathLike | None = None, *,
+                   appdata: str | os.PathLike | None = None,
+                   fallback: str | os.PathLike | None | object = _DEFAULT) -> LlamaCpp:
+    """Search order: `export.llama_cpp_dir` from the config, LLM Suite's `enginePath`, then `C:\\coding\\llama.cpp`.
+    The converter scripts come from the first folder that has them (a llama.cpp checkout; an engine folder of
+    release binaries has none). Never raises: `LlamaCpp.report()` says what is missing."""
+    found = LlamaCpp()
+    if fallback is _DEFAULT:
+        fallback = FALLBACK_LLAMA_CPP  # looked up now, so a test can point it elsewhere
+    if configured:
+        found.candidates.append(("config export.llama_cpp_dir", Path(configured)))
+    engine = suite_engine_path(appdata)
+    if engine is not None:
+        found.candidates.append(("LLM Suite enginePath", engine))
+    if fallback:
+        found.candidates.append(("fallback", Path(fallback)))
+    for _src, folder in found.candidates:
+        lora, hf = folder / CONVERT_LORA, folder / CONVERT_HF
+        if lora.is_file() and hf.is_file():
+            found.convert_lora, found.convert_hf, found.scripts_dir = lora, hf, folder
+            break
+    if found.scripts_dir is None:  # a folder with only one of them still serves that one
+        for _src, folder in found.candidates:
+            if found.convert_lora is None and (folder / CONVERT_LORA).is_file():
+                found.convert_lora = folder / CONVERT_LORA
+            if found.convert_hf is None and (folder / CONVERT_HF).is_file():
+                found.convert_hf = folder / CONVERT_HF
+    return found
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# file helpers
+# ---------------------------------------------------------------------------------------------------------------
+
+def unique_path(path: str | os.PathLike) -> Path:
+    """`path` itself when free, else `stem-2.suffix`, `stem-3.suffix`, ... (never overwrite)."""
+    path = Path(path)
+    if not path.exists():
+        return path
+    n = 2
+    while True:
+        cand = path.with_name(f"{path.stem}-{n}{path.suffix}")
+        if not cand.exists():
+            return cand
+        n += 1
+
+
+def _env() -> dict:
+    env = dict(os.environ)
+    env["CUDA_VISIBLE_DEVICES"] = "-1"  # the converters never need a GPU
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def _run_converter(cmd: list[str], part: Path, final: Path, what: str, timeout: int) -> Path:
+    """Run `cmd` writing `part`; on success rename it to `final`, else delete it and raise with the log tail."""
+    if part.exists():
+        part.unlink()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=_env(),
+                           timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        part.unlink(missing_ok=True)
+        raise ExportError(f"{what}: the converter did not finish within {timeout} s") from e
+    if p.returncode != 0 or not part.is_file():
+        tail = "\n".join(((p.stdout or "") + (p.stderr or "")).splitlines()[-25:])
+        part.unlink(missing_ok=True)
+        raise ExportError(f"{what}: the converter failed (exit {p.returncode}):\n{tail}")
+    os.replace(part, final)
+    return final
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# adapter checks (before the converter runs)
+# ---------------------------------------------------------------------------------------------------------------
+
+def _tied_embeddings(base_path: Path) -> bool:
+    """tie_word_embeddings of the base (top level or text_config), by reading config.json; the transformers
+    default is used when the key is absent."""
+    cfg_path = Path(base_path) / "config.json"
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    for d in (raw, raw.get("text_config") or {}):
+        if "tie_word_embeddings" in d:
+            return bool(d["tie_word_embeddings"])
+    try:
+        from transformers import AutoConfig
+
+        c = AutoConfig.from_pretrained(str(base_path))
+        c = c.get_text_config() if hasattr(c, "get_text_config") else c
+        return bool(getattr(c, "tie_word_embeddings", False))
+    except Exception:  # noqa: BLE001  unknown architecture: do not guess "tied"
+        return False
+
+
+def _safetensors_keys(path: Path) -> list[str]:
+    """Tensor names of a .safetensors file from its header only (no tensor is read)."""
+    with open(path, "rb") as f:
+        (n,) = struct.unpack("<Q", f.read(8))
+        header = json.loads(f.read(n).decode("utf-8"))
+    return [k for k in header if k != "__metadata__"]
+
+
+def check_adapter(peft_dir: str | os.PathLike, base_path: str | os.PathLike) -> dict:
+    """Refuse (ExportRefused, plain message) an adapter the converter cannot carry; return its adapter_config.
+
+    Refused: DoRA, LoKr/LoHa/other non-LoRA kinds (they must be merged or folded by save_peft first), rsLoRA that is
+    not folded (`use_rslora: true`), `alpha_pattern` (the converter ignores it), tensors that are not LoRA factors,
+    and lm_head / embedding LoRA on a tied base (llama.cpp refuses or crashes)."""
+    peft_dir = Path(peft_dir)
+    cfg_file = peft_dir / "adapter_config.json"
+    weights = peft_dir / "adapter_model.safetensors"
+    if not cfg_file.is_file() or not weights.is_file():
+        raise ExportError(f"{peft_dir} is not a PEFT adapter folder (needs adapter_config.json and "
+                          f"adapter_model.safetensors)")
+    cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+    kind = str(cfg.get("peft_type", "LORA")).upper()
+    if kind != "LORA":
+        raise ExportRefused(f"This adapter is {kind}, which llama.cpp cannot load as a GGUF adapter. Merge it into "
+                            f"the base weights, or export a plain LoRA.")
+    if cfg.get("use_dora"):
+        raise ExportRefused("This adapter uses DoRA, which the llama.cpp converter does not support. Merge it into "
+                            "the base weights instead.")
+    if cfg.get("use_rslora"):
+        raise ExportRefused("This adapter is rsLoRA (use_rslora: true). The converter ignores that flag and writes "
+                            "an adapter that is wrong by several nats. Fold the rsLoRA scale into lora_B and save "
+                            "it as plain LoRA first (save_peft does this).")
+    if cfg.get("alpha_pattern"):
+        raise ExportRefused("This adapter has an alpha_pattern; the llama.cpp converter ignores it and would scale "
+                            "some layers wrongly. Fold the per-layer scale into lora_B first.")
+    keys = _safetensors_keys(weights)
+    if not keys:
+        raise ExportRefused("The adapter has no tensors.")
+    head_keys = [k for k in keys if "lm_head" in k or "embed_tokens" in k]
+    if head_keys and _tied_embeddings(Path(base_path)):
+        raise ExportRefused("The adapter targets lm_head or the embedding, but this base ties them together "
+                            "(tie_word_embeddings). llama.cpp refuses or crashes on such an adapter. Train without "
+                            "those targets.")
+    strange = [k for k in keys if ".lora_A." not in k and ".lora_B." not in k]
+    if strange:
+        raise ExportRefused("The adapter holds tensors that are not LoRA factors (for example "
+                            f"{strange[0]!r}); the converter cannot write those. Export the LoRA factors only.")
+    return cfg
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# to_gguf
+# ---------------------------------------------------------------------------------------------------------------
+
+def to_gguf(peft_dir, base_path, out_path, *, llama_cpp_dir=None, appdata=None, timeout: int = 900) -> Path:
+    """Convert the PEFT folder `peft_dir` to an f32 GGUF adapter and return its path.
+
+    `base_path` is the HF folder of the base the adapter was trained on (config + tokenizer; the converter reads the
+    architecture and tensor names from it). `llama_cpp_dir` is `export.llama_cpp_dir` (None: LLM Suite's engine path,
+    then C:\\coding\\llama.cpp). The result is written as `.part` and renamed; an existing `out_path` is never
+    overwritten (the file becomes `<stem>-2.gguf`). Raises ExportRefused for adapters that cannot be exported and
+    ExportError when llama.cpp or the converter is missing or fails."""
+    peft_dir, base_path = Path(peft_dir), Path(base_path)
+    check_adapter(peft_dir, base_path)
+    lc = find_llama_cpp(llama_cpp_dir, appdata=appdata)
+    if lc.convert_lora is None:
+        raise ExportError(f"{CONVERT_LORA} not found.\n{lc.report()}")
+    final = unique_path(out_path)
+    final.parent.mkdir(parents=True, exist_ok=True)
+    part = final.with_name(final.name + ".part")
+    cmd = [sys.executable, str(lc.convert_lora), str(peft_dir), "--base", str(base_path), "--outfile", str(part),
+           "--outtype", "f32"]
+    return _run_converter(cmd, part, final, "GGUF adapter", timeout)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# base GGUF for the check (converted once, cached)
+# ---------------------------------------------------------------------------------------------------------------
+
+def default_cache_dir() -> Path:
+    """Where converted base GGUFs are kept: env RULZ_LLM_TRAINER_CACHE, else %LOCALAPPDATA%/RulZ LLM Trainer."""
+    env = os.environ.get("RULZ_LLM_TRAINER_CACHE")
+    if env:
+        return Path(env) / "gguf-base"
+    root = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
+    return Path(root) / "RulZ LLM Trainer" / "gguf-base"
+
+
+def weight_files(base_path: Path) -> list[Path]:
+    return sorted(Path(base_path).glob("*.safetensors"))
+
+
+def base_weights_bytes(base_path: Path) -> int:
+    return sum(p.stat().st_size for p in weight_files(base_path))
+
+
+def base_fingerprint(base_path: str | os.PathLike) -> str:
+    """sha256 over config.json and every safetensors file (name and full content), 16 hex chars: the cache key.
+    Reads the weights once (about a minute for 16 GB); a different base never reuses a cached GGUF."""
+    base_path = Path(base_path)
+    h = hashlib.sha256()
+    cfg = base_path / "config.json"
+    h.update(cfg.read_bytes() if cfg.is_file() else b"")
+    for p in weight_files(base_path):
+        h.update(p.name.encode("utf-8"))
+        with open(p, "rb") as f:
+            while chunk := f.read(16 * 1024 * 1024):
+                h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def base_gguf(base_path, *, llama_cpp_dir=None, cache_dir=None, appdata=None, outtype: str | None = None,
+              timeout: int = 3600) -> Path:
+    """The GGUF of the ORIGINAL unquantized base, converted once and reused. f16 for real models, f32 for tiny ones
+    (`outtype` overrides). Cached as `<cache>/<folder name>-<hash>-<outtype>.gguf`."""
+    base_path = Path(base_path)
+    if not weight_files(base_path):
+        raise ExportError(f"{base_path} holds no .safetensors weights: the logits check needs the original, "
+                          f"unquantized base folder")
+    outtype = outtype or ("f32" if base_weights_bytes(base_path) < F32_BASE_LIMIT_BYTES else "f16")
+    cache = Path(cache_dir) if cache_dir else default_cache_dir()
+    final = cache / f"{base_path.name}-{base_fingerprint(base_path)}-{outtype}.gguf"
+    if final.is_file():
+        return final
+    lc = find_llama_cpp(llama_cpp_dir, appdata=appdata)
+    if lc.convert_hf is None:
+        raise ExportError(f"{CONVERT_HF} not found.\n{lc.report()}")
+    cache.mkdir(parents=True, exist_ok=True)
+    part = final.with_name(final.name + ".part")
+    cmd = [sys.executable, str(lc.convert_hf), str(base_path), "--outtype", outtype, "--outfile", str(part)]
+    return _run_converter(cmd, part, final, "base GGUF", timeout)
+
+
+def gguf_tensors(path: str | os.PathLike) -> dict[str, tuple[int, ...]]:
+    """{tensor name: shape in PyTorch order} of a GGUF file (gguf-py)."""
+    from gguf import GGUFReader
+
+    r = GGUFReader(str(path))
+    return {t.name: tuple(int(x) for x in reversed(t.shape.tolist())) for t in r.tensors}

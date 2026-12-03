@@ -1,0 +1,196 @@
+"""The data layer (M1 contract section 4.1): sources in, tokenized and labelled samples out.
+
+    build = build_dataset(cfg.data, tokenizer, max_tokens=cfg.data.max_tokens)
+    build.train, build.held_out          # list[Sample]
+    build.report                         # JSON-serialisable counts (report.py)
+    build.fingerprint                    # resume refuses a checkpoint whose fingerprint differs
+    steps = step_plan(build.train, tokens_per_step=16384, seed=1234, epoch=0)
+
+The parts: formats.py reads and detects the sources, template.py is the chat-template rule (which tokens are
+trained), cutting.py fits long conversations and windows plain text, heldout.py splits by a stable hash grouped by
+task, batching.py plans the steps, report.py counts. This module ties them together and owns the two public types.
+
+Sample ids are sha256 of (source name, row or window index, content hash), 16 hex characters. The source name is the
+file's name (or <folder>/<path inside it> for a text folder), not the absolute path, so the held-out pick of a dataset
+copied to a rental is the same as here. Two sources can share a file name (every LLM Suite export is `train.jsonl`):
+a second row with an id already seen is the same row at the same line of a same-named file and is refused as a
+duplicate, so ids stay unique.
+"""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import sys
+from array import array
+from dataclasses import dataclass
+
+from . import cutting, formats, heldout, report
+from .batching import step_plan
+from .formats import DataError
+
+__all__ = ["Sample", "DatasetBuild", "DataError", "build_dataset", "step_plan", "fingerprint", "sample_id"]
+
+KIND_OF_FORMAT = {"re": "re", "writing": "writing", "chat": "chat", "sharegpt": "chat", "alpaca": "chat",
+                  "text": "text"}
+REFUSE_DUPLICATE = "duplicate sample id (same row at the same line of a same-named file)"
+FINGERPRINT_VERSION = "rulzllm-data-1"
+
+
+@dataclass(frozen=True)
+class Sample:
+    sample_id: str            # stable: sha256 of source name + line/window index + content hash, 16 hex
+    source: str               # path of the source file
+    kind: str                 # re | chat | writing | text
+    task_id: str | None       # RE `meta.task` when present (held-out grouping: a task is wholly train or held out)
+    input_ids: tuple[int, ...]
+    labels: tuple[int, ...]   # same length; -100 where not trained
+    n_trained: int            # count of labels != -100 after the shift (labels[1:]); the step-wide N uses this
+    cut: str | None           # None | "cut_at_turn" | "middle_dropped"
+
+
+@dataclass
+class DatasetBuild:
+    train: list[Sample]
+    held_out: list[Sample]
+    report: dict
+    fingerprint: str
+
+
+def sample_id(source_name: str, index: int, content: str) -> str:
+    """16 hex characters of sha256(source name, index, content hash)."""
+    return hashlib.sha256(f"{source_name}\x00{index}\x00{content}".encode("utf-8")).hexdigest()[:16]
+
+
+def _data_config(cfg_data):
+    """A rulzllm.config.DataConfig from a DataConfig or a plain `data:` mapping (checked like a config file)."""
+    from .. import config
+
+    if isinstance(cfg_data, config.DataConfig):
+        return cfg_data
+    if isinstance(cfg_data, dict):
+        return config.from_dict({"output_dir": "-", "model": {"path": "-"}, "data": cfg_data}).data
+    raise TypeError(f"cfg_data must be a DataConfig or a mapping, not {type(cfg_data).__name__}")
+
+
+def _int_bytes(values) -> bytes:
+    arr = array("i", values)  # 4 bytes on every platform this runs on
+    if sys.byteorder != "little":
+        arr.byteswap()
+    return arr.tobytes()
+
+
+def fingerprint(train: list[Sample], held_out: list[Sample], cfg_data, chat_template, *, max_tokens: int) -> str:
+    """sha256 over the data config, the limit, the chat template text and, per split in order, every sample's id,
+    input_ids and labels. Resume refuses a changed fingerprint, so a template or tokenizer change can never resume
+    silently onto different tokens. `chat_template` may be None (a tokenizer without one) or a dict of templates."""
+    data = dataclasses.asdict(cfg_data) if dataclasses.is_dataclass(cfg_data) else cfg_data
+    h = hashlib.sha256()
+    h.update(FINGERPRINT_VERSION.encode("utf-8") + b"\x00")
+    h.update(json.dumps(data, sort_keys=True, default=str).encode("utf-8") + b"\x00")
+    h.update(json.dumps({"max_tokens": int(max_tokens)}).encode("utf-8") + b"\x00")
+    h.update(json.dumps(chat_template, sort_keys=True, default=str).encode("utf-8") + b"\x00")
+    for name, samples in (("train", train), ("held_out", held_out)):
+        h.update(f"{name}:{len(samples)}\x00".encode("utf-8"))
+        for s in samples:
+            h.update(s.sample_id.encode("utf-8") + b"\x00")
+            h.update(_int_bytes(s.input_ids) + b"\x01")
+            h.update(_int_bytes(s.labels) + b"\x02")
+    return h.hexdigest()
+
+
+def build_dataset(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
+    """Read every source of `cfg_data` (a DataConfig or a `data:` mapping), render and label the conversations with
+    the tokenizer's chat template, fit them into `max_tokens` (`long_sessions`), window plain text, split train /
+    held out and report. Bad rows are refused and counted, never fatal; a source that cannot be read raises
+    DataError."""
+    cfg = _data_config(cfg_data)
+    max_tokens = int(max_tokens)
+    if max_tokens < 2:
+        raise ValueError("max_tokens must be at least 2")
+    window = min(int(cfg.text_window), max_tokens)
+    overlap = int(cfg.text_overlap)
+    if overlap >= window or window < 2:
+        raise DataError(f"data.text_overlap ({overlap}) must be below the text window ({window}: text_window capped "
+                        f"at max_tokens)")
+
+    samples: list[Sample] = []
+    owner: list[report.SourceReport] = []
+    seen: set[str] = set()
+    reports: list[report.SourceReport] = []
+    for src_cfg in cfg.sources:
+        src = formats.read_source(src_cfg.path, src_cfg.kind)
+        rep = report.SourceReport(str(src.path), str(src.file), src.kind, src.detected)
+        reports.append(rep)
+        rep.counts["read"] = src.read
+        rep.extra = src.extra
+        for reason, n in src.refused.items():
+            for _ in range(n):
+                rep.refuse(reason)
+        kind = KIND_OF_FORMAT[src.kind]
+        if src.kind == "text":
+            new = _text_samples(src, tokenizer, rep, seen, window=window, overlap=overlap)
+        else:
+            new = _conversation_samples(src, kind, tokenizer, rep, seen, max_tokens=max_tokens,
+                                        long_sessions=cfg.long_sessions)
+        samples += new
+        owner += [rep] * len(new)
+
+    held, info = heldout.split([(s.sample_id, s.task_id) for s in samples], every=int(cfg.held_out.every),
+                               ids=list(cfg.held_out.ids or []))
+    train, held_out = [], []
+    for i, (s, rep) in enumerate(zip(samples, owner)):
+        is_held = i in held
+        (held_out if is_held else train).append(s)
+        rep.split(is_held, s.n_trained)
+
+    settings = {"max_tokens": max_tokens, "long_sessions": cfg.long_sessions, "text_window": window,
+                "text_overlap": overlap, "held_out_every": int(cfg.held_out.every)}
+    rep_dict = report.assemble(reports, settings=settings, held_out=info, max_tokens=max_tokens)
+    fp = fingerprint(train, held_out, cfg, getattr(tokenizer, "chat_template", None), max_tokens=max_tokens)
+    return DatasetBuild(train=train, held_out=held_out, report=rep_dict, fingerprint=fp)
+
+
+def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
+                          *, max_tokens: int, long_sessions: str) -> list[Sample]:
+    out = []
+    for row in src.rows:
+        sid = sample_id(src.name, row.index, row.content_hash)
+        if sid in seen:
+            rep.refuse(REFUSE_DUPLICATE)
+            continue
+        enc = cutting.encode_conversation(tokenizer, row.messages, row.tools, max_tokens=max_tokens,
+                                          long_sessions=long_sessions)
+        if isinstance(enc, cutting.Refusal):
+            rep.refuse(enc.reason, enc.full_length)
+            continue
+        seen.add(sid)
+        rep.keep_conversation(enc)
+        out.append(Sample(sample_id=sid, source=str(src.file), kind=kind, task_id=row.task_id,
+                          input_ids=tuple(enc.input_ids), labels=tuple(enc.labels), n_trained=enc.n_trained,
+                          cut=enc.cut))
+    return out
+
+
+def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, seen: set[str], *, window: int,
+                  overlap: int) -> list[Sample]:
+    out = []
+    for doc in src.docs:
+        ids = cutting.document_ids(tokenizer, doc.text)
+        wins = cutting.text_windows(ids, window=window, overlap=overlap)
+        if not wins:
+            rep.refuse(cutting.REFUSE_TOO_SHORT, len(ids))
+            continue
+        made = []
+        for w, (_, chunk, labels) in enumerate(wins):
+            sid = sample_id(doc.name, w, hashlib.sha256(_int_bytes(chunk)).hexdigest())
+            n_trained = sum(1 for x in labels[1:] if x != cutting.IGNORE)
+            made.append(Sample(sample_id=sid, source=str(doc.path), kind="text", task_id=None,
+                               input_ids=tuple(chunk), labels=tuple(labels), n_trained=n_trained, cut=None))
+        if any(s.sample_id in seen for s in made):
+            rep.refuse(REFUSE_DUPLICATE, len(ids))
+            continue
+        seen.update(s.sample_id for s in made)
+        rep.keep_document(len(ids), [(len(s.input_ids), s.n_trained) for s in made])
+        out += made
+    return out
