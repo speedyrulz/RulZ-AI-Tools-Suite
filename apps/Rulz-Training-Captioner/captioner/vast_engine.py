@@ -417,13 +417,21 @@ class VastEngine(QObject):
             host, port = info.get("ssh_host"), info.get("ssh_port")
             if state == "running" and host and port:
                 remote = self.remote_factory(host, port, known_hosts)  # checks host and port
+                last = ""
                 for _ in range(SSH_TRIES):
                     self._check_stop()
-                    if remote.ssh("true", timeout=40)[0] == 0:
+                    rc, _, err = remote.ssh("true", timeout=40)
+                    if rc == 0:
                         self._say("Connected over ssh")
                         return remote
+                    msg = (err or b"").decode("utf-8", "replace").strip().splitlines()
+                    msg = msg[-1][:300] if msg else f"exit code {rc}"
+                    if msg != last:  # say each new ssh error once, so a wrong key or address shows in the log
+                        self.log.emit(f"vast.ai: ssh {host}:{port} not ready yet: {msg}")
+                        last = msg
                     self.sleep(10)
-                raise RuntimeError("ssh to the instance never worked (is your ssh key on your vast.ai account?)")
+                raise RuntimeError(f"ssh to the instance never worked ({last}). Is your ssh key on your vast.ai "
+                                   "account?")
             self.status.emit(f"Waiting for the instance to start ({state or 'pending'})…")
             self.sleep(10)
 
