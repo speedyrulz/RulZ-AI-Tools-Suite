@@ -212,12 +212,30 @@ _NOT_TRAINING = {"name", "output_dir", "export", ("train", "eval_every"), ("trai
                  ("memory", "vram_limit_gb")}
 
 
+def _numbers_as_floats(v):
+    """2 and 2.0 hash the same (a YAML edit must not refuse a resume); booleans stay booleans."""
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, dict):
+        return {k: _numbers_as_floats(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_numbers_as_floats(x) for x in v]
+    return v
+
+
 def training_hash(cfg: RunConfig) -> str:
-    """sha256 of the training-relevant config; a resume with another hash is refused."""
+    """sha256 of the training-relevant config; a resume with another hash is refused.
+
+    The data files' paths are left out: the data fingerprint (rulzllm.data) already covers their content, so the same
+    data in another folder (copied to a rental, say) resumes, and changed data never does."""
     d = to_dict(cfg)
     for k in list(d):
         if k in _NOT_TRAINING:
             d.pop(k)
     for sec, key in [x for x in _NOT_TRAINING if isinstance(x, tuple)]:
         d.get(sec, {}).pop(key, None)
+    d["data"]["sources"] = [{"kind": s["kind"]} for s in d["data"]["sources"]]
+    d = _numbers_as_floats(d)
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode("utf-8")).hexdigest()

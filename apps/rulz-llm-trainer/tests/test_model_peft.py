@@ -158,6 +158,45 @@ def test_head_and_embedding_lora_on_untied_model(model_dir, tmp_path):
     assert maxdiff(logits(loaded.model, ids), logits(loaded_pm, ids)) == 0.0
 
 
+def test_gemma4_export_uses_the_multimodal_layout(tmp_path, tiny_tokenizer):
+    """A Gemma 4 checkpoint is multimodal: AutoModelForCausalLM gives users Gemma4ForConditionalGeneration
+    (model.language_model.*, plus a vision tower). Our export (trained on the text class) loads there with stock PEFT,
+    gives our logits, and PEFT wraps no vision or audio module; load_peft reads that layout back into the text class."""
+    from transformers import AutoModelForCausalLM
+
+    from rulzllm.model import inject_lora, load_peft, save_peft
+    from rulzllm.model.peft_io import to_multimodal_name
+
+    from test_model_common import save_tiny_gemma4_multimodal
+
+    folder = tmp_path / "gemma4"
+    save_tiny_gemma4_multimodal(folder, tiny_tokenizer)
+    loaded = load_tiny(folder, "bf16")
+    ls = inject_lora(loaded.model, lora_cfg(), loaded.info)
+    randomize(ls, seed=4)
+    out = save_peft(ls, loaded.info, str(folder), tmp_path / "adapter")
+    with safe_open(str(out / "adapter_model.safetensors"), "pt") as f:
+        keys = list(f.keys())
+    assert keys and all(k.startswith("base_model.model.model.language_model.layers.") for k in keys)
+    cfg = json.loads((out / "adapter_config.json").read_text(encoding="utf-8"))
+    assert cfg["exclude_modules"] and all("vision" in n or "audio" in n for n in cfg["exclude_modules"])
+
+    user = AutoModelForCausalLM.from_pretrained(folder, dtype=torch.float32, use_kernels=False).eval()
+    assert type(user).__name__ == "Gemma4ForConditionalGeneration"
+    pm = _peft_on(user, out)
+    wrapped = _peft_wrapped(pm)
+    assert wrapped == {to_multimodal_name(n) for n in ls.layers}
+    assert not any("vision" in n or "audio" in n for n in wrapped)
+    ids = sample_ids(loaded.info.vocab, n=16, batch=2)
+    ours = logits(loaded.model, ids)
+    assert maxdiff(ours, logits(pm, ids)) <= 2e-5  # the fp32 rule (the multimodal class runs the same text model)
+
+    again = load_tiny(folder, "bf16")
+    back = load_peft(again.model, out)
+    assert list(back.layers) == list(ls.layers)
+    assert maxdiff(ours, logits(again.model, ids)) == 0.0
+
+
 def test_save_peft_refuses_head_lora_on_tied_info(model_dir, tmp_path):
     from rulzllm.model import save_peft
 

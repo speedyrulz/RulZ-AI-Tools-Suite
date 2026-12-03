@@ -88,6 +88,72 @@ def tiny_model(vocab: int, seed: int = 0, **over):
     return Qwen3ForCausalLM(tiny_qwen3_config(vocab, **over)).eval()
 
 
+_SMALL = dict(hidden_size=64, num_attention_heads=4, num_key_value_heads=2, pad_token_id=0, bos_token_id=1,
+              eos_token_id=2, attention_dropout=0.0, max_position_embeddings=512, use_cache=False, rms_norm_eps=1e-6)
+
+
+def tiny_qwen36(vocab: int, moe: bool, seed: int = 0):
+    """A tiny random Qwen3.6 text model (3 Gated DeltaNet layers + 1 full attention layer), dense or MoE (8 experts,
+    top 2, a shared expert with its shared_expert_gate). fp32, eval mode."""
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    rope = {"mrope_interleaved": True, "mrope_section": [2, 1, 1], "partial_rotary_factor": 0.25, "rope_theta": 10000,
+            "rope_type": "default"}
+    kw = dict(_SMALL, vocab_size=vocab, tie_word_embeddings=False, num_hidden_layers=4,
+              layer_types=["linear_attention"] * 3 + ["full_attention"], head_dim=32, linear_num_key_heads=2,
+              linear_key_head_dim=16, linear_value_head_dim=16, linear_conv_kernel_dim=4, attn_output_gate=True,
+              partial_rotary_factor=0.25, rope_parameters=rope, full_attention_interval=4)
+    if moe:
+        cfg = AutoConfig.for_model("qwen3_5_moe_text", **kw, linear_num_value_heads=4, num_experts=8,
+                                   num_experts_per_tok=2, moe_intermediate_size=32, shared_expert_intermediate_size=32)
+    else:
+        cfg = AutoConfig.for_model("qwen3_5_text", **kw, intermediate_size=128, linear_num_value_heads=6)
+    torch.manual_seed(seed)
+    m = AutoModelForCausalLM.from_config(cfg, dtype=torch.float32)
+    with torch.no_grad():  # HF leaves fused expert tensors uninitialised
+        for n, p in m.named_parameters():
+            if p.dim() == 3 and "experts" in n:
+                p.normal_(0.0, 0.05)
+    return m.eval()
+
+
+def gemma4_text_kw(vocab: int, moe: bool = False) -> dict:
+    kw = dict(_SMALL, vocab_size=vocab, intermediate_size=128 if not moe else 64, head_dim=16, global_head_dim=32,
+              num_global_key_value_heads=1, sliding_window=8, num_hidden_layers=2,
+              layer_types=["sliding_attention", "full_attention"], vocab_size_per_layer_input=vocab,
+              hidden_size_per_layer_input=0)
+    if moe:
+        kw.update(enable_moe_block=True, num_experts=8, top_k_experts=2, moe_intermediate_size=32)
+    return kw
+
+
+def tiny_gemma4_moe(vocab: int, seed: int = 0):
+    """A tiny random Gemma 4 MoE text model (dense MLP + 8 experts with router.proj per layer, tied head)."""
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.for_model("gemma4_text", **gemma4_text_kw(vocab, moe=True))
+    torch.manual_seed(seed)
+    return AutoModelForCausalLM.from_config(cfg, dtype=torch.float32).eval()
+
+
+def save_tiny_gemma4_multimodal(folder, tokenizer, seed: int = 0):
+    """A tiny Gemma4ForConditionalGeneration (text + vision tower) saved like a Hub checkpoint, tokenizer included:
+    its text weights sit under model.language_model.*. Returns the multimodal model."""
+    import transformers
+    from transformers import AutoConfig
+
+    vision = dict(hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=2,
+                  num_key_value_heads=2, head_dim=16, global_head_dim=16)
+    text = gemma4_text_kw(len(tokenizer))
+    text.pop("use_cache")
+    cfg = AutoConfig.for_model("gemma4", text_config=text, vision_config=vision, audio_config=None)
+    torch.manual_seed(seed)
+    mm = transformers.Gemma4ForConditionalGeneration(cfg).float()
+    mm.save_pretrained(folder)
+    tokenizer.save_pretrained(folder)
+    return mm
+
+
 class Info:
     """A stand-in ModelInfo with only what the loss reads."""
 

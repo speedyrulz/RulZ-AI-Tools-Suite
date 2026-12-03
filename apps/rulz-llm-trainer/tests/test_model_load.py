@@ -63,6 +63,28 @@ def test_quantize_decoder_linears_only(model_dir, fmt, qfmt):
         assert all(x.int8_matmul and x.int8_backward == "bf16" for x in q.values())  # W8A8 on CUDA, exact backward
 
 
+def test_expert_count_is_experts_only(tiny_tokenizer, caplog):
+    """The 'fused expert tensors stay unquantized' warning counts routed-expert tensors only: linear attention's
+    3-D conv1d.weight is not one, so a dense Qwen3.6 logs nothing."""
+    import logging
+
+    from rulzllm.model.quantize import expert_parameters, quantize_decoder
+
+    from test_model_common import tiny_qwen36
+
+    vocab = len(tiny_tokenizer)
+    dense = tiny_qwen36(vocab, moe=False)
+    assert any(n.endswith("conv1d.weight") for n, _ in dense.named_parameters())
+    assert expert_parameters(dense) == []
+    with caplog.at_level(logging.WARNING):
+        assert quantize_decoder(dense, "int8", min_dim=MIN_DIM, log=LOG) > 0
+    assert not [r for r in caplog.records if "expert" in r.getMessage()]
+    moe = tiny_qwen36(vocab, moe=True)
+    ex = expert_parameters(moe)
+    assert sorted(ex) == sorted(f"model.layers.{i}.mlp.experts.{t}" for i in range(4)
+                                for t in ("gate_up_proj", "down_proj"))
+
+
 def test_default_min_dim_quantizes_nothing_small(model_dir):
     """RulZ AI Trainer's rule: a Linear whose smaller side is under 1024 stays unquantized."""
     m = load_tiny(model_dir, "int8", min_dim=1024).model
@@ -205,22 +227,10 @@ def test_hub_repo_prepared_base_lives_in_its_cache_folder(tmp_path, tiny_model_d
 def test_gemma4_multimodal_checkpoint_loads_text_weights(tmp_path, tiny_tokenizer):
     """Gemma 4 repos ship ForConditionalGeneration checkpoints (model.language_model.*): load picks the text class and
     maps the keys, so no text weight is left random (M0 seam.md)."""
-    import transformers
-    from transformers import AutoConfig
+    from test_model_common import save_tiny_gemma4_multimodal
 
-    text = dict(vocab_size=len(tiny_tokenizer), hidden_size=64, intermediate_size=128, num_hidden_layers=2,
-                num_attention_heads=4, num_key_value_heads=2, head_dim=16, global_head_dim=32,
-                num_global_key_value_heads=1, sliding_window=8, layer_types=["sliding_attention", "full_attention"],
-                max_position_embeddings=512, vocab_size_per_layer_input=len(tiny_tokenizer),
-                hidden_size_per_layer_input=0, pad_token_id=0, bos_token_id=1, eos_token_id=2)
-    vision = dict(hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=2,
-                  num_key_value_heads=2, head_dim=16, global_head_dim=16)
-    cfg = AutoConfig.for_model("gemma4", text_config=text, vision_config=vision, audio_config=None)
-    torch.manual_seed(0)
-    mm = transformers.Gemma4ForConditionalGeneration(cfg).float()
     folder = tmp_path / "gemma4"
-    mm.save_pretrained(folder)
-    tiny_tokenizer.save_pretrained(folder)
+    mm = save_tiny_gemma4_multimodal(folder, tiny_tokenizer)
 
     loaded = load_tiny(folder, "bf16")
     m, info = loaded.model, loaded.info

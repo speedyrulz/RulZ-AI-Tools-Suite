@@ -220,6 +220,54 @@ def test_plan_kept_blocks():
     assert train.plan_kept_blocks(None, 16 * GB)[0] == 0
 
 
+def test_calibration_falls_back_only_on_out_of_memory():
+    cleaned = []
+
+    def cleanup():
+        cleaned.append(True)
+
+    def raising(e):
+        def measure():
+            raise e
+        return measure
+
+    assert train.guarded_calibration(lambda: (5, {"kept": 5}), cleanup) == (5, {"kept": 5})
+    kept, fig = train.guarded_calibration(raising(torch.OutOfMemoryError("CUDA out of memory (simulated)")), cleanup)
+    assert kept == 0 and "out of memory while measuring" in fig["reason"]
+    kept, _ = train.guarded_calibration(raising(RuntimeError("CUDA error: out of memory")), cleanup)
+    assert kept == 0
+    with pytest.raises(ValueError, match="a real bug"):
+        train.guarded_calibration(raising(ValueError("a real bug")), cleanup)
+    with pytest.raises(RuntimeError, match="illegal memory access"):
+        train.guarded_calibration(raising(RuntimeError("CUDA error: an illegal memory access")), cleanup)
+    assert len(cleaned) == 5  # gradients and the cache are let go in every case
+    assert train.is_oom(torch.OutOfMemoryError("x")) and train.is_oom(RuntimeError("CUBLAS_STATUS_ALLOC_FAILED"))
+    assert not train.is_oom(train.OutOfMemoryStop("Out of GPU memory ...")) and not train.is_oom(MemoryError())
+
+
+def test_verify_keeps_the_calibration_reserve_free():
+    """A verify round is judged against the capacity less the 1.25 GiB the prediction kept free for AdamW's state."""
+    from rulzllm.common.checkpointing import verify_passes
+
+    cap = 14.8 * GB  # budget for the verify: 14.8 - 1.25 = 13.55, less the 0.5 GiB verify margin = 13.05
+    assert verify_passes(False, 0, 13.4 * GB, cap)  # against the whole capacity it would pass
+    assert not train.verify_fits(False, 0, 13.4 * GB, cap)
+    assert train.verify_fits(False, 0, 13.0 * GB, cap)
+    assert not train.verify_fits(True, 0, 1 * GB, cap) and not train.verify_fits(False, 1, 1 * GB, cap)
+    # end to end with fake measurements: each count's peak is what the calibration predicts for it
+    cal = {"sample_len": 16384, "n_candidates": 36, "kept": [1, 3], "oom_at": None, "peak_one": 4 * GB,
+           "per_block": 0.5 * GB, "peak_reserved": {1: 4 * GB, 3: 5 * GB}}
+
+    def fits(check):
+        return lambda k: check(False, 0, train.predicted_peak(cal, k), 16 * GB)
+
+    kept, fig = train.plan_kept_blocks(cal, 16 * GB, verify=fits(train.verify_fits))
+    assert fig["predicted"] == 22 and train.predicted_peak(cal, 22) > 16 * GB - train.CALIBRATION_RESERVE - 0.5 * GB
+    assert 3 < kept < 22 and train.predicted_peak(cal, kept) <= 16 * GB - train.CALIBRATION_RESERVE - 0.5 * GB
+    # judged against the whole capacity, the prediction (which ate into the reserve's room) would have passed
+    assert train.plan_kept_blocks(cal, 16 * GB, verify=fits(verify_passes))[0] == 22
+
+
 def test_capacity_and_vram_limit(monkeypatch):
     assert train.capacity_bytes(10 * GB, 3 * GB, 16 * GB) == 13 * GB  # free + this process's cache
     assert train.capacity_bytes(15 * GB, 3 * GB, 16 * GB) == 16 * GB  # never above the card

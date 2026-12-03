@@ -4,8 +4,11 @@
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
 `checkpoints/step-N/` and `export/`. A `STOP` file there ends the run after the step under way: checkpoint, export,
-state `stopped`; Ctrl+C does the same (a second Ctrl+C aborts at once). `--check` validates the config, builds the
-data with the tokenizer alone (no weights) and prints one JSON line with the data summary and the planned steps.
+state `stopped`; Ctrl+C does the same. Before the first step (preparing, loading, calibrating, the step-0 held-out
+loss) a STOP or a Ctrl+C ends the run once that phase is done, state `stopped`, nothing saved; during the final export
+a Ctrl+C lets the export finish, then the state is `stopped`. A second Ctrl+C aborts at once. `--check` validates the
+config, builds the data with the tokenizer alone (no weights) and prints one JSON line with the data summary and the
+planned steps.
 
 A run, in order:
 
@@ -18,17 +21,22 @@ A run, in order:
 3. calibrating (keep_blocks auto, CUDA only): `calibrate` at data.max_tokens, then choose_kept_blocks against the
    capacity (free plus what this process holds, at most the card and at most vram_limit_gb) less 1.25 GiB (room for
    AdamW's state, allocated in step 1); a count above the three measured ones is run for real (two synthetic steps)
-   and stepped down until it fits. The predicted peak is recorded next to the measured ones. The CPU keeps 0. A
-   resume keeps the count the checkpoint recorded (its memory use stays the run's), unless the new config gives
-   keep_blocks as a number (that is used) or changed block_swap / vram_limit_gb (calibrated again).
+   and stepped down until it fits. The predicted peak is recorded next to the measured ones. The CPU keeps 0. Out
+   of memory while measuring keeps 0; any other error fails the run. A resume keeps the count the checkpoint
+   recorded (its memory use stays the run's), unless the new config gives keep_blocks as a number (that is used),
+   or the recorded count is not one auto measured for these settings (block_swap / vram_limit_gb /
+   activation_offload / tile_mlp changed, keep_blocks was a number, or the run stopped out of memory): calibrated
+   again.
 4. training: per optimizer step, the step plan's samples (rulzllm.data.step_plan; one plan per epoch, shuffled by
    (seed, epoch)). N = the sum of their n_trained, counted before any forward; each sample (batch 1) backpropagates
    loss_sum / N (never a mean: M0 two-copies contract); then clip (max_grad_norm), AdamW, the schedule, zero grads.
    The logged loss is sum(loss_sum) / N. Out of GPU memory in a step: the gradients go, the kept layers halve
-   (shrink_kept_blocks) and the SAME step runs again from its start (nothing was applied); with none left to give
-   up, the last completed step is saved and the run fails with advice.
+   (shrink_kept_blocks), the random generators go back to where the step began, and the SAME step runs again from
+   its start (nothing was applied); with none left to give up, the last completed step is saved (with the generators
+   as it left them) and the run fails with advice.
 5. evaluating: held-out loss = sum of loss_sum over the held-out samples / their trained tokens (no grad), at step 0
-   (a fresh run), every eval_every steps and at the end.
+   (a fresh run), every eval_every steps and at the end; one that runs out of memory is skipped and recorded
+   (`held_out_errors`).
 6. checkpoints every save_every steps, at STOP and at the end (rulzllm.checkpoint; newest keep_checkpoints kept).
 7. exporting: rulzllm.export.export_job on the last checkpoint: the PEFT folder always (a failure fails the run), the
    GGUF adapter and the logits check when export.gguf / export.logits_check say so (a failure or a failed check is
@@ -40,12 +48,14 @@ optimizer step s (0-based): train.lr x (s + 1) / (warmup + 1) during the warmup,
 linear (1 - p) or constant, p = (s - warmup) / (total - warmup).
 
 Resume (`--resume`): the newest complete checkpoint. Refused before anything in the job dir changes when the training
-settings differ (training_hash; the changed keys are named) or the data does (fingerprint). The memory placement
-settings (memory.block_swap, keep_blocks, activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so
-a resume may change them (after an out-of-memory stop, for one); memory.loss and ce_chunk are not. It restores the
-LoRA, AdamW, the schedule, every random generator and the kept-layer count (see 3.), and continues at the next step of
-the same epoch's plan: on the CPU in fp32 a resumed run is bit-identical to an uninterrupted one. A fresh run in a job
-dir that already has checkpoints is refused (the two runs' checkpoints would mix).
+settings differ (training_hash; the changed keys are named), the base model's weights do (base_identity: config.json,
+the shards' sha256 or the hub revision; the changed files are named), the device kind (cuda / cpu) or load dtype
+does, or the data does (fingerprint). The memory placement settings (memory.block_swap, keep_blocks,
+activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so a resume may change them (after an
+out-of-memory stop, for one); memory.loss and ce_chunk are not. It restores the LoRA, AdamW, the schedule, every
+random generator and the kept-layer count (see 3.), and continues at the next step of the same epoch's plan: on the
+CPU in fp32 a resumed run is bit-identical to an uninterrupted one. A fresh run in a job dir that already has
+checkpoints is refused (the two runs' checkpoints would mix).
 """
 from __future__ import annotations
 
@@ -233,6 +243,69 @@ def write_config_copy(cfg, job: Path) -> Path:
     return path
 
 
+def _prepared_shard_hashes(cfg_model, src) -> dict:
+    """The source shards' entries ({name: {size, mtime_ns, sha256}}) a prepared base's manifest recorded when it was
+    made (rulzllm.model.prepared hashes every source shard once then); {} for bf16 or without a local manifest."""
+    from rulzllm.model import prepared
+
+    if cfg_model.base_format == "bf16":
+        return {}
+    folder = (Path(cfg_model.prepared_dir) if cfg_model.prepared_dir
+              else prepared.default_dir(src, cfg_model.base_format))
+    source = (prepared.read_manifest(folder) or {}).get("source") or {}
+    return dict(source.get("shards") or {}) if source.get("kind") == "local" else {}
+
+
+def base_identity(cfg_model) -> dict:
+    """What the base model is, recorded in every checkpoint (trainer_state.json "base") and compared on resume: the
+    model path, base_format, config.json's sha256 and the weights: a Hugging Face repo's resolved revision (snapshot
+    commit), or a local folder's safetensors shards by name, size and sha256. A shard's sha256 is taken from the
+    prepared base's manifest when its size and modification time still match the ones hashed there (the prepared
+    base's own rule), else computed now (once per run: an 8B's bf16 shards take a minute or so)."""
+    from rulzllm.model import prepared
+    from rulzllm.model.load import resolve_source
+
+    src = resolve_source(cfg_model.path, weights=False)
+    ident = prepared.source_identity(src, with_sha256=False)
+    out = {"path": str(cfg_model.path), "base_format": cfg_model.base_format, "kind": ident["kind"],
+           "config_sha256": ident.get("config_sha256")}
+    if ident["kind"] == "hub":
+        out.update(repo=ident.get("repo"), revision=ident.get("revision"))
+        return out
+    known = _prepared_shard_hashes(cfg_model, src)
+    shards = {}
+    for name, e in ident.get("shards", {}).items():
+        k = known.get(name) or {}
+        same_file = (k.get("size"), k.get("mtime_ns")) == (e["size"], e["mtime_ns"]) and k.get("sha256")
+        sha = k["sha256"] if same_file else prepared.sha256_file(src.path / name)
+        shards[name] = {"size": e["size"], "sha256": sha}
+    out["shards"] = shards
+    return out
+
+
+def base_changes(saved: dict, now: dict) -> list[str]:
+    """How the base model of `now` differs from the one a checkpoint recorded (`saved`); [] when it is the same."""
+    def short(v):
+        return str(v)[:12] if v else str(v)
+
+    out = []
+    for key in ("base_format", "kind", "repo", "revision", "config_sha256"):
+        if saved.get(key) != now.get(key):
+            label = "config.json sha256" if key == "config_sha256" else key
+            out.append(f"{label} {short(saved.get(key))} -> {short(now.get(key))}")
+    if saved.get("kind") == now.get("kind") == "local":
+        a, b = saved.get("shards") or {}, now.get("shards") or {}
+        for name in sorted(set(a) | set(b)):
+            if name not in b:
+                out.append(f"{name} is gone")
+            elif name not in a:
+                out.append(f"{name} is new")
+            elif (a[name].get("size"), a[name].get("sha256")) != (b[name].get("size"), b[name].get("sha256")):
+                out.append(f"{name} (sha256 {short(a[name].get('sha256'))} -> {short(b[name].get('sha256'))}, size "
+                           f"{a[name].get('size')} -> {b[name].get('size')})")
+    return out
+
+
 def capacity_bytes(free: int, reserved: int, total: int, limit_gb: float | None = None) -> int:
     """What this process may hold on the card: what is free plus its own allocator cache (the model already loaded
     is part of the peaks measured), at most the card's total and at most memory.vram_limit_gb."""
@@ -271,6 +344,47 @@ def predicted_peak(cal: dict, kept: int) -> float | None:
     if peak_one is None:
         return None
     return float(peak_one) + max(0, int(kept) - 1) * float(per_block or 0.0)
+
+
+def is_oom(e: BaseException) -> bool:
+    """An out-of-memory error: torch.OutOfMemoryError, or the plain RuntimeError form some CUDA paths raise ("CUDA
+    error: out of memory", cuBLAS / cuDNN allocation failures). The trainer's own errors never count."""
+    if isinstance(e, torch.OutOfMemoryError):
+        return True
+    if isinstance(e, TrainError) or not isinstance(e, RuntimeError):
+        return False
+    text = str(e).lower()
+    return "out of memory" in text or "cublas_status_alloc_failed" in text or "cudnn_status_alloc_failed" in text
+
+
+def _first_line(e: BaseException, limit: int = 300) -> str:
+    return (str(e).strip().splitlines() or [type(e).__name__])[0][:limit]
+
+
+def guarded_calibration(measure: Callable[[], tuple[int, dict]], cleanup: Callable[[], None]) -> tuple[int, dict]:
+    """Run the kept-layer measurement; running out of memory while measuring means no layer keeps its activations
+    (kept 0, with a warning). Any other error is raised: a calibration bug must fail the run, not hide behind 0.
+    `cleanup` (gradients and the allocator cache) runs in every case."""
+    try:
+        return measure()
+    except Exception as e:  # noqa: BLE001  (sorted right below)
+        if not is_oom(e):
+            raise
+        what = _first_line(e)
+        log.warning("Out of GPU memory while measuring the kept layers (%s); every layer is checkpointed", what)
+        return 0, {"kept": 0, "reason": f"out of memory while measuring: {what}"}
+    finally:
+        cleanup()
+
+
+def verify_fits(oom: bool, retries: int, peak_reserved: float, capacity: float, *,
+                reserve: int = CALIBRATION_RESERVE) -> bool:
+    """One verify round of a kept count passes (rulzllm.common.checkpointing.verify_passes) against the capacity less
+    the reserve the prediction kept free (AdamW's state arrives in step 1, after the synthetic passes): a count that
+    leaves less than the reserve fails, as the prediction would have refused it."""
+    from rulzllm.common import checkpointing as ck
+
+    return ck.verify_passes(oom, retries, peak_reserved, capacity - reserve)
 
 
 def plan_kept_blocks(cal: dict | None, capacity: int, *, reserve: int = CALIBRATION_RESERVE,
@@ -347,12 +461,15 @@ class StepResult:
 
 
 class _CtrlC:
-    """While training: the first Ctrl+C asks for a stop after the step under way (as a STOP file does); a second one
+    """For the whole run: the first Ctrl+C asks for a clean stop, which the run carries out at its next safe point
+    (`what()` says which, in the log): after the step under way while training (as a STOP file does), at the end of
+    the phase under way before training (nothing is saved then), after the export while exporting. A second Ctrl+C
     raises KeyboardInterrupt at once. Only in the main thread (signal handlers cannot be set elsewhere)."""
 
-    def __init__(self):
+    def __init__(self, what: Callable[[], str] | None = None):
         self.requested = False
         self._old = None
+        self._what = what
 
     def __enter__(self):
         if threading.current_thread() is threading.main_thread():
@@ -363,7 +480,8 @@ class _CtrlC:
         if self.requested:
             raise KeyboardInterrupt
         self.requested = True
-        log.warning("Ctrl+C: stopping after this step (checkpoint, then export); press Ctrl+C again to abort at once")
+        what = self._what() if self._what is not None else "stopping at the next safe point"
+        log.warning("Ctrl+C: %s; press Ctrl+C again to abort at once", what)
 
     def __exit__(self, *exc):
         if self._old is not None:
@@ -378,7 +496,7 @@ class Trainer:
     tests can reach them (train_step, evaluate, save)."""
 
     def __init__(self, cfg, job: Path, *, status: StatusWriter, device: torch.device, dtype: torch.dtype,
-                 min_dim: int | None = None, on_step: Callable | None = None):
+                 min_dim: int | None = None, on_step: Callable | None = None, base: dict | None = None):
         self.cfg, self.job, self.status = cfg, Path(job), status
         self.device, self.dtype, self.min_dim = device, dtype, min_dim
         self.on_step = on_step
@@ -404,6 +522,12 @@ class Trainer:
         self.recalibrate: list[str] = []  # a resume with keep_blocks auto measures again: the memory keys that changed
         self.kept_source = "config"  # where the kept-layer count came from: config | calibrated | recorded
         self._verified: list[dict] = []  # the verify rounds of the last calibration
+        self.phase = "starting"  # what the run is doing (what a first Ctrl+C does depends on it)
+        self.stop_reason: str | None = None  # "STOP file" | "Ctrl+C" once the loop stopped
+        self.base: dict | None = base  # base_identity of the model this run trains on (trainer_state.json "base")
+        self._rng_snapshot: dict | None = None  # every generator's state at the start of the step under way
+        self.held_out_errors: list[list] = []  # [step, "out of memory"] per held-out measurement that ran out
+        self.oom_stop = False  # the run stopped out of GPU memory (recorded in the checkpoint it saved)
 
     # ---- plans
     def plan(self, epoch: int) -> list[list[int]]:
@@ -468,6 +592,11 @@ class Trainer:
         kw = {"min_dim": int(self.min_dim)} if self.min_dim else {}
         loaded = load(cfg.model, cfg.memory, self.device, log=log, dtype=self.dtype, **kw)
         self.model, self.info = loaded.model, loaded.info
+        if self.base is None:  # (a resume brings the one it checked against the checkpoint)
+            log.info("Recording the base model's identity (sha256 of its weight files, once per run)")
+            self.base = base_identity(cfg.model)
+        st.update(force=True, base={k: v for k, v in self.base.items() if k != "shards"},
+                  base_shards=len(self.base.get("shards") or {}))
         seed_all(int(cfg.train.seed))
         self.lora = inject_lora(self.model, cfg.lora, self.info)
         self.mem = apply_memory(self.model, cfg.memory, self.info)
@@ -487,8 +616,10 @@ class Trainer:
 
     def resume_kept(self, state: dict) -> tuple[int, str]:
         """The kept-layer count of a resumed run: keep_blocks given as a number in the new config is used (apply_memory
-        set it); "auto" keeps the count the checkpoint recorded, unless memory.block_swap or memory.vram_limit_gb
-        changed since: then `self.recalibrate` names them and run() measures again. Returns (count now, how)."""
+        set it); "auto" keeps the count the checkpoint recorded, unless that count is not one auto measured for these
+        settings: a memory key of RECALIBRATE_ON changed, keep_blocks was a number in the stopped run, or the run
+        stopped out of GPU memory (the checkpoint's `oom_stop`). Then `self.recalibrate` says why and run() measures
+        again. Returns (count now, how)."""
         from rulzllm.model import set_kept_blocks
 
         mem = self.cfg.memory
@@ -496,11 +627,16 @@ class Trainer:
             self.kept_source = "config"
             return self.mem.kept, f"keep_blocks {mem.keep_blocks} from the config"
         saved = ((state.get("config") or {}).get("memory") or {})
-        self.recalibrate = [k for k in RECALIBRATE_ON if saved.get(k) != getattr(mem, k)]
-        if self.recalibrate:
+        why = [f"memory.{k} {saved.get(k)} -> {getattr(mem, k)}" for k in RECALIBRATE_ON
+               if saved.get(k) != getattr(mem, k)]
+        if saved.get("keep_blocks", "auto") != "auto":
+            why.append(f"memory.keep_blocks {saved.get('keep_blocks')} -> auto")
+        if state.get("oom_stop"):
+            why.append("the run stopped out of GPU memory")
+        self.recalibrate = why
+        if why:
             self.kept_source = "calibrated"
-            changes = ", ".join(f"memory.{k} {saved.get(k)} -> {getattr(mem, k)}" for k in self.recalibrate)
-            return self.mem.kept, f"to be calibrated again ({changes})"
+            return self.mem.kept, f"to be calibrated again ({', '.join(why)})"
         self.kept_source = "recorded"
         return set_kept_blocks(self.mem, int(state.get("kept_blocks") or 0)), "as recorded"
 
@@ -514,6 +650,7 @@ class Trainer:
         self.pos = self._advance(*self.last_pos)
         self.losses = [list(x) for x in state.get("losses") or []]
         self.held_out = [list(x) for x in state.get("held_out") or []]
+        self.held_out_errors = [list(x) for x in state.get("held_out_errors") or []]
         self.calibration = state.get("calibration")
         self.tokens_seen = int(state.get("tokens_seen") or 0)
         self.trained_tokens = int(state.get("trained_tokens") or 0)
@@ -528,9 +665,9 @@ class Trainer:
             if hasattr(st, "_dts"):  # replayed steps took no time: they must not count into the ETA
                 st._dts.clear()
                 st._last_step_time = None
-        st.update(force=True, resumed_from=self.step, held_out=list(self.held_out), kept_blocks=kept,
-                  kept_source=self.kept_source, calibration=self.calibration, epoch=self.epoch_progress(),
-                  checkpoints=self._checkpoint_list())
+        st.update(force=True, resumed_from=self.step, held_out=list(self.held_out),
+                  held_out_errors=list(self.held_out_errors), kept_blocks=kept, kept_source=self.kept_source,
+                  calibration=self.calibration, epoch=self.epoch_progress(), checkpoints=self._checkpoint_list())
         log.info("Resumed from %s: step %d of %d, epoch %d step %d of %d, %d layers keep their activations (%s)",
                  ckpt.name, self.step, self.total, self.pos[0], self.pos[1] + 1, len(self.plan(self.pos[0])), kept,
                  how)
@@ -557,16 +694,17 @@ class Trainer:
         st.set_state("calibrating")
         dev = self.device
         self._verified = []
-        try:
+
+        def measure() -> tuple[int, dict]:
             cal = calibrate(self.model, int(cfg.data.max_tokens), state=self.mem)
             free_cuda()
-            kept, figures = plan_kept_blocks(cal, self.capacity(), verify=self._verify_kept)
-        except Exception as e:  # noqa: BLE001  (an OOM while measuring included: then nothing is kept)
-            log.warning("Calibration failed (%s: %s); every layer is checkpointed", type(e).__name__, str(e)[:300])
-            kept, figures = 0, {"kept": 0, "reason": f"calibration failed: {type(e).__name__}"}
-        finally:
+            return plan_kept_blocks(cal, self.capacity(), verify=self._verify_kept)
+
+        def cleanup() -> None:
             self._clear_grads()
             free_cuda()
+
+        kept, figures = guarded_calibration(measure, cleanup)
         kept = set_kept_blocks(self.mem, kept)
         figures["kept"] = kept
         if self._verified:
@@ -583,8 +721,8 @@ class Trainer:
 
     def _verify_kept(self, k: int) -> bool | None:
         """Two synthetic max_tokens steps back to back with `k` kept layers: passes with no out-of-memory error, no
-        allocator retries and a reserved peak that leaves checkpointing.verify_margin free."""
-        from rulzllm.common import checkpointing as ck
+        allocator retries and a reserved peak that leaves the calibration reserve plus checkpointing.verify_margin
+        free (verify_fits)."""
         from rulzllm.model import set_kept_blocks
         from rulzllm.model.memory import synthetic_step
 
@@ -599,7 +737,9 @@ class Trainer:
         try:
             synthetic_step(self.model, self.mem, n, seed=0)
             synthetic_step(self.model, self.mem, n, seed=1)
-        except torch.OutOfMemoryError:
+        except Exception as e:  # noqa: BLE001  (only out of memory is an answer here)
+            if not is_oom(e):
+                raise
             oom = True
         # (out of the except block: its traceback no longer holds the failed pass's tensors)
         torch.cuda.synchronize(dev)
@@ -610,11 +750,15 @@ class Trainer:
         peak = torch.cuda.max_memory_reserved(dev)
         self._clear_grads()
         free_cuda()
-        ok = ck.verify_passes(oom, retries, peak, capacity)
+        ok = verify_fits(oom, retries, peak, capacity)
         self._verified.append({"kept": int(k), "fits": bool(ok), "peak_reserved_gb": round(peak / GiB, 2),
-                               "capacity_gb": round(capacity / GiB, 2), "oom": oom, "alloc_retries": int(retries)})
-        log.info("keep_blocks auto: verifying %d kept: %s (peak reserved %.2f of %.2f GiB%s)", k,
-                 "fits" if ok else "does not fit", peak / GiB, capacity / GiB, ", out of memory" if oom else "")
+                               "capacity_gb": round(capacity / GiB, 2),
+                               "budget_gb": round((capacity - CALIBRATION_RESERVE) / GiB, 2), "oom": oom,
+                               "alloc_retries": int(retries)})
+        log.info("keep_blocks auto: verifying %d kept: %s (peak reserved %.2f GiB, budget %.2f = capacity %.2f less "
+                 "the %.2f reserve%s)", k, "fits" if ok else "does not fit", peak / GiB,
+                 (capacity - CALIBRATION_RESERVE) / GiB, capacity / GiB, CALIBRATION_RESERVE / GiB,
+                 ", out of memory" if oom else "")
         return ok
 
     # ---- one step
@@ -669,28 +813,39 @@ class Trainer:
         (nothing was applied: the optimizer runs only after every backward). With nothing left to shrink: save the
         last completed step and raise OutOfMemoryStop with advice. Out of memory inside the optimizer's update itself
         (AdamW allocates its state in the first step) is not redone and not saved: the factors may be partly
-        updated, so the last checkpoint stands."""
+        updated, so the last checkpoint stands.
+
+        Every random generator's state is taken before the first attempt and put back before a retry, so the retry
+        draws what the first attempt drew (dropout masks: the step is the same step); the checkpoint saved when
+        nothing is left to shrink records that state, the one the last completed step left."""
         from rulzllm.model import shrink_kept_blocks
 
+        snap = self._rng_snapshot = ckptio.rng_state()
         while True:
             what = None
             self.applying = False
             try:
                 return self.train_step(samples)
-            except torch.OutOfMemoryError as e:
-                what = (str(e).strip().splitlines() or ["out of memory"])[0][:300]
+            except Exception as e:  # noqa: BLE001  (out of memory, in either form, is handled; the rest raised)
+                if not is_oom(e):
+                    raise
+                what = _first_line(e)
                 if self.applying:
                     raise OutOfMemoryStop(f"Out of GPU memory in step {self.step + 1} while AdamW applied the update "
                                           f"({what}): the LoRA in memory is partly updated, so nothing was saved; the "
                                           f"last checkpoint stands. {ADVICE}") from None
             # out of the except block: the traceback no longer pins the failed step's tensors
             self._free_after_oom()
+            ckptio.set_rng_state(snap)  # as before the failed attempt
             if shrink_kept_blocks(self.mem):
                 log.warning("Out of GPU memory in step %d (%s): running it again with %d layers keeping their "
                             "activations", self.step + 1, what, self.mem.kept)
                 self.status.update(force=True, kept_blocks=self.mem.kept)
                 continue
-            saved = self.save() if self.step > 0 else None
+            # the checkpoint of the last completed step says the run stopped out of memory: a resume with keep_blocks
+            # auto measures again instead of reusing a kept count that no longer fits (resume_kept)
+            self.oom_stop = True
+            saved = self.save(rng=snap) if self.step > 0 else None
             where = f" Saved the last completed step as {saved.name}." if saved is not None else ""
             raise OutOfMemoryStop(f"Out of GPU memory in step {self.step + 1} with every layer already checkpointed "
                                   f"({what}).{where} {ADVICE}")
@@ -698,7 +853,9 @@ class Trainer:
     # ---- held-out loss
     @torch.no_grad()
     def evaluate(self) -> float | None:
-        """Held-out loss: the sum of loss_sum over every held-out sample / their trained tokens; None without any."""
+        """Held-out loss: the sum of loss_sum over every held-out sample / their trained tokens; None without any.
+        Out of GPU memory (either form) skips this measurement: recorded in status.json `held_out_errors` ([step,
+        "out of memory"]) and the run's result, the memory freed as after a failed step; training goes on."""
         from rulzllm.model import hidden_states, loss_sum
 
         held = self.build.held_out
@@ -716,14 +873,17 @@ class Trainer:
                 part, k = loss_sum(self.model, self.info, hidden_states(self.model, ids, None), labels)
                 total += float(part)
                 n += k
-        except torch.OutOfMemoryError as e:
-            failed = (str(e).strip().splitlines() or ["out of memory"])[0][:200]
+        except Exception as e:  # noqa: BLE001  (out of memory is recorded and skipped; the rest raised)
+            if not is_oom(e):
+                raise
+            failed = _first_line(e, 200)
         finally:
             self.model.train()
-        if failed is not None:
-            free_cuda()
+        if failed is not None:  # (out of the except block: the traceback no longer pins the pass's tensors)
+            self._free_after_oom()
+            self.held_out_errors.append([self.step, "out of memory"])
             log.warning("Held-out loss at step %d skipped: out of GPU memory (%s)", self.step, failed)
-            st.set_state("training")
+            st.set_state("training", held_out_errors=list(self.held_out_errors))
             return None
         loss = total / max(n, 1)
         self.held_out.append([self.step, loss])
@@ -744,21 +904,30 @@ class Trainer:
             "keep_blocks": self.cfg.memory.keep_blocks, "kept_source": self.kept_source,
             "calibration": self.calibration, "vram_limit": self.vram_limit,
             "data_fingerprint": self.build.fingerprint, "training_hash": rcfg.training_hash(self.cfg),
+            "base": self.base,
             "config": rcfg.to_dict(self.cfg), "train_samples": len(self.build.train),
             "held_out_samples": len(self.build.held_out), "losses": self.losses, "held_out": self.held_out,
+            "held_out_errors": self.held_out_errors, "oom_stop": self.oom_stop,
             "lr": float(self.optimizer.param_groups[0]["lr"]) if self.optimizer is not None else None,
             "tokens_seen": self.tokens_seen, "trained_tokens": self.trained_tokens, "versions": versions(),
             "device": str(self.device), "dtype": str(self.dtype).replace("torch.", ""),
             "loss_head": getattr(self.mem, "loss_head", None),
         }
 
-    def save(self) -> Path:
-        """Checkpoint the last completed step (once per step), prune to keep_checkpoints."""
+    def save(self, rng: dict | None = None) -> Path:
+        """Checkpoint the last completed step (once per step), prune to keep_checkpoints. `rng`: the generators'
+        state to record instead of the current one (step_with_retry passes the state the last completed step left).
+        When the step is already saved and the run has since stopped out of memory, that checkpoint's
+        trainer_state.json gets `oom_stop: true` (its kept count is the one the step ran with, and stays)."""
         if self.saved_step == self.step:
-            return ckptio.step_dir(self.job, self.step)
+            path = ckptio.step_dir(self.job, self.step)
+            if self.oom_stop and ckptio.is_complete(path):
+                ckptio.update_state(path, oom_stop=True)
+                log.info("Checkpoint %s marked: the run stopped out of GPU memory after it", rel_path(self.job, path))
+            return path
         path = ckptio.save(self.job, self.step, lora_set=self.lora, info=self.info, optimizer=self.optimizer,
                            scheduler=self.scheduler, state=self.trainer_state(),
-                           keep=int(self.cfg.train.keep_checkpoints))
+                           keep=int(self.cfg.train.keep_checkpoints), rng=rng)
         self.saved_step = self.step
         self.status.add_checkpoint(path)
         self.status.update(force=True, checkpoints=self._checkpoint_list())
@@ -819,6 +988,7 @@ class Trainer:
                 why = self.stop_wanted()
                 if why:
                     log.info("%s: stopping after step %d", why, self.step)
+                    self.stop_reason = why
                     self.save()
                     return "stopped"
         return "done"
@@ -868,31 +1038,80 @@ class Trainer:
         return exports
 
     # ---- everything
+    def _ctrl_c_says(self) -> str:
+        """What a first Ctrl+C does now (the handler logs it)."""
+        if self.phase == "training":
+            return "stopping after this step (checkpoint, then export)"
+        if self.phase == "exporting":
+            return "the export finishes first, then the run stops"
+        return f"stopping once {self.phase} is done, before training: nothing will be saved"
+
+    def _stopped_before_training(self) -> dict | None:
+        """At a safe point before the first step: a Ctrl+C or a STOP file since the run began ends it here, state
+        stopped, nothing saved (a resumed run's checkpoint stands). None to go on."""
+        why = self.stop_wanted()
+        if not why:
+            return None
+        kept = f" (the checkpoint step-{self.step} stands)" if self.resumed_from is not None else ""
+        note = f"{why} while {self.phase}: stopped before training, nothing was saved{kept}"
+        log.info("%s", note)
+        self.status.update(stop_reason=note)
+        self.status.finish("stopped")
+        return {"state": "stopped", "step": self.step, "total_steps": self.total, "losses": list(self.losses),
+                "held_out": list(self.held_out),
+                "checkpoint": str(ckptio.step_dir(self.job, self.step)) if self.resumed_from is not None else None,
+                "exports": {}, "kept_blocks": getattr(self.mem, "kept", None), "loss_head": None,
+                "resumed_from": self.resumed_from, "job_dir": str(self.job), "stop_reason": note}
+
     def run(self, *, build=None, resume_ckpt: Path | None = None) -> dict:
-        self.prepare_data(build)
-        self.load_model()
-        if resume_ckpt is not None:
-            self.restore(resume_ckpt)
-            if self.recalibrate:  # keep_blocks auto after a block_swap / vram_limit_gb change (resume_kept)
+        """The whole run (module docstring). A first Ctrl+C anywhere is a clean stop at the next safe point (_CtrlC)."""
+        with _CtrlC(self._ctrl_c_says) as self.ctrl_c:
+            self.phase = "preparing the data"
+            self.prepare_data(build)
+            if (early := self._stopped_before_training()) is not None:
+                return early
+            self.phase = "loading the model"
+            self.load_model()
+            if resume_ckpt is not None:
+                self.restore(resume_ckpt)
+            if (early := self._stopped_before_training()) is not None:
+                return early
+            if resume_ckpt is not None:
+                if self.recalibrate:  # keep_blocks auto after a memory placement change (resume_kept)
+                    self.phase = "calibrating"
+                    self.calibrate_kept()
+            else:
+                self.phase = "calibrating"
                 self.calibrate_kept()
-        else:
-            self.calibrate_kept()
-            if int(self.cfg.train.eval_every or 0) > 0:
-                self.evaluate()  # step 0: the base's held-out loss, the line the training must come down from
-        if self.step >= self.total:
-            log.info("Nothing left to train (step %d of %d)", self.step, self.total)
-            state = "done"
-        else:
-            with _CtrlC() as self.ctrl_c:
+                if (early := self._stopped_before_training()) is not None:
+                    return early
+                if int(self.cfg.train.eval_every or 0) > 0:
+                    self.phase = "measuring the step-0 held-out loss"
+                    self.evaluate()  # step 0: the base's held-out loss, the line the training must come down from
+            if (early := self._stopped_before_training()) is not None:
+                return early
+            if self.step >= self.total:
+                log.info("Nothing left to train (step %d of %d)", self.step, self.total)
+                state = "done"
+            else:
+                self.phase = "training"
                 state = self.train()
-            self.ctrl_c = None
-        loss_head, kept = getattr(self.mem, "loss_head", None), self.mem.kept
-        exports = self.export()
+                if state == "stopped":
+                    self.status.update(stop_reason=f"{self.stop_reason} after step {self.step}")
+            loss_head, kept = getattr(self.mem, "loss_head", None), self.mem.kept
+            self.phase = "exporting"
+            asked_before = self.ctrl_c.requested  # (during the last step: the run had nothing left but the export)
+            exports = self.export()
+            if state == "done" and self.ctrl_c.requested and not asked_before:  # the export finished, then the stop
+                state = "stopped"
+                self.status.update(stop_reason="Ctrl+C during the export (finished first)")
+        self.ctrl_c = None
         self.status.update(loss_head=loss_head)
         self.status.finish(state)
         log.info("Run %s at step %d of %d", state, self.step, self.total)
         return {"state": state, "step": self.step, "total_steps": self.total, "losses": list(self.losses),
-                "held_out": list(self.held_out), "checkpoint": str(ckptio.step_dir(self.job, self.step)),
+                "held_out": list(self.held_out), "held_out_errors": list(self.held_out_errors),
+                "checkpoint": str(ckptio.step_dir(self.job, self.step)),
                 "exports": exports, "kept_blocks": kept, "loss_head": loss_head, "resumed_from": self.resumed_from,
                 "job_dir": str(self.job)}
 
@@ -939,6 +1158,41 @@ def _resume_point(job: Path, cfg) -> tuple[Path, dict]:
     return ckpt, state
 
 
+def check_resume_runtime(ckpt: Path, state: dict, device: torch.device, dtype: torch.dtype) -> None:
+    """Refuse (ResumeRefused) a resume on another kind of device (cuda vs cpu) or in another load dtype than the
+    checkpoint's steps ran with: the base's numerics would change under the LoRA. Another card of the same kind
+    (cuda:1 instead of cuda:0) is fine."""
+    saved_dev, saved_dtype = state.get("device"), state.get("dtype")
+    now_type, now_dtype = torch.device(device).type, str(dtype).replace("torch.", "")
+    saved_type = torch.device(saved_dev).type if saved_dev else None
+    diffs = []
+    if saved_type is not None and saved_type != now_type:
+        diffs.append(f"device {saved_type} ({saved_dev}) -> {now_type} ({device})")
+    if saved_dtype is not None and saved_dtype != now_dtype:
+        diffs.append(f"dtype {saved_dtype} -> {now_dtype}")
+    if diffs:
+        raise ResumeRefused(f"cannot resume from {ckpt.name}: it was trained on {saved_type} in {saved_dtype}, this "
+                            f"run is {now_type} in {now_dtype} ({'; '.join(diffs)}). Resume on the same kind of "
+                            f"device, or start a new run in another job dir.")
+
+
+def check_resume_base(ckpt: Path, state: dict, cfg) -> dict:
+    """The base model's identity now (base_identity), refusing (ResumeRefused) when it differs from the one the
+    checkpoint recorded: the LoRA was trained against those weights. A checkpoint without a record (none is written
+    without one since the base identity was added) is let through with a warning."""
+    now = base_identity(cfg.model)
+    saved = state.get("base")
+    if not saved:
+        log.warning("%s records no base model identity: the model's weights cannot be checked", ckpt.name)
+        return now
+    changes = base_changes(saved, now)
+    if changes:
+        raise ResumeRefused(f"cannot resume from {ckpt.name}: the model weights changed: {'; '.join(changes)} "
+                            f"({cfg.model.path}). Put the original files back, or start a new run in another job "
+                            f"dir.")
+    return now
+
+
 def check_resume_data(ckpt: Path, state: dict, build) -> None:
     if state.get("data_fingerprint") != build.fingerprint:
         counts = ""
@@ -963,10 +1217,12 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
     dev = device if isinstance(device, torch.device) else resolve_device(device)
     dtype = dtype or (torch.bfloat16 if dev.type == "cuda" else torch.float32)
     # refusals first: a refused run leaves the job dir as it was
-    ckpt, state, build = None, None, None
+    ckpt, state, build, base = None, None, None, None
     if resume:
         ckpt, state = _resume_point(job, cfg)
-        log.info("Checking the data against %s", ckpt)
+        check_resume_runtime(ckpt, state, dev, dtype)
+        log.info("Checking the base model and the data against %s", ckpt)
+        base = check_resume_base(ckpt, state, cfg)
         build = prepare.build_data(cfg, prepare.load_tokenizer(cfg.model))
         check_resume_data(ckpt, state, build)
     else:
@@ -984,7 +1240,8 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
         status = StatusWriter(job, cfg.name, 0)
         log.info("RulZ LLM Trainer %s: %s run %s in %s on %s", __version__, "resuming" if resume else "starting",
                  cfg.name, job, dev)
-        trainer = Trainer(cfg, job, status=status, device=dev, dtype=dtype, min_dim=min_dim, on_step=on_step)
+        trainer = Trainer(cfg, job, status=status, device=dev, dtype=dtype, min_dim=min_dim, on_step=on_step,
+                          base=base)
         try:
             return trainer.run(build=build, resume_ckpt=ckpt)
         except _known_errors() as e:  # the message says it all: no traceback

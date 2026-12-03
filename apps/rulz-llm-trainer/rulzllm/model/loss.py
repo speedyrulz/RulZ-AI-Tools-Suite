@@ -17,8 +17,11 @@ per-sample mean (M0 two-copies contract).
   `memory.loss: chunked`, or when Liger cannot run, a chunked cross-entropy: `ce_chunk` tokens at a time, each chunk
   under a non-reentrant checkpoint, so only one chunk's fp32 logits live at a time (M0: chunks above 1,024 tokens ran
   out of memory on a 16 GB card).
-* An lm_head LoRA (untied models only) goes through the wrapped head module in the chunked path; Liger receives the
-  merged weight W + scale * B A (fp32, rounded to the head's dtype once).
+* An lm_head LoRA (untied models only) always takes the chunked path, through the wrapped head's own forward: base
+  logits in the head's dtype plus the fp32 LoRA logits, summed in fp32 and rounded once, chunk by chunk. The weight
+  is never merged (a merged [vocab, hidden] weight would cost several fp32 copies of the head and round the LoRA
+  part before the matmul), and each chunk is checkpointed whenever the hidden states OR the head's factors need a
+  gradient (an lm_head-only adapter on a frozen decoder too).
 """
 from __future__ import annotations
 
@@ -79,6 +82,9 @@ def shifted_labels(labels: torch.Tensor) -> torch.Tensor:
 
 
 def _logits(h: torch.Tensor, head: nn.Module, softcap: float | None, logit_scale: float) -> torch.Tensor:
+    """fp32 logits of the rows h. A LoRA-wrapped head runs its own forward: base logits h W^T in the head's dtype plus
+    the LoRA logits (h A^T) B^T * scale in fp32, summed in fp32 and rounded once (LoraLinear, PEFT's order); the
+    weight is never merged."""
     logits = head(h).float()
     if logit_scale != 1.0:
         logits = logits / logit_scale
@@ -94,12 +100,18 @@ def _chunk_nll(h: torch.Tensor, y: torch.Tensor, head: nn.Module, softcap: float
     return (torch.logsumexp(logits, dim=-1) - logits.gather(-1, y[:, None])[:, 0]).sum()
 
 
+def _head_trains(head: nn.Module) -> bool:
+    return any(p.requires_grad for p in head.parameters())
+
+
 def chunked_ce_sum(h: torch.Tensor, y: torch.Tensor, head: nn.Module, *, chunk: int, softcap: float | None,
                    logit_scale: float) -> torch.Tensor:
-    """Summed CE of rows h [N, H] against targets y [N] (no ignored targets), `chunk` rows at a time, each chunk
-    checkpointed when gradients flow (the backward recomputes one chunk's logits at a time)."""
+    """Summed CE of rows h [N, H] against targets y [N] (no ignored targets), `chunk` rows at a time. Whenever a
+    backward will run through the head (the hidden states need a gradient, or the head carries trainable LoRA
+    factors), each chunk runs under a non-reentrant checkpoint: the backward keeps only the chunk's inputs and
+    recomputes one chunk's logits at a time, never [N, vocab]."""
     total = h.new_zeros((), dtype=torch.float32)
-    grad = torch.is_grad_enabled() and h.requires_grad
+    grad = torch.is_grad_enabled() and (h.requires_grad or _head_trains(head))
     for i in range(0, h.shape[0], chunk):
         hc, yc = h[i:i + chunk], y[i:i + chunk]
         if grad:
@@ -110,24 +122,17 @@ def chunked_ce_sum(h: torch.Tensor, y: torch.Tensor, head: nn.Module, *, chunk: 
     return total
 
 
-def _head_weight(head: nn.Module) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """The weight (and bias) Liger multiplies by: the head's own, or with an lm_head LoRA the merged one."""
-    if isinstance(head, LoraLinear):
-        w = head.base.weight
-        merged = (w.float() + head.delta_weight()).to(w.dtype)
-        return merged, head.base.bias
-    return head.weight, getattr(head, "bias", None)
-
-
 def liger_ce_sum(h: torch.Tensor, y: torch.Tensor, head: nn.Module, *, softcap: float | None,
                  logit_scale: float) -> torch.Tensor:
-    """Liger's fused linear cross-entropy, summed. The logit scale is linear, so it is folded into h."""
+    """Liger's fused linear cross-entropy, summed, on a plain head (no LoRA: an adapted head always takes the
+    chunked path). The logit scale is linear, so it is folded into h."""
     from liger_kernel.transformers.functional import liger_fused_linear_cross_entropy
 
-    w, b = _head_weight(head)
+    if isinstance(head, LoraLinear):
+        raise TypeError("liger_ce_sum takes a plain head; an lm_head LoRA uses the chunked loss")
     hh = h / logit_scale if logit_scale != 1.0 else h
-    return liger_fused_linear_cross_entropy(hh, w, y, bias=b, ignore_index=IGNORE, reduction="sum",
-                                            softcap=softcap).float()
+    return liger_fused_linear_cross_entropy(hh, head.weight, y, bias=getattr(head, "bias", None), ignore_index=IGNORE,
+                                            reduction="sum", softcap=softcap).float()
 
 
 def liger_usable(h: torch.Tensor) -> tuple[bool, str]:
@@ -177,7 +182,7 @@ def loss_sum(model: nn.Module, info, hidden: torch.Tensor, labels: torch.Tensor,
     softcap = getattr(info, "softcap", None)
     scale = float(getattr(info, "logit_scale", 1.0) or 1.0)
     state = getattr(model, "_rulz_memory", None)
-    if mode == "liger":
+    if mode == "liger" and not isinstance(head, LoraLinear):  # an adapted head: chunked, never a merged weight
         ok, why = liger_usable(h)
         if ok:
             try:

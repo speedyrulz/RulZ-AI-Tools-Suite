@@ -66,6 +66,35 @@ def test_tied_model_refuses_head_and_embedding_targets(tiny_tokenizer):
     assert {"lm_head", "model.embed_tokens"} <= set(ls.layers)
 
 
+def test_moe_routers_are_never_adapted(tiny_tokenizer):
+    """Gemma 4's layers.N.router.proj and Qwen3.6's mlp.shared_expert_gate are routing Linears: all-linear skips
+    them, a target list naming them is refused. Their neighbours (the dense MLP, the shared expert, linear attention)
+    are adapted."""
+    from rulzllm.model import inject_lora
+    from rulzllm.model.lora import routing_modules
+
+    from test_model_common import tiny_gemma4_moe, tiny_qwen36
+
+    vocab = len(tiny_tokenizer)
+    gemma = tiny_gemma4_moe(vocab)
+    assert routing_modules(gemma) == {"model.layers.0.router.proj", "model.layers.1.router.proj"}
+    ls = inject_lora(gemma, lora_cfg(), _info(gemma))
+    assert not any("router" in n for n in ls.layers)
+    assert {"model.layers.0.mlp.gate_proj", "model.layers.1.self_attn.q_proj"} <= set(ls.layers)
+    with pytest.raises(ValueError, match="router"):
+        inject_lora(tiny_gemma4_moe(vocab), lora_cfg(targets=["proj"]), _info(gemma))
+
+    qwen = tiny_qwen36(vocab, moe=True)
+    assert routing_modules(qwen) == {f"model.layers.{i}.mlp.shared_expert_gate" for i in range(4)}
+    ls = inject_lora(qwen, lora_cfg(), _info(qwen))
+    assert not any(n.endswith("shared_expert_gate") for n in ls.layers)
+    assert {"model.layers.0.mlp.shared_expert.gate_proj", "model.layers.0.linear_attn.in_proj_qkv",
+            "model.layers.3.self_attn.q_proj"} <= set(ls.layers)
+    with pytest.raises(ValueError, match="shared_expert_gate"):
+        inject_lora(tiny_qwen36(vocab, moe=True), lora_cfg(targets=["q_proj", "shared_expert_gate"]), _info(qwen))
+    assert routing_modules(tiny_qwen36(vocab, moe=False)) == set()
+
+
 def test_lora_starts_as_identity_and_trains(model_dir, tiny_tokenizer):
     """B = 0 at init: the model's outputs are unchanged; one backward gives B a gradient."""
     from rulzllm.model import hidden_states, inject_lora, loss_sum
