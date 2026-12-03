@@ -39,6 +39,15 @@ export function withAssetVersion(url: string, base: string, versions: Record<str
   return v ? `${url}?v=${encodeURIComponent(v)}` : url
 }
 
+/**
+ * The URL filter for a README's links and images. react-markdown's default (`fallback`) keeps only http(s), mailto,
+ * irc and xmpp URLs, so it emptied the src of every README image, which points at the launcher's own
+ * rulz://catalog/ files. An image src there is kept; everything else, links included, goes through the default.
+ */
+export function readmeUrlTransform(url: string, key: string, fallback: (url: string) => string): string {
+  return key === 'src' && url.toLowerCase().startsWith('rulz://catalog/') ? url : fallback(url)
+}
+
 /** GitHub's heading anchors: lower case, punctuation dropped, spaces to dashes, duplicates numbered. */
 export function createSlugger(): (text: string) => string {
   const seen = new Map<string, number>()

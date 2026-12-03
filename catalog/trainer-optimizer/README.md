@@ -4,7 +4,7 @@ A local web app that helps you get a character LoRA right in **RulZ AI Trainer**
 no GPU. It gives you starting settings with the reason for each, reads your finished runs to see what went wrong, and
 can ask an AI assistant on your PC for a second opinion.
 
-> **Status: 0.1.0, never tested with a real training run yet.** The recommendations come from the knowledge base (see
+> **Status: not yet tested with a real training run.** The recommendations come from the knowledge base (see
 > below), not from this app's own experiments. The export, queue and vast.ai steps are unit-tested against the trainer's
 > code paths but have not been used on a real run. Treat the first results as a starting point and tell the app's author
 > what you find.
