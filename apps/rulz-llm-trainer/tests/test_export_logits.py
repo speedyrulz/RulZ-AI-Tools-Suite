@@ -82,7 +82,10 @@ def test_max_topk_gap_ignores_clamped_and_looks_only_at_hf_top_tokens():
     assert L.max_topk_gap(hf, other, k=3) == 0.0
     other[..., 1] += 0.25
     assert L.max_topk_gap(hf, other, k=3) == pytest.approx(0.25)
-    other[..., 0] = np.nan  # clamped by llama.cpp: skipped, not an error
+    other[..., 0] = np.nan  # clamped by llama.cpp at an HF top token: a gap of the clamp, never skipped
+    assert L.max_topk_gap(hf, other, k=3) == L.CLAMP_NATS
+    other[..., 0] = hf[..., 0]
+    other[..., 3] = np.nan  # clamped but outside HF's top 3: irrelevant
     assert L.max_topk_gap(hf, other, k=3) == pytest.approx(0.25)
 
 
@@ -102,3 +105,57 @@ def test_judge_floor_cases():
 
     res = L.judge(g=1e-6, gap=1e-6, effect=1e-3, resolution=2.4e-4)  # adapter effect too small
     assert res["passed"] is False and res["verdict"] == "fail"
+
+
+def _write_logits_file(path, *, n_ctx=4, n_vocab=4, clamp_token=None):
+    """A llama-perplexity --kl-divergence-base file: 1 chunk, one saved position (n_ctx 4: positions 2..2), log-probs
+    uniform over the vocab except `clamp_token`, stored as 0 (= clamped)."""
+    import struct
+
+    nv = 2 * ((n_vocab + 1) // 2) + 4
+    lp = np.full(n_vocab, np.log(1.0 / n_vocab), dtype=np.float32)
+    lo, hi = float(lp.min()) - 1.0, float(lp.max())
+    scale = (hi - lo) / 65535
+    v = np.round((lp - lo) / scale).astype(np.uint16)
+    if clamp_token is not None:
+        v[clamp_token] = 0
+    row = np.zeros(nv, dtype=np.uint16)
+    row[:4] = np.array([scale, lo], dtype=np.float32).view(np.uint16)
+    row[4:4 + n_vocab] = v
+    raw = b"_logits_" + struct.pack("<iii", n_ctx, n_vocab, 1) + np.arange(n_ctx, dtype=np.int32).tobytes()         + row.tobytes()
+    path.write_bytes(raw)
+    return path
+
+
+def test_clamped_hf_top_token_fails_from_a_real_logits_file(tmp_path):
+    ok = L.read_logits_file(_write_logits_file(tmp_path / "ok.bin"))
+    hf = np.full(ok.logp.shape, np.log(0.25), dtype=np.float32)
+    assert L.max_topk_gap(hf, ok.logp) < 1e-3
+    bad = L.read_logits_file(_write_logits_file(tmp_path / "bad.bin", clamp_token=1))
+    assert np.isnan(bad.logp).sum() == 1
+    assert L.max_topk_gap(hf, bad.logp) >= L.CLAMP_NATS  # llama.cpp collapsed one of HF's top tokens: fail
+
+
+class _Done:
+    returncode, stdout, stderr = 0, "", ""
+
+
+def test_run_llama_arguments_and_process_group(tmp_path, monkeypatch):
+    import subprocess
+
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["kw"] = cmd, kw
+        _write_logits_file(__import__("pathlib").Path(cmd[cmd.index("--kl-divergence-base") + 1]))
+        return _Done()
+
+    monkeypatch.setattr(L.subprocess, "run", fake_run)
+    L.run_llama(tmp_path / "llama-perplexity.exe", tmp_path / "b.gguf", tmp_path / "a.gguf", "text", n_ctx=4,
+                chunks=1, threads=1)
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("-ngl") + 1] == "0" and cmd[cmd.index("--device") + 1] == "none"
+    assert cmd[cmd.index("-fa") + 1] == "off" and "--lora" in cmd
+    assert seen["kw"]["env"]["CUDA_VISIBLE_DEVICES"] == "-1"
+    flag = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP")         and __import__("sys").platform == "win32" else {"start_new_session": True}
+    assert {k: seen["kw"][k] for k in flag} == flag

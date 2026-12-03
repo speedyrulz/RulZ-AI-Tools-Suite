@@ -207,7 +207,7 @@ def to_dict(cfg: RunConfig) -> dict:
 # what is recomputed, not what a step computes, so a resume may change them (the out-of-memory advice relies on it).
 # memory.loss (liger vs chunked) and ce_chunk stay in: they change the arithmetic of the loss.
 _NOT_TRAINING = {"name", "output_dir", "export", ("train", "eval_every"), ("train", "save_every"),
-                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("memory", "block_swap"),
+                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("memory", "block_swap"),
                  ("memory", "keep_blocks"), ("memory", "activation_offload"), ("memory", "tile_mlp"),
                  ("memory", "vram_limit_gb")}
 
@@ -229,7 +229,8 @@ def training_hash(cfg: RunConfig) -> str:
     """sha256 of the training-relevant config; a resume with another hash is refused.
 
     The data files' paths are left out: the data fingerprint (rulzllm.data) already covers their content, so the same
-    data in another folder (copied to a rental, say) resumes, and changed data never does."""
+    data in another folder (copied to a rental, say) resumes, and changed data never does. model.path is left out for
+    the same reason: the trainer's base identity check compares the model's config and weights by sha256."""
     d = to_dict(cfg)
     for k in list(d):
         if k in _NOT_TRAINING:

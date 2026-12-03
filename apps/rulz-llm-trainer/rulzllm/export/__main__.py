@@ -19,10 +19,12 @@ from .gguf import ExportError, to_gguf, unique_path
 
 
 def _latest_step(job_dir: Path) -> int:
+    """The highest step-N folder that is complete (trainer_state.json is written last); an unfinished newer one is
+    skipped in favour of the next older."""
     steps = [int(m.group(1)) for p in (job_dir / "checkpoints").glob("step-*")
-             if (m := re.fullmatch(r"step-(\d+)", p.name))]
+             if (m := re.fullmatch(r"step-(\d+)", p.name)) and (p / "trainer_state.json").is_file()]
     if not steps:
-        raise ExportError(f"no checkpoints/step-N folder in {job_dir}")
+        raise ExportError(f"no complete checkpoints/step-N folder (with trainer_state.json) in {job_dir}")
     return max(steps)
 
 
@@ -113,7 +115,9 @@ def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool
 
             check = logits_check(base, peft_out, gguf, llama_cpp_dir=cfg.export.llama_cpp_dir,
                                  cache_dir=cache_dir, appdata=appdata, log=log)
-            (out_dir / "logits_check.json").write_text(json.dumps(check, indent=2) + "\n", encoding="utf-8")
+            record = json.dumps(check, indent=2) + "\n"
+            (out_dir / f"logits_check-{step_tag}.json").write_text(record, encoding="utf-8")
+            (out_dir / "logits_check.json").write_text(record, encoding="utf-8")  # copy of the latest
             result["logits_check"] = check
             log(f"export: logits check {'PASSED' if check['passed'] else 'FAILED'} "
                 f"(gap {check['gap']:.2e}, G {check['G']:.2e}, effect {check['effect']:.2e})")

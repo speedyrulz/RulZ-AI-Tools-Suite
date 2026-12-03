@@ -153,6 +153,44 @@ def test_refuses_non_peft_folder(tmp_path, tiny_model_dir):
 # ---------------------------------------------------------------------------------------------------------------
 
 
+def test_refuses_lora_bias(tiny_model_dir, tmp_path, no_converter):
+    peft = make_peft_adapter(tiny_model_dir, tmp_path / "lb")
+    edit_adapter_config(peft, lora_bias=True)
+    with pytest.raises(ExportRefused, match="lora_bias"):
+        to_gguf(peft, tiny_model_dir, tmp_path / "o.gguf", llama_cpp_dir=write_fake_llama(tmp_path / "ll"))
+    # a bias tensor alone (config says nothing) is refused too
+    from safetensors.torch import load_file, save_file
+
+    peft2 = make_peft_adapter(tiny_model_dir, tmp_path / "lb2")
+    f = peft2 / "adapter_model.safetensors"
+    t = load_file(str(f))
+    k = next(k for k in t if ".lora_B." in k)
+    t[k.replace("lora_B.weight", "lora_B.bias")] = torch.zeros(t[k].shape[0])
+    save_file(t, str(f), metadata={"format": "pt"})
+    with pytest.raises(ExportRefused, match="bias"):
+        to_gguf(peft2, tiny_model_dir, tmp_path / "o.gguf", llama_cpp_dir=write_fake_llama(tmp_path / "ll"))
+
+
+def test_converter_runs_in_its_own_process_group(tiny_model_dir, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    seen = {}
+    real_run = subprocess.run
+
+    def spy(cmd, **kw):
+        seen.update(kw)
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(G.subprocess, "run", spy)
+    peft = make_peft_adapter(tiny_model_dir, tmp_path / "peft")
+    to_gguf(peft, tiny_model_dir, tmp_path / "a.gguf", llama_cpp_dir=write_fake_llama(tmp_path / "ll"))
+    if sys.platform == "win32":
+        assert seen["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        assert seen["start_new_session"] is True
+
+
 def test_unique_path(tmp_path):
     p = tmp_path / "a.gguf"
     assert unique_path(p) == p

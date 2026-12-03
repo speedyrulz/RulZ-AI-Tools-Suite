@@ -61,7 +61,7 @@ def encode_conversation(tokenizer, messages: list[dict], tools: list | None, *, 
     """Render, fit and label one conversation (see the module docstring for the three long-session modes)."""
     if long_sessions not in LONG_SESSIONS:
         raise ValueError(f"long_sessions must be one of {', '.join(LONG_SESSIONS)}, not {long_sessions!r}")
-    r = Renderer(tokenizer, messages, tools)
+    r = Renderer(tokenizer, messages, tools, cache_limit=2 * max_tokens)
     try:
         full = r.render(len(messages))
     except TemplateError as e:
@@ -76,26 +76,49 @@ def encode_conversation(tokenizer, messages: list[dict], tools: list | None, *, 
     return _middle(tokenizer, messages, tools, full, total, max_tokens)
 
 
-def _finish(ids: list[int], lab: Labelled, cut: str | None, full_length: int, total: int,
+def _finish(ids, lab: Labelled, cut: str | None, full_length: int, total: int,
             cut_off: int) -> Encoded | Refusal:
     if lab.n_trained == 0:
         return Refusal(refusal_reason(lab), full_length)
-    return Encoded(input_ids=ids, labels=lab.labels, n_trained=lab.n_trained, cut=cut, full_length=full_length,
+    return Encoded(input_ids=list(ids), labels=lab.labels, n_trained=lab.n_trained, cut=cut, full_length=full_length,
                    turns_total=total, turns_trained=lab.turns_trained, turns_unstable=lab.turns_unstable,
                    turns_cut_off=cut_off)
 
 
-def _cut(r: Renderer, full: list[int], total: int, max_tokens: int) -> Encoded | Refusal:
-    """End at the last assistant turn whose own render (messages up to and including it) fits. Every turn's end is
-    measured, not only until the first one that overflows: a template that drops earlier reasoning once a later user
-    message follows can make a longer prefix render shorter."""
+CUT_LOOKAHEAD = 3  # assistant turns measured past the limit before `cut` stops looking for one that fits again
+
+
+def _cut(r: Renderer, full, total: int, max_tokens: int) -> Encoded | Refusal:
+    """End at the last assistant turn whose own render (messages up to and including it) fits.
+
+    The turns' ends are measured in order and the scan stops once CUT_LOOKAHEAD turns in a row have overflowed (none
+    shorter than the render before it) AND the overshoot is larger than the largest growth one turn has added so far
+    in this conversation. Why that is safe: a render after an overflow can only fit again if the template renders a
+    longer conversation shorter (Qwen3 drops earlier turns' reasoning once a new user message follows). A shrink
+    shows as a render shorter than the one before; it restarts the look-ahead, so a template that keeps shrinking
+    keeps being followed. Past the stop, a later turn could fit only through a shrink bigger than any turn of this
+    conversation added and after several turns without one. If that ever happens, the cut ends at an earlier turn:
+    a shorter sample, still rendered and labelled under the template rule, never a wrong one. Without the stop, a
+    100k-token session at a 16k limit would render every long prefix up to its end (quadratic in turns x length)."""
     last = None
+    prev_len = None
+    longest_step = 0
+    over = 0  # turns measured since the last one that fit or shrank, all over the limit
     for i in r.assistant_indices():
         try:
-            if len(r.render(i + 1)) <= max_tokens:
-                last = i
+            n = len(r.render(i + 1))
         except TemplateError:
             continue
+        shrank = prev_len is not None and n < prev_len
+        if prev_len is not None:
+            longest_step = max(longest_step, n - prev_len)
+        prev_len = n
+        if n <= max_tokens:
+            last, over = i, 0
+            continue
+        over = 0 if shrank else over + 1
+        if over >= CUT_LOOKAHEAD and n - max_tokens > longest_step:
+            break
     if last is None:
         return Refusal(REFUSE_LONG_FIRST_TURN, len(full))
     ids = r.render(last + 1)
@@ -120,7 +143,7 @@ def turn_units(messages: list[dict]) -> tuple[int, list[list[int]]]:
     return head, units
 
 
-def _middle(tokenizer, messages: list[dict], tools: list | None, full: list[int], total: int,
+def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: int,
             max_tokens: int) -> Encoded | Refusal:
     """Keep the head and the most trailing units that fit and still give a trainable turn.
 
@@ -135,7 +158,7 @@ def _middle(tokenizer, messages: list[dict], tools: list | None, full: list[int]
     refusal = Refusal(REFUSE_LONG_MIDDLE, len(full))
     for k in range(len(units) - 1, 0, -1):  # all units is the whole conversation, which does not fit
         msgs = [messages[i] for i in list(range(head)) + [i for u in units[len(units) - k:] for i in u]]
-        r = Renderer(tokenizer, msgs, tools)
+        r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens)
         try:
             ids = r.render(len(msgs))
         except TemplateError:

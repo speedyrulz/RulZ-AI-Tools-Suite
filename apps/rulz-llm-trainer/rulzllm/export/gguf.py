@@ -155,13 +155,21 @@ def _env() -> dict:
     return env
 
 
+def own_process_group() -> dict:
+    """subprocess.run kwargs that start the child in its own process group, so a console Ctrl+C aimed at the trainer
+    does not kill an export that must finish first (Windows: CREATE_NEW_PROCESS_GROUP, POSIX: a new session)."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
 def _run_converter(cmd: list[str], part: Path, final: Path, what: str, timeout: int) -> Path:
     """Run `cmd` writing `part`; on success rename it to `final`, else delete it and raise with the log tail."""
     if part.exists():
         part.unlink()
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=_env(),
-                           timeout=timeout)
+                           timeout=timeout, **own_process_group())
     except subprocess.TimeoutExpired as e:
         part.unlink(missing_ok=True)
         raise ExportError(f"{what}: the converter did not finish within {timeout} s") from e
@@ -230,6 +238,9 @@ def check_adapter(peft_dir: str | os.PathLike, base_path: str | os.PathLike) -> 
         raise ExportRefused("This adapter is rsLoRA (use_rslora: true). The converter ignores that flag and writes "
                             "an adapter that is wrong by several nats. Fold the rsLoRA scale into lora_B and save "
                             "it as plain LoRA first (save_peft does this).")
+    if cfg.get("lora_bias"):
+        raise ExportRefused("This adapter has LoRA bias terms (lora_bias: true); the llama.cpp converter cannot "
+                            "write them. Train without lora_bias.")
     if cfg.get("alpha_pattern"):
         raise ExportRefused("This adapter has an alpha_pattern; the llama.cpp converter ignores it and would scale "
                             "some layers wrongly. Fold the per-layer scale into lora_B first.")
@@ -241,6 +252,10 @@ def check_adapter(peft_dir: str | os.PathLike, base_path: str | os.PathLike) -> 
         raise ExportRefused("The adapter targets lm_head or the embedding, but this base ties them together "
                             "(tie_word_embeddings). llama.cpp refuses or crashes on such an adapter. Train without "
                             "those targets.")
+    bias = [k for k in keys if k.endswith(".bias")]
+    if bias:
+        raise ExportRefused(f"The adapter holds bias tensors (for example {bias[0]!r}); the llama.cpp converter "
+                            f"cannot write them. Train without lora_bias.")
     strange = [k for k in keys if ".lora_A." not in k and ".lora_B." not in k]
     if strange:
         raise ExportRefused("The adapter holds tensors that are not LoRA factors (for example "
