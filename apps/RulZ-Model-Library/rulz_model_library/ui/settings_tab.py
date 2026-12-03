@@ -1,0 +1,259 @@
+"""Settings tab: folders to scan, WSL distro, hashing & Civitai options, and theme."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from nicegui import ui
+
+from .common import notify_error, notify_ok
+from .theme import PageLook
+
+
+class SettingsTab:
+    """Manages Library settings through the Library service API."""
+
+    def __init__(self, library: Any, look: PageLook, on_roots_changed: Callable[[], None] | None = None) -> None:
+        self.library = library
+        self.look = look
+        self.on_roots_changed = on_roots_changed
+
+        self._roots_box: Any = None
+        self._side_select: Any = None
+        self._path_input: Any = None
+        self._label_input: Any = None
+        self._distro_select: Any = None
+        self._hash_auto_switch: Any = None
+        self._civitai_auto_switch: Any = None
+        self._theme_toggle: Any = None
+        self._syncing_theme = False
+
+    def build(self) -> None:
+        settings = self.library.settings()
+        distros = self.library.wsl_distros() or []
+
+        with ui.column().classes('w-full max-w-[920px] gap-4'):
+            # Folders (roots)
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
+                    with ui.row().classes('items-center gap-2'):
+                        ui.icon('folder').classes('rz-sec-icon')
+                        with ui.column().classes('gap-0'):
+                            ui.label('Folders to scan').classes('rz-title')
+                            ui.label('Removing or turning off a folder only updates the library index. Files on disk are never touched.') \
+                                .classes('text-xs rulz-muted')
+                    ui.button('Detect folders', icon='radar', on_click=self._detect_folders) \
+                        .props('outline dense no-caps color=primary')
+
+                self._roots_box = ui.column().classes('w-full gap-2')
+
+                ui.separator()
+                ui.label('Add folder').classes('text-sm font-semibold')
+                with ui.row().classes('w-full items-end flex-wrap gap-2'):
+                    self._side_select = ui.select(
+                        options={'win': 'Windows', 'wsl': 'WSL'},
+                        value='win',
+                        label='Side',
+                    ).props('dense outlined options-dense').classes('w-32')
+                    self._path_input = ui.input(
+                        label='Folder path',
+                        placeholder=r'C:\LLM or /home/user/ComfyUI/models',
+                    ).props('dense outlined').classes('flex-1 min-w-[260px] rulz-mono')
+                    self._label_input = ui.input(
+                        label='Label (optional)',
+                        placeholder='My models',
+                    ).props('dense outlined').classes('w-48')
+                    ui.button('Add folder', icon='add', on_click=self._add_folder) \
+                        .props('unelevated dense no-caps color=primary')
+
+            # WSL distro
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('terminal').classes('rz-sec-icon')
+                    with ui.column().classes('gap-0'):
+                        ui.label('WSL distro').classes('rz-title')
+                        ui.label('Distro used to scan and hash WSL folders. Auto-detect picks the distro holding ComfyUI, or the default distro.') \
+                            .classes('text-xs rulz-muted')
+                distro_options = {'': 'Auto-detect'}
+                for d in distros:
+                    distro_options[d] = d
+                current_distro = settings.wsl_distro if settings.wsl_distro in distro_options else ''
+                self._distro_select = ui.select(
+                    options=distro_options,
+                    value=current_distro,
+                    label='WSL distribution',
+                    on_change=lambda e: self._save_wsl_distro(e.value or ''),
+                ).props('dense outlined options-dense').classes('w-72')
+
+            # Hashing & Civitai
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('fingerprint').classes('rz-sec-icon')
+                    ui.label('Hashing and Civitai').classes('rz-title')
+
+                self._hash_auto_switch = ui.switch(
+                    'Hash new or changed files automatically after each scan',
+                    value=bool(settings.hash_auto),
+                    on_change=lambda e: self._save_bool('hash_auto', bool(e.value)),
+                )
+                self._civitai_auto_switch = ui.switch(
+                    'Look up hashed files on Civitai automatically',
+                    value=bool(settings.civitai_auto),
+                    on_change=lambda e: self._save_bool('civitai_auto', bool(e.value)),
+                )
+                ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
+
+                with ui.row().classes('items-center gap-2 pt-1'):
+                    ui.button(
+                        'Look up all hashed files on Civitai',
+                        icon='travel_explore',
+                        on_click=self._civitai_lookup_all,
+                    ).props('outline dense no-caps color=primary')
+
+            # Appearance
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('palette').classes('rz-sec-icon')
+                    ui.label('Appearance').classes('rz-title')
+
+                self._theme_toggle = ui.toggle(
+                    {'dark': 'Dark', 'light': 'Light'},
+                    value='dark' if self.look.dark else 'light',
+                    on_change=lambda e: self._on_theme_toggle(e.value),
+                ).props('unelevated no-caps')
+                self.look.on_change(self._on_look_changed)
+
+        self.refresh()
+
+    def refresh(self) -> None:
+        if self._roots_box is None:
+            return
+        roots = self.library.roots() or []
+        self._roots_box.clear()
+        with self._roots_box:
+            if not roots:
+                ui.label('No folders configured yet. Click Detect folders or add one below.') \
+                    .classes('text-sm rulz-muted py-2')
+                return
+
+            for root in roots:
+                with ui.card().classes('w-full rulz-card rz-subcard p-3'):
+                    with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                        with ui.row().classes('items-center gap-3 min-w-0 flex-1'):
+                            ui.switch(
+                                value=bool(root.enabled),
+                                on_change=lambda e, rid=root.id: self._toggle_root(rid, bool(e.value)),
+                            ).props('dense')
+                            with ui.column().classes('gap-0 min-w-0 flex-1'):
+                                with ui.row().classes('items-center gap-2 flex-wrap'):
+                                    ui.label(root.label).classes('text-sm font-medium')
+                                    ui.label('WSL' if root.side == 'wsl' else 'Windows').classes('rz-badge rz-muted')
+                                    ui.label(root.kind).classes('rz-badge rz-muted')
+                                    if not root.detected:
+                                        ui.label('Added').classes('rz-badge rz-accent')
+                                ui.label(root.path).classes('text-xs rulz-mono rulz-muted break-all')
+
+                        ui.button(
+                            'Remove',
+                            icon='delete_outline',
+                            on_click=lambda _=None, rid=root.id: self._remove_root(rid),
+                            color=None,
+                        ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
+
+    def _toggle_root(self, root_id: str, enabled: bool) -> None:
+        s = self.library.settings()
+        if not s.roots:
+            s.roots = list(self.library.roots())
+        for r in s.roots:
+            if r.id == root_id:
+                r.enabled = enabled
+                break
+        self.library.save_settings(s)
+        if self.on_roots_changed:
+            self.on_roots_changed()
+
+    def _add_folder(self) -> None:
+        side = self._side_select.value if self._side_select is not None else 'win'
+        path = (self._path_input.value or '').strip() if self._path_input is not None else ''
+        label = (self._label_input.value or '').strip() if self._label_input is not None else ''
+        if not path:
+            notify_error('Enter a folder path to add.')
+            return
+        try:
+            added = self.library.add_root(side, path, label)
+            if self._path_input is not None:
+                self._path_input.value = ''
+            if self._label_input is not None:
+                self._label_input.value = ''
+            notify_ok(f'Added folder: {added.label}')
+            self.refresh()
+            if self.on_roots_changed:
+                self.on_roots_changed()
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not add folder: {exc}')
+
+    def _remove_root(self, root_id: str) -> None:
+        try:
+            self.library.remove_root(root_id)
+            notify_ok('Folder removed from the library index.')
+            self.refresh()
+            if self.on_roots_changed:
+                self.on_roots_changed()
+        except Exception as exc:
+            notify_error(f'Could not remove folder: {exc}')
+
+    def _detect_folders(self) -> None:
+        try:
+            detected = self.library.detect_roots() or []
+            existing = self.library.roots() or []
+            existing_keys = {(r.side, r.path.lower()) for r in existing}
+            new_roots = [r for r in detected if (r.side, r.path.lower()) not in existing_keys]
+            if not new_roots:
+                notify_ok('No new folders found.')
+                return
+            s = self.library.settings()
+            if not s.roots:
+                s.roots = list(existing)
+            s.roots.extend(new_roots)
+            self.library.save_settings(s)
+            notify_ok(f'Added {len(new_roots)} detected folder(s).')
+            self.refresh()
+            if self.on_roots_changed:
+                self.on_roots_changed()
+        except Exception as exc:
+            notify_error(f'Folder detection failed: {exc}')
+
+    def _save_wsl_distro(self, distro: str) -> None:
+        s = self.library.settings()
+        s.wsl_distro = distro
+        self.library.save_settings(s)
+        notify_ok('WSL distro saved.')
+
+    def _save_bool(self, field: str, value: bool) -> None:
+        s = self.library.settings()
+        setattr(s, field, value)
+        self.library.save_settings(s)
+
+    def _civitai_lookup_all(self) -> None:
+        try:
+            self.library.civitai_lookup_all()
+            notify_ok('Started Civitai lookup in the background.')
+        except Exception as exc:
+            notify_error(f'Could not start Civitai lookup: {exc}')
+
+    def _on_theme_toggle(self, value: str | None) -> None:
+        if self._syncing_theme:
+            return
+        self.look.set_dark(value != 'light')
+
+    def _on_look_changed(self, dark: bool) -> None:
+        if self._theme_toggle is None:
+            return
+        self._syncing_theme = True
+        try:
+            self._theme_toggle.set_value('dark' if dark else 'light')
+        finally:
+            self._syncing_theme = False

@@ -35,6 +35,7 @@ click, keep it updated, and launch it, all from a single black-and-red window (o
 | [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | Starts and stops ComfyUI servers that run inside WSL: one saved configuration per server (GPU, port, options, environment), several at once, with live logs and GPU memory | Portable release zip |
 | [RulZ Model Merger](apps/rulz-model-merger) | Merges checkpoints and LoRAs through ComfyUI and compares mixes in sample grids. Version 0.1 sets up the connection: its own ComfyUI in WSL on a GPU you pick, or any running server | Installer |
 | [RulZ Huggingface Manager](apps/RulZ-Huggingface-Manager) | Manages your Hugging Face models, datasets, spaces and buckets: browse, upload, download, move, copy and rename files from one page, and send models straight to a vast.ai instance | From source (venv) |
+| [RulZ Model Library](apps/RulZ-Model-Library) | Lists the model files on this PC (ComfyUI in WSL, RulZ AI Trainer outputs, LLM Suite, the Hugging Face cache, your own folders) with their training details, finds duplicates and damaged copies by hash, names files from Civitai and links LoRAs to their training run. Version 0.1 only reads files | From source (venv) |
 
 ## Using the launcher
 
@@ -107,12 +108,12 @@ Push app tags one at a time: GitHub starts no workflow for any of them when more
 
 GitHub Actions (`.github/workflows/apps.yml`) builds it and publishes the release here, where the launcher picks it
 up. The tag prefixes are `rulz-trainer-v`, `image-organizer-v`, `image-tournament-v`, `llm-suite-v`, `coding-agent-v`,
-`music-trainer-v`, `training-captioner-v`, `clip-extractor-v`, `rulz-image-crawler-v`, `image-preparer-v`, `image-grid-v`, `hf-manager-v`, `trainer-optimizer-v`, `comfyui-launcher-v` and `model-merger-v`; launcher releases keep plain `v1.2.3` tags and the *Latest* badge.
+`music-trainer-v`, `training-captioner-v`, `clip-extractor-v`, `rulz-image-crawler-v`, `image-preparer-v`, `image-grid-v`, `hf-manager-v`, `trainer-optimizer-v`, `comfyui-launcher-v`, `model-merger-v` and `model-library-v`; launcher releases keep plain `v1.2.3` tags and the *Latest* badge.
 Pushes and pull requests build every app whose folder changed, so a broken build shows up before it's tagged.
 
 **Apps installed from source** (RulZ AI Trainer, RulZ Music Trainer, RulZ AI Trainer Optimizer, Rulz Training Captioner,
-RulZ Image Crawler, RulZ Image Preparer, RulZ Huggingface Manager) are cloned from a branch that holds just their folder:
-`app/rulz-trainer`, `app/music-trainer`, `app/trainer-optimizer`, `app/training-captioner`, `app/rulz-image-crawler`, `app/image-preparer` and `app/hf-manager`, rebuilt from `main` on every change by
+RulZ Image Crawler, RulZ Image Preparer, RulZ Huggingface Manager, RulZ Model Library) are cloned from a branch that holds just their folder:
+`app/rulz-trainer`, `app/music-trainer`, `app/trainer-optimizer`, `app/training-captioner`, `app/rulz-image-crawler`, `app/image-preparer`, `app/hf-manager` and `app/model-library`, rebuilt from `main` on every change by
 `.github/workflows/app-branches.yml`. The branch continues the app's old repository commit for commit, so copies
 cloned from there update with a fast-forward (the launcher switches them over on their next update). Image Crawler,
 Image Preparer, Huggingface Manager and Trainer Optimizer had no repository of their own, so their branches start at their import into the suite. A tag for a source app publishes a

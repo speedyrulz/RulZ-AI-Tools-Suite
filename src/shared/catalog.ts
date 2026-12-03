@@ -141,6 +141,46 @@ export const CATALOG: CatalogApp[] = [
     ]
   },
   {
+    id: 'model-library',
+    name: 'RulZ Model Library',
+    tagline: 'Every model file on this PC in one table, with duplicates and damaged copies',
+    description:
+      'Lists the checkpoints, LoRAs, VAEs, text encoders and GGUF models on this PC: your ComfyUI models folder in ' +
+      'WSL, RulZ AI Trainer outputs, the LLM Suite models folder, the Hugging Face cache and any folder you add. ' +
+      'It reads the training details stored in each file, hashes them in the background to find duplicates and ' +
+      'damaged copies, names files from Civitai and the Hugging Face cache, and links each LoRA to the RulZ AI ' +
+      'Trainer run that made it. This version only reads your files; rename, move and delete come next.',
+    category: 'AI Training',
+    repo: SUITE_REPO,
+    path: 'apps/RulZ-Model-Library',
+    tagPrefix: 'model-library-v',
+    branch: 'app/model-library',
+    install: {
+      kind: 'source',
+      setup: [
+        { label: 'Creating the Python environment', run: ['python', '-m', 'venv', '.venv'] },
+        {
+          label: 'Installing NiceGUI',
+          run: ['.venv\\Scripts\\python.exe', '-m', 'pip', 'install', '-r', 'requirements.txt']
+        }
+      ]
+    },
+    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    requirements: [
+      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
+    folderName: 'RulZ Model Library',
+    notes: [
+      'Setup installs NiceGUI. The app needs no GPU.',
+      'Launch opens a console window and the app in your browser at http://localhost:8785. Closing the console stops it.',
+      'Folders in WSL are read by a small helper that runs inside the distro with its own python3, which is much faster than reading them from Windows.',
+      'Civitai lookups send only the file’s SHA-256, and only when you ask or turn on automatic lookup.',
+      'Settings and the index are kept in %APPDATA%\\RulZ-Model-Library, separate from the program.'
+    ],
+    highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run']
+  },
+  {
     id: 'image-organizer',
     name: 'RulZ Image Organizer',
     tagline: 'Finds and groups the faces in your photo library, fully offline',

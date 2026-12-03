@@ -133,6 +133,9 @@ APPS = {
     # Lucide merge: two white strands joining, red arrowhead.
     "model-merger": ("RulZ Model Merger", "merge", [
         p("M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22", W), p("m20 22-5-5", W), p("m8 6 4-4 4 4", R)], (0, 0)),
+    # Lucide library: three white books standing, the red one leaning.
+    "model-library": ("RulZ Model Library", "library", [
+        p("M4 4v16", W), p("M8 8v12", W), p("M12 6v14", W), p("m16 6 4 14", R)], (0, 0)),
 }
 
 
@@ -280,6 +283,9 @@ INSTALL = [
     ("comfyui-launcher", "RulZ-ComfyUI-Launcher/rulz_comfy_launcher/assets/icon.ico", "ico", ICO_SIZES),
     ("model-merger", "rulz-model-merger/build/icon.png", "png", 1024),
     ("model-merger", "rulz-model-merger/build/icon.ico", "ico", ICO_SIZES),
+    ("model-library", "RulZ-Model-Library/assets/icon.png", "png", 256),
+    ("model-library", "RulZ-Model-Library/assets/icon.ico", "ico", ICO_SIZES),
+    ("model-library", "RulZ-Model-Library/rulz_model_library/static/icon.png", "favicon", 64),
 ] + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))
