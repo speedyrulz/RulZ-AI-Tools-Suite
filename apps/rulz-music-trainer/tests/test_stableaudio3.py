@@ -525,6 +525,45 @@ def test_render_writes_a_wav_with_the_base_sampler(tmp_path):
     assert sr == st.SAMPLE_RATE and data.shape == (st.SAMPLE_RATE, 2)
 
 
+def test_render_captions_are_encoded_once_and_the_text_encoder_loads_only_for_new_ones(tmp_path, monkeypatch):
+    """A probe set renders once per seed and again at every probe step with the same captions: the text encoder used
+    to be loaded (and freed) for every one of those calls. Now each caption is encoded once, the encoder is loaded
+    only for a caption not seen before and freed before the songs render, and the renders are unchanged."""
+    stage, _, _ = make_stage()
+    nets = stage.load_trainable({})
+    prompts = [{"name": "a", "caption": "lofi"}, {"name": "b", "caption": "jazz"}, {"name": "c", "caption": "lofi"}]
+    reference = stage.adapted_wave(nets["dit"], "jazz", 1.0, 3, 2, 3.0, torch.device("cpu"))
+    stage._render_prompts.clear()
+
+    loads, encoded = [], []
+    real_load = stage._tokenizer_and_text_encoder
+    real_encode = stage.encode_prompts
+    tokenizer, encoder = FakeTokenizer(), FakeEncoder()
+    encoder.load_state_dict(stage._text_encoder.state_dict())
+
+    def load(device):  # a stage on real files loads the encoder again after it was freed
+        if stage._text_encoder is None:
+            loads.append(1)
+            stage._tokenizer, stage._text_encoder = tokenizer, encoder
+        return real_load(device)
+
+    monkeypatch.setattr(stage, "_tokenizer_and_text_encoder", load)
+    monkeypatch.setattr(stage, "encode_prompts", lambda p, d=None: (encoded.extend(p), real_encode(p, d))[1])
+    monkeypatch.setattr(stage, "_reloadable", lambda: True)
+    stage._text_encoder = stage._tokenizer = None
+
+    for step in (0, 10):
+        for seed in (1, 2, 3):
+            stage.render_all(nets, prompts, 1.0, seed, 2, 3.0, tmp_path, step)
+            assert stage._text_encoder is None  # freed again after each set
+    assert sorted(encoded) == ["jazz", "lofi"]  # each caption once over 6 render sets
+    assert len(loads) == 1
+    stage.render_all(nets, [{"name": "d", "caption": "new"}], 1.0, 1, 2, 3.0, tmp_path, 20)
+    assert len(loads) == 2 and encoded[-1] == "new"
+    again = stage.adapted_wave(nets["dit"], "jazz", 1.0, 3, 2, 3.0, torch.device("cpu"))
+    assert torch.equal(again, reference)
+
+
 # ---- the whole run through train.run (encode, train, render, export, Keep via the CLI)
 
 def _songs(folder: Path, n: int = 3) -> Path:
