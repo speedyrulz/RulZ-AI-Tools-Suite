@@ -11,11 +11,15 @@ it or after 30 days (you choose the number in **Settings**). Hugging Face cache 
 Part of the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite): the easiest way to install it is
 through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Library).
 
-![The library: every model file with its kind, base model, hash state and training run](docs/screenshots/01-library.png)
+![The library: every model file with its kind, base model, hash state and training run, and Rename, Move and Delete for the selected file](docs/screenshots/01-library.png)
 
-| Duplicates | Problems | Settings |
+| Move | Holding | Duplicates |
 | --- | --- | --- |
-| ![Duplicates](docs/screenshots/02-duplicates.png) | ![Problems](docs/screenshots/03-problems.png) | ![Settings](docs/screenshots/04-settings.png) |
+| ![Move a file to another source](docs/screenshots/06-move.png) | ![Holding: deleted files wait here until restored or emptied](docs/screenshots/05-holding.png) | ![Duplicates](docs/screenshots/02-duplicates.png) |
+
+| Problems | Settings |
+| --- | --- |
+| ![Problems](docs/screenshots/03-problems.png) | ![Settings](docs/screenshots/04-settings.png) |
 
 ## Quick start
 
