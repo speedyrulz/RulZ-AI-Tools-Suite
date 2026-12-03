@@ -1480,3 +1480,93 @@ def test_the_send_event_kinds_are_known():
                  "instance_destroyed_after_run"):
         assert kind in fleet_module.EVENT_KINDS
     assert "send_failed" in fleet_module.WAIT_KINDS and "send_started" not in fleet_module.WAIT_KINDS
+
+
+# ---------------------------------------------------------------- Hugging Face zip datasets (rulztrainer.hfzip)
+
+ZIP_SHA = "ab" * 32
+
+
+@pytest.fixture
+def zips(tmp_path, monkeypatch):
+    """A datasets folder with two zip sources: "anna" unpacked here as it came, "bea" not downloaded here."""
+    from rulztrainer import hfzip
+
+    root = tmp_path / "app" / "datasets"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(hfzip, "PASSWORDS", tmp_path / "home" / "zip_passwords.json")
+    monkeypatch.setattr(fleet_module, "HF_DATASETS", root)
+    for name in ("anna", "bea"):
+        hfzip.add_source(f"hf://datasets/me/sets/{name}.zip", name, "pw", root=root, check=False)
+        hfzip._update(root, name, size=100, sha256=ZIP_SHA, commit="c" * 40)
+    (root / "anna").mkdir()
+    (root / "anna" / "1.png").write_bytes(b"x")
+    hfzip._update(root, "anna", unzipped={"sha256": ZIP_SHA, "digest": hfzip.folder_digest(root / "anna")})
+    return root
+
+
+def test_a_zip_dataset_not_on_this_pc_is_refused_with_what_to_do(world, zips):
+    for config, push in (({"dataset_dir": str(zips / "bea"), "steps": 5}, []),  # its full path here: never readable there
+                         ({"dataset_dir": "datasets/bea", "steps": 5}, [zips / "bea"])):  # sent: nothing to send
+        with pytest.raises(Refused) as e:
+            world.fleet.plan("q", config, push=push)
+        assert str(e.value) == ("bea is a Hugging Face zip dataset: send this run with Send to vast.ai, or Download "
+                                "it here first.")
+    with pytest.raises(Refused, match="bea is a Hugging Face zip dataset"):  # a split race goes through plan too
+        world.fleet.plan("r", dict(RACE, dataset_dir=str(zips / "bea")), split=2)
+
+
+def test_a_zip_dataset_here_as_it_was_unpacked_is_sent_as_an_ordinary_folder(world, zips):
+    entry = world.fleet.plan("q", {"dataset_dir": str(zips / "anna"), "steps": 5}, push=[zips / "anna"])[0]
+    assert entry["push"] == [str(zips / "anna")] and entry["config"]["dataset_dir"] == "datasets/anna"
+    assert "hf_zip" not in entry
+
+
+def test_a_zip_dataset_changed_here_is_refused_for_the_fleet(world, zips):
+    (zips / "anna" / "1.txt").write_text("edited")
+    with pytest.raises(Refused, match="anna is a Hugging Face zip dataset whose files changed on this PC"):
+        world.fleet.plan("q", {"dataset_dir": str(zips / "anna"), "steps": 5}, push=[zips / "anna"])
+
+
+def test_a_relative_zip_dataset_must_be_on_the_instance_already(world, zips, tmp_path):
+    """datasets/bea not sent reads the instance's own folder (an earlier Send may have put it there): queued when the
+    instance has it, refused with what to do when it says it does not, even with another folder being sent."""
+    entry = world.fleet.plan("q", {"dataset_dir": "datasets/bea", "steps": 5})[0]
+    assert entry["hf_zip"] == ["bea"] and entry["push"] == []
+    assert fleet_module.check_entries(world.fleet, [entry])[0]["arch"] == "krea2"
+    other = tmp_path / "reg"
+    other.mkdir()
+    entry = world.fleet.plan("q", {"dataset_dir": "datasets/bea", "steps": 5}, push=[other])[0]
+    for m in ("1", "2"):
+        world.machines[m].refuse = "Dataset folder not found: datasets/bea"
+    with pytest.raises(Refused, match="bea is a Hugging Face zip dataset that instance does not have"):
+        fleet_module.check_entries(world.fleet, [entry])
+
+
+def test_send_to_vast_entries_are_not_checked_for_zip_datasets(world, zips):
+    entry = world.fleet.plan("q", {"dataset_dir": str(zips / "bea"), "steps": 5}, send="s1")[0]
+    assert entry["send"] == "s1" and "hf_zip" not in entry
+
+
+def test_a_relative_zip_dataset_no_instance_confirmed_is_refused(world, zips):
+    entry = world.fleet.plan("q", {"dataset_dir": "datasets/bea", "steps": 5})[0]
+    for m in ("1", "2"):
+        world.fleet.set_instance(int(m), enabled=False)
+    with pytest.raises(Refused, match="no instance confirmed it has it .no instance in reach"):
+        fleet_module.check_entries(world.fleet, [entry])
+    plain = world.fleet.plan("p", {"dataset_dir": "datasets/other", "steps": 5})[0]
+    assert fleet_module.check_entries(world.fleet, [plain])[0]["checked"] is False  # other runs: as before
+    world.fleet.set_instance(1, enabled=True)
+    world.fleet.set_instance(2, enabled=True)
+    world.machines["1"].refuse = "Dataset folder not found: datasets\\bea"  # a path written on Windows
+    with pytest.raises(Refused, match="bea is a Hugging Face zip dataset that instance does not have"):
+        fleet_module.check_entries(world.fleet, [entry])
+    world.machines["1"].refuse = "output/q already exists: pick a new job name"  # the dry run stopped before datasets
+    with pytest.raises(Refused, match="no instance confirmed it has it"):
+        fleet_module.check_entries(world.fleet, [entry])
+
+
+def test_odd_strings_in_the_settings_do_not_break_the_zip_check(world, zips):
+    config = {"dataset_dir": "datasets/anna", "sample_prompts": ["~nobody_here/x", "a photo"], "note": "~zz",
+              "steps": 5}
+    assert world.fleet.plan("q", config)[0]["config"] == config

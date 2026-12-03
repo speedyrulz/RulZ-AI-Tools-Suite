@@ -303,6 +303,7 @@ class FakeFiles:
         self.calls: list[tuple] = []
         self.on_upload = None
         self.fail_with = None
+        self.passwords: list = []
 
     def target_for(self, path, **kw):
         bound("files.target_for", rulz_files.target_for, path, **kw)
@@ -349,6 +350,22 @@ class FakeFiles:
     def fetch_tree_from_bucket(self, *args, **kw):
         got = bound("files.fetch_tree_from_bucket", rulz_files.fetch_tree_from_bucket, *args, **kw)
         self._go("fetch_tree_from_bucket", got["dest"], progress=got["progress"], cancel=got["cancel"])
+
+    zip_dest = staticmethod(rulz_files.zip_dest)
+
+    def fetch_from_repo(self, *args, **kw):
+        got = bound("files.fetch_from_repo", rulz_files.fetch_from_repo, *args, **kw)
+        self._go("fetch_from_repo", got["source"]["sha256"], got["dest"], progress=got["progress"],
+                 cancel=got["cancel"])
+
+    def unzip_on_instance(self, *args, **kw):
+        got = bound("files.unzip_on_instance", rulz_files.unzip_on_instance, *args, **kw)
+        self.passwords.append(got["password"])
+        self._go("unzip_on_instance", got["zip_rel"], got["name"], got["mark"], progress=got["progress"],
+                 cancel=got["cancel"])
+        machine = got["remote"].machine
+        machine.datasets.append(got["name"])
+        machine.marks[got["name"]] = got["mark"]
 
 
 class World:
@@ -2326,3 +2343,103 @@ def test_the_conftest_guard_records_a_refusal_even_when_code_catches_it(request)
         pass
     assert refused
     refused.clear()  # so that this test itself does not fail in the fixture's teardown
+
+
+# ---------------------------------------------------------------- Hugging Face zip datasets (kind hf_zip)
+
+ZSHA = "ab" * 32
+
+
+@pytest.fixture
+def zip_world(tmp_path, monkeypatch):
+    """A world whose WebUI folder has the zip source "anna" (not unpacked on this PC) with a saved password."""
+    from rulztrainer import hfzip
+
+    monkeypatch.setattr(hfzip, "PASSWORDS", tmp_path / "home" / "zip_passwords.json")
+    w = World(tmp_path)
+    ds = w.root / "datasets"
+    ds.mkdir()
+    hfzip.add_source("hf://datasets/me/sets/anna.zip", "anna", "Pa55-zip-word", root=ds, check=False)
+    hfzip._update(ds, "anna", size=4000, sha256=ZSHA, commit="c" * 40)
+    return w
+
+
+def sid_text_has(snapshots, text):
+    return any(text in snap for snap in snapshots)
+
+def zip_config(**extra):
+    return {"dataset_dir": "datasets/anna", "steps": 100, "output_dir": "C:/out", **extra}
+
+
+def test_a_zip_dataset_is_downloaded_and_unpacked_by_the_instance_with_nothing_uploaded(zip_world):
+    w = zip_world
+    send = w.create(config=zip_config(), after="leave")
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "done", done
+    kinds = [c[0] for c in w.files.calls]
+    assert kinds == ["fetch_from_repo", "unzip_on_instance"] and w.sent == []
+    dest = f"models/sent/{ZSHA[:12]}/anna.zip"
+    assert w.files.calls[0][1:] == (ZSHA, dest)
+    assert w.files.calls[1][1:] == (dest, "anna", "hfzip:" + ZSHA)
+    assert w.files.passwords == ["Pa55-zip-word"]  # read from the password file at the unpack step
+    assert w.machines["1"].configs["t1"]["dataset_dir"] == "datasets/anna"
+    saved = [p for p in w.tmp.rglob("*") if p.is_file() and "zip_passwords" not in p.name]
+    assert saved and not [p for p in saved if b"Pa55-zip-word" in p.read_bytes()]  # sends.json, fleet state, events
+    assert "Pa55-zip-word" not in json.dumps(w.mgr.sends(), default=str)
+
+
+def test_the_same_zip_on_the_instance_is_not_fetched_again(zip_world):
+    w = zip_world
+    w.run_to_end(w.create(job="t1", config=zip_config(), after="leave")["id"])
+    w.run_to_end(w.create(job="t2", config=zip_config(), after="leave")["id"])
+    assert [c[0] for c in w.files.calls] == ["fetch_from_repo", "unzip_on_instance"]
+    assert w.machines["1"].configs["t2"]["dataset_dir"] == "datasets/anna"
+
+
+def test_a_folder_of_that_name_with_other_files_gets_the_zip_beside_it(zip_world):
+    w = zip_world
+    m = w.machines["1"]
+    m.datasets.append("anna")
+    m.marks["anna"] = "0123456789abcdef"  # pushed from a folder: another mark
+    done = w.run_to_end(w.create(config=zip_config(), after="leave")["id"])
+    assert done["state"] == "done"
+    assert w.files.calls[1][2] == f"anna_{ZSHA[:8]}"
+    assert m.configs["t1"]["dataset_dir"] == f"datasets/anna_{ZSHA[:8]}"
+
+
+def test_a_zip_dataset_counts_twice_its_size_against_the_instances_disk(zip_world):
+    w = zip_world
+    w.machines["1"].disk = 4000 * 1.5 / 1e9  # room for the zip, not for the zip and its unpacked copy
+    done = w.run_to_end(w.create(config=zip_config(), after="leave")["id"])
+    assert done["state"] == "failed" and "not enough disk" in done["error"] and w.files.calls == []
+
+
+def test_the_instances_slow_unzip_note_shows_in_the_sends_step_text(zip_world):
+    w = zip_world
+    real = w.files.unzip_on_instance
+    slow = "old ZipCrypto encryption, unpacking runs at about 1 MB/s (about 17 min for 1.0 GB)"
+    shown = []
+
+    def noting(*args, **kw):
+        kw["note"](slow)
+        shown.append(json.dumps(w.mgr.sends(), default=str))
+        return real(*args, **kw)
+
+    w.files.unzip_on_instance = noting
+    done = w.run_to_end(w.create(config=zip_config(), after="leave")["id"])
+    assert done["state"] == "done" and sid_text_has(shown, "anna: " + slow)
+
+def test_a_wrong_password_fails_the_send_with_a_message_that_holds_no_password(zip_world):
+    w = zip_world
+    w.files.fail_with = None
+    real = w.files.unzip_on_instance
+
+    def wrong(*args, **kw):
+        real(*args, **kw)
+        raise rulz_files.FilesError("The password is wrong.", "password")
+
+    w.files.unzip_on_instance = wrong
+    done = w.run_to_end(w.create(config=zip_config(), after="leave")["id"])
+    assert done["state"] == "failed" and "password is wrong" in done["error"]
+    assert "Pa55-zip-word" not in json.dumps(w.mgr.sends(), default=str)
+

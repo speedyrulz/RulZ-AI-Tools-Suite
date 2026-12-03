@@ -298,3 +298,94 @@ their code and docstrings for the exact shapes. `rulz_send.py` offers (the UI us
 - `cancel(id, instance_action="keep"|"stop")`, `retry(id)`, `keep(id)`, `dismiss(id)` (an ended one), `set_after(id,
   after)`.
 - `SendError(message)`.
+
+## 11. Hugging Face zip datasets (kind `hf_zip`)
+
+A dataset can come from a password-protected .zip in a (usually private) Hugging Face repo, one dataset per zip
+(`rulztrainer/hfzip.py`). The source (repo type, repo id, file path, revision, and the checked size, sha256 and commit)
+is kept in `datasets/.rulz_hf_zips.json`, with the unpack record (sha256 unpacked, `dataset_digest` of the folder right
+after); the password only in `~/.rulztrainer/zip_passwords.json` (owner-only), keyed by `"{repo_type}:{repo_id}:{path}"`.
+Passwords never go into a run config, Fleet queue entry, send, note, event, log or error text.
+
+- **Plan** (`plan_send`): a dataset path inside `datasets/<name>` of a source (the folder itself, a subfolder, or a
+  reference file in it) gives one entry `{"path": <local folder or "">, "name": <name>, "kind": "hf_zip", "files": 0,
+  "bytes": <zip size>, "source": {repo_type, repo_id, path, commit, sha256, size}}`, also when the folder is not on
+  this PC (not a blocker). When the folder is here and its files changed since it was unpacked, it goes the old way
+  (kind `folder`, uploaded) and `plan.notes` says why. A face/body reference file that is not on this PC but lies in a
+  source's folder whose zip is not one of the run's datasets schedules that zip as an hf_zip dataset too (a note says
+  so); a reference that is on this PC goes up as a file as before. A source without a checked sha256 / commit is a
+  blocker. Its name is reserved before other datasets are named. `total_bytes` (the upload) counts it 0.
+- **Before the plan** the Send view calls `hfzip.refresh_source(name)` for every hf_zip dataset of the run: HEAD at
+  the saved revision, size / sha256 / commit saved when they changed (a zip replaced on Hugging Face is picked up).
+- **On this PC** (`hfzip`): `fetch_here(name, overwrite_changes=False)` raises `ChangedHere` (a ValueError) before
+  anything is downloaded when the folder's files changed since it was unpacked; only one fetch per name and per zip
+  (the `.part` download file is per sha256) runs at once. `list_sources(digests=False)` skips the folder walk
+  (`changed_here` is then False, `here` = the folder exists with an unpack record). `remove_source(name,
+  delete_folder=True)` deletes the folder only when it has this source's unpack record and returns whether it did.
+  `source_containing(path)` is the source whose folder is the path or holds it (`holds(folder, path)`: links
+  resolved, case-insensitive on Windows only; the Send planner uses the same rule); `fetching()` names the sources
+  whose fetch_here runs in this process now.
+- **Disk** (`_check_disk`): an hf_zip dataset whose mark is not on the instance counts 2 x its size (the zip and the
+  unpacked copy at once).
+- **Send** (`_w_datasets`): the instance folder's mark is `hfzip:<sha256>` (the same `.rulz_upload` file as a pushed
+  folder). The same mark under the name: nothing to do. The name taken by other files: `<name>_<sha256[:8]>`, recorded
+  in `renames`; nothing is ever unpacked over an existing folder. Otherwise:
+  1. `rulz_files.fetch_from_repo`: the PC HEADs `https://huggingface.co/{datasets/}<repo>/resolve/<commit>/<path>`
+     with the token and without following the redirect (`repo_signed_address`); a relative Location (a file not on
+     LFS/Xet, a moved repo), huggingface.co itself, or any host but `*.hf.co` / `*.huggingface.co` is refused, and so
+     is an `X-Linked-ETag` that is not the checked sha256. Only the signed address goes to `file-fetch` (sent config,
+     ssh stdin) into `models/sent/<sha256[:12]>/<file name>`; `fetch-state` is polled; an expired address gets a fresh
+     one (`fetch_signed`, which `fetch_from_bucket` uses too).
+  2. `rulz_files.unzip_on_instance`: the password is read from the password file at this moment only and given, with
+     the mark, in the sent config of `dataset-unzip --zip <rel> --name <final>`; `unzip-state --name <final>` is
+     polled. A wrong password fails the send (FilesError kind `password`); an interrupted unzip is started again.
+     When the instance's state carries a `note` (Python is decrypting an old ZipCrypto zip, see Agent), it reaches the
+     manager through `unzip_on_instance(note=...)` and the step text reads `<name>: <note>` while it unpacks.
+     Cancelling the send there calls `unzip-stop --name <final>` once (`rulz_files.stop_unzip`, best effort: its
+     failure never replaces the cancel), so the detached child does not publish the dataset after the cancel.
+- **Agent** (`rulz_agent.py`, all three commands short): `dataset-unzip` answers `done` when `datasets/<name>` already has
+  the mark, refuses when it exists without it, otherwise (under a lock, once) starts `UNZIP_PROGRAM` detached and hands
+  it the job, password included, through a pipe. The child unpacks into `datasets/.rulz_incoming/<name>-<8 hex>`
+  (touched every minute, so the 6-hour sweep of `rulz_remote.send` leaves it), writes the mark there, renames it to
+  `datasets/<name>`, deletes the zip and its record. Its state file is `output/_fetch/unzip-<key>.json` (pid, done,
+  size, error, kind, and `note` when Python decrypts ZipCrypto), so the watchdog counts a running unzip as arriving. An AES zip without pyzipper there runs
+  `python -m pip install pyzipper` once. `unzip-stop --name <name>` (under the same lock; it waits up to 10 s for a
+  starting child's pid) kills the child and what it started (pid with its create time: a reused pid is not killed),
+  marks its state `failed` kind `cancelled`, and removes `datasets/.rulz_incoming/<name>-<8 hex>` (and `.raw`); the
+  zip and its record stay for a later Send, and `datasets/<name>` is never touched (a child that already renamed it
+  answers `done`). Its answer is unzip-state's plus `stopped`. A ZipCrypto zip goes through the system `unzip` when there is one (Linux): the
+  password is typed into unzip's own prompt through a pseudo-terminal (never on a command line, in the environment or
+  on disk); a second prompt (a wrong password), anything else unusual (no unzip, its error, a stall, other file names)
+  falls back to Python, and so does a zip whose whole content (unzip writes `__MACOSX` too) would not fit the disk.
+  When Python has to decrypt ZipCrypto, the state's `note` says so with an estimate ("old ZipCrypto encryption,
+  unpacking runs at about 1 MB/s (about 2 h 50 min for 10.0 GB); AES-256 zips unpack about 40x faster"). The unpack
+  rules, the system-unzip routes (`unpack`, `system_unzip`, `seven_zip_unzip`, `fast_unzipper`) and
+  `zip_encryption(path) -> "aes" | "zipcrypto" | "none"` are the same code in `hfzip` and `UNZIP_PROGRAM` (a copied
+  block, compared by a test): absolute paths, drive letters, `..`, `:` in a name and symbolic links refused before anything
+  is written; backslashes are folder separators; `__MACOSX` skipped; a single top folder (dotfiles not counted)
+  stripped; the uncompressed size checked against the free disk (+ 256 MB + 2%); any failure removes the stage folder.
+- **On this PC, ZipCrypto** (`hfzip.unpack`, which `fetch_here` uses): Linux and macOS take the system `unzip` route
+  above; Windows takes 7-Zip (`7z` on PATH, else `7-Zip/7z.exe` under Program Files) when the password is plain ASCII:
+  `7z x -tzip -y -o<stage>.raw -- <zip>` with no `-p`, the password written once to its standard input (a pipe closed
+  after that line, so it cannot ask twice; nothing on the command line, so it never shows in a process list), no
+  console window. Exit code 2 (a wrong password), any other error or a stall falls back to Python, which gives the
+  verdict; each planned file is checked and moved like the unzip route; cancel kills it, and so does any exception
+  while it runs (a progress callback that raised): both routes kill the child (the unzip route its whole process
+  group) before waiting for it, so the busy guard and the folders are always let go. Without either tool, Python
+  unpacks it and the progress text says `<name>: old ZipCrypto encryption, ...` as above.
+- **pyzipper on this PC**: `requirements.txt` has it (install.bat installs it; the launcher's update of a source app
+  runs install.bat again, a hand `git pull` does not). `fetch_here` of an AES zip without it runs `<this Python> -m pip
+  install pyzipper` once, as the instance does, and fails with what to run when that does not work.
+- **Fleet** (`rulz_fleet.Fleet.plan`, every caller: the Fleet tab's queue, a split race, run again, continue, the CLI,
+  check runs; not a Send to vast.ai's own entry): the fleet sends datasets only as folders of this PC (push). A source's
+  folder that is sent, or named by its full path here, must be here as it was unpacked (same sha256, unchanged);
+  otherwise `Refused("<name> is a Hugging Face zip dataset: send this run with Send to vast.ai, or Download it here
+  first.")` (files changed here: "... whose files changed on this PC since it was unzipped: send this run with Send to
+  vast.ai"). A relative `datasets/<name>` not sent reads the instance's own folder (an earlier Send may have put it
+  there): the entry carries `hf_zip: [names]`, and `check_entries` refuses it with the same advice unless an
+  instance's dry run passed (the folder is not found there, also when another folder is being sent; no instance in
+  reach; ssh failed; the dry run stopped earlier). Continue (`continue_run`) does not call `check_entries`: it goes to
+  the instance the run was on, which has the folder. Files 7-Zip or unzip mark read-only come out writable.
+- **Speed** (2026-12-03, this PC, 300 MB of random data, stored): AES-256 through pyzipper 34 MB/s, plain zip 79 MB/s,
+  ZipCrypto in Python (pyzipper or the standard library) under 1 MB/s; 7-Zip on ZipCrypto about 100 MB/s (200 MB of
+  random data). The UI recommends AES.

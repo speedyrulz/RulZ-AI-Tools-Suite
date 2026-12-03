@@ -176,6 +176,25 @@ def tree_missing(listing: dict, dest: Path) -> list[str]:
     return out
 
 
+def hf_mark(ds: dict) -> str:
+    """The mark an hf_zip dataset's folder carries on the instance (as a pushed folder carries its digest)."""
+    return "hfzip:" + str(ds["source"]["sha256"]).lower()
+
+
+def hf_versioned(ds: dict) -> str:
+    """The name an hf_zip dataset gets on the instance when its own name is taken by other files."""
+    return f"{ds['name']}_{str(ds['source']['sha256']).lower()[:8]}"
+
+
+def zip_password(source: dict) -> str | None:
+    """The zip's password from this PC's password file (rulztrainer.hfzip), read at the moment of the unpack step."""
+    try:
+        from rulztrainer import hfzip
+    except ImportError:
+        return None
+    return hfzip.password_for(source["repo_type"], source["repo_id"], source["path"])
+
+
 def choice_for(entry: dict, choices: dict) -> dict | None:
     """The choice made for a model file of a plan (as rulz_plan.apply finds it), the standard file when there is one and
     nothing was chosen, else None."""
@@ -1430,8 +1449,14 @@ class SendManager:
         snap = self._look(s["instance"], fresh=True)
         if not snap.get("ok"):
             raise _Retry(snap.get("error") or "the instance did not answer")
-        have = set(snap.get("datasets") or [])
-        need = sum(f["bytes"] for f in files) + sum(d["bytes"] for d in plan.datasets if d["name"] not in have)
+        have, marks = set(snap.get("datasets") or []), snap.get("dataset_marks") or {}
+        need = sum(f["bytes"] for f in files) + sum(d["bytes"] for d in plan.datasets
+                                                    if d.get("kind") != "hf_zip" and d["name"] not in have)
+        for d in plan.datasets:  # a zip from Hugging Face: the zip and its unpacked copy are there at once
+            if d.get("kind") == "hf_zip":
+                mark = hf_mark(d)
+                if mark not in (marks.get(d["name"]), marks.get(hf_versioned(d))):
+                    need += 2 * d["bytes"]
         free = snap.get("disk_free_gb")
         if free is not None and need * 1.1 > float(free) * 1e9:
             raise _Fatal(f"There is not enough disk on the instance: {need / 1e9:.1f} GB (plus 10%) have to go up and "
@@ -1450,6 +1475,11 @@ class SendManager:
             if not snap.get("ok"):
                 raise _Retry(snap.get("error") or "the instance did not answer")
             have, marks = set(snap.get("datasets") or []), snap.get("dataset_marks") or {}
+            if ds.get("kind") == "hf_zip":
+                self._hf_zip(s, ds, have, marks, done, total)
+                done += size
+                self._note(sid, f"{name}: on the instance", frac=done / total)
+                continue
             stage = None
             try:
                 local = Path(ds["path"]) if ds.get("kind") != "files" else None
@@ -1486,6 +1516,52 @@ class SendManager:
                     shutil.rmtree(stage, ignore_errors=True)
             self._note(sid, f"{name}: on the instance", frac=done / total)
         self._advance(sid, "datasets", f"{len(plan.datasets)} dataset(s) on the instance")
+
+    def _hf_zip(self, s: dict, ds: dict, have: set, marks: dict, base: int, total: int) -> None:
+        """A dataset from a Hugging Face zip: the instance downloads the zip itself (a signed address from this PC,
+        never the token) and unpacks it into datasets/<name> with the mark hfzip:<sha256>. The same mark there: nothing
+        to do. That name there with other files: datasets/<name>_<sha8> (recorded in renames), so nothing is ever
+        unpacked over a folder a run may be reading. The password is read from this PC's password file only now, for
+        the unpack call's ssh stdin, and kept nowhere."""
+        sid, name, src = s["id"], ds["name"], ds["source"]
+        mark, final = hf_mark(ds), name
+        if name in have and marks.get(name) == mark:
+            return
+        if name in have:
+            final = hf_versioned(ds)
+            self._mut(sid, lambda x, a=name, b=final: x["renames"].__setitem__(a, b))
+            if final in have:
+                if marks.get(final) == mark:
+                    return
+                raise _Fatal(f"{name}: datasets/{final} on the instance holds other files; rename or remove it there.")
+        size = max(1, int(src["size"]))
+        cancel = lambda: self._cancelled(sid)  # noqa: E731
+        remote_ = self._remote(s)
+        dest = self.files.zip_dest(src)
+        if not rulz_plan.remote_ok(dest):
+            raise _Fatal(f"{name}: the zip's name is not one the instance accepts ({clean(dest)}).")
+
+        def fetching(d, _t):
+            self._progress(sid, f"{name}: the instance downloads the zip from Hugging Face",
+                           (base + min(d, size) * 0.5) / total)
+
+        said = [""]  # the instance's note: an old ZipCrypto zip that Python decrypts says how slow that is
+
+        def unpacking(d, t):
+            text = f"{name}: {said[0]}" if said[0] else f"{name}: unpacking on the instance"
+            self._progress(sid, text, (base + size * 0.5 + size * 0.5 * (min(d, t) / t if t else 0)) / total)
+
+        def noted(text):
+            said[0] = text
+            self._note(sid, f"{name}: {text}" if text else f"{name}: unpacking on the instance")
+
+        self.files.fetch_from_repo(remote_, src, dest, progress=fetching, cancel=cancel, sleep=self.sleep)
+        password = zip_password(src)
+        try:
+            self.files.unzip_on_instance(remote_, dest, final, mark, password, progress=unpacking, cancel=cancel,
+                                         sleep=self.sleep, note=noted)
+        finally:
+            password = None
 
     def _entry(self, s: dict, config: dict) -> dict:
         modes = kinds_for(s["after"], self.fleet.read()["settings"]["download"])

@@ -826,6 +826,9 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     live_test = lt_live_test()
     if live_test:  # a LoRA test owns its GPUs until it ends (Test LoRAs tab)
         return f"Not started: LoRA test {live_test} is running and uses the GPUs. Wait for it or stop it first."
+    hf_block = hf_run_block(cfg)
+    if hf_block:
+        return hf_block
     missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs() if not sp.path or not Path(sp.path).is_dir()]
     if missing:
         return f"Dataset folder not found: {', '.join(missing)}"
@@ -986,6 +989,9 @@ def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
         runplan.check_state_paths(cfg)
     except ValueError as e:
         return False, str(e)
+    hf_block = hf_run_block(cfg, "Not queued")
+    if hf_block:
+        return False, hf_block
 
     if runplan.name_in(cfg.job_name, taken):  # (on Windows `Portrait` and `portrait` are one folder)
         free = runplan.next_free_name(cfg.job_name, taken, cfg.output_dir)
@@ -2389,6 +2395,8 @@ class DatasetPicker:
         self.tick_listeners: list = []  # called when a row is ticked or unticked or its settings change
         self._show_edit: bool = False
         self._show_probe: bool = False  # the per-person probe prompts: shown while LoRA Isolation is on
+        self.counts: dict = {}  # path -> (images, captioned), as the last set_counts had them
+        self.marks: dict[str, str] = {}  # dataset key -> note (a Hugging Face zip dataset not on this PC)
         self.box = ui.column().classes("w-full gap-1")
         with self.box:
             self.empty = ui.label("No datasets yet: create one on the Dataset tab, or add a folder you already have.") \
@@ -2556,11 +2564,33 @@ class DatasetPicker:
         for fn in self.listeners:
             fn()
 
+    @staticmethod
+    def live_counts(old: dict, new: dict, paths) -> dict:
+        """old counts updated with new, keeping only the listed paths that are still folders (a forgotten or
+        re-added Hugging Face zip dataset shows no image counts of its earlier folder)."""
+        listed = {str(p) for p in paths}
+        return {p: c for p, c in {**old, **new}.items() if p in listed and Path(p).is_dir()}
+
     def set_counts(self, counts: dict) -> None:
+        self.counts = self.live_counts(self.counts, counts, [r["path"] for r in self.rows.values()])
         for r in self.rows.values():
-            c = counts.get(r["path"])
-            if c is not None:
-                r["info"].text = f"{r['path']}: {images_text(c[0])}, {c[1]} captioned"
+            self.paint_info(r)
+
+    def set_marks(self, marks: dict[str, str]) -> None:
+        """Notes shown after a dataset's path (Hugging Face zip datasets that are not on this PC, or changed here)."""
+        self.marks = dict(marks or {})
+        for k, r in self.rows.items():
+            self.paint_info(r)
+
+    def paint_info(self, r: dict) -> None:
+        c = self.counts.get(r["path"])
+        text = r["path"] if c is None else f"{r['path']}: {images_text(c[0])}, {c[1]} captioned"
+        mark = self.marks.get(self.key(r["path"]))
+        r["info"].text = f"{text} ({mark})" if mark else text
+        if mark and "not on this PC" in mark:
+            r["info"].classes(add="rz-warn")
+        else:
+            r["info"].classes(remove="rz-warn")
 
     def changed(self) -> None:
         for fn in self.tick_listeners:
@@ -6280,6 +6310,8 @@ def dataset_name_error(name: str, root: Path | None = None) -> str | None:
         return "Use letters, digits, spaces, - _ and . (starting with a letter or digit), up to 64 characters."
     if (root / name).exists():
         return f"There is already a dataset called {name}."
+    if any(str(s["name"]).casefold() == name.casefold() for s in hf_sources(root, digests=False)):
+        return f"There is already a Hugging Face zip dataset called {name} (its folder is not on this PC yet)."
     return None
 
 
@@ -6372,12 +6404,213 @@ def known_datasets(extra=(), root: Path | None = None) -> list[str]:
         found += [str(p) for p in sorted(root.iterdir(), key=lambda p: p.name.lower())
                   if p.is_dir() and not p.name.startswith(".")]
     found += [str(p) for p in [*registered_datasets(root), *(extra or [])] if str(p).strip() and Path(p).is_dir()]
+    found += [hf_source_path(src, root) for src in hf_sources(root, digests=False)]  # Hugging Face zips, here or not
     out: list[str] = []
     for p in found:
         rel = _relative(p)
         if not any(_same_path(rel, q) for q in out):
             out.append(rel)
     return out
+
+
+def _hfzip():
+    """The Hugging Face zip dataset module (rulztrainer/hfzip.py), looked up when used."""
+    import importlib
+
+    return importlib.import_module("rulztrainer.hfzip")
+
+
+def hf_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
+    """The saved Hugging Face zip datasets (no passwords); an unreadable list is no sources, never an error. With
+    digests (the default) every unzipped folder's files are walked to tell whether they changed: only call that off the
+    page's thread (run.io_bound). digests=False only looks whether the folder is there: quick."""
+    try:
+        return [s for s in (_hfzip().list_sources(None if root is None or _same_path(root, DATASETS_ROOT) else root,
+                                                  digests=digests) or [])
+                if isinstance(s, dict) and s.get("name")]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def hf_scrub(text) -> str:
+    """text that is safe to show: nothing shaped like a token or a signed address (hfzip.scrub)."""
+    try:
+        return str(_hfzip().scrub(text))
+    except Exception:  # noqa: BLE001
+        import re
+
+        return re.sub(r"https?://\S+", "<address>", str(text))[:400]
+
+
+def hf_changed_here_error():
+    """The exception class hfzip.fetch_here raises for a folder with changes made here (an empty tuple, which matches
+    nothing, while the module does not have it)."""
+    try:
+        return getattr(_hfzip(), "ChangedHere", ())
+    except Exception:  # noqa: BLE001
+        return ()
+
+
+def hf_save_password(name: str, text: str) -> str:
+    """Save (or, with empty text, remove) a source's password. "" when done, else the readable reason it was not."""
+    try:
+        _hfzip().set_password(name, text)
+    except ValueError as e:
+        return hf_scrub(e)
+    except Exception as e:  # noqa: BLE001
+        return hf_scrub(f"Could not save it: {type(e).__name__}: {e}")
+    return ""
+
+
+# The settings that name a file or folder the run reads (the same set as PATH_KEYS in scripts/vast/rulz_plan.py; a test
+# keeps them equal): any of them may point into a Hugging Face zip dataset's folder (face and body references most
+# often), so a download replacing that folder would pull the file from under the run.
+HF_RUN_PATH_KEYS = ("output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
+                    "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
+                    "turbo_lora", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
+                    "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs")
+
+
+def _hf_path_values(value) -> list[str]:
+    """The paths in one setting's value: a text, or a list of texts (or of {"path": text})."""
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for v in value:
+            out += _hf_path_values(v.get("path") if isinstance(v, dict) else v)
+        return out
+    text = str(value or "").strip() if isinstance(value, (str, os.PathLike)) else ""
+    return [text] if text else []
+
+
+def hf_run_dataset_paths(cfg) -> list[str]:
+    """Every path a run reads that may lie in a dataset folder: its datasets, and every path setting (the
+    regularisation folder, reference files, ...), plus what the race configurations override (those settings and
+    datasets). A path may be a folder inside a dataset or a file in it."""
+    paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
+    for key in HF_RUN_PATH_KEYS:
+        paths += _hf_path_values(getattr(cfg, key, None))
+    for row in getattr(cfg, "race_configs", None) or []:
+        if not isinstance(row, dict):
+            continue
+        for key in HF_RUN_PATH_KEYS:
+            paths += _hf_path_values(row.get(key))
+        paths += _hf_path_values(row.get("datasets"))
+    return paths
+
+
+def hf_source_containing(path, root: Path | None = None) -> dict | None:
+    """The saved Hugging Face zip dataset whose folder is `path` or holds it (a subfolder, a file in it), else None.
+    Uses hfzip.source_containing; without it, the same match over the quick listing."""
+    root = None if root is None or _same_path(root, DATASETS_ROOT) else root
+    fn = getattr(_safe_hfzip(), "source_containing", None)
+    if callable(fn):
+        try:
+            return fn(str(path), root) if root is not None else fn(str(path))
+        except Exception:  # noqa: BLE001
+            return None
+    for src in hf_sources(root, digests=False):
+        folder = hf_source_path(src, root)
+        if _same_path(path, folder) or _inside(path, folder):
+            return src
+    return None
+
+
+def _safe_hfzip():
+    try:
+        return _hfzip()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def hf_fetching(root: Path | None = None) -> set[str]:
+    """Lower-cased names of the Hugging Face zip datasets being downloaded or unpacked in this process right now
+    (hfzip.fetching; none while the module does not have it)."""
+    fn = getattr(_safe_hfzip(), "fetching", None)
+    if not callable(fn):
+        return set()
+    try:
+        return {str(n).casefold() for n in (fn(root) if root is not None else fn()) or ()}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def hf_fetching_block(cfg, verb: str = "Not started") -> str | None:
+    """Why a local run may not start (or be queued): a Hugging Face zip dataset it reads is being downloaded, and the
+    unzip replaces its folder."""
+    busy = hf_fetching()
+    if not busy:
+        return None
+    names = []
+    for p in hf_run_dataset_paths(cfg):
+        src = hf_source_containing(p)
+        if src and str(src["name"]).casefold() in busy and src["name"] not in names:
+            names.append(src["name"])
+    if not names:
+        return None
+    return f"{verb}: {', '.join(names)} {'is' if len(names) == 1 else 'are'} being downloaded; wait for it to finish."
+
+
+def hf_run_uses(path: str) -> bool:
+    """True when the run going on this PC right now reads the dataset folder `path`, a folder or file inside it, or a
+    folder holding it (or cannot be told: its config unreadable counts as using it, so a download never replaces a
+    folder under a run)."""
+    reattach_job()
+    if not _running() or _job_dir is None:
+        return False
+    try:
+        cfg = TrainConfig.load(_job_dir / "config.yaml")
+    except Exception:  # noqa: BLE001
+        return True
+    return any(_same_path(p, path) or _inside(p, path) or _inside(path, p) for p in hf_run_dataset_paths(cfg))
+
+
+def hf_source_path(src: dict, root: Path | None = None) -> str:
+    """Where a Hugging Face zip dataset's folder is (or will be) on this machine: datasets/<name>."""
+    return _relative(str((DATASETS_ROOT if root is None else Path(root)) / str(src["name"])))
+
+
+def hf_source_marks(root: Path | None = None) -> dict[str, str]:
+    """{dataset key: note} for the saved Hugging Face zip datasets: the dataset list's marks."""
+    out = {}
+    for src in hf_sources(root):
+        notes = []
+        if not src.get("here") and not Path(hf_source_path(src, root)).is_dir():
+            notes.append("on Hugging Face, not on this PC")
+        if src.get("changed_here"):
+            notes.append("changed here since it was unzipped")
+        if notes:
+            out[DatasetPicker.key(hf_source_path(src, root))] = ", ".join(notes)
+    return out
+
+
+def hf_missing_sources(paths, root: Path | None = None) -> dict[str, str]:
+    """{path: dataset name} of the paths that are saved Hugging Face zip datasets whose folder is not on this PC."""
+    paths = [str(p) for p in paths or [] if str(p).strip()]
+    if not paths:
+        return {}
+    out = {}
+    for p in paths:  # a path in a zip's folder counts (a subfolder, a reference file): quick, safe on the page's thread
+        src = hf_source_containing(p, root)
+        if src and not Path(hf_source_path(src, root)).is_dir():
+            out[p] = str(src["name"])
+    return out
+
+
+def hf_missing_message(names, verb: str = "Not started") -> str:
+    """The refusal of a local run (start or queue) that trains on Hugging Face zip datasets not on this PC."""
+    names = sorted(set(names))
+    return (f"{verb}: {', '.join(names)} {'is a Hugging Face zip dataset' if len(names) == 1 else 'are Hugging Face zip datasets'} "
+            "that is not on this PC. Use Download here (Datasets tab) to unzip it here, or send the run to vast.ai, "
+            "where the instance downloads it itself.")
+
+
+def hf_run_block(cfg, verb: str = "Not started") -> str | None:
+    """Why a run on THIS machine may not start (or be queued) because of its Hugging Face zip datasets, or None."""
+    fetching = hf_fetching_block(cfg, verb)
+    if fetching:
+        return fetching
+    gone = hf_missing_sources(hf_run_dataset_paths(cfg))
+    return hf_missing_message(gone.values(), verb) if gone else None
 
 
 def upload_target(dest, name: str) -> Path | None:
@@ -6612,13 +6845,15 @@ def dataset_counts(paths, control_dirs: dict[str, str] | None = None) -> dict[st
 def dataset_cards(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None) -> list[dict]:
     """The Dataset tab's cards: name, path, image and caption counts and a few thumbnails spread over the dataset."""
     cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
+    sources = {DatasetPicker.key(hf_source_path(src)): src for src in hf_sources()}
     out = []
     for p in paths:
         imgs = list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""))
         pick = imgs[::max(1, len(imgs) // n_thumbs)][:n_thumbs]
         out.append({"path": p, "name": Path(p).name or p, "images": len(imgs),
                     "captioned": sum(1 for i in imgs if _captioned(i)),
-                    "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else []})
+                    "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else [],
+                    "source": sources.get(DatasetPicker.key(p)), "here": Path(p).is_dir()})
     return out
 
 
@@ -6874,6 +7109,377 @@ def write_caption(cap: Path, is_json: bool, text: str) -> tuple[str, bool]:
     return ("saved" if text.strip() else "saved (empty)"), False
 
 
+def hf_default_name(link: str) -> str:
+    """The dataset name a Hugging Face zip link suggests: the zip's file name without .zip ("" when it is no link)."""
+    try:
+        path = str(_hfzip().parse_link(link)["path"])
+    except Exception:  # noqa: BLE001  (not a link yet: no suggestion)
+        return ""
+    stem = Path(path.replace("\\", "/")).name
+    return stem[:-4] if stem.lower().endswith(".zip") else stem
+
+
+HF_KEPT = "Not downloaded: the files you changed here were kept."
+HF_REMOTE_PAGE_NOTE = "This page runs on another machine: the password is saved there, on its disk."
+
+
+def hf_page_is_remote(request) -> bool:
+    """True when this page was not opened on the machine that runs the Trainer (same check as the notify settings;
+    no request to look at counts as local, so no warning is shown for it)."""
+    if request is None:
+        return False
+    try:
+        return not is_local_viewer(request)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def hf_zip_actions(on_changed=None, on_forgotten=None, on_replaced=None):
+    """The Hugging Face zip dataset dialogs, one set shared by the Datasets tab and the run's dataset picker. Returns
+    a namespace: open() the Add dialog (links, names, passwords), and the async fetch(name), download(name),
+    password(name) and forget(name, path, here) the saved datasets' actions use (here: the folder was unzipped by this
+    dataset). on_changed(added) is awaited after anything changed (added: the dataset folders just added);
+    on_forgotten(path) tells the page a dataset left the list; on_replaced(path) tells it a dataset's folder was
+    just replaced by a download (an editor open on it must close)."""
+    rows: list[dict] = []
+    prog = {"text": "", "frac": None, "cancel": False}
+    busy = {"adding": False, "fetching": False}
+    client = ui.context.client
+
+    def alive() -> bool:
+        """The page's browser is still connected (after a long wait nothing is drawn for one that went away)."""
+        return bool(client.has_socket_connection)
+
+    def quietly(fn) -> None:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001  (the page went away while the work ran)
+            pass
+
+    async def changed(added=()):
+        if on_changed is not None:
+            res = on_changed(list(added))
+            if asyncio.iscoroutine(res):
+                await res
+
+    with ui.dialog().props("persistent") as dlg, ui.card().classes("w-[44rem] max-w-full"):
+        ui.label("Add from Hugging Face zip").classes("rz-setting-title")
+        hint("One dataset per zip: paste the link of a .zip in a Hugging Face repo (its page's Copy download link, or "
+             "an hf:// address), name the dataset, and give the zip's password.")
+        rows_box = ui.column().classes("w-full gap-3")
+        with ui.row().classes("w-full items-center gap-2"):
+            add_more = ui.button("Add another zip", icon="add", on_click=lambda: add_row()).props("flat")
+        here_box = ui.checkbox("Download and unzip on this PC now", value=False)
+        hint("Leave off when you only train on vast.ai: the instance downloads it itself.")
+        hint("The password is saved only on this PC (never in configs or reports). A private repo uses your Hugging "
+             "Face sign-in token (huggingface-cli login or HF_TOKEN), which never goes to a rented instance. "
+             "Zip with AES-256 (7-Zip: Encryption method AES-256). The older ZipCrypto method (7-Zip's default for "
+             ".zip) unpacks very slowly on Windows, about 1 MB/s.")
+        if hf_page_is_remote(getattr(client, "request", None)):
+            hint(HF_REMOTE_PAGE_NOTE, warn=True)
+        with ui.row().classes("w-full justify-end gap-2"):
+            cancel_btn = ui.button("Cancel", on_click=lambda: close()).props("flat")
+            add_go = ui.button("Add", icon="cloud_download").props("unelevated no-caps")
+
+    with ui.dialog().props("persistent") as prog_dlg, ui.card().classes("w-[28rem] max-w-full"):
+        prog_title = ui.label("").classes("rz-setting-title")
+        prog_label = ui.label("").classes("rz-hint w-full").style("white-space: normal; overflow-wrap: anywhere")
+        prog_bar = ui.linear_progress(value=0, show_value=False, size="6px").props("rounded").classes("w-full")
+        with ui.row().classes("w-full justify-end gap-2"):
+            prog_cancel = ui.button("Cancel", icon="close").props("flat")
+
+    def paint_prog():
+        prog_label.text = prog["text"]
+        if prog["frac"] is None:
+            prog_bar.props("indeterminate")
+        else:
+            prog_bar.props(remove="indeterminate")
+            prog_bar.value = max(0.0, min(1.0, float(prog["frac"])))
+
+    prog_timer = ui.timer(0.4, while_connected(paint_prog), active=False)
+
+    def stop_fetch():
+        prog["cancel"] = True
+        prog_label.text = "Stopping..."
+
+    prog_cancel.on_click(stop_fetch)
+
+    def set_busy(flag: bool) -> None:
+        """While Add runs, nothing that closes or removes its rows can be pressed."""
+        for button in (add_go, cancel_btn, add_more):
+            button.set_enabled(not flag)
+        for r in rows:
+            r["rm"].set_enabled(not flag)
+
+    def add_row():
+        with rows_box:
+            with ui.column().classes("w-full gap-0") as box:
+                with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                    link = ui.input("Link", placeholder="https://huggingface.co/datasets/owner/name/resolve/main/x.zip") \
+                        .props("dense").classes("flex-grow min-w-0")
+                    name = ui.input("Dataset name").props("dense").classes("w-44")
+                    pw = ui.input("Password", password=True, password_toggle_button=True).props("dense") \
+                        .classes("w-40")
+                    rm = ui.button(icon="close", on_click=lambda: drop_row(row)).props("flat round dense") \
+                        .tooltip("Remove this zip")
+                err = ui.label("").classes("text-xs text-negative")
+        row = {"box": box, "link": link, "name": name, "pw": pw, "err": err, "rm": rm, "src": None, "named": False}
+
+        def on_link(_):
+            suggestion = hf_default_name(str(link.value or ""))
+            if suggestion and (not name.value or not row["named"]):
+                name.value = suggestion
+                row["named"] = False  # a suggestion, not the user's own text
+
+        name.on("update:model-value", lambda _: row.update(named=True))
+        link.on_value_change(on_link)
+        rows.append(row)
+        if busy["adding"]:
+            rm.set_enabled(False)
+        return row
+
+    def drop_row(row):
+        if busy["adding"]:
+            return  # Add is working on the rows
+        row["pw"].value = ""
+        row["box"].delete()
+        if row in rows:
+            rows.remove(row)
+        if not rows:
+            add_row()
+
+    def reset():
+        for r in list(rows):
+            r["pw"].value = ""
+            r["box"].delete()
+        rows.clear()
+        here_box.value = False
+        add_row()
+
+    def close():
+        if busy["adding"]:
+            return
+        reset()
+        dlg.close()
+
+    def open_add():
+        reset()
+        dlg.open()
+
+    async def attempt(name: str, overwrite: bool) -> tuple[str, str]:
+        """One download with the progress dialog: ("ok", ""), ("changed", why) when the folder has changes made here
+        (nothing was downloaded), or ("error", readable reason)."""
+        prog.update(text="Starting...", frac=None, cancel=False)
+        prog_title.text = f"Downloading {name}"
+        paint_prog()
+        prog_timer.activate()
+        prog_dlg.open()
+        try:
+            await run.io_bound(lambda: _hfzip().fetch_here(
+                name, progress=lambda text, frac=None: prog.update(text=str(text), frac=frac),
+                cancel=lambda: prog["cancel"], overwrite_changes=overwrite))
+        except hf_changed_here_error() as e:
+            return "changed", hf_scrub(e)
+        except ValueError as e:
+            return "error", hf_scrub(e)
+        except Exception as e:  # noqa: BLE001
+            return "error", hf_scrub(f"{type(e).__name__}: {e}")
+        finally:
+            quietly(prog_timer.deactivate)
+            quietly(prog_dlg.close)
+        return "ok", ""
+
+    async def confirm_replace(name: str, why: str) -> bool:
+        with ui.dialog() as cdlg, ui.card().classes("w-[30rem] max-w-full"):
+            ui.label(f"Replace your changes in {name}?").classes("text-base font-medium")
+            ui.label(why or f"{name} has files changed on this PC since it was unzipped.").classes("rz-hint")
+            ui.label("Downloading again replaces your changes (edited captions, added or removed images) with what "
+                     "is in the zip.").classes("rz-hint")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Keep my changes", on_click=lambda: cdlg.submit(False)).props("flat no-caps")
+                ui.button("Download and replace", icon="cloud_download", color="negative",
+                          on_click=lambda: cdlg.submit(True)).props("flat no-caps")
+        ok = await cdlg
+        quietly(cdlg.delete)
+        return bool(ok)
+
+    async def fetch(name: str) -> str | None:
+        """Download and unzip the saved dataset here with progress and a Cancel button. None when done, else the
+        readable reason it did not finish. A folder with changes made here is replaced only after a yes; a dataset a
+        run on this PC trains on right now is never touched."""
+        if busy["fetching"]:
+            return "Another download is already running; wait for it to finish."
+        busy["fetching"] = True
+        try:
+            path = hf_source_path({"name": name})
+            in_use = (f"{name} is being trained on by the run going on this PC; downloading it again would replace "
+                      "its files under the run. Wait for the run to end.")
+            if await run.io_bound(hf_run_uses, path):
+                return in_use
+            kind, text = await attempt(name, False)
+            if kind == "changed":
+                if not alive() or not await confirm_replace(name, text):
+                    return HF_KEPT
+                if await run.io_bound(hf_run_uses, path):  # a run started while the question was open
+                    return in_use
+                kind, text = await attempt(name, True)
+            if kind != "ok":
+                return text
+            if on_replaced is not None and alive():
+                quietly(lambda: on_replaced(path))
+            return None
+        finally:
+            busy["fetching"] = False
+
+    async def do_add():
+        if busy["adding"]:
+            return
+        busy["adding"] = True
+        set_busy(True)
+        try:
+            added: list[dict] = []
+            failed: list[dict] = []
+            todo = [r for r in rows if r["src"] is not None or str(r["link"].value or "").strip()
+                    or str(r["name"].value or "").strip()]
+            for r in todo:
+                r["err"].text = ""
+                if r["src"] is not None:
+                    typed = str(r["pw"].value or "")
+                    if typed:  # saved before, then not downloaded: the password typed now is the corrected one
+                        why = await run.io_bound(hf_save_password, r["src"]["name"], typed)
+                        if not alive():
+                            return
+                        r["pw"].value = ""
+                        if why:
+                            r["err"].text = why
+                            failed.append(r)
+                            continue
+                    added.append(r)
+                    continue
+                try:
+                    src = await run.io_bound(
+                        _hfzip().add_source, str(r["link"].value or "").strip(), str(r["name"].value or "").strip(),
+                        str(r["pw"].value or ""))
+                except ValueError as e:
+                    if not alive():
+                        return
+                    r["err"].text = hf_scrub(e)
+                    failed.append(r)
+                    continue
+                except Exception as e:  # noqa: BLE001
+                    if not alive():
+                        return
+                    r["err"].text = hf_scrub(f"Could not add it: {type(e).__name__}: {e}")
+                    failed.append(r)
+                    continue
+                if not alive():
+                    return
+                r["src"] = src
+                r["pw"].value = ""  # saved on this PC: the field does not keep it
+                added.append(r)
+            if not added:
+                return
+            for r in added:
+                r["done"] = True
+                if here_box.value:
+                    why = await fetch(r["src"]["name"])
+                    if not alive():
+                        return
+                    if why:
+                        r["err"].text = f"Saved, but not downloaded here: {why}"
+                        r["done"] = False
+            paths = [hf_source_path(r["src"]) for r in added]
+            for r in added:
+                if r.get("done"):
+                    r["pw"].value = ""
+                    r["box"].delete()
+                    if r in rows:
+                        rows.remove(r)
+            ui.notify("Added " + ", ".join(r["src"]["name"] for r in added), type="positive")
+            await changed(paths)
+            if not failed and all(r.get("done") for r in added):
+                busy["adding"] = False
+                close()
+        finally:
+            busy["adding"] = False
+            quietly(lambda: set_busy(False))
+
+    add_go.on_click(do_add)
+
+    async def password(name: str):
+        with ui.dialog() as pdlg, ui.card().classes("w-[26rem] max-w-full"):
+            ui.label(f"Change password: {name}").classes("rz-setting-title")
+            pin = ui.input("New password", password=True, password_toggle_button=True).classes("w-full")
+            perr = ui.label("").classes("text-xs text-negative")
+            hint("Saved only on this PC. Leave it empty to remove the saved password.")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: pdlg.submit(False)).props("flat")
+                ui.button("Save", icon="key", on_click=lambda: pdlg.submit(True)).props("unelevated no-caps")
+        try:
+            while True:
+                ok = await pdlg
+                if not ok:
+                    break
+                text = str(pin.value or "")
+                why = await run.io_bound(hf_save_password, name, text)
+                if why:
+                    perr.text = why
+                    pdlg.open()
+                    continue
+                if alive():
+                    ui.notify(f"Password saved for {name}" if text else f"Password removed for {name}",
+                              type="positive")
+                break
+        finally:
+            quietly(lambda: setattr(pin, "value", ""))
+            quietly(pdlg.delete)
+
+    async def forget(name: str, path: str = "", here: bool = False):
+        with ui.dialog() as fdlg, ui.card().classes("w-[28rem] max-w-full"):
+            ui.label(f"Forget {name}?").classes("text-base font-medium")
+            ui.label("It leaves the list and its saved password is deleted from this PC. The zip stays on Hugging "
+                     "Face.").classes("rz-hint")
+            drop = ui.checkbox(f"Also delete the unzipped folder {path or 'datasets/' + name}", value=False)
+            drop.visible = bool(here)  # only a folder this dataset unzipped may be deleted with it
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: fdlg.submit(None)).props("flat")
+                ui.button("Forget", icon="delete", color="negative",
+                          on_click=lambda: fdlg.submit(bool(drop.value))).props("flat no-caps")
+        result = await fdlg
+        fdlg.delete()
+        if result is None:
+            return
+        if result and await run.io_bound(hf_run_uses, path or hf_source_path({"name": name})):
+            ui.notify(f"{name} is being trained on by the run going on this PC: its folder is not deleted. Stop the "
+                      "run first.", type="warning", multi_line=True)
+            return
+        try:
+            deleted = await run.io_bound(lambda: _hfzip().remove_source(name, delete_folder=result))
+        except (OSError, ValueError) as e:
+            ui.notify(f"Could not forget {name}: {hf_scrub(e)}", type="negative")
+            return
+        if on_forgotten is not None and path:
+            on_forgotten(path)
+        ui.notify(f"{name} forgotten" + (", and its unzipped folder was deleted" if deleted is True
+                                         else ", no folder was deleted" if result else ""))
+        await changed([])
+
+    async def download(name: str):
+        why = await fetch(name)
+        if not alive():
+            return
+        if why == HF_KEPT:
+            ui.notify(f"{name}: {why}", type="info")
+        elif why:
+            ui.notify(f"{name}: {why}", type="negative", multi_line=True, close_button=True)
+        else:
+            ui.notify(f"{name} is on this PC", type="positive")
+        await changed([])
+
+    add_row()
+    return SimpleNamespace(open=open_add, fetch=fetch, download=download, password=password, forget=forget)
+
+
 def build_dataset_tab(f: Form):
     """The datasets as cards with a few thumbnails each, Create dataset and Add a folder; a dataset opened below to
     add images and captions (upload from this computer, or copy a folder on the machine running RulZ AI Trainer), edit
@@ -6923,6 +7529,20 @@ def build_dataset_tab(f: Form):
             ui.button("Cancel", on_click=create_dlg.close).props("flat")
             create_btn = ui.button("Create", icon="add").props("unelevated")
 
+    def hf_forgotten(path: str):
+        picker.selected = [p for p in picker.selected if not _same_path(p, path)]
+        if state["open"] is not None and _same_path(state["open"], path):
+            state["open"] = None
+            editor.visible = False
+
+    def hf_replaced(path: str):
+        """A download just replaced the dataset's folder: an editor open on it (its image list, captions) is stale."""
+        if state["open"] is not None and _same_path(state["open"], path):
+            state["open"] = None
+            editor.visible = False
+
+    hf = hf_zip_actions(on_changed=lambda added: refresh_cards(), on_forgotten=hf_forgotten, on_replaced=hf_replaced)
+
     with card():
         with ui.row().classes("w-full items-center gap-2"):
             ui.label("Datasets").classes("rz-setting-title")
@@ -6931,6 +7551,9 @@ def build_dataset_tab(f: Form):
                       on_click=lambda: (name_err.set_text(""), create_dlg.open())).props("unelevated")
             add_btn = ui.button("Add a folder", icon="create_new_folder").props("flat") \
                 .tooltip("A dataset folder you already have on the machine running RulZ AI Trainer: it joins the list")
+            ui.button("Add from Hugging Face zip", icon="cloud_download", on_click=hf.open).props("flat no-caps") \
+                .tooltip("A password-protected .zip dataset in a Hugging Face repo: a rented vast.ai instance "
+                         "downloads it itself, so nothing uploads from this PC")
             ui.button(icon="refresh", on_click=lambda: refresh_cards()).props("flat round dense").tooltip("Refresh")
         hint(f"New datasets go in {root_label}/ on the machine running RulZ AI Trainer. Click a dataset to add images and "
              "write captions. Tick the ones to train on with Train on this dataset, or on the Train tab (Dataset "
@@ -7584,6 +8207,7 @@ def build_dataset_tab(f: Form):
         data = await run.io_bound(dataset_cards, paths)
         counts = await run.io_bound(dataset_counts, paths, picker.control_dirs())
         picker.set_counts(counts)
+        picker.set_marks(await run.io_bound(hf_source_marks))
         chosen = {DatasetPicker.key(p) for p in picker.selected}
         cards.clear()
         with cards:
@@ -7603,10 +8227,31 @@ def build_dataset_tab(f: Form):
                             ui.label(d["name"]).classes("font-medium truncate")
                             if DatasetPicker.key(d["path"]) in chosen:
                                 ui.badge("training", color="red").props("dense")
-                        ui.label(f"{images_text(d['images'])}, {d['captioned']} captioned") \
-                            .classes("text-xs rz-hint")
+                        src = d.get("source")
+                        if src and not d["here"]:
+                            ui.label("on Hugging Face, not on this PC").classes("text-xs rz-hint rz-warn")
+                        else:
+                            ui.label(f"{images_text(d['images'])}, {d['captioned']} captioned") \
+                                .classes("text-xs rz-hint")
                         ui.label(d["path"]).classes("text-xs rz-hint truncate w-full")
-                c.on("click", lambda _, p=d["path"]: open_dataset(p))
+                        if src:
+                            ui.label(f"{src.get('repo_id', '')}/{src.get('path', '')}") \
+                                .classes("text-xs rz-hint truncate w-full")
+                            if src.get("changed_here"):
+                                ui.label("changed here since it was unzipped").classes("text-xs rz-hint rz-warn")
+                            with ui.row().classes("items-center gap-1 w-full"):
+                                ui.button("Download here", icon="cloud_download").props("flat dense no-caps") \
+                                    .on("click.stop", lambda _, n=src["name"]: hf.download(n)) \
+                                    .tooltip("Download the zip and unzip it into datasets/" + str(src["name"]))
+                                ui.button("Change password", icon="key").props("flat dense no-caps") \
+                                    .on("click.stop", lambda _, n=src["name"]: hf.password(n))
+                                ui.button("Forget", icon="delete").props("flat dense no-caps") \
+                                    .on("click.stop", lambda _, n=src["name"], p=d["path"],
+                                        h=bool(src.get("here") or src.get("changed_here")): hf.forget(n, p, h))
+                if src and not d["here"]:
+                    c.on("click", lambda _: ui.notify("Not on this PC yet: use Download here first.", type="warning"))
+                else:
+                    c.on("click", lambda _, p=d["path"]: open_dataset(p))
 
     async def open_dataset(path: str):
         state.update(open=path, page=0, images=[])
@@ -9576,17 +10221,30 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
     if _running() and not remote:
         out.append(("error", "A training job is already running. Stop it (Monitor tab) before starting another."))
     specs = [sp for sp in cfg.dataset_specs() if sp.path]
-    missing = [sp.path for sp in specs if not Path(sp.path).is_dir()]
+    # Hugging Face zip datasets whose folder is not on this PC: a run here cannot read them (the regularisation folder
+    # and the race configurations' overrides included), a run on vast.ai can (the instance downloads the zip)
+    hf_gone = hf_missing_sources([sp.path for sp in specs])
+    hf_all = {**hf_gone, **hf_missing_sources(hf_run_dataset_paths(cfg))}
+    missing = [sp.path for sp in specs if not Path(sp.path).is_dir() and sp.path not in hf_gone]
     if not specs:
         out.append(("error", "No dataset picked: pick one or more (Photos page), or create one on the Dataset tab."))
     elif missing:
         out.append(("error", f"Dataset folder not found: {', '.join(missing)}"))
+    elif not remote and hf_fetching_block(cfg, "Cannot start here"):
+        out.append(("error", hf_fetching_block(cfg, "Cannot start here")))
+    elif hf_all and not remote:
+        out.append(("error", hf_missing_message(hf_all.values(), "Cannot start here")))
     elif data is not None:
-        if not data["images"]:
+        if hf_gone:  # remote here: the instance downloads those zips, so only the folders on this PC can be counted
+            here = [sp.path for sp in specs if sp.path not in hf_gone]
+            empty = bool(here) and not sum((data.get("counts") or {}).get(p, 0) for p in here)
+        else:
+            empty = not data["images"]
+        if empty:
             out.append(("error", "The datasets have no images (png, jpg, webp or bmp)."))
         else:
             out += [("warning", w) for w in start_warnings(cfg)]
-    if cfg.reg_dir and not Path(cfg.reg_dir).is_dir():
+    if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() and cfg.reg_dir not in hf_all:
         out.append(("error", f"Regularisation folder not found: {cfg.reg_dir}"))
     taken = None if remote else job_name_refusal(cfg, _waiting_job_names())  # Start and Add to queue refuse it
     if taken:
@@ -11106,8 +11764,13 @@ class Wizard:
                 ui.label("No dataset picked yet: pick one above, or create one on the Dataset tab.") \
                     .classes("rz-banner error")
             else:
-                if self.data["missing"]:
-                    ui.label(f"Folder not found: {', '.join(self.data['missing'])}").classes("rz-banner error")
+                zips = hf_missing_sources(self.data["missing"])  # Hugging Face zips not on this PC are not missing
+                lost = [p for p in self.data["missing"] if p not in zips]
+                if lost:
+                    ui.label(f"Folder not found: {', '.join(lost)}").classes("rz-banner error")
+                if zips:
+                    ui.label(f"{', '.join(sorted(set(zips.values())))}: Hugging Face zip, not on this PC (a vast.ai "
+                             "instance downloads it itself; Download here unzips it on this PC).")                         .classes("rz-banner info")
                 n, cap, mp = self.data["images"], self.data["captioned"], self.data["median_mp"]
                 with ui.row().classes("w-full gap-3"):
                     for label, value, sub in (("Photos", str(n), "png, jpg, webp, bmp"),
@@ -11115,7 +11778,9 @@ class Wizard:
                                               ("Typical size", f"{mp:.2f} MP" if mp else "-", "median image area")):
                         v, s = stat_tile(label)
                         v.text, s.text = value, sub
-                if not n:
+                if not n and zips:
+                    pass  # only zips that are not on this PC: nothing to count here
+                elif not n:
                     ui.label("No photos in these datasets yet. Add them on the Dataset tab (upload them, or copy a "
                              "folder), then check again.").classes("rz-banner warning")
                 elif n < 15 and self.is_character():
@@ -18888,7 +19553,8 @@ def build_page(local: bool = True):
                         w["datasets"].set_edit_visible(capabilities.edit_training(f.current_family()))
                         w["datasets"].refresh(known_datasets())
                         w["datasets"].value = [{"path": sp.path, **({"control_dir": sp.control_dir} if sp.control_dir else {})}
-                                               for sp in d.dataset_specs() if Path(sp.path).is_dir()]
+                                               for sp in d.dataset_specs()
+                                               if Path(sp.path).is_dir() or sp.path in hf_missing_sources([sp.path])]
                         edit_note = ui.label("").classes("rz-hint")
                         edit_note.visible = False
 
@@ -18913,6 +19579,8 @@ def build_page(local: bool = True):
                             picker.refresh(await run.io_bound(known_datasets, picker.selected))
                             counts = await run.io_bound(dataset_counts, picker.paths(), picker.control_dirs())
                             picker.set_counts(counts)
+                            picker.set_marks(await run.io_bound(hf_source_marks))
+                            ds_counts.clear()
                             ds_counts.update(counts)
                             show_steps_note()
 
@@ -18927,11 +19595,24 @@ def build_page(local: bool = True):
                                 w["datasets"].selected = [*w["datasets"].selected, _relative(picked)]
                                 await refresh_datasets()
 
+                        async def hf_added(paths):
+                            if paths:
+                                w["datasets"].selected = [*w["datasets"].selected, *paths]
+                            await refresh_datasets()
+
+                        def hf_forgotten(path):
+                            w["datasets"].selected = [p for p in w["datasets"].selected if not _same_path(p, path)]
+
+                        hf = hf_zip_actions(on_changed=hf_added, on_forgotten=hf_forgotten)
+
                         with ui.row().classes("items-center gap-2"):
                             ui.button("Refresh list", icon="refresh", on_click=refresh_datasets).props("flat")
                             ui.button("Add a folder", icon="create_new_folder", on_click=add_dataset_folder) \
                                 .props("flat").tooltip("A dataset folder you already have, here or elsewhere on "
                                                        "this machine: it joins the list")
+                            ui.button("Add from Hugging Face zip", icon="cloud_download", on_click=hf.open) \
+                                .props("flat no-caps").tooltip("A password-protected .zip dataset in a Hugging Face "
+                                                               "repo: a rented vast.ai instance downloads it itself")
                         ui.timer(0.2, refresh_datasets, once=True)
                         with fields():
                             w["trigger_word"] = ui.input("Trigger word").classes("w-64") \

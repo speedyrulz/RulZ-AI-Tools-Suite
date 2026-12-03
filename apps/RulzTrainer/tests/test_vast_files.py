@@ -925,3 +925,142 @@ def test_an_empty_file_gets_its_empty_part_before_file_done(inst, local):
     assert out["dest"] == dest and out["size"] == 0 and out["skipped"] is False
     assert (inst / dest).is_file() and (inst / dest).stat().st_size == 0
     assert files.upload_file(remote, path)["skipped"] is True
+
+
+# ---------------------------------------------------------------- a Hugging Face repository file (hf_zip datasets)
+
+ZSHA = "ab" * 32
+ZCOMMIT = "c" * 40
+ZSOURCE = {"repo_type": "dataset", "repo_id": "me/sets", "path": "zips/anna set.zip", "commit": ZCOMMIT,
+           "sha256": ZSHA, "size": 100}
+
+
+def hub(location, code=302, etag=ZSHA):
+    def opener(request, timeout=30):
+        hub.requests.append((request.get_method(), request.full_url, dict(request.header_items())))
+        headers = {"Location": location} if location else {}
+        if etag:
+            headers["X-Linked-ETag"] = f'"{etag}"'
+        raise urllib.error.HTTPError(request.full_url, code, "Found", headers, None)
+    return opener
+
+
+hub.requests = []
+
+
+def test_a_repo_files_signed_address_is_asked_at_the_commit_with_head_and_the_token_stays_here():
+    hub.requests.clear()
+    addr = files.repo_signed_address("dataset", "me/sets", ZCOMMIT, "zips/anna set.zip", "hf_secret_token_value",
+                                     opener=hub("https://cas-bridge.xethub.hf.co/x?sig=1"), sha256=ZSHA)
+    assert addr == "https://cas-bridge.xethub.hf.co/x?sig=1"
+    method, url, headers = hub.requests[0]
+    assert method == "HEAD" and url == f"https://huggingface.co/datasets/me/sets/resolve/{ZCOMMIT}/zips/anna%20set.zip"
+    assert headers["Authorization"] == "Bearer hf_secret_token_value"
+    assert files.repo_url("model", "me/m", "main", "a.zip") == "https://huggingface.co/me/m/resolve/main/a.zip"
+
+
+@pytest.mark.parametrize("location,code,etag,message", [
+    ("/api/resolve-cache/datasets/me/sets/abc/x.zip", 307, "", "not stored with Git LFS"),
+    ("/datasets/other/sets/resolve/main/x.zip", 307, "", "not stored with Git LFS"),
+    ("https://huggingface.co/api/resolve-cache/x", 307, "", "not allowed"),
+    ("https://evil.example.com/x", 302, ZSHA, "not allowed"),
+    ("http://cdn.hf.co/x", 302, ZSHA, "not allowed"),
+    ("https://cdn.hf.co/x", 302, "cd" * 32, "not the one that was checked"),
+    ("", 401, "", "refused access"),
+    ("", 404, "", "no longer in the repository"),
+])
+def test_a_repo_file_address_that_is_not_a_cdn_one_is_refused(location, code, etag, message):
+    with pytest.raises(files.FilesError, match=message) as e:
+        files.repo_signed_address("dataset", "me/sets", ZCOMMIT, "x.zip", "hf_secret_token_value",
+                                  opener=hub(location, code, etag), sha256=ZSHA)
+    assert "hf_secret" not in str(e.value) and "http" not in str(e.value) and e.value.kind == "hf"
+
+
+def test_the_instance_fetches_a_repo_zip_with_only_the_signed_address():
+    hub.requests.clear()
+    remote = ScriptedRemote([{"state": "running", "done": 10}, {"state": "expired"}, {"state": "done"}])
+    dest = files.zip_dest(ZSOURCE)
+    assert dest == f"models/sent/{ZSHA[:12]}/anna_set.zip"
+    out = files.fetch_from_repo(remote, ZSOURCE, dest, token="hf_secret_token_value", sleep=Sleeps(),
+                                opener=hub("https://us.aws.cdn.hf.co/x?sig=Z"))
+    assert out == {"dest": dest, "size": 100, "sha256": ZSHA}
+    starts = [c for a, c in zip(remote.calls, remote.configs) if a[0] == "file-fetch"]
+    assert len(starts) == 2 and all(json.loads(c)["url"].endswith("sig=Z") for c in starts)
+    assert not any(c and b"hf_secret" in c for c in remote.configs)
+    assert all(f"/resolve/{ZCOMMIT}/" in url for _, url, _ in hub.requests)
+    with pytest.raises(files.FilesError, match="commit"):
+        files.fetch_from_repo(remote, {**ZSOURCE, "commit": "main"}, dest, token="t", sleep=Sleeps())
+
+
+def test_the_unzip_on_the_instance_gets_its_password_only_on_stdin_and_a_wrong_one_is_final():
+    remote = ScriptedRemote([{"state": "running", "done": 1, "size": 10}, {"state": "interrupted"},
+                             {"state": "running", "done": 5, "size": 10}, {"state": "done", "size": 10}])
+    seen = []
+    mark = "hfzip:" + ZSHA
+    out = files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", mark, "pa55word", sleep=Sleeps(),
+                                  progress=lambda d, t: seen.append(d))
+    assert out["state"] == "done" and seen[-1] == 10
+    starts = [(a, c) for a, c in zip(remote.calls, remote.configs) if a[0] == "dataset-unzip"]
+    assert len(starts) == 2  # an interrupted unzip is started again
+    assert starts[0][0] == ("dataset-unzip", "--zip", f"models/sent/{ZSHA[:12]}/a.zip", "--name", "anna")
+    assert json.loads(starts[0][1]) == {"password": "pa55word", "mark": mark}
+    assert not any("pa55word" in " ".join(a) for a in remote.calls)
+    assert all(c is None for a, c in zip(remote.calls, remote.configs) if a[0] == "unzip-state")
+    remote = ScriptedRemote([{"state": "failed", "kind": "password", "error": "The password is wrong."}])
+    with pytest.raises(files.FilesError) as e:
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", mark, "x", sleep=Sleeps())
+    assert e.value.kind == "password" and "wrong" in str(e.value)
+    remote = ScriptedRemote([{"state": "failed", "kind": "disk", "error": "not enough disk"}])
+    with pytest.raises(files.FilesError) as e:
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", mark, "x", sleep=Sleeps())
+    assert e.value.kind == "remote"
+
+
+
+def test_the_instances_slow_note_reaches_the_pc_once_per_change():
+    slow = "old ZipCrypto encryption, unpacking runs at about 1 MB/s (about 17 min for 1.0 GB)"
+    remote = ScriptedRemote([{"state": "running", "done": 1, "size": 10},
+                             {"state": "running", "done": 2, "size": 10, "note": slow},
+                             {"state": "running", "done": 3, "size": 10, "note": slow},
+                             {"state": "done", "size": 10, "note": slow}])
+    notes = []
+    files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "pw",
+                            sleep=Sleeps(), note=notes.append)
+    assert notes == [slow]
+
+def test_the_new_agent_commands_are_known_to_remote_and_short():
+    assert {"dataset-unzip", "unzip-state", "unzip-stop"} <= rr.AGENT_COMMANDS & rr.SHORT_COMMANDS
+
+
+def _cancel_after(n):
+    asked = []
+    return lambda: (asked.append(1), len(asked) > n)[1]
+
+
+@pytest.mark.parametrize("stop_answer", [{"name": "anna", "state": "failed", "stopped": True}, "drop", None])
+def test_a_cancelled_unzip_stops_the_one_on_the_instance_once_and_stays_a_cancel(stop_answer):
+    script = [{"state": "running", "done": 1, "size": 10}]
+    if stop_answer is not None:  # None: the script runs dry (the fake raises), as an agent that cannot answer
+        script.append(stop_answer)
+    remote = ScriptedRemote(script)
+    with pytest.raises(files.Cancelled):
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "pw",
+                                sleep=Sleeps(), cancel=_cancel_after(1))
+    assert [a[0] for a in remote.calls] == ["dataset-unzip", "unzip-stop"]
+    assert remote.calls[-1] == ("unzip-stop", "--name", "anna") and remote.configs[-1] is None
+
+
+def test_a_cancel_before_the_unzip_started_still_asks_the_instance_to_stop():
+    remote = ScriptedRemote([{"name": "anna", "state": "none", "stopped": False}])
+    with pytest.raises(files.Cancelled):
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "pw",
+                                sleep=Sleeps(), cancel=lambda: True)
+    assert remote.calls == [("unzip-stop", "--name", "anna")]
+
+
+def test_an_unzip_that_fails_on_its_own_is_not_stopped():
+    remote = ScriptedRemote([{"state": "failed", "kind": "disk", "error": "not enough disk"}])
+    with pytest.raises(files.FilesError):
+        files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "x",
+                                sleep=Sleeps(), cancel=lambda: False)
+    assert [a[0] for a in remote.calls] == ["dataset-unzip"]

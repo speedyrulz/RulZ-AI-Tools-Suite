@@ -622,22 +622,17 @@ def signed_address(bucket_id: str, bucket_path: str, token: str | None, *, opene
     raise FilesError("Hugging Face answered with the file itself, not an address to fetch it from.", "hf")
 
 
-def fetch_from_bucket(remote, bucket_id: str, bucket_path: str, dest: str, size: int, sha256: str, *,
-                      token: str | None = None, opener=None, progress=None, cancel=None, sleep=time.sleep,
-                      poll: float = 5.0, max_refresh: int = 8, host_ok=host_allowed) -> dict:
-    """Have the instance download one bucket file into `dest` (below models/sent): ask huggingface.co for a signed
-    address, give it to `file-fetch` on ssh stdin, poll `fetch-state`; an expired address (401/403 there) or an
-    interrupted download gets a fresh address and goes on from the done ranges. progress(bytes, size). Returns
-    {"dest", "size", "sha256"}. FilesError: kind "hf", "remote" (the download failed there: checksum, host), "ssh",
-    "expired" after max_refresh fresh addresses, "cancelled"."""
-    bucket_id = check_bucket_id(bucket_id)
+def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress=None, cancel=None,
+                 sleep=time.sleep, poll: float = 5.0, max_refresh: int = 8) -> dict:
+    """Have the instance download one file into `dest` (below models/sent) from a signed address: address() asks for
+    a fresh one (on this PC, with the token), it goes to `file-fetch` on ssh stdin, `fetch-state` is polled; an expired
+    address (401/403 there) or an interrupted download gets a fresh address and goes on from the done ranges.
+    progress(bytes, size). Returns {"dest", "size", "sha256"}. FilesError: kind "hf", "remote" (the download failed
+    there: checksum, host), "ssh", "expired" after max_refresh fresh addresses, "cancelled"."""
     check_dest(dest)
-    token = token if token is not None else hf_token()
     retry = _Retry(sleep, cancel)
     for _ in range(max_refresh + 1):
-        address = signed_address(bucket_id, bucket_path, token, opener=opener, host_ok=host_ok)
-        config = json.dumps({"url": address, "size": size, "sha256": sha256}).encode("utf-8")
-        address = ""
+        config = json.dumps({"url": address(), "size": size, "sha256": sha256}).encode("utf-8")
         _, state = retry.ask(remote, "file-fetch", dest, config=config)
         config = b""
         while True:
@@ -655,6 +650,165 @@ def fetch_from_bucket(remote, bucket_id: str, bucket_path: str, dest: str, size:
             _check(cancel)
             _, state = retry.ask(remote, "fetch-state", dest)
     raise FilesError("The download kept expiring: try again.", "expired")
+
+
+def fetch_from_bucket(remote, bucket_id: str, bucket_path: str, dest: str, size: int, sha256: str, *,
+                      token: str | None = None, opener=None, progress=None, cancel=None, sleep=time.sleep,
+                      poll: float = 5.0, max_refresh: int = 8, host_ok=host_allowed) -> dict:
+    """Have the instance download one bucket file into `dest` (below models/sent): fetch_signed with the bucket file's
+    signed address."""
+    bucket_id = check_bucket_id(bucket_id)
+    check_dest(dest)
+    token = token if token is not None else hf_token()
+    return fetch_signed(remote, lambda: signed_address(bucket_id, bucket_path, token, opener=opener, host_ok=host_ok),
+                        dest, size, sha256, progress=progress, cancel=cancel, sleep=sleep, poll=poll,
+                        max_refresh=max_refresh)
+
+
+# ---------------------------------------------------------------- a file of a Hugging Face repository (hf_zip datasets)
+
+REPO_TYPES = ("dataset", "model")
+
+
+def repo_url(repo_type: str, repo_id: str, revision: str, path: str) -> str:
+    """https://huggingface.co/{datasets/}<repo>/resolve/<revision>/<path> (as rulztrainer.hfzip.resolve_url)."""
+    if repo_type not in REPO_TYPES or not BUCKET_ID.match(repo_id or "") or not path or not revision:
+        raise FilesError("Not a Hugging Face repository file.", "hf")
+    prefix = "datasets/" if repo_type == "dataset" else ""
+    return (f"https://huggingface.co/{prefix}{repo_id}/resolve/{urllib.parse.quote(revision, safe='')}/"
+            f"{urllib.parse.quote(path, safe='/')}")
+
+
+def cdn_allowed(url: str) -> bool:
+    """A signed address a repository file may come from: https on *.hf.co or a subdomain of huggingface.co, never
+    huggingface.co itself (a file that is not stored with LFS/Xet is served there, behind the token)."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and host.endswith(HOST_SUFFIXES)
+
+
+def repo_signed_address(repo_type: str, repo_id: str, commit: str, path: str, token: str | None, *, opener=None,
+                        sha256: str | None = None) -> str:
+    """The short-lived CDN address huggingface.co redirects a repository file's resolve URL to (HEAD with the token,
+    the redirect NOT followed; only the address is returned and later given to the instance, never the token).
+    Refused: a relative redirect (a file not on LFS/Xet, or anything else served by huggingface.co itself), a host that
+    is not a Hugging Face CDN, and an X-Linked-ETag that is not `sha256` when one is given."""
+    url = repo_url(repo_type, repo_id, commit, path)
+    request = urllib.request.Request(url, method="HEAD",
+                                     headers={"Authorization": f"Bearer {token}"} if token else {})
+    try:
+        response = (opener or _open_no_redirect)(request, timeout=30)
+    except urllib.error.HTTPError as e:
+        where = (e.headers.get("Location") if e.headers else None) or ""
+        linked = ((e.headers.get("X-Linked-ETag") if e.headers else None) or "").strip().strip('"').lower()
+        code = e.code
+        e.close()
+        if code in (301, 302, 303, 307, 308) and where:
+            if not urllib.parse.urlsplit(where).scheme:
+                raise FilesError("That zip is not stored with Git LFS/Xet on Hugging Face (or the repository moved): "
+                                 "upload it with the Hub's upload and check the dataset again.", "hf") from None
+            if not cdn_allowed(where):
+                raise FilesError("Hugging Face sent the file to a host that is not allowed.", "hf") from None
+            if sha256 and linked and linked != sha256.lower():
+                raise FilesError("The zip on Hugging Face is not the one that was checked: check the dataset again.",
+                                 "hf") from None
+            return where
+        if code in (401, 403):
+            raise FilesError("Hugging Face refused access to that repository: sign in with a token that can read "
+                             "it.", "hf") from None
+        if code == 404:
+            raise FilesError("That zip is no longer in the repository at the checked commit: check the dataset "
+                             "again.", "hf") from None
+        raise FilesError(f"Hugging Face answered HTTP {code}.", "hf") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise FilesError(f"Hugging Face could not be reached ({type(e).__name__}).", "hf") from None
+    try:
+        response.close()
+    except Exception:  # noqa: BLE001
+        pass
+    raise FilesError("Hugging Face answered with the file itself, not an address to fetch it from: the zip is not "
+                     "stored with Git LFS/Xet.", "hf")
+
+
+def zip_dest(source: dict) -> str:
+    """Where an hf_zip dataset's zip lands on the instance: models/sent/<sha256[:12]>/<cleaned file name>."""
+    sha = str(source.get("sha256") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise FilesError("The zip has no checked sha256: check the dataset again.", "hf")
+    return check_dest(sent_dest(sha[:12], posixpath.basename(str(source.get("path") or "")) or "dataset.zip"))
+
+
+def fetch_from_repo(remote, source: dict, dest: str, *, token: str | None = None, opener=None, progress=None,
+                    cancel=None, sleep=time.sleep, poll: float = 5.0, max_refresh: int = 8) -> dict:
+    """The instance downloads a repository file (an hf_zip dataset's zip: source = {repo_type, repo_id, path, commit,
+    sha256, size}) into dest, pinned to the checked commit: fetch_signed with repo_signed_address."""
+    check_dest(dest)
+    if not re.fullmatch(r"[0-9a-f]{40}", str(source.get("commit") or "")):
+        raise FilesError("The zip has no checked commit: check the dataset again.", "hf")
+    token = token if token is not None else hf_token()
+    sha, size = str(source["sha256"]).lower(), int(source["size"])
+    return fetch_signed(remote, lambda: repo_signed_address(source["repo_type"], source["repo_id"], source["commit"],
+                                                            source["path"], token, opener=opener, sha256=sha),
+                        dest, size, sha, progress=progress, cancel=cancel, sleep=sleep, poll=poll,
+                        max_refresh=max_refresh)
+
+
+def unzip_on_instance(remote, zip_rel: str, name: str, mark: str, password: str | None, *, progress=None,
+                      cancel=None, sleep=time.sleep, poll: float = 5.0, restarts: int = 3, note=None) -> dict:
+    """The instance unpacks models/sent/<..>/<zip> into datasets/<name> (`dataset-unzip`, detached, its password in
+    the sent config on ssh stdin: never on a command line or on disk) and writes the mark there; `unzip-state` is
+    polled. An unzip that was interrupted (the instance restarted) is started again. progress(bytes, total).
+    note(text): the instance's own word on the unpacking while it runs (an old ZipCrypto zip that Python decrypts at
+    about 1 MB/s says so, with an estimate), called when it changes. Returns
+    the final state. FilesError: kind "password" (wrong password: asking again will not help), "remote" (a bad zip, no
+    disk, a refusal), "ssh", "cancelled". A cancel also stops the unpacking there (stop_unzip, best effort: the zip
+    stays for a later Send). The password is dropped here once it was handed over."""
+    check_dest(zip_rel)
+    retry = _Retry(sleep, cancel)
+    told = ""
+    try:
+        for _ in range(restarts + 1):
+            config = json.dumps({"password": password or "", "mark": mark}).encode("utf-8")
+            _, state = retry.ask(remote, "dataset-unzip", "--zip", zip_rel, "--name", name, config=config)
+            config = b""
+            while True:
+                st = state.get("state") if isinstance(state, dict) else None
+                if st == "done":
+                    password = None
+                    if progress:
+                        total = int(state.get("size") or 0)
+                        progress(total, total)
+                    return state
+                if st == "failed":
+                    password = None
+                    kind = "password" if state.get("kind") == "password" else "remote"
+                    raise FilesError(scrub(state.get("error") or "Unpacking the zip on the instance failed."), kind)
+                if st in ("interrupted", "none"):
+                    break
+                said = scrub(state.get("note") or "")[:300] if isinstance(state.get("note"), str) else ""
+                if note and said != told:
+                    told = said
+                    note(said)
+                if progress:
+                    progress(int(state.get("done") or 0), int(state.get("size") or 0))
+                sleep(poll)
+                _check(cancel)
+                _, state = retry.ask(remote, "unzip-state", "--name", name)
+        password = None
+        raise FilesError("Unpacking the zip on the instance kept stopping: try again.", "remote")
+    except Cancelled:
+        password = None
+        stop_unzip(remote, name)  # the detached child there would go on and publish the dataset after all
+        raise
+
+
+def stop_unzip(remote, name: str) -> dict | None:
+    """Best effort, once: `unzip-stop` kills the instance's unpacking of datasets/<name> and removes its stage folders
+    (the zip stays there for a later Send). Never raises: a cancel must not end in a second error. Its answer, or None."""
+    try:
+        return agent_call(remote, "unzip-stop", "--name", name)[1]
+    except Exception:  # noqa: BLE001  (ssh down, an older agent without the command)
+        return None
 
 
 def fetch_tree_from_bucket(remote, upload: dict, dest: str, *, token: str | None = None, opener=None, progress=None,

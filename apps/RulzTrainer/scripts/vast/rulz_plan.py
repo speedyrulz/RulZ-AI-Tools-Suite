@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -23,7 +24,8 @@ class SendPlan:
     files: list[dict] = field(default_factory=list)
     changes: list[dict] = field(default_factory=list)
     blockers: list[dict] = field(default_factory=list)
-    total_bytes: int = 0
+    notes: list[str] = field(default_factory=list)  # why something goes another way than expected (shown as is)
+    total_bytes: int = 0  # bytes this PC uploads (an hf_zip dataset counts 0: the instance downloads it)
     config: dict = field(default_factory=dict, repr=False)
     _rewrites: list = field(default_factory=list, repr=False)
 
@@ -84,6 +86,29 @@ def _inventory(path):
     return count, size
 
 
+def _hf_sources(datasets_root):
+    """find(path) -> (source, folder) | None over the Hugging Face zip datasets of this datasets folder: which source
+    holds the path is hfzip.source_containing's answer (the WebUI asks the same), the row is list_sources' (changed_here
+    included). Never finds anything when the module or its file cannot be read (then every dataset goes the old way)."""
+    try:
+        app = str(Path(__file__).resolve().parents[2])
+        if app not in sys.path:
+            sys.path.insert(0, app)
+        from rulztrainer import hfzip
+        root = Path(datasets_root)
+        rows = {src["name"]: (src, (root / src["name"]).resolve()) for src in hfzip.list_sources(root)}
+    except Exception:  # noqa: BLE001
+        return lambda p: None
+
+    def find(p):
+        try:
+            src = hfzip.source_containing(str(p), root) if rows else None
+        except Exception:  # noqa: BLE001
+            return None
+        return rows.get(src["name"]) if src else None
+    return find
+
+
 def _standard(config, key, path):
     """Ask the trainer's own download planner, with this setting reset to its default."""
     try:
@@ -101,10 +126,30 @@ def _standard(config, key, path):
     return None
 
 
-def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
+def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None) -> SendPlan:
+    """datasets_root: where the WebUI keeps its datasets and the Hugging Face zip sources (default root/datasets). A
+    dataset folder that came from a source goes as kind "hf_zip" (the instance downloads the zip; nothing uploads),
+    even when the folder is not on this PC, unless its files changed here since it was unpacked: then it is uploaded
+    as a folder and plan.notes says why."""
     root = Path(root).resolve()
     plan = SendPlan(config=copy.deepcopy(config))
-    dataset_requests, references, model_requests = [], [], []
+    dataset_requests, references, model_requests, hf_requests, hf_refs = [], [], [], [], []
+    find_hf = _hf_sources(Path(datasets_root) if datasets_root is not None else root / "datasets")
+    noted = set()
+
+    def hf_of(p):
+        """The source whose folder holds p, when it goes as an hf_zip (not when its files changed here)."""
+        found = find_hf(p)
+        if found is None:
+            return None
+        src, folder = found
+        if src["changed_here"]:
+            if src["name"] not in noted:
+                noted.add(src["name"])
+                plan.notes.append(f"{src['name']}: its files changed on this PC since the zip was unpacked, "
+                                  "so the folder is uploaded instead of downloaded from Hugging Face.")
+            return None
+        return src, folder
 
     def location(value):
         p = Path(value).expanduser()
@@ -121,6 +166,10 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
                     blocker("dataset_dir", value, "empty path")
                 return
             p = location(value)
+            hf = hf_of(p)
+            if hf is not None:
+                hf_requests.append((p, loc, hf))
+                return
             if not p.is_dir():
                 blocker(str(loc[-1]), value, "missing dataset folder")
                 return
@@ -145,6 +194,10 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
                     continue
                 p = location(val)
                 if not p.exists():
+                    hf = hf_of(p) if key in _REFS else None
+                    if hf is not None:  # inside a zip dataset that is not on this PC
+                        hf_refs.append((p, loc, key, effective, hf))
+                        continue
                     if key in _REPO_KEYS and not _absolute(val) and _repo(val):
                         continue
                     blocker(key, val, "missing file or folder")
@@ -169,6 +222,50 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
     # Parents precede children so an inner dataset is sent only once.
     dataset_requests.sort(key=lambda item: len(item[0].parts))
     used = set()
+    hf_folders = []  # (entry, the folder it has or would have here)
+
+    def hf_entry(src, folder, key, p):
+        """The plan's hf_zip entry of that source (made once), or None after a blocker (not checked yet)."""
+        entry = next((e for e, f in hf_folders if e["name"] == src["name"]), None)
+        if entry is None:
+            if not (src.get("sha256") and src.get("commit") and src.get("size")):
+                blocker(key, str(p), "Hugging Face zip not checked yet (check it in the dataset list)")
+                return None
+            entry = {"path": str(folder) if folder.is_dir() else "", "name": src["name"], "kind": "hf_zip",
+                     "files": 0, "bytes": int(src["size"]),
+                     "source": {k: src[k] for k in ("repo_type", "repo_id", "path", "commit", "sha256", "size")}}
+            used.add(src["name"].casefold())
+            hf_folders.append((entry, folder))
+            plan.datasets.append(entry)
+        return entry
+
+    for p, loc, (src, folder) in hf_requests:
+        entry = hf_entry(src, folder, str(loc[-1]), p)
+        if entry is None:
+            continue
+        suffix = _relative(p, folder)
+        plan._rewrites.append((loc, "datasets/" + entry["name"] + ("/" + suffix if suffix else "")))
+    # A reference file inside a zip dataset that is not on this PC: that zip goes too (named before other datasets).
+    for p, loc, key, effective, (src, folder) in hf_refs:
+        known = any(e["name"] == src["name"] for e, _ in hf_folders)
+        if hf_entry(src, folder, key, p) is None:
+            continue
+        if not known:
+            plan.notes.append(f"{src['name']}: holds reference files of this run ({key}), so the instance downloads "
+                              "that zip from Hugging Face too.")
+        references.append((p, loc, key, effective))
+
+    def container(p):
+        """(dataset entry, its folder here) that holds p: a zip dataset's folder, or a folder that goes up."""
+        found = find_hf(p) if hf_folders else None  # the same containment rule as hf_of
+        for e, f in hf_folders:
+            if found is not None and e["name"] == found[0]["name"]:
+                return e, f
+        for d in plan.datasets:
+            if d.get("kind") == "folder" and d["path"] and _inside(p, Path(d["path"])):
+                return d, Path(d["path"])
+        return None, None
+
     def name_for(path, initial=None):
         base = _safe(initial or path.name)
         candidate = base
@@ -182,7 +279,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
         used.add(candidate.casefold())
         return candidate
     for p, loc in dataset_requests:
-        parent = next((d for d in plan.datasets if _inside(p, Path(d["path"]))), None)
+        parent, where = container(p)
         if parent is None:
             try:
                 count, size = _inventory(p)
@@ -191,13 +288,14 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
                 continue
             parent = {"path": str(p), "name": name_for(p), "files": count, "bytes": size, "kind": "folder"}
             plan.datasets.append(parent)
-        suffix = _relative(p, Path(parent["path"]))
+            where = p
+        suffix = _relative(p, where)
         plan._rewrites.append((loc, "datasets/" + parent["name"] + ("/" + suffix if suffix else "")))
     outside = []
     for p, loc, key, _ in references:
-        parent = next((d for d in plan.datasets if _inside(p, Path(d["path"]))), None)
+        parent, where = container(p)
         if parent:
-            plan._rewrites.append((loc, "datasets/" + parent["name"] + "/" + _relative(p, Path(parent["path"]))))
+            plan._rewrites.append((loc, "datasets/" + parent["name"] + "/" + _relative(p, where)))
         else:
             outside.append((p, loc, key))
     if outside:
@@ -243,7 +341,8 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
         if entry["standard"] != standard:
             entry["standard"] = None
         plan._rewrites.append((loc, ("file", entry["path"])))
-    plan.total_bytes = sum(d["bytes"] for d in plan.datasets) + sum(f["bytes"] for f in plan.files)
+    plan.total_bytes = sum(d["bytes"] for d in plan.datasets if d.get("kind") != "hf_zip") + sum(
+        f["bytes"] for f in plan.files)
     return plan
 
 
