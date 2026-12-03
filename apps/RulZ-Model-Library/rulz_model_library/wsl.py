@@ -73,7 +73,9 @@ def unc_path(distro: str, posix: str) -> str:
 def agent_command(distro: str, args: list[str]) -> list[str]:
     """The command line that runs the agent (Windows: through wsl.exe; elsewhere: this machine's python3)."""
     if IS_WINDOWS:
-        return ['wsl.exe', '-d', distro, '--', 'python3', to_wsl_path(str(AGENT)), *args]
+        # --exec runs python3 directly. With "--" wsl.exe hands the line to the distro's shell, and a model file
+        # named "x $(cmd).safetensors" would run cmd.
+        return ['wsl.exe', '-d', distro, '--exec', 'python3', to_wsl_path(str(AGENT)), *args]
     return ['python3', str(AGENT), *args]
 
 
@@ -83,7 +85,7 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
     killed because cancel was set). No shell, no console window."""
     cmd = agent_command(distro, args)
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                 creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0)
     except (OSError, ValueError) as e:
         log.warning('could not start the WSL agent: %s', e)
@@ -91,6 +93,20 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         return -1
     stop = threading.Event()
     killed = threading.Event()
+    err_tail: list[bytes] = []
+
+    def drain_stderr() -> None:  # keep the last few KB, so a failure can say why
+        try:
+            assert proc.stderr is not None
+            for chunk in iter(lambda: proc.stderr.read(4096), b''):
+                err_tail.append(chunk)
+                while sum(len(c) for c in err_tail) > 4096 and len(err_tail) > 1:
+                    err_tail.pop(0)
+        except (OSError, ValueError):
+            pass
+
+    drainer = threading.Thread(target=drain_stderr, name='wsl-agent-stderr', daemon=True)
+    drainer.start()
 
     def watch() -> None:
         while not stop.is_set():
@@ -122,6 +138,11 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
             proc.wait()
         if proc.stdout:
             proc.stdout.close()
+        drainer.join(2)
+    if not killed.is_set() and proc.returncode not in (0, None):
+        tail = b''.join(err_tail).decode('utf-8', errors='replace').strip().splitlines()[-3:]
+        log.warning('WSL agent %s exited with %s: %s', args[:1], proc.returncode, ' | '.join(tail))
+        on_line({'type': 'stderr', 'code': proc.returncode, 'message': ' '.join(tail)[-300:]})
     return -1 if killed.is_set() else proc.returncode
 
 

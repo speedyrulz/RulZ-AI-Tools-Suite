@@ -140,7 +140,9 @@ def test_run_agent_ignores_noise_and_reports_start_failure(monkeypatch, tmp_path
 def test_agent_command_on_windows(monkeypatch):
     monkeypatch.setattr(wsl, 'IS_WINDOWS', True)
     cmd = wsl.agent_command('Ubuntu-24.04', ['hash', '/home/u/a b.safetensors'])
-    assert cmd[:6] == ['wsl.exe', '-d', 'Ubuntu-24.04', '--', 'python3', wsl.to_wsl_path(str(AGENT))]
+    # --exec, never "--": "--" sends the line through the distro's shell, where a file name can run commands
+    assert cmd[:6] == ['wsl.exe', '-d', 'Ubuntu-24.04', '--exec', 'python3', wsl.to_wsl_path(str(AGENT))]
+    assert '--' not in cmd
     assert cmd[-2:] == ['hash', '/home/u/a b.safetensors']
 
 

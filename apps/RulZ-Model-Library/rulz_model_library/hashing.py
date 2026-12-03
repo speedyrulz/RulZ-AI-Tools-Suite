@@ -216,20 +216,28 @@ class HashQueue:
         distro = self._distro()
         if not distro:
             return {'error': 'WSL is not available'}
-        result: dict = {}
+        why = ''
+        for attempt in range(2):  # one retry: a busy or just-restarted WSL can drop a run
+            result: dict = {}
+            notes: list[str] = []
 
-        def on_line(line: dict) -> None:
-            t = line.get('type')
-            if t == 'progress':
-                self._current_done = int(line.get('done') or 0)
-            elif t == 'hash':
-                result.update(sha256=line['sha256'], size=int(line['size']), mtime=float(line['mtime']))
-            elif t == 'error':
-                result['error'] = line.get('message') or 'error'
+            def on_line(line: dict) -> None:
+                t = line.get('type')
+                if t == 'progress':
+                    self._current_done = int(line.get('done') or 0)
+                elif t == 'hash':
+                    result.update(sha256=line['sha256'], size=int(line['size']), mtime=float(line['mtime']))
+                elif t == 'error':
+                    result['error'] = line.get('message') or 'error'
+                elif t == 'stderr':
+                    notes.append('exit %s: %s' % (line.get('code'), line.get('message') or ''))
 
-        wsl.run_agent(distro, ['hash', path], on_line, self._cancel)
-        if self._cancel.is_set():
-            return None
-        if not result:
-            return {'error': 'the WSL agent gave no result'}
-        return result
+            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel)
+            if self._cancel.is_set():
+                return None
+            if result:
+                return result
+            why = notes[-1] if notes else 'exit %s' % rc
+            log.warning('WSL hash of %s gave no result (attempt %d, %s)', path, attempt + 1, why)
+            self._current_done = 0
+        return {'error': 'the WSL helper gave no result (%s)' % why}
