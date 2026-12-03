@@ -38,7 +38,8 @@ class ProblemsTab:
             return
         items = self.library.problems() or []
         if self._summary is not None:
-            self._summary.set_text(f'{len(items):,} files with issues')
+            n = len(items)
+            self._summary.set_text(f'{n:,} file with issues' if n == 1 else f'{n:,} files with issues')
 
         self._list_box.clear()
         with self._list_box:

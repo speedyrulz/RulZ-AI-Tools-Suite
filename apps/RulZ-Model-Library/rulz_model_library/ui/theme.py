@@ -118,7 +118,7 @@ body {
 .q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover):before { background: var(--rz-track); }
 /* long file names wrap, so Run and Flags stay on screen next to the detail panel */
 .rulz-table tbody td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 160px; max-width: 260px; }
-.rulz-table tbody td { white-space: normal; }
+.rulz-table tbody td:nth-child(5), .rulz-table tbody td:nth-child(7) { white-space: normal; }
 .q-table tbody tr.selected > td:after, .q-table--dark tbody tr.selected > td:after { background: var(--rz-red-soft); }
 .rulz-table tbody tr { cursor: pointer; }
 
