@@ -381,30 +381,45 @@ def _encode_fp32(text, tok, vision, pics, monkeypatch=None, plain_positions=Fals
     return emb
 
 
-def test_vision_tower_loads_from_a_text_encoder_file(tmp_path):
-    """The tower takes the file's visual.* tensors (Comfy-Org's layout), keys stripped; a file without them is
-    refused, and an HF folder's index names the shard that holds them."""
+TINY_TOWER = dict(R.VISION_CONFIG, depth=2, hidden_size=32, intermediate_size=48, num_heads=2, out_hidden_size=64,
+                  num_position_embeddings=16, deepstack_visual_indexes=[0, 1])
+
+
+def _tower_file(tmp_path, name="te.safetensors", dtype=torch.bfloat16, extra=None):
     from safetensors.torch import save_file
 
-    cfg = dict(R.VISION_CONFIG, depth=2, hidden_size=32, intermediate_size=48, num_heads=2, out_hidden_size=64,
-               num_position_embeddings=16, deepstack_visual_indexes=[0, 1])
     torch.manual_seed(0)
-    src = R.build_vision_tower(None, cfg)
-    state = {f"visual.{k}": v.to(torch.bfloat16).contiguous() for k, v in src.state_dict().items()}
+    src = R.build_vision_tower(None, TINY_TOWER)
+    state = {f"visual.{k}": v.to(dtype).contiguous() for k, v in src.state_dict().items()}
     state["model.layers.0.mlp.down_proj.weight"] = torch.zeros(2, 2)
-    f = tmp_path / "te.safetensors"
+    state.update(extra or {})
+    f = tmp_path / name
     save_file(state, str(f))
+    return f, src
+
+
+def test_vision_tower_loads_from_a_text_encoder_file(tmp_path):
+    """The trainer's way (load_vision_tower -> read_vision_file -> build_vision_tower on the meta device, weights
+    installed one by one, the rotary buffer rebuilt): the tower takes the file's visual.* tensors, keys stripped, and
+    runs; a file without them is refused, and an HF folder's index names the shard that holds them."""
+    from safetensors.torch import save_file
+
+    f, src = _tower_file(tmp_path)
     assert R.file_has_vision(f)
-    tower = R.build_vision_tower(R.read_vision_file(f), cfg)
+    state = R.read_vision_file(f)
+    tower = R.build_vision_tower(state, TINY_TOWER)
+    assert state == {}  # (consumed while installed: no second full copy)
     assert next(tower.parameters()).dtype == torch.float32
     assert not any(p.device.type == "meta" for p in list(tower.parameters()) + list(tower.buffers()))
     for k, v in src.state_dict().items():
         assert torch.equal(tower.state_dict()[k], v.to(torch.bfloat16).float())
+    assert torch.equal(tower.rotary_pos_emb.inv_freq, src.rotary_pos_emb.inv_freq)
     pix = R.picture_pixels(pictures()[0])
     patches, grid = R.vision_patches(pix)
     with torch.no_grad():
         a = tower(patches, grid_thw=grid).pooler_output
-    assert a.shape == (R.vision_tokens(grid), 64) and torch.isfinite(a).all()
+        b = src.to(torch.bfloat16).float()(patches, grid_thw=grid).pooler_output
+    assert a.shape == (R.vision_tokens(grid), 64) and torch.allclose(a, b, atol=1e-5, rtol=1e-4)
     bare = tmp_path / "bare.safetensors"
     save_file({"model.layers.0.mlp.down_proj.weight": torch.zeros(2, 2)}, str(bare))
     assert not R.file_has_vision(bare)
@@ -418,6 +433,40 @@ def test_vision_tower_loads_from_a_text_encoder_file(tmp_path):
     assert R.vision_shards(te_dir) == ["model-00014-of-00014.safetensors"]
 
 
+def test_the_rotary_rebuild_does_not_depend_on_its_constructor(tmp_path, monkeypatch):
+    """transformers 5.22 (the CI pin) builds the vision rotary embedding from the config, 5.10 from a head-dim int:
+    the loader takes it from a block-less tower of the same config and never calls the constructor itself."""
+    from transformers.models.qwen3_vl import modeling_qwen3_vl as M
+
+    real = M.Qwen3VLVisionRotaryEmbedding
+    calls = []
+
+    class ConfigOnly(real):  # stands in for a constructor of another signature: only the model may call it
+        def __init__(self, *a, **k):
+            calls.append(a)
+            super().__init__(*a, **k)
+
+    monkeypatch.setattr(M, "Qwen3VLVisionRotaryEmbedding", ConfigOnly)
+    f, src = _tower_file(tmp_path)
+    tower = R.build_vision_tower(R.read_vision_file(f), TINY_TOWER)
+    assert torch.equal(tower.rotary_pos_emb.inv_freq, src.rotary_pos_emb.inv_freq)
+    assert calls and all(len(a) == len(calls[0]) for a in calls)  # (always the model's own call)
+
+
+def test_quantized_or_missing_vision_tensors_are_refused(tmp_path):
+    f, _ = _tower_file(tmp_path, "q.safetensors",
+                       extra={"visual.blocks.0.attn.qkv.weight_scale": torch.ones(1)})
+    assert not R.file_has_vision(f)
+    with pytest.raises(ValueError, match="quantized"):
+        R.read_vision_file(f)
+    g, _ = _tower_file(tmp_path, "i8.safetensors", extra={"visual.merger.linear_fc1.weight":
+                                                             torch.zeros(4, 4, dtype=torch.int8)})
+    with pytest.raises(ValueError, match="quantized"):
+        R.read_vision_file(g)
+    assert R.vision_problem("x", {"visual.a": "BF16", "visual.b": "F32"}) == ""
+    assert "quantized" in R.vision_problem("x", {"visual.a": "F8_E4M3"})
+
+
 def test_ensure_vision_weights_checks_before_training(tmp_path):
     from safetensors.torch import save_file
 
@@ -428,7 +477,11 @@ def test_ensure_vision_weights_checks_before_training(tmp_path):
     cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", model_source="files", text_encoder_file=str(bare))
     with pytest.raises(ValueError, match="holds no vision tower"):
         R.ensure_vision_weights(cfg, None)
-    # a folder of the person's own (not the trainer's download) that lacks the shard: named, not fetched
+    q, _ = _tower_file(tmp_path, "q.safetensors", extra={"visual.blocks.0.attn.qkv.comfy_quant": torch.ones(1)})
+    with pytest.raises(ValueError, match="quantized"):
+        R.ensure_vision_weights(TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", model_source="files",
+                                            text_encoder_file=str(q)), None)
+    # a folder of the person's own (not a repo id) that lacks the shard: named, not fetched
     te_dir = tmp_path / "mine" / "text_encoder"
     te_dir.mkdir(parents=True)
     (te_dir / "model.safetensors.index.json").write_text(
@@ -436,8 +489,39 @@ def test_ensure_vision_weights_checks_before_training(tmp_path):
     own = TrainConfig(model_path=str(tmp_path / "mine"))
     with pytest.raises(FileNotFoundError, match="model-00014-of-00014"):
         R.ensure_vision_weights(own, tmp_path / "mine")
-    (te_dir / "model-00014-of-00014.safetensors").write_bytes(b"x")
-    R.ensure_vision_weights(own, tmp_path / "mine")  # (present: nothing to do)
+    shard, _ = _tower_file(te_dir, "model-00014-of-00014.safetensors")
+    R.ensure_vision_weights(own, tmp_path / "mine")  # (present and in floats: nothing to do)
+    # an index that names no vision tensor fails now, not after the language model loaded
+    (te_dir / "model.safetensors.index.json").write_text(
+        '{"weight_map": {"model.language_model.layers.0.mlp.up_proj.weight": "model-00001-of-00014.safetensors"}}')
+    with pytest.raises(ValueError, match="names no vision tower"):
+        R.ensure_vision_weights(own, tmp_path / "mine")
+    # an unsharded folder: text_encoder/model.safetensors without an index
+    (te_dir / "model.safetensors.index.json").unlink()
+    shard.rename(te_dir / "model.safetensors")
+    R.ensure_vision_weights(own, tmp_path / "mine")
+    assert R.vision_shards(te_dir) == ["model.safetensors"]
+    assert set(R.read_vision_dir(te_dir)) == set(R.build_vision_tower(None, TINY_TOWER).state_dict())
+
+
+def test_ensure_vision_weights_fetches_the_shard_from_the_named_repo(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    from rulztrainer.config import TrainConfig
+
+    te_dir = tmp_path / "dl" / "text_encoder"
+    te_dir.mkdir(parents=True)
+    (te_dir / "model.safetensors.index.json").write_text(
+        '{"weight_map": {"model.visual.blocks.0.attn.qkv.weight": "model-00014-of-00014.safetensors"}}')
+    got = {}
+
+    def fake_download(repo, local_dir, allow_patterns):
+        got.update(repo=repo, patterns=allow_patterns)
+        _tower_file(Path(local_dir) / "text_encoder", "model-00014-of-00014.safetensors")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_download)
+    R.ensure_vision_weights(TrainConfig(model_path="someone/H3-mirror#ref2va"), tmp_path / "dl")
+    assert got == {"repo": "someone/H3-mirror", "patterns": ["text_encoder/model-00014-of-00014.safetensors"]}
 
 
 def test_reference_pictures_are_sized_and_encoded_like_comfyui(tmp_path):
@@ -454,9 +538,51 @@ def test_reference_pictures_are_sized_and_encoded_like_comfyui(tmp_path):
             seen["images"] = images
             return torch.zeros(1, 24, images.shape[2] // 16, images.shape[3] // 16)
 
-    z = R.encode_reference_latent(Arch(), None, path, 500, 400)
+    z = R.encode_reference_latent(Arch(), None, R.picture_tensor(img))
     assert z.shape == (1, 24, 22, 32) and seen["images"].shape == (1, 3, 352, 512)
     assert torch.allclose(seen["images"][0, :, 5, 5], torch.tensor([200, 10, 10]) / 127.5 - 1.0, atol=1e-6)
+
+
+def test_vision_tokens_typed_into_a_prompt_are_taken_out(caplog):
+    tok = StubTokenizer()
+    with caplog.at_level("WARNING", logger="rulztrainer"):
+        ids, tags = R.presentation(tok, "a <|image_pad|><|vision_start|>cat<|vision_end|>", [4])
+    assert ids.count(2) == 4 and ids.count(1) == 1 and ids.count(3) == 1  # (only the picture's own block)
+    assert any("taken out" in r.message for r in caplog.records)
+    assert R.presentation(tok, "a cat", [4]) == (ids, tags)
+
+
+def test_the_text_half_runs_without_the_tower(tmp_path):
+    """encode_with_features: the tower's outputs are on the CPU and the tower may be freed before the language
+    model runs; the result is encode_reference_prompt's."""
+    model = tiny_qwen(5)
+    text, vision = ours_from(model, 4)
+    tok, pics = StubTokenizer(), pictures()
+    feats = R.vision_features(vision, pics)
+    assert feats["merged"].device.type == "cpu" and all(d.device.type == "cpu" for d in feats["deepstack"])
+    a, ta = R.encode_with_features(text, tok, "two", feats, out_dtype=torch.float32)
+    b, tb = R.encode_reference_prompt(text, tok, vision, "two", pics, out_dtype=torch.float32)
+    assert torch.equal(a, b) and torch.equal(ta, tb)
+    c, _ = R.encode_with_features(text, tok, "two", R.vision_features(vision, []), out_dtype=torch.float32)
+    assert c.shape[0] == 3  # (no picture: the prompt alone)
+
+
+def test_tower_device_honours_the_text_encoder_setting(monkeypatch):
+    assert R.tower_device(torch.device("cpu"), [], "cpu") == "cpu"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    asked = []
+
+    def free(i):
+        asked.append(i)
+        return ({0: 1 * 2**30, 1: 10 * 2**30, 2: 30 * 2**30}[i], 0)
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", free)
+    assert R.tower_device(torch.device("cpu"), [], "cpu") == "cpu" and asked == []
+    assert R.tower_device(torch.device("cuda:0"), ["cuda:1"], "auto") == "cuda:1"
+    assert 2 not in asked  # (a GPU the run does not use is never looked at)
+    asked.clear()
+    assert R.tower_device(torch.device("cuda:1"), [], "auto") == "cuda:1" and asked == [1]
+    assert R.tower_device(torch.device("cuda:0"), [], "auto") == "cpu"
 
 
 # ---------------------------------------------------------------- settings
@@ -523,33 +649,58 @@ def _shell_trainer(cfg, tmp_path):
     return tr
 
 
-def test_trainer_puts_the_pictures_on_their_sample_clips_only(tmp_path):
+def _pngs(tmp_path, *sizes):
+    from PIL import Image
+
+    out = []
+    for i, size in enumerate(sizes):
+        p = tmp_path / f"r{i}.png"
+        Image.new("RGB", size, (10 * i, 20, 30)).save(p)
+        out.append(p)
+    return out
+
+
+def test_trainer_puts_the_pictures_on_their_sample_clips_only(tmp_path, caplog):
     from rulztrainer.config import TrainConfig
 
-    a, b = tmp_path / "a.png", tmp_path / "b.png"
-    for p in (a, b):
-        p.write_bytes(b"x")
+    a, b = _pngs(tmp_path, (900, 600), (300, 600))
     cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_prompts=["one", "two", "3"],
-                      sample_reference_images=[f"{a};{b}", ""], cache_dir=str(tmp_path / "cache"))
+                      sample_reference_images=[f"{a};{b}", "", str(b)], cache_dir=str(tmp_path / "cache"),
+                      sample_width=512, sample_height=512)
     tr = _shell_trainer(cfg, tmp_path)
     jobs = tr._setup_reference_images(cfg)
-    assert tr.reference_jobs == {0: [str(a), str(b)], 2: [str(a), str(b)]}  # (by index, repeated)
-    assert [refs for _, refs in jobs] == [[str(a), str(b)]] * 2 and jobs[0][0] == "one"
+    assert set(tr.reference_jobs) == {0, 2} and tr.reference_jobs[0]["refs"] == [str(a), str(b)]
+    assert tr.reference_jobs[0]["sizes"] == [(640, 416), (288, 608)]  # (down to the sample's area, never up; read now)
+    assert [[r for r, _, _ in refs] for _, refs, _ in jobs] == [[str(a), str(b)], [str(b)]] and jobs[0][0] == "one"
+    assert set(tr._reference_snapshot) == {str(a), str(b)}  # (each picture read once, here)
     sj = tr._sample_jobs(10)
-    assert [j.ref_images for j in sj] == [(str(a), str(b)), (), (str(a), str(b))]
-    assert sj[0].text_path == R.reference_cache_path(cfg, "one", [str(a), str(b)], cfg.sample_width,
-                                                     cfg.sample_height)
+    assert [j.ref_images for j in sj] == [(str(a), str(b)), (), (str(b),)]
+    keys = [R.file_key(a), R.file_key(b)]
+    assert sj[0].text_path == R.reference_cache_path(cfg, "one", keys, 512, 512) == jobs[0][2]
     assert sj[1].text_path is None
-    assert sj[0].shape_key != sj[1].shape_key
+    assert len({j.shape_key for j in sj}) == 3  # (the pictures' grids are part of the shape)
     # the cache key follows the pictures, the prompt and the clip size
     p0 = sj[0].text_path
-    assert R.reference_cache_path(cfg, "two", [str(a), str(b)], cfg.sample_width, cfg.sample_height) != p0
-    assert R.reference_cache_path(cfg, "one", [str(a)], cfg.sample_width, cfg.sample_height) != p0
-    assert R.reference_cache_path(cfg, "one", [str(a), str(b)], 512, cfg.sample_height) != p0
+    assert R.reference_cache_path(cfg, "two", keys, 512, 512) != p0
+    assert R.reference_cache_path(cfg, "one", keys[:1], 512, 512) != p0
+    assert R.reference_cache_path(cfg, "one", keys, 640, 512) != p0
     import os
 
-    os.utime(a, ns=(1, 1))
-    assert R.reference_cache_path(cfg, "one", [str(a), str(b)], cfg.sample_width, cfg.sample_height) != p0
+    os.utime(a, ns=(1, 1))  # touched mid-run: the jobs keep the start-up cache file, no new key, no error
+    assert tr._sample_jobs(11)[0].text_path == p0
+    assert R.reference_cache_path(cfg, "one", [R.file_key(a), keys[1]], 512, 512) != p0  # (the next start: new)
+    # entries are never repeated: fewer entries than prompts leave the rest text-only
+    short = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_prompts=["one", "two"],
+                        sample_reference_images=[str(a)], cache_dir=str(tmp_path / "cache"))
+    tr = _shell_trainer(short, tmp_path)
+    tr._setup_reference_images(short)
+    assert [j.ref_images for j in tr._sample_jobs(10)] == [(str(a),), ()]
+    # more entries than prompts: the extra ones are said and left out
+    many = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_prompts=["one"],
+                       sample_reference_images=[str(a), str(b)], cache_dir=str(tmp_path / "cache"))
+    with caplog.at_level("WARNING", logger="rulztrainer"):
+        _shell_trainer(many, tmp_path)._setup_reference_images(many)
+    assert any("extra entries are ignored" in r.message for r in caplog.records)
     # off: nothing set, the jobs as before
     off = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_prompts=["one"])
     tr = _shell_trainer(off, tmp_path)
@@ -567,57 +718,79 @@ def test_trainer_puts_the_pictures_on_their_sample_clips_only(tmp_path):
         _shell_trainer(cfg, tmp_path)._setup_reference_images(cfg)
 
 
-def test_trainer_renders_with_the_cached_tags_and_each_picture_once(tmp_path, monkeypatch):
-    from safetensors.torch import save_file
-
+def test_trainer_renders_from_the_start_up_pictures(tmp_path, monkeypatch, caplog):
+    """The render reads the tags and the pictures' pixels from the cache file written at start-up, encodes each
+    picture once, and only says it in the log when a file changed or went since."""
     from rulztrainer.config import TrainConfig
-    from rulztrainer.trainer import RenderJob
 
-    a = tmp_path / "a.png"
-    a.write_bytes(b"x")
-    cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_reference_images=[str(a)])
+    (a,) = _pngs(tmp_path, (300, 200))
+    cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_prompts=["one"],
+                      sample_reference_images=[str(a)], cache_dir=str(tmp_path / "cache"),
+                      sample_width=256, sample_height=256)
     tr = _shell_trainer(cfg, tmp_path)
-    cache = tmp_path / "c.safetensors"
-    save_file({"embeds": torch.zeros(4, 8), "tags": torch.tensor([1, 0, 0, 1])}, str(cache))
+    jobs = tr._setup_reference_images(cfg)
+    monkeypatch.setattr(R, "load_vision_tower", lambda c, d, dev: "tower")
+    monkeypatch.setattr(R, "vision_features", lambda tower, pics: {"grids": [], "merged": None, "deepstack": []})
+    monkeypatch.setattr(R, "encode_with_features", lambda te, tok, p, f, n, out_dtype=torch.bfloat16:
+                        (torch.ones(4, 8, dtype=torch.bfloat16), torch.tensor([1, 0, 0, 1])))
+    te = torch.nn.Embedding(4, 8)
+    te.get_input_embeddings = lambda: te
+    R.cache_reference_prompts(cfg, None, te, None, jobs)
+    want = R.picture_tensor(tr._reference_snapshot[str(a)][1])
     calls = []
-    monkeypatch.setattr(tr.arch, "encode_reference", lambda vae, path, w, h: calls.append((path, w, h)) or path)
-    job = RenderJob("p", 768, 512, 8, 1.0, 1, tmp_path / "o.png", "s", frames=39, text_path=cache,
-                    ref_images=(str(a),))
+    monkeypatch.setattr(tr.arch, "encode_reference", lambda vae, px: calls.append(px) or "z")
+    job = tr._sample_jobs(10)[0]
     slot = type("Slot", (), {"vae": "vae"})()
     got = tr._reference_render_kwargs(slot, job)
-    assert got["refs"] == [str(a)] and torch.equal(got["pos_tags"], torch.tensor([1, 0, 0, 1]))
-    tr._reference_render_kwargs(slot, job)
-    assert calls == [(str(a), 768, 512)]
+    assert got["refs"] == ["z"] and torch.equal(got["pos_tags"], torch.tensor([1, 0, 0, 1]))
+    assert len(calls) == 1 and torch.equal(calls[0], want)
+    a.unlink()  # the picture goes mid-run: the sample still renders from the start-up pixels
+    with caplog.at_level("INFO", logger="rulztrainer"):
+        again = tr._reference_render_kwargs(slot, tr._sample_jobs(11)[0])
+        tr._reference_render_kwargs(slot, tr._sample_jobs(12)[0])
+    assert again["refs"] == ["z"] and len(calls) == 1
+    assert sum("changed (or went)" in r.message for r in caplog.records) == 1
 
 
 def test_trainer_caches_the_prompts_while_the_text_encoder_is_loaded(tmp_path, monkeypatch):
-    """cache_reference_prompts: the vision tower is loaded only for what is missing, each prompt saved with its
-    tags, the tower let go after."""
-    from PIL import Image
+    """cache_reference_prompts: the vision tower is loaded only for what is missing, runs over every picture first
+    and is gone before the language model's forwards; each prompt is saved with its tags and pixels."""
     from safetensors.torch import load_file
 
     from rulztrainer.config import TrainConfig
 
-    a = tmp_path / "a.png"
-    Image.new("RGB", (96, 64), (1, 2, 3)).save(a)
+    a, b = _pngs(tmp_path, (96, 64), (64, 64))
     cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, cache_dir=str(tmp_path / "c"),
                       sample_width=128, sample_height=128)
-    loads, seen = [], []
-    monkeypatch.setattr(R, "load_vision_tower", lambda c, d, dev: loads.append(dev) or "tower")
+    events = []
 
-    def fake_encode(te, tok, tower, prompt, pics, max_length, out_dtype=torch.bfloat16):
-        seen.append((tower, prompt, [p.size for p in pics]))
+    class Tower:
+        def __del__(self):
+            events.append("tower freed")
+
+    monkeypatch.setattr(R, "load_vision_tower", lambda c, d, dev: events.append(("load", dev)) or Tower())
+    monkeypatch.setattr(R, "vision_features",
+                        lambda tower, pics: events.append(("vision", [p.size for p in pics])) or {"n": len(pics)})
+
+    def fake_text(te, tok, prompt, feats, max_length, out_dtype=torch.bfloat16):
+        events.append(("text", prompt))
         return torch.ones(3, 8, dtype=torch.bfloat16), torch.tensor([1, 0, 1])
 
-    monkeypatch.setattr(R, "encode_reference_prompt", fake_encode)
+    monkeypatch.setattr(R, "encode_with_features", fake_text)
     te = torch.nn.Embedding(4, 8)
     te.get_input_embeddings = lambda: te
-    jobs = [("one", [str(a)])]
-    assert R.cache_reference_prompts(cfg, None, te, None, jobs) == 1
-    assert loads == ["cpu"] and seen == [("tower", "one", [(96, 64)])]
-    saved = load_file(str(R.reference_cache_path(cfg, "one", [str(a)], 128, 128)))
+    snap = R.snapshot([str(a), str(b)], 128, 128)
+    jobs = [(p, [(str(r), snap[str(r)][0], snap[str(r)][1]) for r in refs], R.reference_cache_path(
+        cfg, p, [snap[str(r)][0] for r in refs], 128, 128)) for p, refs in (("one", [a]), ("two", [a, b]))]
+    assert R.cache_reference_prompts(cfg, None, te, None, jobs) == 2
+    assert events == [("load", "cpu"), ("vision", [(96, 64)]), ("vision", [(96, 64), (64, 64)]), "tower freed",
+                      ("text", "one"), ("text", "two")]
+    saved = load_file(str(jobs[1][2]))
     assert torch.equal(saved["tags"], torch.tensor([1, 0, 1])) and saved["embeds"].shape == (3, 8)
-    assert R.cache_reference_prompts(cfg, None, te, None, jobs) == 0 and loads == ["cpu"]  # (cached: no tower)
+    assert torch.equal(saved["pixels_1"], R.picture_tensor(snap[str(b)][1]))
+    assert [tuple(p.shape) for p in R.cached_pixels(jobs[1][2])] == [(64, 96, 3), (64, 64, 3)]
+    events.clear()
+    assert R.cache_reference_prompts(cfg, None, te, None, jobs) == 0 and events == []  # (cached: no tower)
 
 
 # ---------------------------------------------------------------- the WebUI
@@ -639,7 +812,7 @@ def test_webui_shows_the_field_for_the_ref2va_base_only():
     assert webui.reference_lines("a.png;b.png\n\nc.png\n\n") == ["a.png;b.png", "", "c.png"]
 
 
-def test_webui_form_round_trip_keeps_the_pictures_where_they_act():
+def test_webui_form_round_trip_keeps_the_pictures_where_they_act(tmp_path):
     from rulztrainer.config import TrainConfig
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -651,6 +824,15 @@ def test_webui_form_round_trip_keeps_the_pictures_where_they_act():
     assert f.w["sample_reference_images"].value == "/d/a.png;/d/b.png\n\n/d/c.png"
     out = f.to_config()
     assert out.sample_reference_images == ["/d/a.png;/d/b.png", "", "/d/c.png"] and out.h3_references_on()
+    # a trailing text-only prompt: its empty line is dropped on save, and it stays text-only (nothing repeats)
+    (a,) = _pngs(tmp_path, (64, 64))
+    two = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_prompts=["one", "two"],
+                      sample_reference_images=[str(a), ""], datasets=[{"path": "a"}], cache_dir=str(tmp_path / "c"))
+    saved = _form(two).to_config()
+    assert saved.sample_reference_images == [str(a)]
+    tr = _shell_trainer(saved, tmp_path)
+    tr._setup_reference_images(saved)
+    assert [j.ref_images for j in tr._sample_jobs(1)] == [(str(a),), ()]
     f.w["model_preset"].value = "MiniMax-H3-FL2VA"  # the other base: the hidden pictures are dropped
     out = f.to_config()
     assert out.sample_reference_images == []
@@ -668,7 +850,17 @@ def test_check_script_imports_quietly(capsys):
     args = mod.parse_args(["m_ref2va.safetensors", "--ref", "a.png", "--ref", "b.png", "--prompt", "x"])
     cfg = mod.build_config(args)
     assert cfg.arch_name() == "minimax_h3" and cfg.sample_reference_images == ["a.png;b.png"]
-    assert cfg.h3_references_on() and cfg.transformer_file == "m_ref2va.safetensors"
+    assert cfg.h3_references_on() and cfg.transformer_file == "m_ref2va.safetensors" and cfg.sample_frames == 39
     with pytest.raises(SystemExit, match="FL2VA base"):
         mod.build_config(mod.parse_args(["m_fl2va.safetensors", "--ref", "a.png", "--prompt", "x"]))
+    with pytest.raises(SystemExit, match="5 or more"):
+        mod.build_config(mod.parse_args(["m_ref2va.safetensors", "--ref", "a.png", "--prompt", "x", "--frames", "1"]))
+    assert mod.build_config(mod.parse_args(["m_ref2va.safetensors", "--ref", "a.png", "--prompt", "x",
+                                            "--frames", "6"])).sample_frames == 22
+    with pytest.raises(SystemExit, match="go with a diffusion model file"):
+        mod.build_config(mod.parse_args(["--model-path", "MiniMaxAI/MiniMax-H3#ref2va", "--ref", "a.png",
+                                         "--prompt", "x", "--text-encoder-file", "te.safetensors"]))
+    with pytest.raises(SystemExit, match="not both"):
+        mod.build_config(mod.parse_args(["m_ref2va.safetensors", "--model-path", "MiniMaxAI/MiniMax-H3#ref2va",
+                                         "--ref", "a.png", "--prompt", "x"]))
     assert mod.psnr(torch.zeros(4, 4, 3).numpy(), torch.zeros(4, 4, 3).numpy()) == float("inf")

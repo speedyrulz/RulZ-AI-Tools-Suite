@@ -29,6 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+MIN_FRAMES = 5  # ComfyUI's MiniMaxH3ReferenceToVideo: length 5 and up
+
 
 def psnr(a, b) -> float:
     """PSNR in dB between two uint8 images of one shape (inf for identical pictures)."""
@@ -83,16 +85,26 @@ def parse_args(argv=None):
 
 def build_config(args):
     from rulztrainer.config import TrainConfig
+    from rulztrainer.h3.model import snap_frames
 
+    if int(args.frames) < MIN_FRAMES:
+        raise SystemExit(f"--frames must be {MIN_FRAMES} or more: the Ref2VA model makes clips (ComfyUI's Reference "
+                         "to Video node starts at 5 frames; the length is snapped up to 17n + 5)")
+    if args.model and args.model_path:
+        raise SystemExit("Name the model once: a diffusion model file, or --model-path, not both")
+    if args.model_path and (args.text_encoder_file or args.vae_file):
+        raise SystemExit("--text-encoder-file / --vae-file go with a diffusion model file; with --model-path the "
+                         "folder / repo's own text encoder and VAE are used")
     base = json.loads(Path(args.config).read_text("utf-8")) if args.config else {}
     base.update(model_arch="minimax_h3", device=args.device, text_encoder_device=args.device,
-                sample_frames=max(2, int(args.frames)), sample_width=int(args.width), sample_height=int(args.height),
-                sample_prompts=[args.prompt], sample_reference_images=[";".join(str(r) for r in args.ref)],
+                sample_frames=snap_frames(args.frames), sample_width=int(args.width),
+                sample_height=int(args.height), sample_prompts=[args.prompt],
+                sample_reference_images=[";".join(str(r) for r in args.ref)],
                 sample_start_images=[], sample_end_images=[])
     if args.model:
         base.update(model_source="files", transformer_file=str(args.model))
-    if args.model_path:
-        base["model_path"] = args.model_path
+    if args.model_path:  # (over a single-file --config too: the folder / repo is the model)
+        base.update(model_path=args.model_path, model_source="hf", transformer_file="")
     for key, value in (("text_encoder_file", args.text_encoder_file), ("vae_file", args.vae_file),
                        ("tokenizer_path", args.tokenizer_path)):
         if value:
@@ -114,7 +126,7 @@ def main(argv=None) -> int:
     from rulztrainer import clips, lora as lora_mod
     from rulztrainer.archs import get_arch
     from rulztrainer.h3 import reference as R
-    from rulztrainer.h3.model import VIDEO_TAG, snap_frames
+    from rulztrainer.h3.model import VIDEO_TAG
 
     if not torch.cuda.is_available():
         print("No CUDA GPU is visible: the model needs one.", file=sys.stderr)
@@ -128,19 +140,24 @@ def main(argv=None) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     device = args.device
-    frames = snap_frames(args.frames)
+    frames = cfg.sample_frames  # (17n + 5, from build_config)
 
     with torch.no_grad():
         R.ensure_vision_weights(cfg, mdir)
         print("Encoding the prompt with the pictures (text encoder + vision tower) ...", flush=True)
         te, tok = arch.get_text_encoder(cfg, mdir)
-        tower = R.load_vision_tower(cfg, mdir, R.tower_device(te.get_input_embeddings().weight.device))
-        pictures = [R.load_reference(r, args.width, args.height) for r in args.ref]
-        emb, tags = R.encode_reference_prompt(te, tok, tower, args.prompt, pictures, cfg.max_token_length)
+        pictures = [R.load_reference(r, args.width, args.height) for r in args.ref]  # (read once: both see these)
+        tdev = R.tower_device(te.get_input_embeddings().weight.device, [device], cfg.text_encoder_device)
+        tower = R.load_vision_tower(cfg, mdir, tdev)
+        feats = R.vision_features(tower, pictures)
+        del tower
+        gc.collect()
+        torch.cuda.empty_cache()
+        emb, tags = R.encode_with_features(te, tok, args.prompt, feats, cfg.max_token_length)
         print(f"{emb.shape[0]} text rows, {int((tags == VIDEO_TAG).sum())} of them vision; pictures at "
               + ", ".join(f"{p.width}x{p.height}" for p in pictures))
         pos_e, pos_m = arch.pad_embeds([emb])
-        del te, tok, tower
+        del te, tok, feats
         gc.collect()
         torch.cuda.empty_cache()
 
@@ -153,9 +170,10 @@ def main(argv=None) -> int:
             if not n:
                 print("The LoRA matches no layer of this model.", file=sys.stderr)
                 return 2
+        lora_mod.set_extras_enabled(model, True)  # extra LoRAs act only when switched on (as the trainer's renders)
         model.eval()
         vae = arch.get_vae(cfg, mdir)
-        refs = [arch.encode_reference(vae, r, args.width, args.height) for r in args.ref]
+        refs = [arch.encode_reference(vae, R.picture_tensor(p)) for p in pictures]
 
         t0 = time.time()
         lat = arch.sample(model, pos_e, pos_m, None, None, width=args.width, height=args.height, steps=args.steps,

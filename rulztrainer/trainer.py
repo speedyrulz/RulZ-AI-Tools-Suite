@@ -113,12 +113,13 @@ class RenderJob:
     # a MiniMax H3 Ref2VA sample clip (sample_reference_images): its reference pictures; text_path then holds the
     # prompt's features read with them (h3/reference.py) and their row tags
     ref_images: tuple = ()
+    ref_sizes: tuple = ()  # (w, h) of each reference picture as the model sees it
 
     @property
     def shape_key(self):
         key = (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
-        if self.ref_images:  # (its own sequence length)
-            key = key + (len(self.ref_images),)
+        if self.ref_images:  # (its own sequence length: each picture's grid)
+            key = key + (tuple(self.ref_sizes) or (len(self.ref_images),),)
         return key + (True,) if self.audio else key
 
 
@@ -1090,6 +1091,7 @@ class Trainer(RaceParallelMixin):
     # MiniMax H3 (Ref2VA): sample prompt index -> its reference pictures (sample_reference_images, h3/reference.py);
     # empty: text-only clips as before
     reference_jobs: dict = {}
+    _reference_snapshot: dict = {}
 
     def __init__(self, cfg: TrainConfig):
         self.cfg = cfg
@@ -1522,7 +1524,7 @@ class Trainer(RaceParallelMixin):
             for it in items) or any(
             not text_cache_path(cfg, p).exists() for p in prompts)
         ref_jobs = self._setup_reference_images(cfg)  # (MiniMax H3 Ref2VA: sample prompts read with their pictures)
-        if ref_jobs and (cfg.recache or any(not self._reference_cache(cfg, p, refs).exists() for p, refs in ref_jobs)):
+        if ref_jobs and (cfg.recache or any(not path.exists() for _, _, path in ref_jobs)):
             from .h3.reference import ensure_vision_weights
 
             ensure_vision_weights(cfg, self.model_dir)  # (a file without the tower, a missing shard: now, not later)
@@ -1561,17 +1563,22 @@ class Trainer(RaceParallelMixin):
                        progress=lambda i, n: self.status.update(step=i, total=n),
                        encoders=encoders if len(encoders) > 1 else None, encode_batch_fn=self.arch.encode_prompts)
             log.info("Text caching took %.1fs", time.time() - t0)
+            for enc in encoders[1:]:  # (the copies on other GPUs first: the vision tower may need their room)
+                unload_model(enc[0])
+            del encoders
+            free_cuda()
             if ref_jobs:  # while the encoder is loaded: the vision tower joins it, then goes
                 from .h3 import reference
 
                 self.status.update(stage="encoding sample reference pictures")
                 reference.cache_reference_prompts(cfg, self.model_dir, te, tok, ref_jobs,
-                                                  progress=lambda i, n: self.status.update(step=i, total=n))
-            for enc in encoders:
-                unload_model(enc[0])
-            del te, tok, encoders
+                                                  progress=lambda i, n: self.status.update(step=i, total=n),
+                                                  devices=devices)
+            unload_model(te)
+            del te, tok
             free_cuda()
             log.info("Text encoder unloaded after caching")
+        self._reference_snapshot = {}  # (the pictures are in the cache files from here on)
 
     def _extra_text_encoders(self, te, tok, items, prompts, devices, load_seconds: float) -> list[tuple]:
         """[(te, tokenizer, device), ...]: the loaded encoder plus a copy on every other GPU when it pays off.
@@ -3829,58 +3836,87 @@ class Trainer(RaceParallelMixin):
             out.append((idx, cache[key]))
         return {"keyframes": out}
 
-    def _setup_reference_images(self, cfg) -> list[tuple[str, list[str]]]:
+    def _setup_reference_images(self, cfg) -> list[tuple]:
         """MiniMax H3's Ref2VA sample clips on reference pictures: sample_reference_images, one entry per sample prompt
-        by index (repeated when there are fewer; an empty entry: that prompt renders text-only). Sets reference_jobs
-        (prompt index -> pictures) and returns [(the prompt as rendered, its pictures), ...] for the text caching.
-        Nothing when the setting is empty or left out (stills, the FL2VA base, another family: config.validate warned),
-        or when no samples render."""
-        self.reference_jobs = {}
+        by index (an empty or missing entry: that prompt renders text-only; entries are never repeated). The pictures
+        are read once, here, sized for the sample (h3/reference.snapshot): the text encoder's vision tower and, through
+        the cache file, the VAE at render time see these pixels, whatever happens to the files during the run. Sets
+        reference_jobs (prompt index -> {"refs", "keys", "sizes", "path"}) and returns [(the prompt as rendered,
+        [(path, file key, picture), ...], cache path), ...] for the text caching. Nothing when the setting is empty or
+        left out (stills, the FL2VA base, another family: config.validate warned), or when no samples render."""
+        from .h3 import reference
+
+        self.reference_jobs, self._reference_snapshot = {}, {}
         if (not getattr(self.arch, "reference_samples", False) or not cfg.h3_references_on()
                 or not self._samples_on()):
             return []
         lists = cfg.h3_reference_lists()
-        jobs = {i: lists[i % len(lists)] for i in range(len(cfg.sample_prompts)) if lists[i % len(lists)]}
-        missing = sorted({p for refs in jobs.values() for p in refs if not Path(p).is_file()})
+        picked = {i: lists[i] for i in range(min(len(lists), len(cfg.sample_prompts))) if lists[i]}
+        missing = sorted({p for refs in picked.values() for p in refs if not Path(p).is_file()})
         if missing:
             raise ValueError(f"sample_reference_images: {', '.join(missing[:3])} not found")
-        self.reference_jobs = jobs
+        if any(lists[len(cfg.sample_prompts):]):
+            log.warning("sample_reference_images has %d entries for %d sample prompts: the extra entries are ignored",
+                        len(lists), len(cfg.sample_prompts))
+        snap = reference.snapshot([p for refs in picked.values() for p in refs], cfg.sample_width, cfg.sample_height)
+        out = []
+        for i, refs in picked.items():
+            prompt = render_prompt(self, cfg.sample_prompts[i], "sample")
+            keys = [snap[p][0] for p in refs]
+            path = reference.reference_cache_path(cfg, prompt, keys, cfg.sample_width, cfg.sample_height)
+            self.reference_jobs[i] = {"refs": list(refs), "keys": keys, "path": path,
+                                      "sizes": [tuple(snap[p][1].size) for p in refs]}
+            out.append((prompt, [(p, snap[p][0], snap[p][1]) for p in refs], path))
+        self._reference_snapshot = snap
         log.info("%s Ref2VA sample clips on reference pictures: %s (each read by the text encoder's vision tower as "
-                 "<Picture 1> / <Picture 2> and packed as reference rows; probes stay text-only)", self.arch.label,
-                 "; ".join(f"prompt {i + 1}: {', '.join(Path(p).name for p in refs)}" for i, refs in jobs.items()))
-        return [(render_prompt(self, cfg.sample_prompts[i], "sample"), refs) for i, refs in jobs.items()]
-
-    @staticmethod
-    def _reference_cache(cfg, prompt: str, refs) -> Path:
-        from .h3.reference import reference_cache_path
-
-        return reference_cache_path(cfg, prompt, refs, cfg.sample_width, cfg.sample_height)
+                 "<Picture 1> / <Picture 2> and packed as reference rows, as read now; probes stay text-only)",
+                 self.arch.label, "; ".join(f"prompt {i + 1}: {', '.join(Path(p).name for p in job['refs'])}"
+                                            for i, job in self.reference_jobs.items()))
+        return out
 
     def _reference_job_fields(self, cfg, i: int, prompt: str, frames: int) -> dict:
-        """A sample RenderJob's Ref2VA fields: its pictures and the cached features read with them ({} otherwise)."""
-        refs = (getattr(self, "reference_jobs", None) or {}).get(i)
-        if not refs or frames <= 1:
+        """A sample RenderJob's Ref2VA fields: its pictures, their sizes and the cache file of the features read with
+        them, as frozen at start-up ({} otherwise)."""
+        job = (getattr(self, "reference_jobs", None) or {}).get(i)
+        if not job or frames <= 1:
             return {}
-        return {"ref_images": tuple(refs),
-                "text_path": self._reference_cache(cfg, render_prompt(self, prompt, "sample"), refs)}
+        return {"ref_images": tuple(job["refs"]), "ref_sizes": tuple(job["sizes"]), "text_path": job["path"]}
 
     def _reference_render_kwargs(self, slot, job) -> dict:
-        """A Ref2VA sample clip's reference latents (each at its own size for this clip, encoded once) and its text
-        row tags (cached with its features), for the sampler; {} for every other render."""
+        """A Ref2VA sample clip's reference latents (the start-up pixels kept in its cache file, each encoded once) and
+        its text row tags, for the sampler; {} for every other render. A picture file changed since start-up is said
+        once in the log: these samples keep using the pictures as they were."""
         if not (getattr(self.arch, "reference_samples", False) and job.frames > 1 and job.ref_images
                 and job.text_path is not None):
             return {}
+        import json
+
+        from safetensors import safe_open
         from safetensors.torch import load_file
 
-        tags = load_file(str(job.text_path))["tags"]
+        from .h3 import reference
+
+        data = load_file(str(job.text_path))
+        with safe_open(str(job.text_path), "pt") as h:
+            keys = json.loads((h.metadata() or {}).get("file_keys", "[]"))
+        warned = self.__dict__.setdefault("_reference_changed", set())
+        for path, key in zip(job.ref_images, keys):
+            try:
+                now = reference.file_key(path)
+            except OSError:
+                now = None
+            if now != key and path not in warned:
+                warned.add(path)
+                log.info("Reference picture %s changed (or went) since the run started: the samples keep the picture "
+                         "as it was then (restart the run to use the new one)", path)
         cache = self.__dict__.setdefault("_reference_latents", {})
         refs = []
-        for path in job.ref_images:
-            key = (path, job.width, job.height, Path(path).stat().st_mtime_ns)
-            if key not in cache:
-                cache[key] = self.arch.encode_reference(slot.vae, path, job.width, job.height)
-            refs.append(cache[key])
-        return {"refs": refs, "pos_tags": tags}
+        for j in range(len(job.ref_images)):
+            ck = (str(job.text_path), j)
+            if ck not in cache:
+                cache[ck] = self.arch.encode_reference(slot.vae, data[f"pixels_{j}"])
+            refs.append(cache[ck])
+        return {"refs": refs, "pos_tags": data["tags"]}
 
     def _start_condition(self, vae, path: str, frames: int, width: int, height: int) -> torch.Tensor:
         """I2V's [1, 20, T, h, w] condition of a start picture (a video: its first frame), fitted to the render's size
