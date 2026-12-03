@@ -21,10 +21,11 @@ export const CATALOG: CatalogApp[] = [
     name: 'RulZ AI Trainer',
     tagline: 'LoRA trainer for diffusion models, with a guided WebUI',
     description:
-      'Train LoRAs for nine image models (MOSS-Image, Bria FIBO 2.0, Krea 2, Qwen-Image 2.1, FLUX 3 Klein, ' +
-      'FLUX.2 Klein 9B, Ideogram 4, P-H3-Image and MiniMax-H3-Image) and two video models (MiniMax H3 and PAN 2, ' +
-      'from pictures or video clips) in your browser. A step-by-step wizard recommends every setting from your GPU ' +
-      'memory and dataset, likeness probes score each checkpoint against your photos, and the Fleet tab queues runs ' +
+      'Train LoRAs for image models (Krea 2, MOSS-Image, Bria FIBO 2.0, Qwen-Image 2.1, FLUX 3 Klein, FLUX.2 Klein ' +
+      '9B and 4B, Z-Image, Ideogram 4, SDXL, P-H3-Image and MiniMax-H3-Image) and video models (MiniMax H3, PAN 2, ' +
+      'Wan 2.2, LTX-2.3 and LTX-2.5, from pictures or video clips) in your browser. A step-by-step wizard ' +
+      'recommends every setting from your GPU memory and dataset, likeness probes score each checkpoint against ' +
+      'your photos, and the Fleet tab queues runs ' +
       'on your vast.ai instances. The finished LoRAs load in ComfyUI (FIBO 2.0 LoRAs in diffusers; PAN 2 needs a ' +
       'ComfyUI build with PAN 2 support).',
     category: 'AI Training',
@@ -62,7 +63,7 @@ export const CATALOG: CatalogApp[] = [
       'Turn on Tailscale remote access on this page to use the WebUI from your laptop or phone; the console shows its address.'
     ],
     highlights: [
-      '9 image and 2 video models',
+      'Image and video models',
       'Wizard with recommended settings',
       'Likeness probes',
       'Multi-GPU and vast.ai fleet',
@@ -73,7 +74,11 @@ export const CATALOG: CatalogApp[] = [
     id: 'music-trainer',
     name: 'RulZ Music Trainer',
     tagline: 'LoRA trainer for local music models, with a guided WebUI',
-    description: 'Train ACE-Step 1.5 (2B, MIT weights) LoRAs from songs with lyrics and captions, render samples with WebUI players, and export LoRAs for ComfyUI. Stable Audio 3, MiniMax-Music3, HeartMuLa and YuE2 are planned.',
+    description:
+      'Train LoRAs (or full fine-tunes) for ACE-Step 1.5 (2B and XL, MIT weights) from songs with lyrics and captions, ' +
+      'and for Stable Audio 3 (instrumental music and sound effects). Render samples with WebUI players, compare ' +
+      'checkpoints by ear and export LoRAs for ComfyUI. Trains on this PC or on rented vast.ai GPUs. MiniMax-Music3, ' +
+      'HeartMuLa and YuE2 are planned.',
     category: 'AI Training',
     repo: SUITE_REPO,
     path: 'apps/rulz-music-trainer',
@@ -89,11 +94,11 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulzMusicTrainer',
     notes: [
       'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
-      'The first run downloads ACE-Step 1.5 (about 11 GB) into the Hugging Face cache.',
+      'The first run of a model downloads it into the Hugging Face cache: about 11 GB for ACE-Step 1.5, 3.5 GB for Stable Audio 3 Small, 10.5 GB for Medium.',
       'Launch opens a console and the WebUI in your browser. Closing the console stops it.',
       'Train only on music you have the rights to: your own, licensed, or public domain.'
     ],
-    highlights: ['ACE-Step 1.5 LoRAs', 'Players for every sample', 'ComfyUI-ready exports', 'Runs on a 16 GB GPU']
+    highlights: ['ACE-Step 1.5 and Stable Audio 3', 'Players for every sample', 'ComfyUI-ready exports', 'Runs on a 16 GB GPU']
   },
   {
     id: 'trainer-optimizer',
@@ -130,7 +135,7 @@ export const CATALOG: CatalogApp[] = [
       'Setup installs NiceGUI, PyYAML and Pillow. The app does not train anything and needs no GPU.',
       'Launch opens a console window and the app in your browser at http://localhost:8775. Closing the console stops it.',
       'RulZ AI Trainer is optional. Validate and Queue need an install on this PC, and vast.ai also needs the fleet set up there. A trainer folder next to this app is found by itself.',
-      'The recommendations are a starting point. Version 0.1.0 has not been checked against a finished training run.',
+      'The recommendations are a starting point. They have not yet been checked against a finished training run.',
       'Settings are kept in %APPDATA%\\RulZ-AI-Trainer-Optimizer, separate from the program.'
     ],
     highlights: [
@@ -149,7 +154,8 @@ export const CATALOG: CatalogApp[] = [
       'WSL, RulZ AI Trainer outputs, the LLM Suite models folder, the Hugging Face cache and any folder you add. ' +
       'It reads the training details stored in each file, hashes them in the background to find duplicates and ' +
       'damaged copies, names files from Civitai and the Hugging Face cache, and links each LoRA to the RulZ AI ' +
-      'Trainer run that made it. This version only reads your files; rename, move and delete come next.',
+      'Trainer run that made it. It can also rename, move and delete them: every action shows its plan first, and ' +
+      'deleted files wait in a holding folder you can restore from.',
     category: 'AI Training',
     repo: SUITE_REPO,
     path: 'apps/RulZ-Model-Library',
@@ -178,7 +184,7 @@ export const CATALOG: CatalogApp[] = [
       'Civitai lookups send only the file’s SHA-256, and only when you ask or turn on automatic lookup.',
       'Settings and the index are kept in %APPDATA%\\RulZ-Model-Library, separate from the program.'
     ],
-    highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run']
+    highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run', 'Safe rename, move and delete']
   },
   {
     id: 'image-organizer',
@@ -296,8 +302,8 @@ export const CATALOG: CatalogApp[] = [
     tagline: 'Captions image datasets with a local vision LLM',
     description:
       'Caption training datasets with a local vision model. A thumbnail grid with an editable caption under every ' +
-      'image, saved as .txt files next to them. Runs llama.cpp across one or more GPUs, or uses any ' +
-      'OpenAI-compatible server.',
+      'image, saved as .txt files next to them. Runs llama.cpp across one or more GPUs, uses any ' +
+      'OpenAI-compatible server, or rents a vast.ai GPU for one job.',
     category: 'AI Training',
     repo: SUITE_REPO,
     path: 'apps/Rulz-Training-Captioner',
@@ -551,11 +557,11 @@ export const CATALOG: CatalogApp[] = [
     name: 'RulZ Model Merger',
     tagline: 'Merges checkpoints and LoRAs with ComfyUI and compares mixes in grids',
     description:
-      'A Windows app for merging image models through ComfyUI. This first version sets up the connection: it starts ' +
-      'its own ComfyUI inside WSL on a GPU you pick (or on the CPU), so your other ComfyUI servers and their queues ' +
-      'are not touched, or it sends jobs to a ComfyUI that is already running. Before starting it checks free ' +
-      'memory, ports and which GPUs your other servers use. Checkpoint and LoRA merges and sample grids at ' +
-      'different mixes come in the next versions.',
+      'A Windows app for merging image models through ComfyUI: checkpoint with checkpoint, LoRAs baked into a ' +
+      'model, LoRA with LoRA, and quantizing to int8, nvfp4 or a measured mix of both. Sweeps render a merge at ' +
+      'several settings as a grid of sample images, a Results page compares them and History keeps everything. It ' +
+      'starts its own ComfyUI inside WSL on a GPU you pick (or the CPU), so your other ComfyUI servers and their ' +
+      'queues are not touched, or sends jobs to a ComfyUI that is already running.',
     category: 'ComfyUI',
     repo: SUITE_REPO,
     path: 'apps/rulz-model-merger',
@@ -576,7 +582,7 @@ export const CATALOG: CatalogApp[] = [
       'Closing the app stops the server it started. Servers you started yourself are never stopped, cleared or unloaded.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
-    highlights: ['Own ComfyUI in WSL', 'GPU and memory checks', 'Or any running server', 'Merges and sample grids next']
+    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL']
   }
 ]
 
