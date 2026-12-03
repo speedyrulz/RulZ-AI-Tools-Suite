@@ -455,12 +455,16 @@ class StableAudio3Stage(Stage):
             self._render_prompts[caption] = cached
         return cached[0].to(device), cached[1].to(device)
 
-    def release_encoders(self) -> None:
-        """Drop the text encoder and SAME after caching (the trainable model, if loaded, stays)."""
+    def release_encoders(self, keep_codec: bool = False) -> None:
+        """Drop the text encoder and SAME after caching (the trainable model, if loaded, stays). `keep_codec` (after a
+        render set) moves SAME to system RAM instead of dropping it, so the next set does not read it from disk again."""
         if self.files is not None:
             self._text_encoder = self._tokenizer = None
-        if self.codec is not None and hasattr(self.codec, "release"):
-            self.codec.release()
+        if self.codec is not None:
+            if keep_codec and hasattr(self.codec, "offload"):
+                self.codec.offload()
+            elif hasattr(self.codec, "release"):
+                self.codec.release()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -686,8 +690,9 @@ class StableAudio3Stage(Stage):
         """Render each prompt with the adapter as it is now (nothing merged) and write 44.1 kHz stereo WAVs to
         `out_dir/step-NNNNNN/<name>.wav`. `prompts` are dicts with `name` and `caption` (lyrics are not used).
         Captions are encoded once per stage (`render_prompt`): the text encoder loads only when the set has a caption
-        not seen before and is freed before rendering; SAME is freed after the set. Both only when they can be loaded
-        again. The caller puts the nets in
+        not seen before and is freed before rendering; SAME is moved to system RAM after the set (its VRAM freed, the
+        next set moves it back without reading the model file). Both only when they can be loaded again. The caller
+        puts the nets in
         eval mode (rulzmusic.core.loop.eval_mode, which also restores the random number generators)."""
         import soundfile as sf
 
@@ -721,7 +726,7 @@ class StableAudio3Stage(Stage):
                            "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
         finally:
             if self._reloadable():
-                self.release_encoders()
+                self.release_encoders(keep_codec=True)
 
     # ---- export
     def export_run(self, out_dir: Path, name: str, meta: dict) -> dict[str, Path]:
