@@ -96,6 +96,31 @@ export const CATALOG: CatalogApp[] = [
     highlights: ['ACE-Step 1.5 LoRAs', 'Players for every sample', 'ComfyUI-ready exports', 'Runs on a 16 GB GPU']
   },
   {
+    id: 'llm-trainer',
+    name: 'RulZ LLM Trainer',
+    tagline: 'LoRA trainer for local LLMs on 16 GB GPUs, with a WebUI',
+    description: 'Train LoRA adapters for local language models on one 16 GB card, including long agent sessions exported from RulZ LLM Suite. Bases load in bf16, int8 or 4-bit, and finished adapters export as GGUF for RulZ LLM Suite. Two cards, DPO, full fine-tune and MoE models are planned.',
+    category: 'AI Training',
+    repo: SUITE_REPO,
+    path: 'apps/rulz-llm-trainer',
+    tagPrefix: 'llm-trainer-v',
+    branch: 'app/llm-trainer',
+    install: { kind: 'source', setup: [{ label: 'Installing the Python environment and CUDA PyTorch', run: ['install.bat'] }] },
+    launch: { target: 'run_webui.bat' },
+    requirements: [
+      { id: 'python', note: 'Python 3.12' },
+      { id: 'nvidia', note: 'NVIDIA CUDA GPU with 16 GB of VRAM' },
+      { id: 'git', optional: true, note: "Fetches llama.cpp's converter for GGUF export and lets the launcher update it" }
+    ],
+    folderName: 'RulzLlmTrainer',
+    notes: [
+      'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
+      'Base models come from Hugging Face, for example Qwen3-8B (about 16 GB).',
+      'Launch opens a console and the WebUI in your browser on port 7890. Closing the console stops it.'
+    ],
+    highlights: ['LoRA on one 16 GB GPU', 'Long agent sessions from LLM Suite', 'bf16, int8 and 4-bit bases', 'GGUF adapters for LLM Suite']
+  },
+  {
     id: 'trainer-optimizer',
     name: 'RulZ AI Trainer Optimizer',
     tagline: 'Character LoRA starting settings, run analysis and an AI opinion',

@@ -11,6 +11,8 @@
   explicitly and loads them through `key_mapping` (without it every text weight comes back missing).
 * int8 / 4bit bases are quantized on the CPU (rulzllm.model.quantize) and saved once as a prepared base
   (rulzllm.model.prepared); a later load checks the prepared base's manifest and loads it directly.
+* `model.revision` pins a Hugging Face repo's branch, tag or commit: every download (metadata, weights) is of that
+  snapshot, and from_pretrained reads the snapshot folder, so the tokenizer and weights are the pinned commit's.
 * Then the model moves to the device: frozen, eval mode. With `block_swap`, the first `block_swap` decoder layers stay
   in RAM (apply_memory's SeamBlockSwap streams them in), so the whole model never has to fit on the card at once.
 """
@@ -64,9 +66,12 @@ class Loaded:
 
 
 # ---------------------------------------------------------------------------------------------------- the source
-def resolve_source(path: str, *, weights: bool) -> Source:
+def resolve_source(path: str, *, weights: bool, revision: str | None = None) -> Source:
     """A local folder (config.json inside) or a Hugging Face repo id, resolved to its cache snapshot. With `weights`
-    the safetensors shards are fetched too (only needed when no usable prepared base exists)."""
+    the safetensors shards are fetched too (only needed when no usable prepared base exists). `revision`
+    (model.revision: a branch, tag or commit) pins the repo's snapshot; None is the repo's main branch. Source.revision
+    is the commit the snapshot resolved to, whatever was asked. A local folder has no revisions: `revision` is
+    ignored there (load logs it)."""
     p = Path(path)
     if p.is_dir():
         if not (p / "config.json").is_file():
@@ -77,7 +82,8 @@ def resolve_source(path: str, *, weights: bool) -> Source:
     from huggingface_hub import snapshot_download
 
     patterns = META_PATTERNS + (["*.safetensors"] if weights else [])
-    snap = Path(snapshot_download(repo_id=str(path), allow_patterns=patterns))
+    kw = {"revision": str(revision)} if revision else {}
+    snap = Path(snapshot_download(repo_id=str(path), allow_patterns=patterns, **kw))
     return Source(snap, repo_id=str(path), revision=snap.name, cache_root=snap.parents[1])
 
 
@@ -180,7 +186,12 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
     device = torch.device(device)
     base_format = cfg_model.base_format
     fmt = quant_format(base_format)
-    src = resolve_source(cfg_model.path, weights=False)
+    revision = getattr(cfg_model, "revision", None)
+    src = resolve_source(cfg_model.path, weights=False, revision=revision)
+    if revision and not src.is_hub:
+        log.warning("model.revision %s is ignored: %s is a local folder, not a Hugging Face repo", revision, src.path)
+    elif src.is_hub:
+        log.info("%s at revision %s%s", src.repo_id, src.revision, f" (model.revision {revision})" if revision else "")
     tokenizer = AutoTokenizer.from_pretrained(src.path)
     model_type = str(getattr(AutoConfig.from_pretrained(src.path), "model_type", ""))
 
@@ -197,8 +208,8 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
             log.info("No usable prepared base at %s (%s): quantizing on the CPU", folder, why)
 
     if model is None:
-        if src.is_hub:
-            src = resolve_source(cfg_model.path, weights=True)
+        if src.is_hub:  # the weights of the commit the metadata came from (a branch may move in between)
+            src = resolve_source(cfg_model.path, weights=True, revision=src.revision)
         model = from_pretrained_checked(src, dtype, log=log)
         assert_plain(model)
         if fmt != "none":

@@ -26,7 +26,27 @@ def _settings(appdata: Path, engine: Path) -> None:
     (d / "settings.json").write_text(json.dumps({"enginePath": str(engine)}), encoding="utf-8")
 
 
-def test_discovery_order_config_then_suite_then_fallback(tmp_path):
+def test_discovery_app_clone_comes_after_config_before_suite(tmp_path, monkeypatch):
+    import rulzllm.export.gguf as g
+
+    app_clone = write_fake_llama(tmp_path / "app-llama.cpp")
+    engine = write_fake_llama(tmp_path / "engine")
+    appdata = tmp_path / "appdata"
+    _settings(appdata, engine)
+    monkeypatch.setattr(g, "APP_LLAMA_CPP", app_clone)
+    lc = find_llama_cpp(None, appdata=appdata, fallback=None)
+    assert [s for s, _ in lc.candidates] == ["app llama.cpp (installer)", "LLM Suite enginePath"]
+    assert lc.scripts_dir == app_clone
+    cfg_dir = write_fake_llama(tmp_path / "from-config")
+    assert find_llama_cpp(cfg_dir, appdata=appdata, fallback=None).scripts_dir == cfg_dir
+    monkeypatch.setattr(g, "APP_LLAMA_CPP", tmp_path / "not-installed")
+    assert find_llama_cpp(None, appdata=appdata, fallback=None).scripts_dir == engine
+
+
+def test_discovery_order_config_then_suite_then_fallback(tmp_path, monkeypatch):
+    import rulzllm.export.gguf as g
+
+    monkeypatch.setattr(g, "APP_LLAMA_CPP", None)  # no installer clone in this test
     cfg_dir = write_fake_llama(tmp_path / "from-config", binary=True)
     engine = write_fake_llama(tmp_path / "engine")
     fallback = write_fake_llama(tmp_path / "fallback")

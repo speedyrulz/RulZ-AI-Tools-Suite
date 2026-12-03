@@ -17,6 +17,7 @@ on:
     tags:
       - 'rulz-trainer-v*'
       - 'music-trainer-v*'
+      - 'llm-trainer-v*'
       - 'image-organizer-v*'
       - 'image-tournament-v*'
       - 'llm-suite-v*'
@@ -58,7 +59,7 @@ jobs:
         run: |
           declare -A DIRS=(
             [rulz-trainer]=RulzTrainer [image-organizer]=RulZ-Image-Organizer
-            [music-trainer]=rulz-music-trainer
+            [music-trainer]=rulz-music-trainer [llm-trainer]=rulz-llm-trainer
             [image-tournament]=RulZ-Image-Tournament [llm-suite]=rulz-llm-suite [coding-agent]=rulz-coding-agent
             [training-captioner]=Rulz-Training-Captioner [clip-extractor]=rulz-simple-video-clip-extractor
             [rulz-image-crawler]=rulz-image-crawler [image-preparer]=RulZ-Image-Preparer
@@ -115,6 +116,7 @@ jobs:
           $apps = @{
             'rulz-trainer'       = @{ dir = 'RulzTrainer'; name = 'RulZ AI Trainer'; kind = 'source' }
             'music-trainer'      = @{ dir = 'rulz-music-trainer'; name = 'RulZ Music Trainer'; kind = 'source' }
+            'llm-trainer'        = @{ dir = 'rulz-llm-trainer'; name = 'RulZ LLM Trainer'; kind = 'source' }
             'image-organizer'    = @{ dir = 'RulZ-Image-Organizer'; name = 'RulZ Image Organizer'; kind = 'python' }
             'image-tournament'   = @{ dir = 'RulZ-Image-Tournament'; name = 'RulZ Image Tournament'; kind = 'dotnet' }
             'llm-suite'          = @{ dir = 'rulz-llm-suite'; name = 'RulZ LLM Suite'; kind = 'electron' }
@@ -142,6 +144,7 @@ jobs:
         id: version
         run: |
           $v = switch ($env:APP) {
+            'llm-trainer'      { (Select-String -Path "$env:DIR/rulzllm/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'music-trainer'    { (Select-String -Path "$env:DIR/rulzmusic/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'image-organizer'  { (Select-String -Path "$env:DIR/rulz/config.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             { $_ -in 'image-tournament', 'image-grid' } { (Select-String -Path "$env:DIR/src/Program.cs" -Pattern 'AssemblyVersion\("(\d+\.\d+\.\d+)').Matches[0].Groups[1].Value }
@@ -261,6 +264,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install --quiet pytest "transformers>=5.3,<5.20" diffusers einops vector_quantize_pytorch safetensors soundfile av pyyaml numpy huggingface_hub nicegui psutil librosa beat_this mutagen pyloudnorm scipy packaging matplotlib Send2Trash
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - if: env.APP == 'llm-trainer'
+        name: Run the RulZ LLM Trainer tests on CPU
+        working-directory: ${{ env.DIR }}
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --quiet pytest "transformers==5.25.1" "peft==0.22.0" safetensors accelerate pyyaml numpy "huggingface_hub>=2.5" psutil gguf nicegui flash-linear-attention==0.6.0 sentencepiece protobuf
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --quiet --no-deps liger-kernel==0.8.5
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tok = Join-Path $env:RUNNER_TEMP 'qwen3-tok'
+          python -c "from huggingface_hub import snapshot_download; import sys; snapshot_download('Qwen/Qwen3-0.6B', allow_patterns=['tokenizer*', 'vocab.json', 'merges.txt', 'config.json'], local_dir=sys.argv[1])" $tok
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:RULZ_QWEN3_TOKENIZER = $tok
           python -m pytest -q tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - if: env.APP == 'hf-manager'

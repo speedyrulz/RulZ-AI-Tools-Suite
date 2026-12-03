@@ -98,6 +98,20 @@
       "wiki": { "pages": ["Music-Trainer*.md"] }
     },
     {
+      "id": "llm-trainer",
+      "name": "RulZ LLM Trainer",
+      "paths": ["apps/rulz-llm-trainer/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/rulz-llm-trainer/pyproject.toml", "regex": "^version\\s*=\\s*\"([^\"]+)\"" },
+          { "path": "apps/rulz-llm-trainer/rulzllm/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["LLM-Trainer*.md"] }
+    },
+    {
       "id": "rulz-trainer",
       "name": "RulZ AI Trainer",
       "paths": ["apps/RulzTrainer/**"],

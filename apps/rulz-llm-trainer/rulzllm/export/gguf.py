@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 FALLBACK_LLAMA_CPP = Path(r"C:\coding\llama.cpp")
+# install.bat / install.sh clone llama.cpp's converter scripts (pinned commit) here; module-level so tests can repoint it
+APP_LLAMA_CPP: Path | None = Path(__file__).resolve().parents[2] / "llama.cpp"
 SUITE_SETTINGS_DIRNAME = "RulZ LLM Suite"
 CONVERT_HF = "convert_hf_to_gguf.py"
 CONVERT_LORA = "convert_lora_to_gguf.py"
@@ -103,14 +105,18 @@ _DEFAULT = object()
 def find_llama_cpp(configured: str | os.PathLike | None = None, *,
                    appdata: str | os.PathLike | None = None,
                    fallback: str | os.PathLike | None | object = _DEFAULT) -> LlamaCpp:
-    """Search order: `export.llama_cpp_dir` from the config, LLM Suite's `enginePath`, then `C:\\coding\\llama.cpp`.
-    The converter scripts come from the first folder that has them (a llama.cpp checkout; an engine folder of
-    release binaries has none). Never raises: `LlamaCpp.report()` says what is missing."""
+    """Search order: `export.llama_cpp_dir` from the config, the converter checkout the installer puts in the app
+    folder (`<app>/llama.cpp`), LLM Suite's `enginePath`, then `C:\\coding\\llama.cpp`. The converter scripts come
+    from the first folder that has them (a llama.cpp checkout; an engine folder of release binaries has none). Never
+    raises: `LlamaCpp.report()` says what is missing."""
     found = LlamaCpp()
     if fallback is _DEFAULT:
         fallback = FALLBACK_LLAMA_CPP  # looked up now, so a test can point it elsewhere
     if configured:
         found.candidates.append(("config export.llama_cpp_dir", Path(configured)))
+    app_clone = APP_LLAMA_CPP
+    if app_clone is not None and app_clone.is_dir():
+        found.candidates.append(("app llama.cpp (installer)", app_clone))
     engine = suite_engine_path(appdata)
     if engine is not None:
         found.candidates.append(("LLM Suite enginePath", engine))

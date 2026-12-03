@@ -1,0 +1,77 @@
+"""Settings: look, the output folder, the llama.cpp folder (and what was found there), LLM Suite's models folder."""
+from __future__ import annotations
+
+from nicegui import run, ui
+
+from . import settings as settings_mod
+from . import state
+from .frame import frame, notify_error, notify_ok
+from .theme import button
+from .widgets import card, folder_input, page_title
+
+
+def llama_report(configured: str | None) -> str:
+    """What `rulzllm.export.find_llama_cpp(...).report()` says about the converter scripts and llama-perplexity."""
+    try:
+        from rulzllm.export import find_llama_cpp
+
+        return find_llama_cpp(configured or None).report()
+    except Exception as e:  # noqa: BLE001
+        return f"Could not look for llama.cpp: {type(e).__name__}: {e}"
+
+
+def build() -> None:
+    st = state.get()
+    cfg = st.settings
+    with frame("settings") as look:
+        page_title("Settings", f"Saved in {settings_mod.app_dir() / settings_mod.SETTINGS_FILE}.")
+
+        with card("Look", "contrast"):
+            toggle = ui.toggle({"dark": "Dark", "light": "Light"}, value="light" if look.light else "dark") \
+                .props("no-caps unelevated")
+            toggle.on_value_change(lambda e: look.set(e.value == "light"))
+            look.on_change(lambda light: toggle.set_value("light" if light else "dark"))
+
+        with card("Folders", "folder"):
+            output = folder_input("Output folder", cfg.output_dir, title="Choose the output folder",
+                                  hint=f"Run folders go here. Empty: {settings_mod.app_dir() / 'output'}")
+
+        with card("GGUF export", "inventory_2", "The GGUF adapter is made with llama.cpp's convert_lora_to_gguf.py."):
+            llama = folder_input("llama.cpp folder", cfg.llama_cpp_dir, title="Choose the llama.cpp folder",
+                                 hint=f"Empty: {settings_mod.app_dir() / 'llama.cpp'} (made by install.bat), then "
+                                      "LLM Suite's engine folder, then C:/coding/llama.cpp.")
+            report = ui.label("").classes("rz-well w-full rulz-mono text-sm").style("white-space: pre-wrap")
+
+            async def check() -> None:
+                typed = (llama.value or "").strip()
+                configured = typed or st.settings.effective_llama_cpp_dir()
+                report.set_text(await run.io_bound(llama_report, configured))
+
+            button("Check this folder", icon="search", on_click=check)
+
+        with card("LLM Suite", "apps", "Where the Export page's Copy GGUF to folder starts."):
+            found = settings_mod.suite_models_dir()
+            models = folder_input("Models folder", cfg.models_dir, title="Choose the models folder",
+                                  hint=("Empty: LLM Suite's own models folder" + (f" ({found})" if found else
+                                                                               " (none found: choose one here)")))
+
+        with card("This server", "dns"):
+            ui.input("Host", value=st.host).props("outlined dense readonly").classes("w-64")
+            ui.input("Port", value=str(st.port)).props("outlined dense readonly").classes("w-64")
+            ui.label("Set with --host and --port when starting the WebUI.").classes("rz-hint")
+
+        def save() -> None:
+            cfg.output_dir = (output.value or "").strip()
+            cfg.llama_cpp_dir = (llama.value or "").strip()
+            cfg.models_dir = (models.value or "").strip()
+            cfg.theme = "light" if look.light else "dark"
+            try:
+                st.save_settings()
+            except OSError as e:
+                notify_error(f"Could not save the settings: {e}")
+                return
+            st.form["output_root"] = str(cfg.effective_output_dir())
+            notify_ok("Settings saved.")
+
+        button("Save", icon="save", kind="primary", on_click=save)
+        ui.timer(0.1, check, once=True)

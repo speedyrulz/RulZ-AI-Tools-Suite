@@ -1,6 +1,8 @@
 # RulZ LLM Trainer: Qwen3-8B LoRA on reverse-engineering sessions at 16k tokens, one 16 GB card (M1).
 #
+#   python -m rulzllm.fitplan configs/qwen3-8b-re-example.yaml            # memory estimate, no weights, no GPU
 #   python -m rulzllm.train configs/qwen3-8b-re-example.yaml --check     # data + planned steps, no weights
+#   python -m rulzllm.train configs/qwen3-8b-re-example.yaml --fit-check --out fit.json   # one real step, nothing saved
 #   python -m rulzllm.train configs/qwen3-8b-re-example.yaml             # train
 #   python -m rulzllm.train configs/qwen3-8b-re-example.yaml --resume    # continue after STOP / Ctrl+C
 #
@@ -13,6 +15,8 @@ model:
   path: Qwen/Qwen3-8B                     # HF repo id or a local folder with config.json + safetensors
   base_format: int8                       # bf16 | int8 | 4bit; int8 is prepared once on the CPU and cached
   prepared_dir: null                      # default <HF cache or folder>/.rulz_prepared/int8
+  revision: null                          # pin a hub repo's branch, tag or commit (quote it); null = main. A pinned
+                                          # commit lets a run resume after the repo gets a new commit
 data:
   sources:
     - {path: C:/llm-rea-training/train.jsonl, kind: re}   # LLM Suite's RE export

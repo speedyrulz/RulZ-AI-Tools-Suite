@@ -36,6 +36,23 @@ def test_training_hash_ignores_output_settings():
     assert config.training_hash(config.from_dict({**base, "model": {"path": "/workspace/m"}})) == a
 
 
+def test_model_revision_config():
+    """model.revision: empty by default, a string pins a hub revision; a bare number (YAML reads an all-digit commit
+    so) is refused. It is outside training_hash: the hash of every existing config is the same as before M2 (an M1
+    checkpoint still resumes), and pinning changes nothing in it (the base identity compares the commit)."""
+    from rulzllm import config
+
+    base = {"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a"]}}
+    cfg = config.from_dict(base)
+    assert cfg.model.revision is None and config.to_dict(cfg)["model"]["revision"] is None
+    assert config.training_hash(cfg) == "ec7a43b584cecf8ce65d361df8cf69556bdee2a9f801a40fc4b89e9c9a3a532a"  # M1's
+    pinned = config.from_dict({**base, "model": {"path": "m", "revision": "0123abc"}})
+    assert pinned.model.revision == "0123abc" and config.training_hash(pinned) == config.training_hash(cfg)
+    for bad in (1234567, "", "  "):
+        with pytest.raises(config.ConfigError, match="model.revision"):
+            config.from_dict({**base, "model": {"path": "m", "revision": bad}})
+
+
 def test_status_states(tmp_path):
     from rulzllm import status
 

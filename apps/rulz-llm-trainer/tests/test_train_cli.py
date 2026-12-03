@@ -143,7 +143,7 @@ def test_train_runs_as_a_module(tmp_path, tiny_model_dir, re_jsonl):
 
 def test_example_config_is_valid():
     cfg = rcfg.load(APP / "configs" / "qwen3-8b-re-example.yaml")
-    assert cfg.model.path == "Qwen/Qwen3-8B" and cfg.model.base_format == "int8"
+    assert cfg.model.path == "Qwen/Qwen3-8B" and cfg.model.base_format == "int8" and cfg.model.revision is None
     assert cfg.data.max_tokens == 16384 and cfg.lora.rank == 16 and cfg.lora.targets == "all-linear"
     assert cfg.memory.tile_mlp == 2048 and cfg.memory.activation_offload is True
     assert cfg.memory.keep_blocks == "auto" and cfg.memory.loss == "liger" and cfg.memory.vram_limit_gb == 14.8

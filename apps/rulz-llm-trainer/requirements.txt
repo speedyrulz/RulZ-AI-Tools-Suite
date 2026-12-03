@@ -10,3 +10,6 @@ liger-kernel==0.8.5  # Windows: pip install --no-deps (it asks for triton; trito
 flash-linear-attention==0.6.0
 triton-windows>=3.9; sys_platform == "win32"
 pytest
+# the WebUI (python webui.py)
+nicegui>=3
+psutil

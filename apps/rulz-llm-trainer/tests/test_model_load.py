@@ -224,6 +224,45 @@ def test_hub_repo_prepared_base_lives_in_its_cache_folder(tmp_path, tiny_model_d
     assert prepared.read_manifest(folder)["source"]["revision"] == "b" * 40
 
 
+def test_model_revision_pins_every_hub_download(tmp_path, tiny_model_dir, monkeypatch, caplog):
+    """model.revision goes to snapshot_download for the metadata; the weights are fetched by the commit that resolved
+    to (a branch or tag may move in between); the prepared base records that commit. Without a pin no revision is
+    passed (the repo's main branch). A local folder ignores the pin with a warning."""
+    import logging
+    import shutil
+
+    import huggingface_hub
+
+    from rulzllm.config import ModelConfig
+    from rulzllm.model import load, prepared
+    from rulzllm.model.load import resolve_source
+
+    repo_root = tmp_path / "hub" / "models--someone--tiny"
+    commits = {None: "a" * 40, "v1.0": "c" * 40, "c" * 40: "c" * 40}
+    calls = []
+
+    def fake_snapshot_download(repo_id, allow_patterns=None, **kw):
+        calls.append((kw.get("revision"), any("safetensors" in p for p in (allow_patterns or ()))))
+        snap = repo_root / "snapshots" / commits[kw.get("revision")]
+        if not snap.exists():
+            shutil.copytree(tiny_model_dir, snap)
+        return str(snap)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    assert resolve_source("someone/tiny", weights=False).revision == "a" * 40 and calls[-1] == (None, False)
+    calls.clear()
+    loaded = load(ModelConfig(path="someone/tiny", base_format="int8", revision="v1.0"), memory_cfg(),
+                  torch.device("cpu"), log=LOG, dtype=torch.float32, min_dim=MIN_DIM)
+    assert calls == [("v1.0", False), ("c" * 40, True)]
+    src = prepared.read_manifest(repo_root / ".rulz_prepared" / "int8")["source"]
+    assert (src["repo"], src["revision"]) == ("someone/tiny", "c" * 40)
+    assert loaded.tokenizer.name_or_path.endswith("c" * 40)
+    with caplog.at_level(logging.WARNING, logger="rulzllm"):
+        local = load(ModelConfig(path=str(tiny_model_dir), base_format="bf16", revision="v1.0"), memory_cfg(),
+                     torch.device("cpu"), dtype=torch.float32, min_dim=MIN_DIM)
+    assert local.info.n_layers == 2 and any("is ignored" in r.getMessage() for r in caplog.records)
+
+
 def test_gemma4_multimodal_checkpoint_loads_text_weights(tmp_path, tiny_tokenizer):
     """Gemma 4 repos ship ForConditionalGeneration checkpoints (model.language_model.*): load picks the text class and
     maps the keys, so no text weight is left random (M0 seam.md)."""

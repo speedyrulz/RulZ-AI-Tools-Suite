@@ -22,6 +22,7 @@ CATALOG = ROOT / "catalog"
 APPS = {
     "rulz-trainer": ("RulzTrainer", "assets/icon.png", None),
     "music-trainer": ("rulz-music-trainer", "assets/icon.png", "assets/icon.ico"),
+    "llm-trainer": ("rulz-llm-trainer", "assets/icon.png", "assets/icon.ico"),
     "image-organizer": ("RulZ-Image-Organizer", "assets/icon.png", "assets/icon.ico"),
     "image-tournament": ("RulZ-Image-Tournament", "assets/app.png", "assets/app.ico"),
     "llm-suite": ("rulz-llm-suite", "build/icon.png", "build/icon.ico"),

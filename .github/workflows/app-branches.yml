@@ -12,6 +12,7 @@ on:
     paths:
       - 'apps/RulzTrainer/**'
       - 'apps/rulz-music-trainer/**'
+      - 'apps/rulz-llm-trainer/**'
       - 'apps/Rulz-Training-Captioner/**'
       - 'apps/rulz-image-crawler/**'
       - 'apps/RulZ-Image-Preparer/**'
@@ -38,7 +39,7 @@ jobs:
       - name: Split and push
         run: |
           set -e
-          for pair in RulzTrainer:rulz-trainer rulz-music-trainer:music-trainer RulZ-AI-Trainer-Optimizer:trainer-optimizer Rulz-Training-Captioner:training-captioner rulz-image-crawler:rulz-image-crawler RulZ-Image-Preparer:image-preparer RulZ-Huggingface-Manager:hf-manager RulZ-Model-Library:model-library; do
+          for pair in RulzTrainer:rulz-trainer rulz-music-trainer:music-trainer rulz-llm-trainer:llm-trainer RulZ-AI-Trainer-Optimizer:trainer-optimizer Rulz-Training-Captioner:training-captioner rulz-image-crawler:rulz-image-crawler RulZ-Image-Preparer:image-preparer RulZ-Huggingface-Manager:hf-manager RulZ-Model-Library:model-library; do
             dir="${pair%%:*}"; id="${pair##*:}"
             sha=$(git subtree split --prefix="apps/$dir" HEAD)
             echo "app/$id -> $sha"

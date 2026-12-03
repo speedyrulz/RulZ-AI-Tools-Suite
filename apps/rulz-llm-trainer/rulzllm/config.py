@@ -31,6 +31,7 @@ class ModelConfig:
     path: str = ""
     base_format: str = "int8"
     prepared_dir: str | None = None
+    revision: str | None = None  # a Hugging Face repo's branch, tag or commit to pin (None = its main branch)
 
 
 @dataclass
@@ -156,6 +157,8 @@ def _check(cfg: RunConfig) -> None:
     need(bool(cfg.output_dir), "output_dir is required")
     need(bool(cfg.model.path), "model.path is required")
     need(cfg.model.base_format in BASE_FORMATS, f"model.base_format must be one of {', '.join(BASE_FORMATS)}")
+    need(cfg.model.revision is None or (isinstance(cfg.model.revision, str) and bool(cfg.model.revision.strip())),
+         "model.revision must be empty or a branch, tag or commit hash in quotes (YAML reads 1234567 as a number)")
     need(bool(cfg.data.sources), "data.sources needs at least one source")
     for i, s in enumerate(cfg.data.sources):
         need(bool(s.path), f"data.sources[{i}].path is required")
@@ -206,10 +209,12 @@ def to_dict(cfg: RunConfig) -> dict:
 # memory.block_swap / keep_blocks / activation_offload / tile_mlp / vram_limit_gb only change where tensors live and
 # what is recomputed, not what a step computes, so a resume may change them (the out-of-memory advice relies on it).
 # memory.loss (liger vs chunked) and ce_chunk stay in: they change the arithmetic of the loss.
+# model.revision is left out like model.path: the base identity records the commit it resolved to and a resume compares
+# that, so pinning the commit an unpinned run used (the M2 carry-over case) resumes, and another commit never does.
 _NOT_TRAINING = {"name", "output_dir", "export", ("train", "eval_every"), ("train", "save_every"),
-                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("memory", "block_swap"),
-                 ("memory", "keep_blocks"), ("memory", "activation_offload"), ("memory", "tile_mlp"),
-                 ("memory", "vram_limit_gb")}
+                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
+                 ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
+                 ("memory", "tile_mlp"), ("memory", "vram_limit_gb")}
 
 
 def _numbers_as_floats(v):

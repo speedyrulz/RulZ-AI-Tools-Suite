@@ -28,18 +28,33 @@ def _latest_step(job_dir: Path) -> int:
     return max(steps)
 
 
-def _resolve_base(model_path: str) -> Path:
+def _resolve_base(model_path: str, revision: str | None = None) -> Path:
     """The local folder of the original, unquantized base: `model.path` itself when it is a folder, else the HF cache
-    snapshot of that repo id (offline lookup; it must have been downloaded for training)."""
+    snapshot of that repo id at `revision` (offline lookup; it must have been downloaded for training)."""
     p = Path(model_path)
     if p.is_dir():
         return p
     try:
         from huggingface_hub import snapshot_download
 
-        return Path(snapshot_download(model_path, local_files_only=True))
+        return Path(snapshot_download(model_path, revision=revision, local_files_only=True))
     except Exception as e:  # noqa: BLE001
-        raise ExportError(f"cannot find the base model {model_path!r} on disk: {e}") from e
+        raise ExportError(f"cannot find the base model {model_path!r}"
+                          f"{f' at revision {revision}' if revision else ''} on disk: {e}") from e
+
+
+def _trained_revision(job_dir: Path, step: int | None, cfg) -> str | None:
+    """The hub commit the run trained on: recorded in the checkpoint's trainer_state.json (base.revision) when there is
+    one, else the config's model.revision pin (None = the repo's main branch)."""
+    try:
+        s = step if step is not None else _latest_step(job_dir)
+        state = json.loads((job_dir / "checkpoints" / f"step-{s}" / "trainer_state.json").read_text(encoding="utf-8"))
+        rev = (state.get("base") or {}).get("revision")
+        if rev:
+            return str(rev)
+    except (ExportError, OSError, ValueError):
+        pass
+    return getattr(cfg.model, "revision", None)
 
 
 def _lora_from_checkpoint(job_dir: Path, step: int, cfg):
@@ -84,7 +99,7 @@ def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool
     do_check = cfg.export.logits_check if do_check is None else do_check
     if do_check:
         do_gguf = True  # the check compares the GGUF adapter
-    base = Path(base_path) if base_path else _resolve_base(cfg.model.path)
+    base = Path(base_path) if base_path else _resolve_base(cfg.model.path, _trained_revision(job_dir, step, cfg))
     out_dir = Path(out_dir) if out_dir else job_dir / "export"
     out_dir.mkdir(parents=True, exist_ok=True)
 
