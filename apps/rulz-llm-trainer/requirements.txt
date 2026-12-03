@@ -1,0 +1,12 @@
+torch>=2.14
+transformers==5.25.1
+peft==0.22.0
+safetensors>=0.8
+accelerate>=1.16
+pyyaml>=6
+numpy
+huggingface_hub>=2.5
+liger-kernel==0.8.5  # Windows: pip install --no-deps (it asks for triton; triton-windows provides it)
+flash-linear-attention==0.6.0
+triton-windows>=3.9; sys_platform == "win32"
+pytest

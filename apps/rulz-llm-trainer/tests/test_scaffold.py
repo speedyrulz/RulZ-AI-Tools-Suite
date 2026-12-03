@@ -1,0 +1,70 @@
+"""The shared pieces every agent builds on: config, status, fixtures, copied modules."""
+import hashlib
+import json
+
+import pytest
+
+from conftest import APP, make_re_sample
+
+
+def test_config_defaults_and_unknown_keys():
+    from rulzllm import config
+
+    cfg = config.from_dict({"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a.jsonl"]}})
+    assert cfg.model.base_format == "int8" and cfg.data.sources[0].kind == "auto" and cfg.data.max_tokens == 16384
+    with pytest.raises(config.ConfigError, match="train.lrr"):
+        config.from_dict({"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a"]},
+                          "train": {"lrr": 1}})
+    with pytest.raises(config.ConfigError, match="base_format"):
+        config.from_dict({"output_dir": "x", "model": {"path": "m", "base_format": "fp8"}, "data": {"sources": ["a"]}})
+
+
+def test_training_hash_ignores_output_settings():
+    from rulzllm import config
+
+    base = {"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a"]}}
+    a = config.training_hash(config.from_dict(base))
+    b = config.training_hash(config.from_dict({**base, "output_dir": "y", "train": {"save_every": 5}}))
+    c = config.training_hash(config.from_dict({**base, "train": {"lr": 2e-4}}))
+    assert a == b != c
+
+
+def test_status_states(tmp_path):
+    from rulzllm import status
+
+    s = status.StatusWriter(tmp_path, "job", 10)
+    s.set_state("training")
+    s.step(1, 2.5, 1e-4)
+    s.finish("done")
+    d = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    assert d["state"] == "done"
+
+
+def test_tiny_fixtures(tiny_tokenizer, tiny_model_dir):
+    from transformers import AutoModelForCausalLM
+
+    s = make_re_sample()
+    ids = tiny_tokenizer.apply_chat_template(s["messages"], tools=s["tools"], tokenize=True, return_dict=True)
+    assert len(ids["input_ids"]) > 50
+    m = AutoModelForCausalLM.from_pretrained(tiny_model_dir, use_kernels=False)
+    assert m.config.num_hidden_layers == 2
+
+
+def _norm_sha(data: bytes) -> str:
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def test_copied_modules_unchanged():
+    """rulzllm/common files marked "same" are byte-identical (line endings aside) to the RulZ AI Trainer version
+    recorded in COPIED.json. A change in RulZ AI Trainer since then is reported, not failed (copy it over on purpose)."""
+    common = APP / "rulzllm" / "common"
+    root = APP.parents[1]
+    drift = []
+    for e in json.loads((common / "COPIED.json").read_text(encoding="utf-8")):
+        ours = _norm_sha((APP / e["file"]).read_bytes())
+        assert ours == e["source_sha256"], f"{e['file']} was edited; it must stay a copy"
+        src = root / e["source"]
+        if src.exists() and _norm_sha(src.read_bytes()) != e["source_sha256"]:
+            drift.append(e["source"])
+    if drift:
+        print("RulZ AI Trainer changed since the copy:", drift)
