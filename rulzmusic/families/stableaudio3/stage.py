@@ -283,6 +283,9 @@ class StableAudio3Stage(Stage):
         self.license_path = Path(license_path) if license_path is not None else None
         self.license_text: str | None = None  # from a delta file, when there are no model files
         self._silence: torch.Tensor | None = None
+        # render captions already encoded: caption -> (hidden, mask) on the CPU, so the text encoder loads only for a
+        # caption it has not seen (probe and sample captions repeat at every seed and every render step)
+        self._render_prompts: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
         self.model: nn.Module | None = None
         self.lora_layers: list[tuple[str, nn.Module]] = []
         self.trained_settings: SA3Settings | None = None
@@ -440,6 +443,17 @@ class StableAudio3Stage(Stage):
         with torch.no_grad():
             hidden = encoder(input_ids=ids, attention_mask=mask)["last_hidden_state"]
         return hidden, mask
+
+    def render_prompt(self, caption: str, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        """`encode_prompts([caption])` for a render, kept on the CPU per caption: a caption seen before is not encoded
+        again (T5Gemma in eval mode gives the same output for the same text), so the text encoder is loaded only for a
+        new caption."""
+        cached = self._render_prompts.get(caption)
+        if cached is None:
+            hidden, mask = self.encode_prompts([caption], device)
+            cached = (hidden.detach().cpu(), mask.detach().cpu())
+            self._render_prompts[caption] = cached
+        return cached[0].to(device), cached[1].to(device)
 
     def release_encoders(self) -> None:
         """Drop the text encoder and SAME after caching (the trainable model, if loaded, stays)."""
@@ -651,7 +665,7 @@ class StableAudio3Stage(Stage):
         length = target // DOWNSAMPLING
         torch.manual_seed(int(seed))
         noise = torch.randn([1, model.io_channels, length], device=device)
-        hidden, mask = self.encode_prompts([caption], device)
+        hidden, mask = self.render_prompt(caption, device)
         conditioning = [{"prompt": caption, "seconds_total": float(seconds)}]
         tensors = self.conditioning(model, hidden.float(), mask, [float(seconds)], device)
         tensors["inpaint_mask"] = [torch.zeros(1, 1, length, device=device)]
@@ -671,7 +685,9 @@ class StableAudio3Stage(Stage):
                 guidance: float, out_dir: str | Path, step: int):
         """Render each prompt with the adapter as it is now (nothing merged) and write 44.1 kHz stereo WAVs to
         `out_dir/step-NNNNNN/<name>.wav`. `prompts` are dicts with `name` and `caption` (lyrics are not used).
-        The text encoder and SAME are freed after the set when they can be loaded again. The caller puts the nets in
+        Captions are encoded once per stage (`render_prompt`): the text encoder loads only when the set has a caption
+        not seen before and is freed before rendering; SAME is freed after the set. Both only when they can be loaded
+        again. The caller puts the nets in
         eval mode (rulzmusic.core.loop.eval_mode, which also restores the random number generators)."""
         import soundfile as sf
 
@@ -682,6 +698,15 @@ class StableAudio3Stage(Stage):
         used: set[str] = set()
         try:
             with torch.no_grad():
+                new = [c for c in dict.fromkeys(str(p.get("caption") or "") for p in prompts)
+                       if c not in self._render_prompts]
+                for caption in new:  # every new caption of the set while the text encoder is loaded
+                    self.render_prompt(caption, device)
+                if new and self._reloadable():  # not needed again until a caption it has not seen
+                    self._text_encoder = self._tokenizer = None
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
                 for prompt in prompts:
                     wave = self.adapted_wave(model, str(prompt.get("caption") or ""), seconds, seed, steps,
                                              guidance, device)
