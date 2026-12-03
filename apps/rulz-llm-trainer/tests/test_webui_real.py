@@ -133,7 +133,8 @@ def test_real_fitplan_runs_through_its_job_and_shows_on_the_page(tmp_path, tiny_
 
     s = plan_summary(plan, "bf16")
     assert s["fits"] in (True, False) and s["rows"] and any(label == "bf16" for label, _ in s["rows"]), plan
-    assert any("estimate" in line for line in s["advice"])  # the tool's own note: it is an estimate
+    assert s["caption"] == "An estimate; Check fit on the GPU measures it."
+    assert s["suggestion"] is None or s["suggestion"].startswith("Suggestion: ")
 
 
 def test_real_fit_check_command_is_accepted_by_the_trainer(tmp_path, tiny_model_dir, re_jsonl, real_env):

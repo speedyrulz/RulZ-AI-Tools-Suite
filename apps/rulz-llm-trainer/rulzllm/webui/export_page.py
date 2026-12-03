@@ -110,6 +110,9 @@ def copy_unique(src: str | Path, dst_dir: str | Path) -> Path:
     try:
         with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
             shutil.copyfileobj(inp, out, 1024 * 1024)
+        # mkstemp makes the temp file owner-only (0600 on Linux): give the copy the source file's permissions
+        # (seen in the M2 rental check: copies were -rw------- while the export was -rw-r--r--)
+        shutil.copymode(src, tmp)
         for dest in _candidate_names(dst_dir / src.name):
             if dest.exists():
                 continue
