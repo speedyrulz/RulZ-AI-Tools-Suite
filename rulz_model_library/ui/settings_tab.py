@@ -11,6 +11,9 @@ from .common import notify_error, notify_ok
 from .theme import PageLook
 
 
+HOLDING_DAYS_MAX = 3650
+
+
 class SettingsTab:
     """Manages Library settings through the Library service API."""
 
@@ -33,6 +36,7 @@ class SettingsTab:
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
         self._theme_toggle: Any = None
+        self._holding_days_input: Any = None
         self._syncing_theme = False
 
     def build(self) -> None:
@@ -122,6 +126,23 @@ class SettingsTab:
                         icon='travel_explore',
                         on_click=self._civitai_lookup_all,
                     ).props('outline dense no-caps color=primary')
+
+            # Deleted files
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('delete_outline').classes('rz-sec-icon')
+                    with ui.column().classes('gap-0'):
+                        ui.label('Deleted files').classes('rz-title')
+                        ui.label('Deleted files wait in a holding folder on their own drive. Nothing is removed '
+                                 'for good until this many days have passed or you empty them on the Holding tab.') \
+                            .classes('text-xs rulz-muted')
+                self._holding_days_input = ui.number(
+                    label='Keep deleted files for N days (0 = until I empty them)',
+                    value=int(getattr(settings, 'holding_days', 30)),
+                    min=0, max=HOLDING_DAYS_MAX, step=1, precision=0,
+                ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
+                self._holding_days_input.on('blur', lambda _=None: self._save_holding_days())
+                self._holding_days_input.on('keydown.enter', lambda _=None: self._save_holding_days())
 
             # Appearance
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -311,6 +332,26 @@ class SettingsTab:
                 self._distro_select.set_value(saved)
             finally:
                 self._syncing_distro = False
+
+    def _save_holding_days(self) -> None:
+        """Save the holding period (whole days, 0-3650); anything else is refused and the field goes back."""
+        inp = self._holding_days_input
+        if inp is None:
+            return
+        saved = int(getattr(self.library.settings(), 'holding_days', 30))
+        raw = inp.value
+        try:
+            days = int(raw)
+            valid = raw is not None and float(raw) == days and 0 <= days <= HOLDING_DAYS_MAX
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            notify_error(f'Enter a whole number of days from 0 to {HOLDING_DAYS_MAX}.')
+            inp.set_value(saved)
+            return
+        if days != saved:
+            self.library.update_settings(holding_days=days)
+            notify_ok('Saved.')
 
     def _save_bool(self, field: str, value: bool) -> None:
         self.library.update_settings(**{field: value})

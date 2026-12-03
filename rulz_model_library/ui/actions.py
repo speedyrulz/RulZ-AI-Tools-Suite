@@ -1,0 +1,392 @@
+"""Dialogs for the file actions (rename, move, delete, restore, empty) and their shared pieces.
+
+Every dialog shows the Library's dry-run plan (`plan_action`) before anything changes, and the confirm button stays
+off while there is a refusal. The Library methods can run the WSL agent, so they are always called through
+`run.io_bound`. The UI only ever sends keys, root ids, entry ids and names.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import posixpath
+from collections.abc import Callable
+from typing import Any
+
+from nicegui import background_tasks, run, ui
+
+from .common import fmt_size, notify_error
+
+DEBOUNCE_SECONDS = 0.35
+BUSY_TEXT = 'Another file action or a scan is running: wait for it to finish.'
+
+OP_LABELS: dict[str, str] = {
+    'rename': 'Renaming',
+    'move': 'Moving',
+    'delete': 'Deleting',
+    'restore': 'Restoring',
+    'empty': 'Emptying the holding folder',
+    'auto-empty': 'Removing expired held files',
+}
+
+REASON_LABELS: dict[str, str] = {'delete': 'Deleted', 'move-source': 'Moved: original'}
+
+
+def holding_days(library: Any) -> int:
+    try:
+        return int(getattr(library.settings(), 'holding_days', 30))
+    except (TypeError, ValueError):
+        return 30
+
+
+def holding_sentence(days: int) -> str:
+    if days > 0:
+        return f'They are removed for good after {days} day{"" if days == 1 else "s"}.'
+    return 'They are kept until you empty them on the Holding tab.'
+
+
+def action_block_reason(library: Any, rec: dict[str, Any]) -> str:
+    """Why file actions are off for this record ('' = allowed). Mirrors the Library's own refusal texts."""
+    if rec.get('actions_allowed'):
+        return ''
+    root = next((r for r in (library.roots() or []) if r.id == rec.get('root_id')), None)
+    if (root is not None and root.kind == 'hf_cache') or isinstance(rec.get('hf'), dict):
+        return 'Hugging Face cache files are look-only.'
+    if rec.get('is_link') and not rec.get('size') and rec.get('error'):
+        return 'This link points to a missing file.'
+    if root is not None and not root.enabled:
+        return 'That source is turned off.'
+    if rec.get('side') == 'wsl':
+        return 'WSL is not available.'
+    return 'File actions are not available for this file.'
+
+
+def sort_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The model file first, side files after (the sort keeps each group's own order)."""
+    return sorted(files, key=lambda f: 0 if f.get('model') else 1)
+
+
+class PlanDialog:
+    """One confirm dialog: optional inputs, the plan, Cancel and one confirm button.
+
+    `snapshot()` reads the inputs (on the event loop) and returns the keyword arguments for `planner`, which is run
+    off the loop. `confirm()` starts the action; a ValueError from it is shown and the dialog stays open.
+    """
+
+    def __init__(self, title: str, confirm_label: str, planner: Callable[..., dict], confirm: Callable[[], Any],
+                 snapshot: Callable[[], dict] | None = None, danger: bool = False,
+                 intro: list[str] | None = None, on_done: Callable[[], None] | None = None) -> None:
+        self.title = title
+        self.confirm_label = confirm_label
+        self.planner = planner
+        self.confirm_fn = confirm
+        self.snapshot = snapshot or (lambda: {})
+        self.danger = danger
+        self.intro = intro or []
+        self.on_done = on_done
+        self.dialog: Any = None
+        self.plan_box: Any = None
+        self.confirm_btn: Any = None
+        self.plan: dict[str, Any] = {}
+        self._token = 0
+        self._confirming = False
+        self.initial: Any = None  # the first plan, started when the dialog opens
+
+    def build(self, inputs: Callable[[], None] | None = None) -> PlanDialog:
+        with ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
+            ui.label(self.title).classes('text-lg font-semibold')
+            for line in self.intro:
+                ui.label(line).classes('text-sm rulz-muted')
+            if inputs is not None:
+                inputs()
+            self.plan_box = ui.column().classes('w-full gap-2')
+            with ui.row().classes('w-full justify-end gap-2 pt-1'):
+                ui.button('Cancel', on_click=dlg.close, color=None).props('flat dense no-caps')
+                self.confirm_btn = ui.button(self.confirm_label, on_click=self._confirm, color=None)
+                if self.danger:
+                    self.confirm_btn.props('unelevated dense no-caps').classes('rz-danger-btn')
+                else:
+                    self.confirm_btn.props('unelevated dense no-caps color=primary')
+        self.dialog = dlg
+        self.confirm_btn.disable()
+        dlg.on('hide', lambda _=None: dlg.delete())
+        dlg.open()
+        self.initial = background_tasks.create(self.replan(), name='plan-dialog')
+        return self
+
+    def schedule(self) -> Any:
+        """Called when an input changes: wait a moment for more typing, then plan again."""
+        return self._debounced()
+
+    async def _debounced(self) -> None:
+        self._token += 1
+        token = self._token
+        if self.confirm_btn is not None:
+            self.confirm_btn.disable()
+        await asyncio.sleep(DEBOUNCE_SECONDS)
+        if token == self._token:
+            await self.replan()
+
+    async def replan(self) -> None:
+        self._token += 1
+        token = self._token
+        if self.confirm_btn is None:
+            return
+        self.confirm_btn.disable()
+        try:
+            kwargs = self.snapshot()
+            plan = await run.io_bound(self.planner, **kwargs)
+        except Exception as exc:  # a dialog must never crash
+            plan = {'ok': False, 'refusal': str(exc), 'files': [], 'target': '', 'cross': False,
+                    'needs_hash': False, 'warnings': []}
+        if token != self._token or self.plan_box is None:
+            return
+        self.render(plan)
+
+    def render(self, plan: dict[str, Any]) -> None:
+        self.plan = plan
+        self.plan_box.clear()
+        with self.plan_box:
+            refusal = plan.get('refusal') or ''
+            if refusal:
+                with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
+                    ui.icon('block')
+                    ui.label(refusal).classes('text-sm')
+            files = sort_files(list(plan.get('files') or []))
+            if files:
+                total = sum(int(f.get('size') or 0) for f in files)
+                ui.label(f'{len(files)} file{"" if len(files) == 1 else "s"} · {fmt_size(total)}') \
+                    .classes('text-xs font-semibold rulz-muted uppercase')
+                with ui.column().classes('w-full rz-box p-2 gap-0 max-h-56 overflow-auto'):
+                    for f in files:
+                        with ui.row().classes('w-full items-center justify-between gap-2 py-1 rz-file-row no-wrap'):
+                            with ui.column().classes('gap-0 min-w-0 flex-1'):
+                                ui.label(str(f.get('path') or '')).classes('text-xs rulz-mono break-all')
+                                if not f.get('model'):
+                                    ui.label('Side file').classes('text-xs rulz-faint')
+                            ui.label(fmt_size(f.get('size'))).classes('text-xs rulz-mono rulz-muted')
+            if plan.get('target'):
+                ui.label('Target').classes('text-xs font-semibold rulz-muted uppercase')
+                ui.label(str(plan['target'])).classes('text-xs rulz-mono break-all')
+            if plan.get('cross'):
+                with ui.column().classes('w-full gap-1 rz-banner info'):
+                    ui.label('Copy and verify').classes('text-sm font-semibold')
+                    ui.label('The file is copied, the copy is read back and compared with the original, and only '
+                             'then does the original go to the holding folder. That reads the whole file twice and '
+                             'can take minutes for big files.').classes('text-xs')
+                    if plan.get('needs_hash'):
+                        ui.label('The original has no current hash yet, so it is hashed first.').classes('text-xs')
+            for w in plan.get('warnings') or []:
+                with ui.row().classes('w-full items-start gap-2 no-wrap'):
+                    ui.icon('warning_amber').classes('rz-warn text-base')
+                    ui.label(str(w)).classes('text-xs rz-warn')
+        if plan.get('ok') and not refusal:
+            self.confirm_btn.enable()
+        else:
+            self.confirm_btn.disable()
+
+    async def _confirm(self) -> None:
+        if self._confirming or not self.plan.get('ok'):
+            return
+        self._confirming = True
+        self.confirm_btn.disable()
+        try:
+            await self.confirm_fn()
+        except ValueError as exc:
+            notify_error(str(exc))
+            self._confirming = False
+            self.confirm_btn.enable()
+            return
+        except Exception as exc:
+            notify_error(f'Could not start the action: {exc}')
+            self._confirming = False
+            self.confirm_btn.enable()
+            return
+        self._confirming = False
+        self.dialog.close()
+        if self.on_done is not None:
+            self.on_done()
+
+
+class ActionDialogs:
+    """Opens the action dialogs. One instance is shared by the Library, Duplicates and Holding tabs."""
+
+    def __init__(self, library: Any, on_started: Callable[[], None] | None = None) -> None:
+        self.library = library
+        self.on_started = on_started
+        self.busy = False
+        self.last_key = ''  # key of the file the latest rename/move/delete was started on
+        self.last_root_id = ''  # root of the entry the latest restore was started on
+        self.dialogs: list[PlanDialog] = []
+
+    def _guard(self) -> bool:
+        if self.busy:
+            notify_error(BUSY_TEXT)
+            return False
+        return True
+
+    def _started(self) -> None:
+        if self.on_started is not None:
+            self.on_started()
+
+    def _record(self, key: str) -> dict[str, Any] | None:
+        rec = self.library.file(key)
+        if not rec:
+            notify_error('That file is not in the library any more.')
+        return rec
+
+    def _open(self, pd: PlanDialog, inputs: Callable[[], None] | None = None) -> PlanDialog:
+        pd.build(inputs)
+        self.dialogs.append(pd)
+        return pd
+
+    def open_rename(self, key: str) -> PlanDialog | None:
+        if not self._guard():
+            return None
+        rec = self._record(key)
+        if rec is None:
+            return None
+        stem, ext = posixpath.splitext(rec.get('name', ''))
+        fields: dict[str, Any] = {}
+
+        def new_name() -> str:
+            return (fields['name'].value or '').strip() + ext
+
+        async def confirm() -> None:
+            await run.io_bound(self.library.rename, key, new_name())
+            self.last_key = key
+
+        pd = PlanDialog('Rename file', 'Rename', self.library.plan_action, confirm,
+                        snapshot=lambda: {'op': 'rename', 'key': key, 'new_name': new_name()},
+                        intro=[f'The file stays in its folder. Its extension ({ext}) is kept.' if ext
+                               else 'The file stays in its folder.'],
+                        on_done=self._started)
+
+        def inputs() -> None:
+            inp = ui.input(label='New name', value=stem, on_change=lambda _=None: pd.schedule()) \
+                .props('dense outlined autofocus').classes('w-full rulz-mono')
+            if ext:
+                with inp.add_slot('append'):
+                    ui.label(ext).classes('text-sm rulz-mono rulz-muted')
+            fields['name'] = inp
+
+        return self._open(pd, inputs)
+
+    def open_move(self, key: str) -> PlanDialog | None:
+        if not self._guard():
+            return None
+        rec = self._record(key)
+        if rec is None:
+            return None
+        roots = [r for r in (self.library.roots() or []) if r.enabled and r.kind != 'hf_cache']
+        if not roots:
+            notify_error('No source is turned on to move the file to.')
+            return None
+        options = {r.id: f'{r.label} ({"WSL" if r.side == "wsl" else "Windows"})' for r in roots}
+        other = next((r.id for r in roots if r.id != rec.get('root_id')), '')
+        start = other or (rec.get('root_id') if rec.get('root_id') in options else roots[0].id)
+        fields: dict[str, Any] = {}
+
+        def values() -> dict:
+            return {'op': 'move', 'key': key, 'root_id': fields['root'].value or '',
+                    'folder': (fields['folder'].value or '').strip()}
+
+        async def confirm() -> None:
+            v = values()
+            await run.io_bound(self.library.move, key, v['root_id'], v['folder'])
+            self.last_key = key
+
+        pd = PlanDialog('Move file', 'Move', self.library.plan_action, confirm, snapshot=values,
+                        intro=['Pick the source to move the file to, and an optional sub-folder inside it. '
+                               'Hugging Face caches are not offered.'],
+                        on_done=self._started)
+
+        def inputs() -> None:
+            fields['root'] = ui.select(options=options, value=start, label='Move to source',
+                                       on_change=lambda _=None: pd.schedule()) \
+                .props('dense outlined options-dense').classes('w-full')
+            fields['folder'] = ui.input(label='Sub-folder (optional)', placeholder='loras/styles',
+                                        on_change=lambda _=None: pd.schedule()) \
+                .props('dense outlined').classes('w-full rulz-mono')
+
+        return self._open(pd, inputs)
+
+    def open_delete(self, key: str) -> PlanDialog | None:
+        if not self._guard():
+            return None
+        rec = self._record(key)
+        if rec is None:
+            return None
+        days = holding_days(self.library)
+
+        async def confirm() -> None:
+            await run.io_bound(self.library.delete, key)
+            self.last_key = key
+
+        pd = PlanDialog('Delete file', 'Delete', self.library.plan_action, confirm,
+                        snapshot=lambda: {'op': 'delete', 'key': key}, danger=True,
+                        intro=[f'{rec.get("name", "")}',
+                               'The files go to the holding folder on the same drive. That frees no space yet. '
+                               + holding_sentence(days)],
+                        on_done=self._started)
+        return self._open(pd)
+
+    def open_restore(self, entry: dict[str, Any]) -> PlanDialog | None:
+        if not self._guard():
+            return None
+        entry_id = entry.get('entry', '')
+        files = entry.get('files') or []
+        title_name = files[0]['name'] if files else entry.get('id', '')
+        fields: dict[str, Any] = {}
+
+        def new_name() -> str:
+            return (fields['name'].value or '').strip() if 'name' in fields else ''
+
+        async def confirm() -> None:
+            await run.io_bound(self.library.restore, entry_id, new_name())
+            self.last_root_id = entry.get('root_id') or ''
+
+        pd = PlanDialog('Restore file', 'Restore', self.library.plan_action, confirm,
+                        snapshot=lambda: {'op': 'restore', 'entry': entry_id, 'new_name': new_name()},
+                        intro=[str(title_name), 'The files go back to where they were. Nothing is overwritten.'],
+                        on_done=self._started)
+
+        def inputs() -> None:
+            fields['name'] = ui.input(label='New name (only if the original name is taken)',
+                                      on_change=lambda _=None: pd.schedule()) \
+                .props('dense outlined').classes('w-full rulz-mono')
+
+        return self._open(pd, inputs)
+
+    def open_empty(self, entries: list[dict[str, Any]]) -> PlanDialog | None:
+        """Remove held entries for good: lists every file with the total size; cannot be undone."""
+        if not self._guard():
+            return None
+        if not entries:
+            notify_error('Nothing is held.')
+            return None
+        ids = [e['entry'] for e in entries]
+        library = self.library
+
+        def planner(entry_ids: list[str]) -> dict:
+            merged: dict[str, Any] = {'ok': True, 'refusal': '', 'files': [], 'target': '', 'cross': False,
+                                      'needs_hash': False, 'warnings': []}
+            for eid in entry_ids:
+                one = library.plan_action('empty', entry=eid)
+                if not one.get('ok'):
+                    merged.update(ok=False, refusal=one.get('refusal') or 'Cannot empty this entry.')
+                    return merged
+                merged['files'] += one.get('files') or []
+                for w in one.get('warnings') or []:
+                    if w not in merged['warnings']:
+                        merged['warnings'].append(w)
+            return merged
+
+        async def confirm() -> None:
+            await run.io_bound(library.empty, ids)
+
+        n = len(ids)
+        pd = PlanDialog('Remove for good' if n == 1 else f'Remove {n} held entries for good', 'Remove for good',
+                        planner, confirm, snapshot=lambda: {'entry_ids': ids}, danger=True,
+                        intro=['These files are deleted from the holding folder. This cannot be undone.'],
+                        on_done=self._started)
+        return self._open(pd)

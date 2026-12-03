@@ -6,8 +6,10 @@ from typing import Any
 
 from nicegui import ui
 
+from .actions import OP_LABELS, ActionDialogs
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
 from .duplicates_tab import DuplicatesTab
+from .holding_tab import HoldingTab
 from .library_tab import LibraryTab
 from .problems_tab import ProblemsTab
 from .settings_tab import SettingsTab
@@ -24,12 +26,17 @@ class ModelLibraryPage:
         self.library_tab: LibraryTab | None = None
         self.duplicates_tab: DuplicatesTab | None = None
         self.problems_tab: ProblemsTab | None = None
+        self.holding_tab: HoldingTab | None = None
+        self.actions = ActionDialogs(library, on_started=self._on_action_started)
         self.settings_tab: SettingsTab | None = None
 
         self._rescan_btn: Any = None
         self._hash_btn: Any = None
         self._dup_badge: Any = None
         self._prob_badge: Any = None
+        self._hold_badge: Any = None
+        self._cancel_btn: Any = None
+        self._result_card: Any = None
         self._progress_card: Any = None
         self._progress_label: Any = None
         self._progress_bar: Any = None
@@ -38,6 +45,9 @@ class ModelLibraryPage:
         self._last_scan_running = False
         self._last_hash_running = False
         self._last_hash_done = -1
+        self._last_action_running = False
+        self._seen_action_time: float | None = None
+        self._busy = False
 
     def build(self) -> None:
         self.look = PageLook(self.library)
@@ -85,8 +95,16 @@ class ModelLibraryPage:
                 with ui.row().classes('w-full items-center justify-between gap-2'):
                     self._progress_label = ui.label('').classes('text-sm font-medium')
                     self._progress_sub = ui.label('').classes('text-xs rulz-mono rulz-muted')
+                    self._cancel_btn = ui.button('Cancel', icon='close', on_click=self._on_cancel_action, color=None) \
+                        .props('flat dense no-caps')
+                    self._cancel_btn.tooltip('Stops a copy and removes the partial copy. Other steps finish first.')
+                    self._cancel_btn.set_visibility(False)
                 self._progress_bar = ui.linear_progress(value=0.0, show_value=False).props('rounded size=6px')
             progress_card.set_visibility(False)
+
+            # Result of the last file action (hidden until one finishes)
+            self._result_card = ui.card().classes('w-full rulz-card p-3 gap-2')
+            self._result_card.set_visibility(False)
 
             # Tabs
             with ui.tabs(value='library').classes('w-full rz-tabs').props('align=left') as tabs:
@@ -98,11 +116,15 @@ class ModelLibraryPage:
                 with ui.tab('problems', label='Problems', icon='warning_amber'):
                     self._prob_badge = ui.badge('', color='negative').props('rounded').classes('ml-1')
                     self._prob_badge.set_visibility(False)
+                with ui.tab('holding', label='Holding', icon='inventory'):
+                    self._hold_badge = ui.badge('', color='primary').props('rounded').classes('ml-1')
+                    self._hold_badge.set_visibility(False)
                 ui.tab('settings', label='Settings', icon='settings')
 
-            self.library_tab = LibraryTab(self.library)
-            self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file)
+            self.library_tab = LibraryTab(self.library, actions=self.actions)
+            self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file, actions=self.actions)
             self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
+            self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
             self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
 
             with ui.tab_panels(tabs, value='library').classes('w-full bg-transparent').props('animated=false'):
@@ -112,12 +134,15 @@ class ModelLibraryPage:
                     self.duplicates_tab.build()
                 with ui.tab_panel('problems').classes('p-0 pt-2'):
                     self.problems_tab.build()
+                with ui.tab_panel('holding').classes('p-0 pt-2'):
+                    self.holding_tab.build()
                 with ui.tab_panel('settings').classes('p-0 pt-2'):
                     self.settings_tab.build()
 
             tabs.on_value_change(lambda e: self._on_tab_change(e.value))
 
         self._update_badges()
+        self.holding_tab.refresh()
         self.poll_status()
         ui.timer(1.0, self.poll_status)
 
@@ -143,6 +168,8 @@ class ModelLibraryPage:
             self.duplicates_tab.refresh()
         elif tab_name == 'problems' and self.problems_tab is not None:
             self.problems_tab.refresh()
+        elif tab_name == 'holding' and self.holding_tab is not None:
+            self.holding_tab.refresh()
         elif tab_name == 'settings' and self.settings_tab is not None:
             self.settings_tab.refresh()
 
@@ -151,6 +178,8 @@ class ModelLibraryPage:
             self.library.rescan()
             notify_ok('Scan started.')
             self.poll_status()
+        except ValueError as exc:  # e.g. a file action is running
+            notify_error(str(exc))
         except Exception as exc:
             notify_error(f'Could not start scan: {exc}')
 
@@ -166,6 +195,76 @@ class ModelLibraryPage:
             self.poll_status()
         except Exception as exc:
             notify_error(f'Hashing action failed: {exc}')
+
+    def _set_holding_count(self, count: int) -> None:
+        if self._hold_badge is not None:
+            self._hold_badge.set_text(str(count) if count else '')
+            self._hold_badge.set_visibility(count > 0)
+
+    def _on_action_started(self) -> None:
+        self.poll_status()
+
+    def _on_cancel_action(self) -> None:
+        try:
+            self.library.cancel_action()
+            notify_ok('Cancelling. A copy stops at its next step; other steps finish first.')
+        except Exception as exc:
+            notify_error(f'Could not cancel: {exc}')
+
+    def _hash_again(self, key: str) -> None:
+        try:
+            self.library.start_hashing([key])
+            notify_ok('Hashing the original again.')
+            self.poll_status()
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not start hashing: {exc}')
+
+    def _rescan_source(self, root_id: str) -> None:
+        try:
+            self.library.rescan([root_id] if root_id else None)
+            notify_ok('Scan started.')
+            self.poll_status()
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not start scan: {exc}')
+
+    def _show_result(self, last: dict[str, Any], code: str) -> None:
+        """Toast and a result strip for the file action that just ended."""
+        op = str(last.get('op') or '')
+        ok = bool(last.get('ok'))
+        message = str(last.get('message') or '')
+        if op == 'auto-empty' and ok:
+            return
+        mismatch = (not ok) and code == 'mismatch'
+        if mismatch:
+            message = f'The copy did not match the original, so the original was kept. {message}'.strip()
+        if ok:
+            notify_ok(message or 'Done.')
+        else:
+            notify_error(message or 'The action failed.')
+        if self._result_card is None:
+            return
+        self._result_card.clear()
+        with self._result_card:
+            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                with ui.row().classes('items-center gap-2 min-w-0 flex-1 no-wrap'):
+                    ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
+                    ui.label(message or ('Done.' if ok else 'The action failed.')).classes('text-sm break-all')
+                with ui.row().classes('items-center gap-1'):
+                    if mismatch and self.actions.last_key:
+                        ui.button('Hash the original again', icon='fingerprint', color=None,
+                                  on_click=lambda _=None, k=self.actions.last_key: self._hash_again(k)) \
+                            .props('outline dense no-caps')
+                    if ok and op == 'restore':
+                        ui.button('Rescan that source', icon='refresh', color=None,
+                                  on_click=lambda _=None, r=self.actions.last_root_id: self._rescan_source(r)) \
+                            .props('outline dense no-caps')
+                    ui.button('Dismiss', color=None, on_click=lambda _=None: self._result_card.set_visibility(False)) \
+                        .props('flat dense no-caps')
+        self._result_card.set_visibility(True)
 
     def _update_badges(self) -> None:
         dup_count = len(self.library.duplicates() or [])
@@ -190,16 +289,30 @@ class ModelLibraryPage:
     def poll_status(self) -> None:
         scan = self.library.scan_status() or {}
         hashing = self.library.hash_status() or {}
+        act = self.library.action_status() or {}
 
+        act_running = bool(act.get('running'))
         scan_running = bool(scan.get('running'))
         hash_running = bool(hashing.get('running'))
         hash_paused = bool(hashing.get('paused'))
         done_bytes = int(hashing.get('done_bytes') or 0)
         total_bytes = int(hashing.get('total_bytes') or 0)
 
+        # File actions stay off while an action or a scan runs
+        busy = act_running or scan_running
+        if busy != self._busy:
+            self._busy = busy
+            self.actions.busy = busy
+            if self.library_tab is not None:
+                self.library_tab.set_busy(busy)
+            if self.duplicates_tab is not None:
+                self.duplicates_tab.set_busy(busy)
+            if self.holding_tab is not None:
+                self.holding_tab.set_busy(busy)
+
         # Update top bar buttons
         if self._rescan_btn is not None:
-            if scan_running:
+            if scan_running or act_running:
                 self._rescan_btn.disable()
             else:
                 self._rescan_btn.enable()
@@ -216,8 +329,28 @@ class ModelLibraryPage:
                 self._hash_btn.props('icon=fingerprint')
 
         # Update progress strip
+        if self._cancel_btn is not None:
+            self._cancel_btn.set_visibility(act_running)
         if self._progress_card is not None:
-            if scan_running:
+            if act_running:
+                op = str(act.get('op') or '')
+                name = str(act.get('name') or '')
+                label = OP_LABELS.get(op, 'Working')
+                self._progress_label.set_text(f'{label} {name}'.strip())
+                a_done = int(act.get('done') or 0)
+                a_total = int(act.get('total') or 0)
+                phase = str(act.get('phase') or '')
+                sub = phase
+                if a_total > 0:
+                    sub = (sub + ' · ' if sub else '') + f'{fmt_size(a_done)} of {fmt_size(a_total)}'
+                self._progress_sub.set_text(sub)
+                if a_total > 0:
+                    self._progress_bar.props(remove='indeterminate')
+                    self._progress_bar.set_value(min(max(a_done / a_total, 0.0), 1.0))
+                else:
+                    self._progress_bar.props('indeterminate')
+                self._progress_card.set_visibility(True)
+            elif scan_running:
                 root_name = scan.get('root') or 'folders'
                 files_found = int(scan.get('files') or 0)
                 self._progress_label.set_text(f'Scanning {root_name}...')
@@ -253,6 +386,19 @@ class ModelLibraryPage:
 
         if should_refresh:
             self._refresh_all_data()
+
+        # A file action ended (not one that was already over when the page loaded): say how it went, redraw
+        last = act.get('last') if isinstance(act.get('last'), dict) else None
+        last_time = float(last.get('time') or 0) if last else 0.0
+        if self._seen_action_time is None:
+            self._seen_action_time = last_time
+        elif last and last_time != self._seen_action_time and not act_running:
+            self._seen_action_time = last_time
+            self._show_result(last, str(act.get('error_code') or ''))
+            self._refresh_all_data()
+            if self.holding_tab is not None:
+                self.holding_tab.refresh()
+        self._last_action_running = act_running
 
 
 def register_pages(library: Any) -> None:

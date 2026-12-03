@@ -7,15 +7,19 @@ from typing import Any
 
 from nicegui import ui
 
+from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
 from .common import copy_path, fmt_date, fmt_size, open_in_explorer
 
 
 class DuplicatesTab:
     """Shows duplicate model file groups by SHA-256."""
 
-    def __init__(self, library: Any, on_inspect: Callable[[str], None] | None = None) -> None:
+    def __init__(self, library: Any, on_inspect: Callable[[str], None] | None = None,
+                 actions: ActionDialogs | None = None) -> None:
         self.library = library
         self.on_inspect = on_inspect
+        self.actions = actions or ActionDialogs(library)
+        self.busy = False
         self._summary: Any = None
         self._list_box: Any = None
 
@@ -23,12 +27,19 @@ class DuplicatesTab:
         with ui.column().classes('w-full gap-3'):
             with ui.row().classes('w-full items-center gap-2 rz-banner info'):
                 ui.icon('info')
-                ui.label('This version changes nothing on disk: it only reads your files.').classes('text-sm')
+                ui.label('Delete this copy sends it to the holding folder on its drive. Nothing is removed for good '
+                         'until you empty it on the Holding tab (or after the days set in Settings).') \
+                    .classes('text-sm')
 
             self._summary = ui.label('').classes('text-xs rulz-muted')
             self._list_box = ui.column().classes('w-full gap-3')
 
         self.refresh()
+
+    def set_busy(self, busy: bool) -> None:
+        if busy != self.busy:
+            self.busy = busy
+            self.refresh()
 
     def refresh(self) -> None:
         if self._list_box is None:
@@ -95,3 +106,12 @@ class DuplicatesTab:
                                 ui.button('Copy path', icon='content_copy',
                                           on_click=lambda k=key: copy_path(self.library, k)) \
                                     .props('flat dense no-caps size=sm')
+                                if len(files) > 1:  # never offered on the last remaining copy of a group
+                                    reason = action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')
+                                    del_btn = ui.button('Delete this copy', icon='delete_outline',
+                                                        on_click=lambda k=key: self.actions.open_delete(k),
+                                                        color=None) \
+                                        .props('unelevated dense no-caps size=sm').classes('rz-danger-btn')
+                                    if reason:
+                                        del_btn.disable()
+                                        del_btn.tooltip(reason)
