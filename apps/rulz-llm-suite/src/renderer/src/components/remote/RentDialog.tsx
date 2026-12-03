@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, ArrowUp, CircleAlert, LoaderCircle, Search } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUp, CircleAlert, EyeOff, LoaderCircle, Search, Star } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_AUTO_STOP, type AutoStop, type OfferFilter, type OfferSort, type RemoteOffer, type RemoteState } from '@shared/remote'
 import { errorMessage, invoke } from '../../lib/api'
@@ -22,6 +22,7 @@ import { isChannelBusy, useRemote } from '../../stores/remote'
 import { useModels } from '../../stores/models'
 import { toast } from 'sonner'
 import { Button, Dialog, Field, Input, NumberInput, Select, Switch } from '../ui'
+import { FavoriteDialog, IgnoreDialog } from './IgnoredMachines'
 
 const PREFS_KEY = 'rulz.vast.rent'
 
@@ -45,7 +46,12 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
   const [filter, setFilter] = useState<OfferFilter>(prefs.filter)
   const [forModel, setForModel] = useState(state.models.some((m) => m.id === prefs.forModel) ? prefs.forModel : '')
   // With the filter and model they were searched for: the rent check, disk size and model must be the ones the list is for.
-  const [found, setFound] = useState<{ offers: RemoteOffer[]; filter: OfferFilter; forModel: string } | null>(null)
+  const [found, setFound] = useState<{ offers: RemoteOffer[]; hidden: RemoteOffer[]; filter: OfferFilter; forModel: string } | null>(null)
+  const [showHidden, setShowHidden] = useState(false)
+  const [ignoring, setIgnoring] = useState<RemoteOffer | null>(null)
+  const [starring, setStarring] = useState<RemoteOffer | null>(null)
+  const [ignoreNote, setIgnoreNote] = useState('')
+  const ignoreErrorShown = useRef('')
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [dir, setDir] = useState<SortDir>(prefs.dir)
@@ -61,8 +67,42 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
   const effective: OfferFilter = { ...filter, minVramGb: Math.max(filter.minVramGb, needVram ?? 0) }
   const set = <K extends keyof OfferFilter>(k: K, v: OfferFilter[K]): void => setFilter((f) => ({ ...f, [k]: v }))
   const sort = { key: filter.sort, dir }
-  const rows = useMemo(() => (found ? sortOffers(found.offers, filter.sort, dir) : null), [found, filter.sort, dir])
+  // Favorites stay on top whatever the column sort; the sort applies inside each group.
+  const rows = useMemo(() => {
+    if (!found) return null
+    const sorted = sortOffers(found.offers, filter.sort, dir)
+    return [...sorted.filter((o) => o.favorite), ...sorted.filter((o) => !o.favorite)]
+  }, [found, filter.sort, dir])
   const blocked = rentBlockedReason(state)
+  /** A machine was added to (or taken off) the list: move its offers between the shown and the hidden rows. */
+  const moveMachine = (machineId: number, hide: boolean): void =>
+    setFound((f) => {
+      if (!f) return f
+      const mine = (o: RemoteOffer): boolean => o.machineId === machineId
+      return hide
+        ? { ...f, offers: f.offers.filter((o) => !mine(o)), hidden: [...f.hidden, ...f.offers.filter(mine)] }
+        : { ...f, offers: [...f.offers, ...f.hidden.filter(mine)], hidden: f.hidden.filter((o) => !mine(o)) }
+    })
+  /** Sets or clears the favorite flag of every offer of the machine. */
+  const flagMachine = (machineId: number, favorite: boolean): void =>
+    setFound((f) => (f ? { ...f, offers: f.offers.map((o) => (o.machineId === machineId ? { ...o, favorite } : o)) } : f))
+  const unfavorite = async (o: RemoteOffer): Promise<void> => {
+    try {
+      await invoke('remote:unfavoriteMachine', o.machineId)
+      flagMachine(o.machineId, false)
+    } catch (e) {
+      setSearchError(errorMessage(e))
+    }
+  }
+  const unignore = async (o: RemoteOffer): Promise<void> => {
+    try {
+      await invoke('remote:unignoreMachine', o.machineId)
+      moveMachine(o.machineId, false)
+    } catch (e) {
+      setSearchError(errorMessage(e))
+    }
+  }
+  const hiddenMachines = found ? new Set(found.hidden.map((o) => o.machineId)).size : 0
   // Enter in a number field commits its draft and submits in the same event; the search reads the committed filter.
   const latest = useRef(effective)
   latest.current = effective
@@ -83,8 +123,15 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
     setSearching(true)
     setSearchError('')
     try {
-      const offers = await invoke('remote:searchOffers', by)
-      if (mine === seq.current) setFound({ offers, filter: by, forModel })
+      const res = await invoke('remote:searchOffers', by)
+      if (mine === seq.current) {
+        setFound({ offers: res.offers, hidden: res.hidden, filter: by, forModel })
+        // A list that could not be read hides nothing; say so once, not at every search.
+        if (res.ignoreError && res.ignoreError !== ignoreErrorShown.current) {
+          ignoreErrorShown.current = res.ignoreError
+          setIgnoreNote(res.ignoreError)
+        }
+      }
     } catch (e) {
       if (mine === seq.current) setSearchError(errorMessage(e))
     } finally {
@@ -272,7 +319,7 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
                 <th className="w-28 py-1.5 font-medium">Traffic $/GB</th>
                 <th className="w-32 py-1.5 font-medium">Location</th>
                 <th className="w-16 py-1.5 font-medium">Max days</th>
-                <th className="w-20" />
+                <th className="w-44" />
               </tr>
             </thead>
             <tbody>
@@ -296,7 +343,24 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
                     {o.geolocation || '—'}
                   </td>
                   <td className="tabular-nums">{o.maxDays === null ? '—' : Math.floor(o.maxDays)}</td>
-                  <td className="py-1 text-right">
+                  <td className="space-x-1 py-1 text-right whitespace-nowrap">
+                    {o.machineId > 0 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title={o.favorite ? 'Remove favorite' : 'Favorite'}
+                        aria-label={o.favorite ? 'Remove favorite' : 'Favorite'}
+                        aria-pressed={!!o.favorite}
+                        onClick={() => (o.favorite ? void unfavorite(o) : setStarring(o))}
+                      >
+                        <Star size={14} className={o.favorite ? 'fill-accent text-accent' : undefined} />
+                      </Button>
+                    )}
+                    {o.machineId > 0 && (
+                      <Button size="sm" variant="ghost" title="Hide this machine from every RulZ app's search" onClick={() => setIgnoring(o)}>
+                        <EyeOff size={14} /> Ignore
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       onClick={() => {
@@ -313,8 +377,55 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
             </tbody>
           </table>
         )}
+        {ignoreNote && <p className="mt-2 text-xs text-warn">{ignoreNote}</p>}
+        {found && found.hidden.length > 0 && (
+          <div className="mt-3 border-t border-border/60 pt-2">
+            <button type="button" className="text-xs text-muted hover:text-text focus-visible:underline" onClick={() => setShowHidden((v) => !v)}>
+              {hiddenMachines} ignored · {showHidden ? 'Hide' : 'Show'}
+            </button>
+            {showHidden && (
+              <table className="mt-1 w-full table-fixed text-[12px]">
+                <tbody>
+                  {found.hidden.map((o) => (
+                    <tr key={o.id} className="border-t border-border/60 text-muted">
+                      <td className="truncate py-1.5 pr-2">
+                        {o.numGpus > 1 ? `${o.numGpus}× ` : ''}
+                        {o.gpuName}
+                      </td>
+                      <td className="w-20 tabular-nums">{money(o.dollarsPerHour)}</td>
+                      <td className="w-24 tabular-nums">Machine {o.machineId}</td>
+                      <td className="truncate pr-2">Hidden: this machine is on your ignored list.</td>
+                      <td className="w-28 py-1 text-right">
+                        <Button size="sm" variant="ghost" onClick={() => void unignore(o)}>
+                          Un-ignore
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
         {blocked && <p className="mt-2 text-xs text-warn">{blocked}</p>}
       </div>
+      {starring && (
+        <FavoriteDialog
+          machineId={starring.machineId}
+          gpu={`${starring.numGpus > 1 ? `${starring.numGpus}x ` : ''}${starring.gpuName}`}
+          dph={starring.dollarsPerHour}
+          onClose={() => setStarring(null)}
+          onDone={() => flagMachine(starring.machineId, true)}
+        />
+      )}
+      {ignoring && (
+        <IgnoreDialog
+          machineId={ignoring.machineId}
+          gpu={`${ignoring.numGpus > 1 ? `${ignoring.numGpus}x ` : ''}${ignoring.gpuName}`}
+          onClose={() => setIgnoring(null)}
+          onDone={() => moveMachine(ignoring.machineId, true)}
+        />
+      )}
     </Dialog>
   )
 }

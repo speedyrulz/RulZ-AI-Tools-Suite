@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
                                QPlainTextEdit, QProgressBar, QPushButton, QSlider, QToolBar, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
-from . import check, config, edits, theme, vast
+from . import check, config, edits, ignore_ui, theme, vast
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .gridview import CaptionEditor, ImageGrid
@@ -136,6 +136,8 @@ class MainWindow(QMainWindow):
         self.a_settings = self._act("Settings…", self.open_settings, "Ctrl+,")
         self.a_vast = self._act("Caption on vast.ai…", self.caption_on_vast)
         self.a_vast_runs = self._act("vast.ai runs…", self.open_vast_runs)
+        self.a_vast_fav = self._act("Favorite this vast.ai machine…", lambda: self.ignore_open_run_machine(True))
+        self.a_vast_ignore = self._act("Ignore this vast.ai machine…", self.ignore_open_run_machine)
         self.a_stop.setEnabled(False)
         self.a_undo = self._act("Undo", self.undo, "Ctrl+Z")
         self.a_redo = self._act("Redo", self.redo, "Ctrl+Y")
@@ -156,7 +158,7 @@ class MainWindow(QMainWindow):
         for a in (self.a_cap_all, self.a_cap_sel, self.a_stop):
             c.addAction(a)
         sv = m.addMenu("&Server")
-        for a in (self.a_start_srv, self.a_stop_srv, self.a_settings, None, self.a_vast, self.a_vast_runs):
+        for a in (self.a_start_srv, self.a_stop_srv, self.a_settings, None, self.a_vast, self.a_vast_runs, self.a_vast_fav, self.a_vast_ignore):
             sv.addSeparator() if a is None else sv.addAction(a)
 
     def _build_toolbar(self):
@@ -945,8 +947,13 @@ class MainWindow(QMainWindow):
         download = box.addButton("Download remaining captions now", QMessageBox.AcceptRole)
         destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
         box.addButton("Leave it", QMessageBox.RejectRole)
+        favorite = box.addButton("Favorite", QMessageBox.ActionRole)
+        ignore = box.addButton("Ignore this machine", QMessageBox.ActionRole)
         box.exec()
         clicked = box.clickedButton()
+        if clicked in (ignore, favorite):  # only changes the shared lists; the run and the instance are untouched
+            self.ignore_run_machine(run, key, favorite=clicked is favorite)
+            return self.open_vast_runs(at_start)
         if clicked not in (download, destroy):
             return
         if not key:
@@ -968,6 +975,43 @@ class MainWindow(QMainWindow):
         self.log_dock.show()
         self.vast_job_run = run["run_id"]
         self.vast.recover(run, key, "destroy" if clicked is destroy else "download")
+
+    def ignore_open_run_machine(self, favorite=False):
+        """Server menu: ignore (or favorite) the machine of the open run. Stops and destroys nothing."""
+        runs = vast.open_runs()
+        if not runs:
+            QMessageBox.information(self, "vast.ai machines", "There is no open Caption on vast.ai run.")
+            return
+        self.ignore_run_machine(runs[0], vast.api_key(self.s)[0], favorite=bool(favorite))
+
+    def ignore_run_machine(self, run, key, favorite=False):
+        """Add the machine of this run to the shared ignored list (or the favorites). The machine id is the one
+        saved when the instance was rented, else the instance record's machine_id from vast.ai; the favorite's
+        $/hour is the saved offer's, else the instance's. Returns True when it is listed."""
+        o = run.get("offer") or {}
+        mid = vast.vast_ignore.machine_key(o.get("machine_id"))
+        host, dph = o.get("host_id"), o.get("dph")
+        if (mid is None or (favorite and dph is None)) and key and run.get("instance_id") is not None:
+            try:
+                info = vast.VastApi(key).instance(run["instance_id"]) or {}
+            except Exception:  # noqa: BLE001
+                info = {}
+            if mid is None:
+                mid, host = vast.vast_ignore.machine_key(info.get("machine_id")), info.get("host_id")
+            if dph is None:
+                dph = info.get("dph_total")
+        gpu = f"{o['n']}x {o['gpu']}" if o.get("n", 1) > 1 and o.get("gpu") else str(o.get("gpu") or "")
+        what = f"Machine {mid} ({gpu or 'GPU not known'}) "
+        if favorite:
+            ok = ignore_ui.favorite_machine(self, mid, what + "will be listed first in every RulZ app. The instance "
+                                            "keeps running.", gpu=gpu, host_id=host, dph=dph)
+        else:
+            ok = ignore_ui.ignore_machine(self, mid, what + "will not be offered again. The instance keeps "
+                                          "running.", gpu=gpu, host_id=host)
+        if ok:
+            self._log(f"vast.ai: machine {mid} added to the {'favorites' if favorite else 'ignored list'} "
+                      "(the instance was not touched)")
+        return ok
 
     def _unresolved_run(self, run, key, n_runs):
         """A run whose rental answer was unclear: the app never learnt whether an instance exists. It stays listed

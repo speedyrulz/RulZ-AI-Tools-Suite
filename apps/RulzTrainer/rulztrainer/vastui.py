@@ -188,6 +188,74 @@ def sentence(e: BaseException, fallback: str = "That did not work.") -> str:
     return text if isinstance(e, (OSError, ValueError)) and text and len(text) < 240 else fallback
 
 
+# ---------------------------------------------------------------- ignored and favorite machines (docs/vast-ignore-contract.md)
+
+NOTE_LIMIT = 200
+MACHINES_SHARED = ("These lists are shared by all RulZ apps that rent on vast.ai: a machine marked here is marked in "
+                   "all of them. Favorites are listed first in a search, and an automatic pick takes a favorite up to "
+                   "15% dearer than its normal choice. Offers from an ignored machine are left out of every search. "
+                   "An entry stays until you remove it; a machine is a favorite or ignored, never both.")
+APP_NAMES = {"rulz-trainer": "RulZ AI Trainer", "music-trainer": "RulZ Music Trainer",
+             "training-captioner": "Training Captioner", "model-merger": "Model Merger", "llm-suite": "LLM Suite"}
+_MACHINES_ERROR_SHOWN = {"text": ""}
+
+
+def machines_error_once(text: str) -> None:
+    """The list could not be read: say so once (the same text again, at the next search, stays quiet)."""
+    if text and text != _MACHINES_ERROR_SHOWN["text"]:
+        notify_page(text, type="warning", multi_line=True)
+    _MACHINES_ERROR_SHOWN["text"] = text or ""
+
+
+def machine_gpu_text(o) -> str:
+    """"2x RTX 4090" for an offer or an instance row (what the list shows next to the machine id)."""
+    name = (_get(o, "gpu_name") or "").strip()
+    return f"{int(num(_get(o, 'num_gpus')) or 1)}x {name}" if name else ""
+
+
+def machine_rows(entries: list[dict]) -> list[dict]:
+    """The Settings lists' rows: machine id, GPU, $/hour seen, note, date (day) and the app that added it, as text."""
+    out = []
+    for e in entries:
+        app = e.get("app") or ""
+        dph = num(e.get("dph"))
+        out.append({"machine_id": e.get("machine_id"), "gpu": e.get("gpu") or "-", "note": e.get("note") or "-",
+                    "dph": "-" if dph is None else price(dph), "added": (e.get("added") or "")[:10] or "-",
+                    "app": APP_NAMES.get(app, app) or "-"})
+    return out
+
+
+async def _ask_note(title: str, text: str, button: str, icon: str) -> str | None:
+    with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3"):
+        ui.label(title).classes("text-base font-medium")
+        ui.label(text).classes("rz-hint")
+        note = ui.input("Note (optional)").props(f"dense outlined maxlength={NOTE_LIMIT} counter").classes("w-full")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=lambda: dlg.submit(None), color=None).props("flat no-caps")
+            ui.button(button, icon=icon, on_click=lambda: dlg.submit((note.value or "",)), color=None) \
+                .props("outline no-caps")
+    go = await dlg
+    dlg.delete()
+    return None if go is None else str(go[0])[:NOTE_LIMIT]
+
+
+async def ask_ignore(machine_id, gpu: str = "") -> str | None:
+    """The Ignore dialog: what it does, an optional note (200 characters). The note ("" for none), or None when the
+    user backed out."""
+    return await _ask_note(f"Ignore machine {machine_id}" + (f" ({gpu})" if gpu else "") + "?",
+                           "Offers from this machine are hidden in every RulZ app that rents on vast.ai, until you "
+                           "un-ignore it. Its host's other machines stay visible. Nothing is stopped or destroyed.",
+                           "Ignore", "visibility_off")
+
+
+async def ask_favorite(machine_id, gpu: str = "") -> str | None:
+    """The Favorite dialog: an optional note. The note, or None when the user backed out."""
+    return await _ask_note(f"Favorite machine {machine_id}" + (f" ({gpu})" if gpu else "") + "?",
+                           "Its offers are listed first in every RulZ app that rents on vast.ai. The GPU and the "
+                           "price per hour now are saved with it. Nothing is stopped or destroyed.",
+                           "Favorite", "star")
+
+
 # ---------------------------------------------------------------- formatting
 
 
@@ -419,7 +487,7 @@ def offer_row(o) -> dict:
         "duration": "-" if dur is None else f"{dur:.0f} d" if dur >= 1 else f"{dur * 24:.0f} h",
         "location": loc or "-", "where": where, "where_icon": "verified" if _get(o, "verified") or
         _get(o, "datacenter") else "help_outline", "machine": _get(o, "machine_id") or "-",
-        "can_rent": ok, "reason": why, "type": _get(o, "type") or "ask"}
+        "machine_id": int(num(_get(o, "machine_id")) or 0), "favorite": bool(_get(o, "favorite")), "can_rent": ok, "reason": why, "type": _get(o, "type") or "ask"}
 
 
 def offer_price(o, bid=None) -> float | None:
@@ -992,6 +1060,19 @@ RENT_SLOT = """
   <a v-else-if="props.row.type === 'reserved'" href="https://cloud.vast.ai/create/" target="_blank" rel="noopener"
      class="rz-vast-link">Open on vast.ai</a>
   <span v-else class="rz-hint">{{ props.row.reason }}</span>
+  <q-btn v-if="props.row.machine_id" dense flat round size="sm" class="q-ml-xs"
+         :icon="props.row.favorite ? 'star' : 'star_border'" :color="props.row.favorite ? 'primary' : undefined"
+         @click="() => $parent.$emit('favorite', props.row.id)">
+    <q-tooltip>{{ props.row.favorite ? 'Remove favorite' : 'Favorite' }}</q-tooltip>
+  </q-btn>
+  <q-btn v-if="props.row.machine_id" dense flat no-caps icon="visibility_off" label="Ignore" class="q-ml-xs"
+         @click="() => $parent.$emit('ignore', props.row.id)" />
+</q-td>"""
+UNIGNORE_SLOT = """
+<q-td :props="props">
+  <q-btn dense outline no-caps icon="visibility" label="Un-ignore"
+         @click="() => $parent.$emit('unignore', props.row.id)" />
+  <span class="rz-hint q-ml-xs">Hidden: this machine is on your ignored list.</span>
 </q-td>"""
 WHERE_SLOT = """
 <q-td :props="props">
@@ -1034,6 +1115,8 @@ class MarketView:
         self.catalog_loaded = False
         self.root = None
         self.searched_with: dict | None = None  # the filters and template the shown offers were searched with
+        self.hidden: list = []  # offers of ignored machines, kept out of `offers` ("N ignored")
+        self.show_hidden = False
 
     # -- building
 
@@ -1067,6 +1150,8 @@ class MarketView:
                     self.spinner = ui.spinner(size="sm")
                     self.spinner.visible = False
                     self.count = ui.label("").classes("rz-hint")
+                    self.hidden_link = ui.button("", on_click=self.toggle_hidden, color=None).props("flat dense no-caps")
+                    self.hidden_link.visible = False
                     ui.space()
                 self.message = ui.label("").classes("rz-banner warning")
                 self.message.visible = False
@@ -1082,10 +1167,24 @@ class MarketView:
                     self.table.add_slot("body-cell-rent", RENT_SLOT)
                     self.table.add_slot("body-cell-where", WHERE_SLOT)
                     self.table.on("rent", self.on_rent)
+                    self.table.on("ignore", self.on_ignore)
+                    self.table.on("favorite", self.on_favorite)
                     self.table.props('no-data-label="Press Search to look at offers."')
                 self.more = ui.button("Show more", icon="expand_more", on_click=self.show_more, color=None) \
                     .props("outline no-caps")
                 self.more.visible = False
+                self.hidden_box = ui.element("div").classes("rz-vast-scroll w-full")
+                self.hidden_box.visible = False
+                with self.hidden_box:
+                    self.hidden_table = ui.table(columns=[
+                        {"name": n, "label": label, "field": field_, "align": align,
+                         **({"classes": "rz-vast-wide", "headerClasses": "rz-vast-wide"} if wide else {})}
+                        for n, label, field_, align, wide in COLUMNS], rows=[], row_key="id",
+                        pagination={"rowsPerPage": 0}).props("dense flat square hide-pagination") \
+                        .classes("rz-vast-table w-full")
+                    self.hidden_table.add_slot("body-cell-rent", UNIGNORE_SLOT)
+                    self.hidden_table.add_slot("body-cell-where", WHERE_SLOT)
+                    self.hidden_table.on("unignore", self.on_unignore)
         self.apply(self.mk.default_filters())
         self.update_counts()
         background_tasks.create(self.load_prefs(), name="vast filters")
@@ -1306,6 +1405,8 @@ class MarketView:
         self.searched_with = {"filters": filters, "template": template}  # what Rent uses, not what the controls say now
         self.stale.visible = False
         self.offers = list(offers)
+        self.hidden = list(getattr(offers, "hidden", None) or [])
+        machines_error_once(getattr(offers, "machines_error", "") or "")
         self.shown = min(PAGE_SIZE, len(self.offers))
         self.paint()
 
@@ -1317,6 +1418,16 @@ class MarketView:
         self.count.text = (f"{total} offer{'s' if total != 1 else ''}"
                            + (f", showing {self.shown}" if self.shown < total else "")) if total else "No offers."
         self.more.visible = self.shown < total
+        n = len(self.hidden)
+        self.hidden_link.set_text(f"{n} ignored \u00b7 {'Hide' if self.show_hidden else 'Show'}")
+        self.hidden_link.visible = n > 0
+        self.hidden_box.visible = n > 0 and self.show_hidden
+        self.hidden_table.rows = [offer_row(o) for o in self.hidden]
+        self.hidden_table.update()
+
+    def toggle_hidden(self) -> None:
+        self.show_hidden = not self.show_hidden
+        self.paint()
 
     def show_more(self) -> None:
         self.shown = min(len(self.offers), self.shown + PAGE_SIZE)
@@ -1333,6 +1444,59 @@ class MarketView:
                                            upload_bytes=self.upload_bytes, template=self.searched_with["template"])
         if result and self.pick and self.on_pick and alive(self.root):
             self.on_pick(result)
+
+    def set_favorite_flag(self, mid: int, flag: bool) -> None:
+        """Mark every shown offer of the machine and put favorites first (the order within each group is kept)."""
+        for o in self.offers + self.hidden:
+            if int(num(_get(o, "machine_id")) or 0) == mid:
+                if isinstance(o, dict):
+                    o["favorite"] = flag
+                else:
+                    o.favorite = flag
+        self.offers = [o for o in self.offers if _get(o, "favorite")] + \
+            [o for o in self.offers if not _get(o, "favorite")]
+
+    async def on_favorite(self, e) -> None:
+        offer = next((o for o in self.offers if _get(o, "id") == e.args), None)
+        mid = int(num(_get(offer, "machine_id")) or 0) if offer is not None else 0
+        if not mid:
+            return
+        if _get(offer, "favorite"):
+            if not await self.vast.unfavorite_machine(mid):
+                return
+            flag = False
+        else:
+            if not await self.vast.favorite_machine(mid, machine_gpu_text(offer), num(_get(offer, "host_id")),
+                                                    num(_get(offer, "dph_total"))):
+                return
+            flag = True
+        if alive(self.root):
+            self.set_favorite_flag(mid, flag)
+            self.paint()
+
+    async def on_ignore(self, e) -> None:
+        offer = next((o for o in self.offers if _get(o, "id") == e.args), None)
+        mid = int(num(_get(offer, "machine_id")) or 0) if offer is not None else 0
+        if not mid:
+            return
+        if not await self.vast.ignore_machine(mid, machine_gpu_text(offer), num(_get(offer, "host_id"))):
+            return
+        if not alive(self.root):
+            return
+        self.set_favorite_flag(mid, False)  # ignoring takes it off the favorites
+        gone = [o for o in self.offers if int(num(_get(o, "machine_id")) or 0) == mid]
+        self.offers = [o for o in self.offers if o not in gone]
+        self.hidden = self.hidden + gone
+        self.shown = min(max(self.shown, PAGE_SIZE), len(self.offers))
+        self.paint()
+
+    async def on_unignore(self, e) -> None:
+        offer = next((o for o in self.hidden if _get(o, "id") == e.args), None)
+        mid = int(num(_get(offer, "machine_id")) or 0) if offer is not None else 0
+        if not mid or not await self.vast.unignore_machine(mid):
+            return
+        if alive(self.root):
+            await self.search()  # its offers come back in their place, with fresh prices
 
 
 # ---------------------------------------------------------------- the page's side: chip, tab, run-on, rent dialog
@@ -1559,11 +1723,142 @@ class VastUI:
                 ui.label("Your instances").classes("text-base font-medium")
                 self.inst_note = self.kit.hint("")
                 self.inst_box = ui.column().classes("w-full gap-0")
+            self.machines_card = self.kit.card()
+            with self.machines_card:
+                self.build_machines()
             self.market_holder = ui.column().classes("w-full gap-3")
             self.market_view = MarketView(self)
             self.market_view.build(self.market_holder)
         background_tasks.create(self.paint_tab(self.watch.snapshot()), name="vast tab")
+        background_tasks.create(self.paint_machines(), name="vast machines")
         self.watch.request()
+
+    # -- ignored and favorite machines (shared by all RulZ apps: scripts/vast/rulz_machines.py)
+
+    def build_machines(self) -> None:
+        def table(extra: list, slot_label: str, event: str):
+            cols = ([{"name": "machine_id", "label": "Machine", "field": "machine_id", "align": "right"},
+                     {"name": "gpu", "label": "GPU", "field": "gpu", "align": "left"}] + extra +
+                    [{"name": "note", "label": "Note", "field": "note", "align": "left"},
+                     {"name": "added", "label": "Added", "field": "added", "align": "left"},
+                     {"name": "app", "label": "App", "field": "app", "align": "left"},
+                     {"name": "action", "label": "", "field": "action", "align": "left"}])
+            t = ui.table(columns=cols, rows=[], row_key="machine_id") \
+                .props("dense flat square hide-pagination").classes("rz-vast-table w-full")
+            t.add_slot("body-cell-action", f"""
+<q-td :props="props">
+  <q-btn dense outline no-caps label="{slot_label}"
+         @click="() => $parent.$emit('{event}', props.row.machine_id)" />
+</q-td>""")
+            return t
+
+        ui.label("vast.ai machines").classes("text-base font-medium")
+        self.kit.hint(MACHINES_SHARED)
+        self.machines_error = ui.label("").classes("rz-banner warning")
+        self.machines_error.visible = False
+        ui.label("Favorites").classes("rz-subhead")
+        self.favorites_note = self.kit.hint("")
+        self.favorites_table = table([{"name": "dph", "label": "$/hour seen", "field": "dph", "align": "right"}],
+                                     "Remove favorite", "unfavorite")
+        self.favorites_table.on("unfavorite", lambda e: self.unfavorite_machine(e.args))
+        ui.label("Ignored").classes("rz-subhead")
+        self.ignored_note = self.kit.hint("")
+        self.ignored_table = table([], "Un-ignore", "unignore")
+        self.ignored_table.on("unignore", lambda e: self.unignore_machine(e.args))
+
+    async def paint_machines(self) -> None:
+        market = self.services.get_market()
+        if market is None or not hasattr(self, "ignored_table") or not alive(self.ignored_table):
+            return
+        try:
+            ignored, favorites, error = await run.io_bound(market.machines)
+        except Exception as e:  # noqa: BLE001
+            ignored, favorites = [], []
+            error = f"The vast.ai machine list could not be read: {sentence(e, 'unknown error')}."
+        if not alive(self.ignored_table):
+            return
+        for table_, note, entries, none in ((self.favorites_table, self.favorites_note, favorites, "No favorite machines."),
+                                            (self.ignored_table, self.ignored_note, ignored, "No machines are ignored.")):
+            table_.rows = machine_rows(entries)
+            table_.visible = bool(entries)
+            table_.update()
+            note.text = "" if entries or error else none
+            note.visible = not entries and not error
+        self.machines_error.text = error or ""
+        self.machines_error.visible = bool(error)
+
+    def machine_marks(self) -> tuple[set, set]:
+        """(ignored ids, favorite ids) now (a small file; for the instance rows)."""
+        market = self.services.get_market()
+        try:
+            ignored, favorites, _ = market.machines()
+            return {r["machine_id"] for r in ignored}, {r["machine_id"] for r in favorites}
+        except Exception:  # noqa: BLE001
+            return set(), set()
+
+    async def _marked(self, call, ok: str, fallback: str) -> bool:
+        try:
+            await call
+        except Exception as e:  # noqa: BLE001
+            notify_page(sentence(e, fallback), type="warning", multi_line=True)
+            return False
+        notify_page(ok, type="positive")
+        self.tab["sig"] = None  # instance rows draw their marks again
+        await self.paint_machines()
+        return True
+
+    async def ignore_machine(self, machine_id, gpu: str = "", host_id=None) -> bool:
+        """Ask for a note, add the machine to the ignored list (and take it off the favorites)."""
+        market = self.services.get_market()
+        note = await ask_ignore(machine_id, gpu)
+        if note is None:
+            return False
+        return await self._marked(
+            run.io_bound(functools.partial(market.ignore_machine, machine_id, note, gpu, host_id)),
+            f"Machine {machine_id} is ignored. Its offers are hidden in every RulZ app that rents on vast.ai.",
+            "The machine could not be ignored.")
+
+    async def unignore_machine(self, machine_id) -> bool:
+        market = self.services.get_market()
+        return await self._marked(run.io_bound(market.unignore_machine, machine_id),
+                                  f"Machine {machine_id} is no longer ignored. Search again to see its offers.",
+                                  "The machine could not be un-ignored.")
+
+    async def favorite_machine(self, machine_id, gpu: str = "", host_id=None, dph=None) -> bool:
+        """Ask for a note, add the machine to the favorites (and take it off the ignored list)."""
+        market = self.services.get_market()
+        note = await ask_favorite(machine_id, gpu)
+        if note is None:
+            return False
+        return await self._marked(
+            run.io_bound(functools.partial(market.favorite_machine, machine_id, note, gpu, host_id, dph)),
+            f"Machine {machine_id} is a favorite. Its offers come first in every RulZ app that rents on vast.ai.",
+            "The machine could not be made a favorite.")
+
+    async def unfavorite_machine(self, machine_id) -> bool:
+        market = self.services.get_market()
+        return await self._marked(run.io_bound(market.unfavorite_machine, machine_id),
+                                  f"Machine {machine_id} is no longer a favorite.",
+                                  "The favorite could not be removed.")
+
+    async def ignore_instance_machine(self, row: dict, button) -> None:
+        """"Ignore this machine" on an instance row: adds its machine to the list, nothing else (the instance keeps
+        running and billing)."""
+        if await self.ignore_machine(row.get("machine_id"), machine_gpu_text(row), row.get("host_id")) \
+                and alive(button):
+            button.set_text("Machine ignored")
+            button.disable()
+
+    async def favorite_instance_machine(self, row: dict, button) -> None:
+        """"Favorite" on an instance row (the price is the instance's): changes the list only."""
+        mid = row.get("machine_id")
+        if button.text == "Remove favorite":
+            done, text = await self.unfavorite_machine(mid), "Favorite"
+        else:
+            done, text = await self.favorite_machine(mid, machine_gpu_text(row), row.get("host_id"),
+                                                     row.get("dph_total")), "Remove favorite"
+        if done and alive(button):
+            button.set_text(text)
 
     # -- spend (the ledger: README, "Spend")
 
@@ -1840,6 +2135,7 @@ class VastUI:
         self.inst_box.clear()
         self.inst_note.text = ("" if rows else "No instances on your account.")
         self.inst_note.visible = not rows
+        ignored, favorites = self.machine_marks() if rows else (set(), set())
         with self.inst_box:
             for row in sorted(rows, key=lambda r: (not _is_up(r), r.get("id") or 0)):
                 with ui.element("div").classes("rz-vast-inst"):
@@ -1873,6 +2169,16 @@ class VastUI:
                         self.local_only(ui.button("Destroy", icon="delete_forever", color=None,
                                                   on_click=lambda _, r=row: self.destroy_instance(r))
                                         .props("flat dense no-caps").classes("rz-danger"))
+                        mid = row.get("machine_id")
+                        if mid and mid in ignored:
+                            ui.label("Machine ignored").classes("rz-badge muted")
+                        elif mid:
+                            fav_btn = ui.button("Remove favorite" if mid in favorites else "Favorite", icon="star",
+                                                color=None).props("flat dense no-caps")
+                            fav_btn.on_click(lambda _, r=row, b=fav_btn: self.favorite_instance_machine(r, b))
+                            ignore_btn = ui.button("Ignore this machine", icon="visibility_off", color=None) \
+                                .props("flat dense no-caps")
+                            ignore_btn.on_click(lambda _, r=row, b=ignore_btn: self.ignore_instance_machine(r, b))
                         ui.link("Open on vast.ai", INSTANCES_URL, new_tab=True).classes("rz-vast-link")
 
     def local_only(self, button):

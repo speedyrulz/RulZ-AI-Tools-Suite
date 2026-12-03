@@ -61,7 +61,7 @@ describe('offer search', () => {
   it('asks for on-demand amd64 offers with the disk size and filters total VRAM on the answer', async () => {
     const offer = (id: number, ram: number, n: number, extra: object = {}): object => ({ id, machine_id: id, gpu_name: 'RTX 4090', num_gpus: n, gpu_ram: ram, dph_total: 0.5, reliability2: 0.99, inet_down: 900, ...extra })
     const t = api(() => ({ status: 200, body: { offers: [offer(1, 24564, 1), offer(2, 12000, 1), offer(3, 24000, 1, { dph_total: 'x' }), offer(4, 24000, 1, { inet_down_cost: 0.01, duration: 86400 * 3 })] } }))
-    const found = await t.api.searchOffers({ ...DEFAULT_OFFER_FILTER, diskGb: 80 })
+    const found = (await t.api.searchOffers({ ...DEFAULT_OFFER_FILTER, diskGb: 80 })).offers
     expect(found.map((o) => o.id)).toEqual([1, 4])
     expect(found[1].inetDownPerGb).toBe(0.01)
     expect(found[1].maxDays).toBe(3)
@@ -98,7 +98,7 @@ describe('offer search', () => {
 
   it('accepts a single offer object and clamps filter values', async () => {
     const t = api(() => ({ status: 200, body: { offers: { id: 9, gpu_name: 'A100 SXM4', num_gpus: 1, gpu_ram: 40000, dph_total: 1 } } }))
-    expect(await t.api.searchOffers({ ...DEFAULT_OFFER_FILTER, minVramGb: 30 })).toHaveLength(1)
+    expect((await t.api.searchOffers({ ...DEFAULT_OFFER_FILTER, minVramGb: 30 })).offers).toHaveLength(1)
     const f = cleanOfferFilter({ minVramGb: -5, maxGpus: 999, diskGb: 1e12, minReliability: 7, maxDollarsPerHour: 1e9, gpuName: 'x"; drop' })
     expect(f).toMatchObject({ minVramGb: 1, maxGpus: 16, diskGb: 4000, minReliability: 1, maxDollarsPerHour: 100, gpuName: '' })
     expect((offerSearchBody({ ...DEFAULT_OFFER_FILTER, gpuName: 'RTX 4090' }).gpu_name as { eq: string }).eq).toBe('RTX 4090')
@@ -113,7 +113,7 @@ describe('offer search', () => {
 
   it('recovers when a 429 clears', async () => {
     const t = api((_c, n) => (n < 3 ? { status: 429 } : { status: 200, body: { offers: [] } }))
-    expect(await t.api.searchOffers(DEFAULT_OFFER_FILTER)).toEqual([])
+    expect(await t.api.searchOffers(DEFAULT_OFFER_FILTER)).toEqual({ offers: [], hidden: [], ignoreError: null })
     expect(t.sleeps).toEqual([1000, 2000])
   })
 })

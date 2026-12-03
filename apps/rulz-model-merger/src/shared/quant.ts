@@ -543,6 +543,10 @@ export interface QuantRemoteBuild {
 /** The offer mqo would rent now (from `mqo run job.json --dry-run`). The real run searches again: the cap binds. */
 export interface QuantVastOffer {
   offerId: string
+  /** vast.ai machine_id of the offer (null when mqo did not report it). The ignore list is by machine. */
+  machineId?: number | null
+  /** Set when the shared machine list could not be read: the price was found without ignored or favorite machines. */
+  machineListError?: string | null
   gpuName: string
   dph: number
   estimateHours: number
@@ -566,6 +570,28 @@ export interface QuantRentalState {
   destroyed: boolean | null
   /** From uploads.json when the job had a build block. */
   uploads: Array<{ name: string; remotePath: string | null; bytes: number | null; status: 'built' | 'uploaded' | 'failed'; error: string | null }>
+}
+
+/** One ignored or favorite vast.ai machine (docs/vast-ignore-contract.md). */
+export interface VastMachine {
+  machineId: number
+  /** ISO 8601 UTC. */
+  added: string
+  note: string
+  /** Catalog id of the app that added it. */
+  app: string | null
+  gpu: string | null
+  hostId: number | null
+  /** Favorites: total $/hour seen when starred. */
+  dph: number | null
+}
+
+export interface VastMachinesList {
+  ignored: VastMachine[]
+  favorites: VastMachine[]
+  /** Set when the file could not be read; the list is then empty for filtering. */
+  error: string | null
+  file: string
 }
 
 export interface QuantRentalCheck {

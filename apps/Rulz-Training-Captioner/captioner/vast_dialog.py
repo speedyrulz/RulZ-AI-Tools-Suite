@@ -6,16 +6,20 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from . import vast
+from . import ignore_ui, vast, vast_ignore
 
 STOP_NOTE = ("A stopped instance keeps billing for its disk, and may not start again if its GPU gets rented "
              "by someone else.")
 COLUMNS = ["GPU", "Count", "VRAM per GPU", "VRAM total", "$/h", "Location", "Reliability", "Download",
-           "Estimated cost"]
+           "Estimated cost", "", ""]
+
+
+def _gpu_label(row):
+    return f"{row['n']}x {row['gpu']}" if row["n"] > 1 else row["gpu"]
 
 
 class _Bridge(QObject):
-    done = Signal(object, object, str)  # rows, model, error
+    done = Signal(object, object, object, str, str)  # rows, hidden rows, model, ignore-list error, error
 
 
 class VastDialog(QDialog):
@@ -27,6 +31,9 @@ class VastDialog(QDialog):
         self.api_factory, self.hf_size = api_factory, hf_size
         self.counts = {"all": n_all, "selected": n_selected}
         self.rows = []
+        self.hidden = []        # offers on ignored machines (not offered, listed on request)
+        self.show_hidden = False
+        self.ignore_error = ""
         self.model = None
         self.bridge = _Bridge()
         self.bridge.done.connect(self._searched)
@@ -117,6 +124,11 @@ class VastDialog(QDialog):
         top.addWidget(self.search_btn)
         self.search_note = QLabel("")
         top.addWidget(self.search_note, 1)
+        self.hidden_btn = QPushButton("")
+        self.hidden_btn.setFlat(True)
+        self.hidden_btn.setVisible(False)
+        self.hidden_btn.clicked.connect(self._toggle_hidden)
+        top.addWidget(self.hidden_btn)
         lay.addLayout(top)
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -177,9 +189,10 @@ class VastDialog(QDialog):
         self._clear_offers()
 
     def _clear_offers(self):
-        self.rows = []
+        self.rows, self.hidden = [], []
         self.table.setRowCount(0)
         self.search_note.setText("")
+        self.hidden_btn.setVisible(False)
         self._update_buttons()
 
     def n_images(self):
@@ -212,21 +225,38 @@ class VastDialog(QDialog):
                                           self.hf_size(custom[0], custom[2], token))
                 else:
                     m = vast.model_by_key(key)
-                rows = vast.search_offers(self.api_factory(k), m, ctx, slots, n, max_side=side)
-                self.bridge.done.emit(rows, m, "")
+                found = vast.search_offers(self.api_factory(k), m, ctx, slots, n, max_side=side)
+                self.bridge.done.emit(found.rows, found.hidden, m, found.error, "")
             except Exception as e:  # noqa: BLE001
-                self.bridge.done.emit([], None, str(e))
+                self.bridge.done.emit([], [], None, "", str(e))
         threading.Thread(target=run, daemon=True).start()
 
-    def _searched(self, rows, model, err):
+    def _searched(self, rows, hidden, model, ignore_err, err):
         self.search_btn.setEnabled(True)
         if err:
             self.search_note.setText("")
             QMessageBox.warning(self, "Search offers", err)
             return
-        self.model, self.rows = model, rows
-        self.table.setRowCount(len(rows))
-        for i, r in enumerate(rows):
+        self.model, self.rows, self.hidden = model, rows, hidden
+        self.show_hidden = False
+        if ignore_err and ignore_err != self.ignore_error:  # shown once, never blocks the search
+            QMessageBox.warning(self, "Ignored machines", ignore_err)
+        self.ignore_error = ignore_err
+        self._render()
+
+    def _toggle_hidden(self):
+        self.show_hidden = not self.show_hidden
+        self._render()
+
+    def _render(self):
+        """Offers first (the only rows that can be rented), then the hidden ones when 'Show' is on."""
+        rows, hidden = self.rows, self.hidden
+        shown = list(rows) + (list(hidden) if self.show_hidden else [])
+        self.table.clearSelection()
+        self.table.setRowCount(len(shown))
+        last = len(COLUMNS) - 1  # the Ignore button; the star is the column before
+        for i, r in enumerate(shown):
+            is_hidden = i >= len(rows)
             cells = [r["gpu"], str(r["n"]), f"{r['vram']:.0f} GB", f"{r['total']:.0f} GB", f"${r['dph']:.3f}",
                      r["where"], f"{r['reliability'] * 100:.1f}%", f"{r['down']:,.0f} Mbps",
                      f"${r['cost']:.2f} (estimate)"]
@@ -234,11 +264,62 @@ class VastDialog(QDialog):
                 item = QTableWidgetItem(text)
                 if j in (1, 2, 3, 4, 6, 7, 8):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if is_hidden:
+                    item.setFlags(Qt.NoItemFlags)  # not selectable, so it can't be rented
+                    item.setToolTip(ignore_ui.HIDDEN_TEXT)
                 self.table.setItem(i, j, item)
+            if not is_hidden:
+                star = QPushButton("\u2605" if r.get("favorite") else "\u2606")  # filled / outline star
+                star.setFlat(True)
+                star.setToolTip("Remove favorite" if r.get("favorite") else "Favorite")
+                star.clicked.connect(lambda _=False, row=r: self._toggle_favorite(row))
+                self.table.setCellWidget(i, last - 1, star)
+            b = QPushButton("Un-ignore" if is_hidden else "Ignore")
+            b.setToolTip(ignore_ui.HIDDEN_TEXT if is_hidden else "Never offer this machine again (any RulZ app)")
+            b.clicked.connect(lambda _=False, row=r, h=is_hidden: self._un_ignore(row) if h else self._ignore(row))
+            self.table.setCellWidget(i, last, b)
         self.search_note.setText(f"{len(rows)} offer(s) hold the whole model on GPU" if rows else
                                  "No offer holds this model on GPU right now. Try fewer parallel requests, a "
                                  "smaller context or a smaller model.")
+        self.hidden_btn.setVisible(bool(hidden))
+        self.hidden_btn.setText(f"{len(hidden)} ignored \u00b7 {'Hide' if self.show_hidden else 'Show'}")
         self._update_buttons()
+
+    def _toggle_favorite(self, row, note=None):
+        mid = row.get("machine_id")
+        if row.get("favorite"):
+            ok = ignore_ui.remove_favorite(self, mid)
+        else:
+            what = f"{_gpu_label(row)} (machine {mid or 'unknown'}) will be listed first in every RulZ app."
+            ok = ignore_ui.favorite_machine(self, mid, what, gpu=_gpu_label(row), host_id=row.get("host_id"),
+                                            dph=row.get("dph"), note=note)
+        if ok:
+            self._refresh_favorites()
+
+    def _refresh_favorites(self):
+        favs = vast_ignore.favorite_ids()
+        for r in self.rows:
+            r["favorite"] = vast_ignore.machine_key(r.get("machine_id")) in favs
+        self.rows.sort(key=lambda r: (not r["favorite"], round(r["dph"], 4), r["n"]))
+        self._render()
+
+    def _ignore(self, row, note=None):
+        what = f"{row['n']}x {row['gpu']} (machine {row.get('machine_id') or 'unknown'}) will not be offered again."
+        if ignore_ui.ignore_machine(self, row.get("machine_id"), what, gpu=_gpu_label(row),
+                                    host_id=row.get("host_id"), note=note):
+            mid = row["machine_id"]
+            moved = [r for r in self.rows if r.get("machine_id") == mid]
+            self.rows = [r for r in self.rows if r.get("machine_id") != mid]
+            self.hidden = self.hidden + moved
+            self._render()
+
+    def _un_ignore(self, row):
+        mid = row.get("machine_id")
+        if ignore_ui.un_ignore_machine(self, mid):
+            back = [r for r in self.hidden if r.get("machine_id") == mid]
+            self.hidden = [r for r in self.hidden if r.get("machine_id") != mid]
+            self.rows = self.rows + back
+            self._refresh_favorites()
 
     def _update_buttons(self):
         self.rent_btn.setEnabled(bool(self.key()[0]) and self.selected_offer() is not None)

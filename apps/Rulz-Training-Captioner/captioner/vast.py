@@ -17,11 +17,12 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import namedtuple
 from pathlib import Path
 
 import requests
 
-from . import config
+from . import config, vast_ignore
 
 BASE = "https://console.vast.ai/api/v0/"
 # vast.ai's own base image (it has python3), as rulz-llm-suite uses it. llama.cpp comes from a pinned release.
@@ -409,16 +410,27 @@ def offer_row(o, model, n_images, slots, max_side=1024):
     return {"id": int(o["id"]), "gpu": str(o.get("gpu_name") or "?"), "n": n, "vram": float(o["gpu_ram"]) / 1000,
             "total": float(o["gpu_ram"]) * n / 1000, "dph": float(o["dph_total"]), "where": country(o),
             "reliability": float(rel), "down": float(o["inet_down"]), "hours": hours, "cost": cost,
-            "inet_cost": float(o.get("inet_down_cost") or 0)}
+            "inet_cost": float(o.get("inet_down_cost") or 0),
+            "machine_id": vast_ignore.machine_key(o.get("machine_id")),
+            "host_id": vast_ignore.machine_key(o.get("host_id"))}
+
+
+OfferSearch = namedtuple("OfferSearch", "rows hidden error")
 
 
 def search_offers(api, model, ctx, slots, n_images, max_dph=None, max_side=1024):
-    """Rows of offers that hold the whole model on GPU, cheapest first; at equal price one GPU before several."""
+    """OfferSearch(rows, hidden, error): rows of offers that hold the whole model on GPU, cheapest first (at equal
+    price one GPU before several) without machines on the shared ignored list, favorite machines first (each row has
+    a "favorite" flag; the order inside each group is unchanged); `hidden` are the rows dropped for
+    that, same order; `error` is the message when the ignore list could not be read (then nothing is hidden).
+    Every caller goes through here, so an automatic pick can't land on an ignored machine either."""
     offers = api.offers(offer_query(model, ctx, slots, n_images, max_dph, max_side))
     ok = [o for o in offers if offer_ok(o, model, ctx, slots, n_images, max_dph, max_side)]
     rows = [offer_row(o, model, n_images, slots, max_side) for o in ok]
     rows.sort(key=lambda r: (round(r["dph"], 4), r["n"]))
-    return rows
+    ignored, favorites, error = vast_ignore.read_all()
+    kept, hidden = vast_ignore.split(rows, set(ignored), set(favorites))
+    return OfferSearch(kept, hidden, error)
 
 
 # --------------------------------------------------------------------------- onstart

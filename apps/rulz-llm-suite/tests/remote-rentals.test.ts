@@ -84,7 +84,7 @@ class Harness {
   api: VastApiClient = {
     searchOffers: async () => {
       this.calls.push('search')
-      return this.offers
+      return { offers: this.offers, hidden: [], ignoreError: null }
     },
     findOffer: async (id, filter) => {
       this.calls.push('find')
@@ -972,7 +972,7 @@ describe('logs and secrets', () => {
     expect(() => t['remote:rent']({ ...h.req(), offerId: 1e30 })).toThrow()
     expect(() => t['remote:searchOffers'](null as never)).toThrow()
     const offers = await t['remote:searchOffers']({ ...DEFAULT_OFFER_FILTER, diskGb: 1e12 })
-    expect(offers).toHaveLength(1)
+    expect(offers.offers).toHaveLength(1)
   })
 })
 

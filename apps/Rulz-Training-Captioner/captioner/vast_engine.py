@@ -205,7 +205,7 @@ class VastEngine(QObject):
         run = {"run_id": run_id, "label": label, "instance_id": None, "state": "creating", "after": job["after"],
                "created": int(self.clock()), "deadline": deadline, "model": {k: model[k] for k in (
                    "key", "repo", "file", "mmproj", "size", "mmproj_size")},
-               "offer": {k: offer[k] for k in ("id", "gpu", "n", "dph")}, "ids": ids, "manifest": [],
+               "offer": {k: offer[k] for k in ("id", "gpu", "n", "dph", "machine_id", "host_id") if k in offer}, "ids": ids, "manifest": [],
                "settings": {k: s[k] for k in ("prefix", "suffix", "single_line")}, "started": False,
                "uploaded": False}
         self.run = run

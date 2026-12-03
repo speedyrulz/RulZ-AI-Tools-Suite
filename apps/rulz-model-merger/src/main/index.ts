@@ -18,6 +18,7 @@ import loraWorkerPath from './loras/worker?modulePath'
 import { listComputeCaps, listGpus } from './server/gpus'
 import { MergeRunner } from './merge/runner'
 import { QuantReportStore } from './quant/reports'
+import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } from './quant/ignoredMachines'
 import { QuantService } from './quant/service'
 import { OwnServer } from './server/ownServer'
 import { runPreflight } from './server/preflight'
@@ -233,6 +234,11 @@ function registerIpc(): void {
   handle('quant:installLpips', () => quant.installLpips())
   handle('quant:vastDryRun', (req) => quant.vastDryRun(req))
   handle('quant:checkRental', (id) => quant.checkRental(id))
+  handle('machines:list', () => readMachines())
+  handle('machines:ignore', (id, note, gpu) => addIgnored({ machineId: id, note, gpu }))
+  handle('machines:unignore', (id) => removeIgnored(id))
+  handle('machines:favorite', (id, note, gpu, dph) => addFavorite({ machineId: id, note, gpu, dph }))
+  handle('machines:unfavorite', (id) => removeFavorite(id))
   handle('keys:status', () => quant.keysStatus())
   handle('keys:set', (name, value) => setKey(name, value))
   handle('keys:importEnv', (path) => importEnvKeys(path))
