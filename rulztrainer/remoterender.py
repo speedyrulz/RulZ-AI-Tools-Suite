@@ -126,6 +126,9 @@ def job_to_dict(job, job_dir) -> dict:
     """A trainer.RenderJob as JSON data; out_path relative to job_dir with forward slashes."""
     d = dataclasses.asdict(job)
     d["out_path"] = Path(os.path.relpath(job.out_path, job_dir)).as_posix()
+    for k, v in d.items():  # tuples (reference pictures, their sizes) as JSON lists, so the dict survives json
+        if isinstance(v, tuple):
+            d[k] = [list(x) if isinstance(x, tuple) else x for x in v]
     return d
 
 
@@ -136,6 +139,9 @@ def job_from_dict(d: dict, base_dir):
     d = dict(d)
     rel = safe_relative(d.pop("out_path"))
     known = {f.name for f in dataclasses.fields(RenderJob)}
+    for k in ("ref_images", "ref_sizes"):  # back to the tuples RenderJob hashes in shape_key
+        if isinstance(d.get(k), list):
+            d[k] = tuple(tuple(x) if isinstance(x, list) else x for x in d[k])
     return RenderJob(out_path=Path(base_dir) / rel, **{k: v for k, v in d.items() if k in known})
 
 
