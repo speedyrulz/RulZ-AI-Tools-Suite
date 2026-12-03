@@ -1753,6 +1753,536 @@ def cmd_fetch_state(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- dataset-unzip: an hf_zip dataset unpacked here
+
+UNZIP_PROGRAM = r'''#!/usr/bin/env python3
+"""Unpacks an hf_zip dataset's zip (downloaded by file-fetch into models/sent) into datasets/<name>, detached from the
+agent that started it (rulz_agent.py dataset-unzip). The job (zip, name, password, mark, state file) arrives as one
+JSON line on stdin: the password is never on a command line or on disk. It unpacks into datasets/.rulz_incoming/
+<name>-<random> with the safety rules of rulztrainer/hfzip.py (the code between the copy marks is the same), writes
+the mark (.rulz_upload) into it and renames it to datasets/<name>, which must not exist (a run may be reading a folder
+of that name). Then the zip goes. Any failure leaves nothing of the dataset behind."""
+import errno
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import zipfile
+import zlib
+
+PIP_TIMEOUT = 900
+STALL = 300.0  # seconds the system unzip may go without output or a growing folder before Python takes over
+
+
+# --- copy begins (keep the copy in scripts/vast/rulz_agent.py the same) ---
+
+class ZipRefused(ValueError):
+    """A zip that cannot be unpacked; the message is safe to show. kind: zip, password, disk, cancelled, aes."""
+
+    def __init__(self, message, kind="zip"):
+        super().__init__(message)
+        self.kind = kind
+
+
+AES_METHOD = 99
+MACOSX = "__MACOSX"
+WIN_RESERVED = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1, 10)} | {"lpt%d" % i for i in range(1, 10)}
+DISK_MARGIN = 256 * 1024 * 1024
+EXTRACT_BLOCK = 1024 * 1024
+
+
+def member_parts(name, windows=None):
+    """The parts of a zip entry's path, [] for one to skip, or ZipRefused for one that could leave the folder."""
+    windows = (os.name == "nt") if windows is None else windows
+    shown = repr(name[:80])
+    if "\0" in name:
+        raise ZipRefused("The zip holds a file name with a NUL character (%s): nothing was unpacked." % shown)
+    norm = name.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+        raise ZipRefused("The zip holds an absolute path (%s): nothing was unpacked." % shown)
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    for p in parts:
+        if p == "..":
+            raise ZipRefused("The zip holds a path that leads out of its folder (%s): nothing was unpacked." % shown)
+        if ":" in p or any(ord(c) < 32 for c in p):
+            raise ZipRefused("The zip holds a file name that is not allowed (%s): nothing was unpacked." % shown)
+        if windows and (p.split(".")[0].strip().lower() in WIN_RESERVED or p.endswith((" ", "."))
+                        or any(c in '<>"|?*' for c in p)):
+            raise ZipRefused("The zip holds a file name Windows cannot use (%s): nothing was unpacked." % shown)
+    return parts
+
+
+def plan_members(infos, windows=None):
+    """[(info, parts, is_dir)] of the entries to write: __MACOSX skipped, a single top folder (dotfiles and __MACOSX
+    not counted) stripped. ZipRefused for any entry that is not allowed (checked before anything is written)."""
+    rows = []
+    for info in infos:
+        parts = member_parts(info.filename, windows)
+        if not parts or parts[0] == MACOSX:
+            continue
+        mode = (info.external_attr >> 16) & 0o170000
+        if mode == 0o120000:
+            raise ZipRefused("The zip holds a symbolic link (%r): nothing was unpacked." % info.filename[:80])
+        is_dir = info.filename.endswith(("/", "\\")) or mode == 0o040000
+        rows.append((info, parts, is_dir))
+    tops = set(parts[0] for _, parts, _ in rows if not parts[0].startswith("."))
+    if len(tops) == 1:
+        top = tops.pop()
+        under = [(i, parts, d) for i, parts, d in rows if parts[0] == top]
+        if under and all(len(parts) > 1 or d for _, parts, d in under):
+            rows = [(i, parts[1:] if parts[0] == top else parts, d) for i, parts, d in rows
+                    if not (parts[0] == top and len(parts) == 1)]
+    return rows
+
+
+def open_zip(path):
+    """pyzipper's AESZipFile (AES and ZipCrypto) when it is installed, else the standard library's ZipFile."""
+    try:
+        import pyzipper
+        return pyzipper.AESZipFile(path)
+    except ImportError:
+        return zipfile.ZipFile(path)
+
+
+def needs_aes(path):
+    """True when the zip has AES entries and pyzipper is not installed (the standard library cannot read them)."""
+    try:
+        import pyzipper  # noqa: F401
+        return False
+    except ImportError:
+        pass
+    with zipfile.ZipFile(path) as zf:
+        return any(i.compress_type == AES_METHOD for i in zf.infolist())
+
+
+def extract_zip(zip_path, stage, password=None, progress=None, cancel=None, windows=None):
+    """Unpack zip_path into the new folder `stage` (it must not exist; its parent must). Every entry is checked before
+    anything is written; then the uncompressed size against the free disk; then file by file in 1 MB blocks,
+    progress(done_bytes, total_bytes), cancel() -> True stops it. On any failure `stage` is removed and ZipRefused is
+    raised (a wrong password: kind "password"). Returns {"files", "bytes"}."""
+    stage = str(stage)
+    pwd = password.encode("utf-8") if password else None
+    try:
+        zf = open_zip(zip_path)
+    except Exception as e:  # the standard library and pyzipper each have their own BadZipFile
+        raise ZipRefused("The file is not a readable zip (%s)." % type(e).__name__)
+    made = encrypted = False
+    try:
+        with zf:
+            rows = plan_members(zf.infolist(), windows)
+            files = [(i, p) for i, p, d in rows if not d]
+            total = sum(i.file_size for i, _ in files)
+            encrypted = any(i.flag_bits & 1 for i, _ in files)
+            if encrypted and not pwd:
+                raise ZipRefused("The zip is password-protected: enter its password.", "password")
+            if any(i.compress_type == AES_METHOD for i, _ in files) and zf.__class__ is zipfile.ZipFile:
+                raise ZipRefused("The zip uses AES encryption, which needs the pyzipper package (pip install "
+                                 "pyzipper).", "aes")
+            parent = os.path.dirname(os.path.abspath(stage))
+            free = shutil.disk_usage(parent).free
+            if total + DISK_MARGIN + total // 50 > free:
+                raise ZipRefused("There is not enough disk to unpack it: %.1f GB unpacked, %.1f GB free."
+                                 % (total / 1e9, free / 1e9), "disk")
+            os.mkdir(stage)
+            made = True
+            done, touched = 0, time.time()
+            for info, parts, is_dir in rows:
+                if cancel is not None and cancel():
+                    raise ZipRefused("Cancelled.", "cancelled")
+                target = os.path.join(stage, *parts)
+                if is_dir:
+                    os.makedirs(target, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with zf.open(info, pwd=pwd) as src, open(target, "wb") as out:
+                    while True:
+                        block = src.read(EXTRACT_BLOCK)
+                        if not block:
+                            break
+                        out.write(block)
+                        done += len(block)
+                        if progress is not None:
+                            progress(done, total)
+                        if cancel is not None and cancel():
+                            raise ZipRefused("Cancelled.", "cancelled")
+                        if time.time() - touched > 60:  # a stage folder untouched for hours counts as left over
+                            touched = time.time()
+                            os.utime(stage)
+            return {"files": len(files), "bytes": done}
+    except ZipRefused:
+        if made:
+            shutil.rmtree(stage, ignore_errors=True)
+        raise
+    except BaseException as e:
+        if made:
+            shutil.rmtree(stage, ignore_errors=True)
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        text = str(e)
+        if isinstance(e, RuntimeError) and "password" in text.lower():
+            if "required" in text.lower():
+                raise ZipRefused("The zip is password-protected: enter its password.", "password")
+            raise ZipRefused("The password is wrong.", "password")
+        if isinstance(e, (zipfile.BadZipFile, zlib.error, EOFError)) or type(e).__name__ in ("BadZipFile", "BadZipfile"):
+            if encrypted:
+                raise ZipRefused("The password is wrong, or the zip is damaged (its check failed).", "password")
+            raise ZipRefused("The zip is damaged (%s)." % type(e).__name__)
+        if isinstance(e, NotImplementedError):
+            raise ZipRefused("The zip uses a compression or encryption this program cannot read.")
+        if isinstance(e, OSError):
+            kind = "disk" if getattr(e, "errno", None) == errno.ENOSPC else "zip"
+            raise ZipRefused("A file could not be written (%s)." % (e.strerror or type(e).__name__), kind)
+        raise ZipRefused("The zip could not be unpacked (%s)." % type(e).__name__)
+
+# --- copy ends ---
+
+
+class State:
+    def __init__(self, job):
+        self.job, self.done, self.size, self.last = job, 0, 0, 0.0
+
+    def write(self, state="running", error=None, kind=None, force=False, files=None):
+        now = time.time()
+        if not force and now - self.last < 1.0:
+            return
+        self.last = now
+        data = {"name": self.job["name"], "state": state, "done": min(self.done, self.size) if self.size else self.done,
+                "size": self.size, "pid": os.getpid(), "updated": now, "error": error, "kind": kind,
+                "mark": self.job["mark"]}
+        if files is not None:
+            data["files"] = files
+        try:
+            data["created"] = __import__("psutil").Process().create_time()
+        except Exception:
+            data["created"] = None
+        tmp = self.job["state"] + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, self.job["state"])
+
+
+def ensure_pyzipper(zip_path):
+    """An AES zip needs pyzipper: installed once with this Python's pip when it is missing."""
+    if not needs_aes(zip_path):
+        return
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pyzipper"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=PIP_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    sys.modules.pop("pyzipper", None)
+    if needs_aes(zip_path):
+        raise ZipRefused("The zip uses AES encryption and pyzipper could not be installed on the instance.", "aes")
+
+
+class Fallback(Exception):
+    """The system unzip could not be used for this zip: unpack it with Python instead."""
+
+
+def zipcrypto_only(zip_path):
+    """True for a zip with ZipCrypto entries, no AES, only stored or deflated data and no backslash in a name: one
+    the system unzip can take (Python decrypts ZipCrypto at under 1 MB/s; unzip at disk speed)."""
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            infos = zf.infolist()
+    except Exception:
+        return False
+    return (any(i.flag_bits & 1 for i in infos) and all(i.compress_type in (0, 8) for i in infos)
+            and not any("\\" in i.filename for i in infos))
+
+
+def folder_bytes(folder):
+    total = 0
+    for base, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def system_unzip(zip_path, stage, password, progress=None, unzip="unzip"):
+    """ZipCrypto through Info-ZIP's unzip. The password goes to unzip's own prompt through a pseudo-terminal: never
+    on a command line, in the environment or on disk. Same rules as extract_zip: every entry is checked first (the
+    central directory), then the disk; unzip unpacks into <stage>.raw; each planned file is then checked (a regular
+    file of its size) and moved to its place in `stage`. A second password prompt (a wrong password), a CRC error or
+    any other failure removes both folders. Fallback (Python unpacks it then, slowly but with the final word) when
+    unzip cannot be run, ends with an error of its own, stalls, or names its files differently. Not checked against a
+    real Info-ZIP here (tests use a stand-in that prompts the same way)."""
+    with zipfile.ZipFile(zip_path) as zf:
+        infos = zf.infolist()
+    rows = plan_members(infos)
+    files = [(i, p) for i, p, d in rows if not d]
+    total = sum(i.file_size for i, _ in files)
+    # unzip writes the WHOLE archive into .raw (__MACOSX and skipped entries too): the disk must hold all of it. When
+    # only the planned files fit, Python unpacks it (it writes those only and gives the disk verdict).
+    whole = sum(i.file_size for i in infos if not i.filename.endswith(("/", "\\")))
+    free = shutil.disk_usage(os.path.dirname(os.path.abspath(stage))).free
+    if whole + DISK_MARGIN + whole // 50 > free:
+        raise Fallback()
+    import pty
+    import select
+    raw = stage + ".raw"
+    os.mkdir(raw)
+    os.mkdir(stage)
+    secret = (password or "").encode("utf-8") + b"\n"
+    password = None
+    try:
+        try:
+            pid, fd = pty.fork()
+        except OSError:
+            raise Fallback()
+        if pid == 0:  # the child: unzip, quiet, nothing on its command line but the zip and the folder
+            try:
+                os.execvp(unzip, [unzip, "-q", "-o", zip_path, "-d", raw])
+            finally:
+                os._exit(127)
+        prompts, wrong, stalled, seen, last = 0, False, False, b"", 0.0
+        grown, size_seen = time.time(), -1
+        try:
+            while True:
+                ready, _, _ = select.select([fd], [], [], 2.0)
+                if ready:
+                    try:
+                        data = os.read(fd, 4096)
+                    except OSError:  # EIO: unzip ended and closed the terminal
+                        data = b""
+                    if not data:
+                        break
+                    seen = (seen + data)[-512:]
+                    low = seen.lower()
+                    if low.rstrip().endswith(b"password:") or low.rstrip().endswith(b"reenter:"):
+                        prompts += 1
+                        seen = b""
+                        if prompts > 1:  # asked again: the password is wrong
+                            wrong = True
+                            os.kill(pid, signal.SIGKILL)
+                            break
+                        os.write(fd, secret)
+                    grown = time.time()
+                if time.time() - last > 10.0:
+                    last = time.time()
+                    now = folder_bytes(raw)
+                    if now != size_seen:
+                        size_seen, grown = now, time.time()
+                    elif time.time() - grown > STALL:  # waiting for something it was never given
+                        stalled = True
+                        os.kill(pid, signal.SIGKILL)
+                        break
+                    if progress is not None:
+                        progress(min(now, total), total)
+        finally:
+            secret = b""
+            _, status = os.waitpid(pid, 0)
+            os.close(fd)
+        code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+        if wrong or stalled or code != 0:  # Python gives the verdict (a wrong password fails its check at once)
+            raise Fallback()
+        for info, parts, is_dir in rows:
+            target = os.path.join(stage, *parts)
+            if is_dir:
+                os.makedirs(target, exist_ok=True)
+                continue
+            src = os.path.join(raw, *member_parts(info.filename))
+            if os.path.islink(src) or not os.path.isfile(src):
+                raise Fallback()
+            if os.path.getsize(src) != info.file_size:
+                raise ZipRefused("The zip is damaged (a file came out of another size).")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.replace(src, target)
+        if progress is not None:
+            progress(total, total)
+        return {"files": len(files), "bytes": total}
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(raw, ignore_errors=True)
+        password = None
+
+
+def unpack(zip_path, stage, password, progress=None):
+    """The system unzip for a ZipCrypto zip where it is there (Linux), else extract_zip."""
+    unzip = shutil.which("unzip")
+    if password and unzip and hasattr(os, "fork") and zipcrypto_only(zip_path):
+        try:
+            return system_unzip(zip_path, stage, password, progress, unzip)
+        except Fallback:
+            pass
+    return extract_zip(zip_path, stage, password, progress=progress)
+
+
+def run(job):
+    """Unpack job["zip"] into datasets/<name>; returns the final state name. The state file says how it went."""
+    state = State(job)
+    datasets, name, mark = job["datasets"], job["name"], job["mark"]
+    final = os.path.join(datasets, name)
+    stage = os.path.join(datasets, ".rulz_incoming", "%s-%s" % (name, secrets.token_hex(4)))
+    password = job.get("password") or None
+    job["password"] = ""
+    try:
+        state.write("running", force=True)
+        os.makedirs(os.path.dirname(stage), exist_ok=True)
+        ensure_pyzipper(job["zip"])
+
+        def progress(done, total):
+            state.done, state.size = done, total
+            state.write("running")
+
+        result = unpack(job["zip"], stage, password, progress=progress)
+        password = None
+        with open(os.path.join(stage, ".rulz_upload"), "w", encoding="utf-8") as f:
+            f.write(mark)
+        if os.path.lexists(final):
+            try:
+                with open(os.path.join(final, ".rulz_upload"), encoding="utf-8") as f:
+                    same = f.read().strip() == mark
+            except OSError:
+                same = False
+            shutil.rmtree(stage, ignore_errors=True)
+            if not same:
+                raise ZipRefused("A folder datasets/%s appeared while the zip was unpacked: it was left alone." % name)
+        else:
+            os.rename(stage, final)
+        for p in (job["zip"], job.get("record") or ""):
+            if p and os.path.exists(p):
+                os.remove(p)
+        try:
+            os.rmdir(os.path.dirname(job["zip"]))
+        except OSError:
+            pass
+        state.done = state.size = result["bytes"]
+        state.write("done", force=True, files=result["files"])
+        return "done"
+    except ZipRefused as e:
+        shutil.rmtree(stage, ignore_errors=True)
+        state.write("failed", str(e), e.kind, force=True)
+        return "failed"
+    except Exception as e:
+        shutil.rmtree(stage, ignore_errors=True)
+        state.write("failed", re.sub(r"https?://\S+", "<address>", str(e))[:300] or type(e).__name__, "zip",
+                    force=True)
+        return "failed"
+
+
+def main():
+    for name in ("SIGHUP", "SIGPIPE"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+    job = json.loads(sys.stdin.readline())
+    return 0 if run(job) == "done" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+DATASETS_DIR = Path("datasets")
+INCOMING_DIR = DATASETS_DIR / ".rulz_incoming"
+UNZIP_MARK = re.compile(r"hfzip:[0-9a-f]{64}")
+DATASET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,95}")
+
+
+def unzip_name(name) -> str:
+    if not isinstance(name, str) or not DATASET_NAME.fullmatch(name) or name.endswith("."):
+        raise Refused(f"Not a dataset name: {name!r}")
+    return name
+
+
+def unzip_paths(name: str) -> tuple[Path, Path]:
+    key = hashlib.sha1(("unzip:" + name).encode("utf-8")).hexdigest()[:16]
+    return FETCH_DIR / f"unzip-{key}.json", FETCH_DIR / f"unzip-{key}.lock"  # in _fetch: the watchdog sees it arriving
+
+
+def folder_mark(name: str) -> str:
+    return read_text(DATASETS_DIR / name / ".rulz_upload").strip()
+
+
+def unzip_status(name: str) -> dict:
+    """{"name", "state": none | starting | running | done | failed | interrupted, "done", "size", "error", "kind"}."""
+    state_path, _ = unzip_paths(name)
+    data = read_json(state_path)
+    if not isinstance(data, dict):
+        return {"name": name, "state": "none", "done": 0, "size": 0}
+    state = data.get("state")
+    if state in ("starting", "running"):
+        alive = data.get("pid") is not None and pid_running(data["pid"], data.get("created"))
+        if not alive and (data.get("pid") is not None or time.time() - (data.get("updated") or 0) > 30):
+            state = "interrupted"
+    if state == "done" and folder_mark(name) != data.get("mark"):
+        state = "none"  # removed since
+    out = {"name": name, "state": state, "done": data.get("done") or 0, "size": data.get("size") or 0}
+    for key in ("error", "kind", "files"):
+        if data.get(key) is not None:
+            out[key] = data[key]
+    return out
+
+
+def cmd_dataset_unzip(args) -> int:
+    """Start (or find already going) the detached unpacking of a zip below models/sent into datasets/<name>; the
+    password and the mark come in the sent config (stdin of this program) and go to the child through a pipe. "done"
+    at once when datasets/<name> already carries the mark; refused when a folder of that name is there without it
+    (never unpacked over: a run may be reading it). Answers unzip-state's shape."""
+    name = unzip_name(args.name)
+    rel = args.zip
+    sent_path(rel)
+    try:
+        job = json.loads(base64.b64decode(SENT_CONFIG).decode("utf-8")) if SENT_CONFIG else None
+        password, mark = str(job.get("password") or ""), str(job["mark"])
+    except (ValueError, KeyError, TypeError, AttributeError, UnicodeError) as e:
+        raise Refused(f"dataset-unzip needs {{password, mark}} in the sent config ({type(e).__name__}).") from e
+    if not UNZIP_MARK.fullmatch(mark):
+        raise Refused("dataset-unzip needs a mark hfzip:<sha256>.")
+    final = DATASETS_DIR / name
+    if final.exists() or final.is_symlink():
+        if folder_mark(name) == mark:
+            show({"name": name, "state": "done", "done": 0, "size": 0})
+            return 0
+        raise Refused(f"datasets/{name} is already there with other files: it is not unpacked over.")
+    state_path, lock_path = unzip_paths(name)
+    lock = hold_lock(lock_path)
+    if lock is None:
+        show(unzip_status(name))
+        return 0
+    with lock:
+        now = unzip_status(name)
+        if now["state"] in ("starting", "running"):
+            show(now)
+            return 0
+        if not sent_complete(rel):
+            raise Refused(f"The zip {rel} has not arrived (or was removed).")
+        INCOMING_DIR.mkdir(parents=True, exist_ok=True)
+        for old in INCOMING_DIR.glob(f"{name}-*"):  # left by an unpacking that was interrupted
+            if re.fullmatch(r"[0-9a-f]{8}(\.raw)?", old.name[len(name) + 1:]) and old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+        write_json(state_path, {"name": name, "state": "starting", "done": 0, "size": 0, "pid": None,
+                                "updated": time.time(), "mark": mark})
+        child = {"zip": rel, "record": str(sent_record_path(rel)), "datasets": str(DATASETS_DIR), "name": name,
+                 "password": password, "mark": mark, "state": str(state_path)}
+        password = ""
+        flags = {"start_new_session": True} if sys.platform != "win32" else {
+            "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        proc = subprocess.Popen([sys.executable, "-c", UNZIP_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, close_fds=True, **flags)
+        proc.stdin.write((json.dumps(child) + "\n").encode("utf-8"))
+        proc.stdin.close()
+        child = None
+    time.sleep(0.5)
+    show(unzip_status(name))
+    return 0
+
+
+def cmd_unzip_state(args) -> int:
+    show(unzip_status(unzip_name(args.name)))
+    return 0
+
+
 # ---------------------------------------------------------------- watchdog
 
 WATCH_PROGRAM = r'''#!/usr/bin/env python3
@@ -2411,6 +2941,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("path", help="where the file goes; {url, size, sha256} come in the sent config")
     p = command("fetch-state", cmd_fetch_state)
     p.add_argument("path")
+    p = command("dataset-unzip", cmd_dataset_unzip)
+    p.add_argument("--zip", required=True, help="the zip below models/sent/<12 hex>/; {password, mark} in the sent config")
+    p.add_argument("--name", required=True, help="the dataset folder it becomes: datasets/<name>")
+    p = command("unzip-state", cmd_unzip_state)
+    p.add_argument("--name", required=True)
     p = command("watchdog", cmd_watchdog)
     p.add_argument("action", choices=("arm", "disarm", "status", "alive"))
     p.add_argument("--idle-minutes", type=int, default=60, help="arm: idle minutes before the stop (10..1440)")

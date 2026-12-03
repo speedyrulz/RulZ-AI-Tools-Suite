@@ -64,14 +64,15 @@ REMOTE_DIR = "/workspace/RulzTrainer"
 PYTHON = '"$(test -x /venv/main/bin/python && echo /venv/main/bin/python || echo python3)"'
 AGENT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "start", "stop", "queue", "snapshot",
                   "record", "update", "webui", "test-status", "test-stop", "file-state", "file-done", "file-fetch",
-                  "fetch-state", "watchdog"}  # rulz_agent.py's
+                  "fetch-state", "watchdog", "dataset-unzip", "unzip-state"}  # rulz_agent.py's
 CONFIG_SLOT = b'SENT_CONFIG = ""'  # the line of rulz_agent.py that takes a local config
 SSH_FAILED = 255  # ssh's own exit status: it could not connect, or the connection dropped
 TIMED_OUT = 124  # the exit status Remote.run reports for a call that got no answer in its timeout (as timeout(1))
 SHORT_CALL_TIMEOUT = 120  # seconds for a snapshot, status or stop: ssh alive but hung must not wait for ever
 SHORT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "stop", "queue", "snapshot", "record", "webui",
                   "files", "poll", "test-status", "test-stop", "file-state", "file-fetch", "fetch-state",
-                  "watchdog"}  # agent commands that only read or touch a file (file-done hashes: no limit)
+                  "watchdog", "dataset-unzip", "unzip-state"}  # agent commands that only read or touch a file
+# (file-done hashes: no limit; dataset-unzip only starts its detached child)
 SYNC_PATHS = ("rulztrainer", "webui.py", "scripts", "requirements.txt")  # what a run needs of the code
 VASTAI_TIMEOUT = 120  # seconds for one vastai CLI call: a hung API request must not hold up every look after it
 UPLOAD_MARK = ".rulz_upload"  # in a dataset sent by rulz_fleet.py: dataset_digest() of what was sent

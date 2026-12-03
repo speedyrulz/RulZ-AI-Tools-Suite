@@ -23,3 +23,4 @@ onnx2torch>=1.5
 psutil>=5.9  # WebUI reattaches to a running training job
 av>=12  # video clip training (PAN 2, MiniMax H3): reads the dataset's video files (FFmpeg bundled)
 matplotlib>=3.8  # the run report (run_report, python -m rulztrainer.runreport)
+pyzipper>=0.3.6  # password-protected zip datasets from Hugging Face (rulztrainer/hfzip.py): AES and ZipCrypto

@@ -97,3 +97,105 @@ def test_standard_download(tmp_path):
     plan = plan_send({"model_path": model, "model_arch": "moss_image", "transformer_file": str(path)}, tmp_path)
     assert plan.files[0]["standard"]["file"] == filename
     assert apply(plan, {})["transformer_file"] == ""
+
+
+# ---------------------------------------------------------------- Hugging Face zip datasets (kind hf_zip)
+
+import json  # noqa: E402
+
+from rulztrainer import hfzip  # noqa: E402
+
+ZSHA = "ab" * 32
+
+
+@pytest.fixture
+def zipset(tmp_path, monkeypatch):
+    """A WebUI folder (tmp_path) whose datasets folder has the source "anna" (checked: size, sha256, commit)."""
+    monkeypatch.setattr(hfzip, "PASSWORDS", tmp_path / "home" / "zip_passwords.json")
+    root = tmp_path / "datasets"
+    root.mkdir()
+    hfzip.add_source("hf://datasets/me/sets/anna.zip", "anna", "pw", root=root, check=False)
+    hfzip._update(root, "anna", size=5000, sha256=ZSHA, commit="c" * 40)
+    return tmp_path
+
+
+def unpacked(base, files=None):
+    """As fetch_here leaves it: the folder and its record (sha256, digest)."""
+    folder = base / "datasets" / "anna"
+    (folder / "sub").mkdir(parents=True)
+    for name, data in (files or {"1.png": b"one", "sub/2.png": b"two"}).items():
+        (folder / name).write_bytes(data)
+    hfzip._update(base / "datasets", "anna", unzipped={"sha256": ZSHA, "digest": hfzip.folder_digest(folder)})
+    return folder
+
+
+def test_a_zip_dataset_not_on_this_pc_is_planned_as_hf_zip(zipset):
+    face = "datasets/anna/sub/face.png"
+    plan = plan_send({"dataset_dir": "datasets/anna", "reg_dir": "datasets/anna/sub", "face_refs": [face]}, zipset)
+    assert not plan.blockers, plan.blockers
+    assert plan.datasets == [{"path": "", "name": "anna", "kind": "hf_zip", "files": 0, "bytes": 5000,
+                              "source": {"repo_type": "dataset", "repo_id": "me/sets", "path": "anna.zip",
+                                         "commit": "c" * 40, "sha256": ZSHA, "size": 5000}}]
+    assert plan.total_bytes == 0  # nothing uploads
+    out = apply(plan, {})
+    assert out["dataset_dir"] == "datasets/anna" and out["reg_dir"] == "datasets/anna/sub"
+    assert out["face_refs"] == ["datasets/anna/sub/face.png"]
+    assert "pw" not in json.dumps(plan.datasets)
+
+
+def test_a_zip_dataset_here_and_unchanged_is_still_hf_zip_and_other_datasets_stay_apart(zipset):
+    folder = unpacked(zipset)
+    other = zipset / "datasets" / "bob"
+    other.mkdir()
+    (other / "x.png").write_bytes(b"x")
+    plan = plan_send({"datasets": [{"path": str(folder)}, {"path": str(other)}]}, zipset)
+    assert not plan.blockers
+    kinds = {d["name"]: (d["kind"], d["path"]) for d in plan.datasets}
+    assert kinds == {"anna": ("hf_zip", str(folder.resolve())), "bob": ("folder", str(other.resolve()))}
+    assert plan.total_bytes == 1 and not plan.notes
+
+
+def test_a_zip_dataset_changed_here_is_uploaded_as_a_folder_with_a_note(zipset):
+    folder = unpacked(zipset)
+    (folder / "1.txt").write_text("a caption written here")
+    plan = plan_send({"dataset_dir": str(folder)}, zipset)
+    assert [(d["name"], d["kind"]) for d in plan.datasets] == [("anna", "folder")]
+    assert plan.notes and "changed" in plan.notes[0] and plan.total_bytes > 0
+
+
+def test_an_unchecked_zip_dataset_is_a_blocker(zipset):
+    hfzip._update(zipset / "datasets", "anna", sha256="", commit="")
+    plan = plan_send({"dataset_dir": "datasets/anna"}, zipset)
+    assert plan.blockers and "not checked" in plan.blockers[0]["reason"]
+
+
+def test_a_reference_in_a_zip_that_is_not_a_run_dataset_schedules_that_zip(zipset):
+    bob = zipset / "datasets" / "bob"
+    bob.mkdir()
+    (bob / "x.png").write_bytes(b"x")
+    plan = plan_send({"dataset_dir": str(bob), "face_refs": ["datasets/anna/face.png"]}, zipset)
+    assert not plan.blockers, plan.blockers
+    assert {d["name"]: d["kind"] for d in plan.datasets} == {"anna": "hf_zip", "bob": "folder"}
+    assert plan.notes and "anna" in plan.notes[0] and "face_refs" in plan.notes[0]
+    assert plan.total_bytes == 1
+    out = apply(plan, {})
+    assert out["face_refs"] == ["datasets/anna/face.png"] and out["dataset_dir"] == "datasets/bob"
+
+
+def test_a_zip_scheduled_for_a_reference_keeps_its_name_before_other_datasets(zipset):
+    other = zipset / "elsewhere" / "anna"
+    other.mkdir(parents=True)
+    (other / "x.png").write_bytes(b"x")
+    plan = plan_send({"dataset_dir": str(other), "body_refs": ["datasets/anna/sub/body.png"]}, zipset)
+    assert not plan.blockers, plan.blockers
+    names = {d["kind"]: d["name"] for d in plan.datasets}
+    assert names["hf_zip"] == "anna" and names["folder"] != "anna"
+    out = apply(plan, {})
+    assert out["body_refs"] == ["datasets/anna/sub/body.png"] and out["dataset_dir"] == f"datasets/{names['folder']}"
+
+
+def test_a_reference_in_an_unchecked_zip_is_one_clear_blocker(zipset):
+    hfzip._update(zipset / "datasets", "anna", sha256="", commit="")
+    plan = plan_send({"face_refs": ["datasets/anna/face.png"]}, zipset)
+    assert len(plan.blockers) == 1 and "not checked" in plan.blockers[0]["reason"]
+    assert plan.blockers[0]["key"] == "face_refs"
