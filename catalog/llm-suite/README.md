@@ -217,6 +217,12 @@ Discover/downloads, RAG and a CLI are planned.
   - A loaded remote model works everywhere a local one does: chat, Reverse Engineering, Writing, Adventure and the API
     server. The API server and the phone only use one that is already loaded. The connection is an ssh tunnel that
     reconnects by itself; the server is reachable from this PC only.
+  - **Favorite and ignored machines** (0.46.0): the star on an offer marks its machine as a favorite (listed first),
+    and **Ignore** hides the machine from every later search, each with an optional note. "N ignored · Show" brings
+    hidden ones back with **Un-ignore**; a rental's card has **Favorite** and **Ignore this machine** (the rental keeps
+    running); Settings, **vast.ai machines**, lists both. A machine ignored after you searched is refused when you
+    rent. The lists mark the machine, not the offer, and are shared with every RulZ app that rents on vast.ai
+    (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
   - Needs a vast.ai API key (typed in the app and kept encrypted, or taken from `VAST_API_KEY` or the `vastai` CLI) and
     an ssh key in `~/.ssh` that is on the vast.ai account (the app can add it).
   - Design: [docs/vast-design.md](docs/vast-design.md). Not yet tried on a real rental.

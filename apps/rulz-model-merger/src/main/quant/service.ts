@@ -44,6 +44,7 @@ import * as realOptimizer from '@shared/quantOptimizer'
 import { buildMeasureWorkflow, inspectTemplate } from '../grid/template'
 import { moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
 import { shellQuote, toWslPath, type WslOptions, type WslRunner } from '../server/wsl'
+import { readMachines } from './ignoredMachines'
 import {
   addSshKeyToVast,
   vastHasSshKey,
@@ -173,12 +174,21 @@ import {
 export const LOG_MAX_LINES = 2000
 const LOGS_KEPT = 20
 
+/** The ignored and favorite vast.ai machine ids (one read); `error` is set when the list file could not be read. */
+export interface MachineLists {
+  ignored: number[]
+  favorites: number[]
+  error: string | null
+}
+
 export interface QuantServiceDeps {
   wsl: WslRunner
   settings: () => OwnServerSettings
   appVersion: string
   /** Windows folder that holds `mqo/` and `MQO_VERSION.json`. */
   engineDir: () => string
+  /** The ignored and favorite vast.ai machine ids for job.json from ONE read (default: the shared list file). */
+  machineLists?: () => MachineLists
   /** Test hooks. */
   readManifest?: (engineDir: string) => string
   newId?: () => string
@@ -1233,6 +1243,14 @@ export class QuantService extends EventEmitter {
     return { check: { issues, extraFiles: wf.extraFiles, workflowWarnings: wf.workflowWarnings, runs, uploadBytes }, prep }
   }
 
+  /** Ignored and favorite vast.ai machine ids from one fresh read (the lists are shared with the other RulZ apps). */
+  private machineLists(): MachineLists {
+    if (this.d.machineLists) return this.d.machineLists()
+    const r = readMachines()
+    const ids = (l: Array<{ machineId: number }>): number[] => l.map((m) => m.machineId).sort((x, y) => x - y)
+    return { ignored: ids(r.ignored), favorites: ids(r.favorites), error: r.error }
+  }
+
   /** What `mqo run job.json --dry-run` would rent now. Rents nothing; the real start searches again (the cap binds). */
   async vastDryRun(raw: QuantMeasureRequest): Promise<QuantVastOffer> {
     if (!raw || typeof raw !== 'object' || raw.target !== 'vast') throw new Error('The dry run is for a measurement on vast.ai.')
@@ -1254,6 +1272,7 @@ export class QuantService extends EventEmitter {
     const s = structuredClone(this.d.settings())
     const { dir: installDir } = await this.ensureInstalled()
     const runDir = await this.makeRunDir(s, `dry-${this.newJobId()}`.slice(0, 64))
+    const lists = this.machineLists()
     const jobJson = buildJobJson(
       req,
       {
@@ -1266,20 +1285,26 @@ export class QuantService extends EventEmitter {
         runDir,
         comfyRoot: ''
       },
-      s.loadCustomNodes
+      s.loadCustomNodes,
+      lists.ignored,
+      lists.favorites
     )
     await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
     await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
     const r = await this.d.wsl.run(s.distro, buildVastScript(s, { cwd: runDir, installDir, dryRun: true }), { ...rentalEnv(keys), timeoutMs: 180000 })
     const stdout = mask(r.stdout)
     const stderr = mask(r.stderr)
+    // The machine-list read error is not lost when the price check finds nothing: it goes into the message too.
+    const listNote = lists.error ? ` ${lists.error.replace(/\.$/, '')}. This check ignored your favorite and ignored machines.` : ''
     for (const line of stdout.split(/\r?\n/)) {
       const offer = line.startsWith('Offer ') ? parseVastOffer(line) : null
-      if (offer) return offer
+      if (offer) return lists.error ? { ...offer, machineListError: lists.error } : offer
     }
-    if (/No matching Vast offer/.test(stderr)) throw new Error('No vast.ai offer matches these settings now (GPU, price, memory, disk, countries). Change them or try again later.')
+    if (/No matching Vast offer/.test(stderr)) throw new Error('No vast.ai offer matches these settings now (GPU, price, memory, disk, countries). Change them or try again later.' + listNote)
+    const allIgnored = /Every matching Vast offer \((\d+)\) is on a machine on your ignored list/.exec(stderr)
+    if (allIgnored) throw new Error(`Every vast.ai offer that matches these settings (${allIgnored[1]}) is on a machine on your ignored list. Un-ignore a machine in Settings, Ignored vast.ai machines, or change the settings.`)
     const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)?.[1]
-    throw new Error(mask(err ?? `No offer was found: ${quickFailure(r.code, stderr, stdout)}`))
+    throw new Error(mask(err ?? `No offer was found: ${quickFailure(r.code, stderr, stdout)}`) + listNote)
   }
 
   // ---- keys and the app SSH key ----
@@ -1523,6 +1548,7 @@ export class QuantService extends EventEmitter {
       const s = structuredClone(this.d.settings())
       const id = this.newJobId()
       const runDir = await this.makeRunDir(s, id)
+      const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
       let comfyRoot = ''
       if (!vast) {
         const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
@@ -1541,7 +1567,9 @@ export class QuantService extends EventEmitter {
           runDir,
           comfyRoot
         },
-        s.loadCustomNodes
+        s.loadCustomNodes,
+        lists.ignored,
+        lists.favorites
       )
       await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
       await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
@@ -1561,6 +1589,7 @@ export class QuantService extends EventEmitter {
         ...(vast ? { rental: emptyRental() } : {})
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
+      if (lists.error) this.addLog(a, `${lists.error}. This run ignores the ignored and favorite machine lists.`)
       a.measure = { req: job.request, systemdRun: prep.systemdRun, installDir: '', vast: null }
       if (keys) {
         a.mask = makeMasker(Object.values(keys))

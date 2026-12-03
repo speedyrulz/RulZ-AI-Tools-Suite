@@ -1,7 +1,9 @@
 // vast.ai REST client (docs/vast-design.md, sections 2 and 3). Only the rent call is dangerous: it has no idempotency key,
 // so it is sent at most once and its failures are split into "definitely refused" and "may have been accepted".
-import { OFFER_SORTS, type OfferFilter, type OfferSort, type RemoteOffer, type VastInstance } from '@shared/remote'
+import { OFFER_SORTS, type OfferFilter, type OfferSearch, type OfferSort, type RemoteOffer, type VastInstance } from '@shared/remote'
 import type { SshRoute } from './contract'
+import type { MachineLists } from '@shared/remote'
+import { pinFavorites } from './ignoredMachines'
 
 const BASE = 'https://console.vast.ai/api/v0'
 const USER_AGENT = 'rulz-llm-suite'
@@ -24,6 +26,8 @@ export interface VastApiDeps {
   fetch?: FetchLike
   sleep?: (ms: number) => Promise<void>
   now?: () => number
+  /** The ignored-machines list, read fresh at every search. Absent = nothing is ignored (tests); service.ts passes readIgnored. */
+  ignored?: () => Promise<MachineLists>
 }
 
 export type VastErrorKind = 'no-key' | 'auth' | 'rate' | 'client' | 'server' | 'network' | 'unreadable'
@@ -49,8 +53,9 @@ export interface VastInstanceDetail extends VastInstance {
 
 /** What the rental manager needs of the client; tests pass a fake. */
 export interface VastApiClient {
-  searchOffers(filter: OfferFilter): Promise<RemoteOffer[]>
-  /** One offer as it is now; null = gone, or no longer inside the filter. */
+  /** Offers of the filter, minus those on ignored machines (returned separately in `hidden`). */
+  searchOffers(filter: OfferFilter): Promise<OfferSearch>
+  /** One offer as it is now; null = gone, or no longer inside the filter. Throws for an offer on an ignored machine. */
   findOffer(id: number, filter: OfferFilter): Promise<RemoteOffer | null>
   rent(req: { offerId: number; image: string; diskGb: number; label: string; onstart: string }): Promise<{ contractId: number }>
   showInstance(id: number): Promise<VastInstanceDetail | null>
@@ -197,6 +202,7 @@ export function parseInstance(raw: unknown): VastInstanceDetail | null {
   const dph = num(raw.dph_total)
   return {
     id,
+    machineId: posInt(raw.machine_id) ?? 0,
     label: str(raw.label, 120),
     status: str(raw.actual_status, 40).toLowerCase() || 'unknown',
     statusMessage: str(raw.status_msg, 400),
@@ -305,8 +311,24 @@ export class VastApi implements VastApiClient {
     return r.json
   }
 
-  async searchOffers(filter: OfferFilter): Promise<RemoteOffer[]> {
-    return this.bundles(filter)
+  /** Every search goes through here, so every caller skips ignored machines. The list is read fresh each time. */
+  async searchOffers(filter: OfferFilter): Promise<OfferSearch> {
+    const all = await this.bundles(filter)
+    const list = await this.machineLists()
+    const ids = new Set(list.ignored.map((m) => m.machineId))
+    const offers: RemoteOffer[] = []
+    const hidden: RemoteOffer[] = []
+    for (const o of all) (o.machineId > 0 && ids.has(o.machineId) ? hidden : offers).push(o)
+    // Favorites that passed the filters go first; the order inside each group is the search's own.
+    return { offers: pinFavorites(offers, new Set(list.favorites.map((m) => m.machineId))), hidden, ignoreError: list.error }
+  }
+
+  private async machineLists(): Promise<MachineLists> {
+    try {
+      return await (this.deps.ignored ?? (async () => ({ ignored: [], favorites: [], error: null })))()
+    } catch (e) {
+      return { ignored: [], favorites: [], error: `The vast.ai machine list could not be read: ${e instanceof Error ? e.message : String(e)}` }
+    }
   }
 
   async findOffer(id: number, filter: OfferFilter): Promise<RemoteOffer | null> {
@@ -314,7 +336,12 @@ export class VastApi implements VastApiClient {
     // second try is for a selection that left it out anyway.
     for (let i = 0; i < 2; i++) {
       const found = (await this.bundles(filter, { ask_contract_id: { eq: id } })).find((o) => o.id === id)
-      if (found) return found
+      if (found) {
+        if (found.machineId > 0 && (await this.machineLists()).ignored.some((m) => m.machineId === found.machineId)) {
+          throw new VastApiError('Hidden: this machine is on your ignored list. Un-ignore it in Settings to rent it.', 'client', true)
+        }
+        return found
+      }
     }
     return null
   }

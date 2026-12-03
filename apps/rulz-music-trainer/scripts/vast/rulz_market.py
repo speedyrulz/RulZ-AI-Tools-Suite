@@ -47,6 +47,7 @@ for _path in (str(HERE), str(HERE.parents[1])):
 import music_identity  # noqa: E402  MT: state home, labels, template payload, recognition
 
 from _train_queue import QueueLock  # noqa: E402  MT: byte-identical copy of rulztrainer.train_queue
+import rulz_machines  # noqa: E402  ignored and favorite machines (shared by all RulZ apps)
 
 STATE = music_identity.state_home()  # MT: RULZMUSIC_VAST_HOME or ~/.rulz_music_vast, never ~/.rulz_vast
 BASE = "https://console.vast.ai"
@@ -848,6 +849,7 @@ class Offer:
     rentable: bool = True
     type: str = "ask"
     ask_contract_id: int | None = None
+    favorite: bool = False  # the machine is on the shared favorites list (set by search)
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -922,11 +924,57 @@ def client_side(offers: list[Offer], filters) -> list[Offer]:
     return out
 
 
-def search(api: Api, filters, template: dict | None = None) -> list[Offer]:
-    """Offers for these filters, parsed, unusable rows dropped, client-side rules applied."""
+class Offers(list):
+    """What a search gives back: the offers to show, as a plain list (favorites first), plus `hidden` (the offers of
+    ignored machines, in the same order, for the "N ignored" link) and `machines_error` (why the shared machine list
+    could not be read, else ""). A caller that only wants offers treats it as the list it is."""
+
+    def __init__(self, kept=(), hidden=(), error: str = ""):
+        super().__init__(kept)
+        self.hidden = list(hidden)
+        self.machines_error = error
+
+
+def search(api: Api, filters, template: dict | None = None, marks=None) -> Offers:
+    """Offers for these filters, parsed, unusable rows dropped, client-side rules applied. Then the shared machine
+    list (rulz_machines, docs/vast-ignore-contract.md): offers on ignored machines move to `.hidden`; offers on
+    favorite machines get `favorite=True` and go to the top, the sort order kept within each group. The list is read
+    at every search; `marks` (a pair: set of ignored ids, {favorite id: entry}) replaces that read."""
     f = clean_filters(filters)
     offers = [o for o in (parse_offer(r, f["type"]) for r in api.search(search_body(f, template))) if o]
-    return client_side(offers, f)
+    offers = client_side(offers, f)
+    error = ""
+    if marks is None:
+        ignored, favorites, error = rulz_machines.ids()
+    else:
+        ignored, favorites = marks
+    kept, hidden = [], []
+    for o in offers:
+        (hidden if o.machine_id in ignored else kept).append(o)
+    for o in kept:
+        o.favorite = o.machine_id in favorites
+    kept = [o for o in kept if o.favorite] + [o for o in kept if not o.favorite]
+    return Offers(kept, hidden, error)
+
+
+FAVORITE_PRICE_MARGIN = 0.15  # an automatic pick takes a favorite up to this much dearer than the offer it would pick
+
+
+def pick_offer(candidates, base=None, margin: float = FAVORITE_PRICE_MARGIN):
+    """For a pick the app makes without the user choosing a row. `candidates` are offers after the app's own filters
+    and fit checks (from search(), so ignored machines are already out); `base` is the one it would pick today
+    (default: the cheapest by `dph_total`). The cheapest favorite at most `base * (1 + margin)` wins; if base's price
+    is 0 or unknown a favorite wins only at an equal or lower price; else `base`. None for no candidates."""
+    offers = list(candidates)
+    if not offers:
+        return None
+    price = lambda o: o.dph_total if getattr(o, "dph_total", None) is not None else float("inf")  # noqa: E731
+    if base is None:
+        base = min(offers, key=price)
+    base_price = getattr(base, "dph_total", None) or 0.0
+    limit = base_price * (1 + margin) + 1e-9  # exactly +15% counts despite float rounding; base 0: only a free one
+    favs = [o for o in offers if getattr(o, "favorite", False) and price(o) <= limit]
+    return min(favs, key=price) if favs else base
 
 
 # ---------------------------------------------------------------- the catalog of GPU models and countries
@@ -1052,7 +1100,7 @@ def parse_instance(raw) -> dict | None:
 
     {id, label, status, actual_status, intended_status, status_msg, gpu_name, num_gpus, gpu_ram_mb, dph_total,
     storage_per_hour, disk_gb, billing, per_hour, image, started, geolocation, min_bid, is_rulz, ssh_host,
-    ssh_port, public_ip}. `per_hour` is what is billed now: the full price while running or on its way to it,
+    ssh_port, public_ip, machine_id, host_id}. `machine_id` is None when vast.ai does not say. `per_hour` is what is billed now: the full price while running or on its way to it,
     else the disk."""
     if not isinstance(raw, dict):
         return None
@@ -1085,6 +1133,7 @@ def parse_instance(raw) -> dict | None:
         "is_rt": _is_rt_instance(raw),  # MT: RulZ AI Trainer's own instance (never stopped or relabelled by MT)
         "ssh_host": _text(raw.get("ssh_host"), 253), "ssh_port": _pos_int(raw.get("ssh_port")),
         "public_ip": _text(raw.get("public_ipaddr"), 100),
+        "machine_id": _pos_int(raw.get("machine_id")), "host_id": _pos_int(raw.get("host_id")),
     }
 
 
@@ -1250,25 +1299,63 @@ class Market:
         with self.lock:
             return [dict(i) for i in self._load()["intents"]]
 
-    def search(self, filters=None, template: dict | None = None) -> list[Offer]:
+    def search(self, filters=None, template: dict | None = None) -> Offers:
+        """Offers to show (a list); `.hidden` holds those of ignored machines. Every pick of an offer goes through
+        here, so the Rent GPUs tab, the send dialog's rent and the command line all skip ignored machines."""
         return search(self.api, self.prefs()["filters"] if filters is None else filters, template)
+
+    def machines(self) -> tuple[list[dict], list[dict], str]:
+        """The ignored and favorite machines (newest first) and the read error."""
+        return rulz_machines.entries()
+
+    def _marking(self, fn, *args, **kw):
+        try:
+            return fn(*args, **kw)
+        except rulz_machines.MachinesError as e:
+            raise MarketError(str(e), "machines", True) from None
+
+    def ignore_machine(self, machine_id, note: str = "", gpu: str = "", host_id=None) -> dict:
+        """Ignore a machine (shared list; takes it off the favorites). Raises MarketError (kind `machines`)."""
+        return self._marking(rulz_machines.ignore, machine_id, note, gpu, host_id)
+
+    def unignore_machine(self, machine_id) -> bool:
+        return self._marking(rulz_machines.unignore, machine_id)
+
+    def favorite_machine(self, machine_id, note: str = "", gpu: str = "", host_id=None, dph=None) -> dict:
+        """Make a machine a favorite, with the price seen now (takes it off the ignored list)."""
+        return self._marking(rulz_machines.favorite, machine_id, note, gpu, host_id, dph)
+
+    def unfavorite_machine(self, machine_id) -> bool:
+        return self._marking(rulz_machines.unfavorite, machine_id)
 
     def account(self) -> dict:
         data = account(self.api, self.now)
-        ours = {r["id"] for r in self.rentals() if not r.get("destroyed")}
+        rentals = self.rentals()
+        ours = {r["id"] for r in rentals if not r.get("destroyed")}
         for i in data["instances"]:
             i["ours"] = i["id"] in ours
+        self._fill_machine_ids(data["instances"], rentals)
         return data
+
+    @staticmethod
+    def _fill_machine_ids(rows: list[dict], rentals: list[dict]) -> None:
+        """An instance vast.ai gave no machine_id for gets the one saved with the rental at rent time, if any."""
+        saved = {r.get("id"): _pos_int(r.get("machine_id")) for r in rentals}
+        for i in rows:
+            if not i.get("machine_id"):
+                i["machine_id"] = saved.get(i["id"])
 
     def templates(self) -> list[dict]:
         return templates(self.api)
 
     def instances(self) -> list[dict]:
         """The parsed v1 list with a fresh `is_rulz`, `status`, `per_hour` and `ours` (rented by this app)."""
-        ours = {r["id"] for r in self.rentals() if not r.get("destroyed")}
+        rentals = self.rentals()
+        ours = {r["id"] for r in rentals if not r.get("destroyed")}
         out = [i for i in (parse_instance(r) for r in self.api.instances_raw()) if i]
         for i in out:
             i["ours"] = i["id"] in ours
+        self._fill_machine_ids(out, rentals)
         return out
 
     # -- ssh
@@ -1361,6 +1448,9 @@ class Market:
         fresh = parse_offer(fresh_raw, kind) if fresh_raw else None
         if fresh is None or not fresh.rentable:
             raise MarketError("That offer is gone. Search again.", "gone", True)
+        machine = fresh.machine_id or o.machine_id  # ignored in another app since the results were shown?
+        if machine and machine in rulz_machines.ids()[0]:
+            raise MarketError("Hidden: this machine is on your ignored list. Un-ignore it to rent it.", "ignored", True)
         if kind == "ask":
             if fresh.dph_total > shown * PRICE_RISE_REFUSE:
                 raise MarketError(f"The price rose from ${shown:.3f} to ${fresh.dph_total:.3f} per hour, so nothing "
@@ -1386,6 +1476,7 @@ class Market:
             body = _builtin_body(disk, label, bid)
         intent = {"label": label, "offer": o.id, "price": shown, "send": send_id, "created": self.now(),
                   "disk": disk, "bid": bid, "note": _text(note, 200), "gpu_name": o.gpu_name, "num_gpus": o.num_gpus,
+                  "machine_id": fresh.machine_id or o.machine_id or None, "host_id": fresh.host_id or o.host_id or None,
                   "template": (template or {}).get("hash_id"), "type": kind, "state": "sending", "done": 0,
                   "since": None, "message": ""}
         with self.lock:
@@ -1439,6 +1530,7 @@ class Market:
                   "real_price": real_price, "price_over": bool(real_price and real_price > shown * PRICE_RISE_REPORT),
                   "bid": intent.get("bid"), "type": intent.get("type", "ask"), "disk": intent["disk"],
                   "gpu_name": intent.get("gpu_name", ""), "num_gpus": intent.get("num_gpus", 1),
+                  "machine_id": intent.get("machine_id"), "host_id": intent.get("host_id"),
                   "template": intent.get("template"), "send": intent.get("send"), "note": intent.get("note", ""),
                   "created": intent["created"], "adopted": self.now(), "destroyed": None}
         if rental["price_over"]:

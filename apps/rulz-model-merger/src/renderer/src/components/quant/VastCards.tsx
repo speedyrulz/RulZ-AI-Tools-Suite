@@ -19,6 +19,7 @@ import {
 import { useKeys } from '../../stores/keys'
 import { useMeasure } from '../../stores/quantMeasure'
 import { useQuant } from '../../stores/quant'
+import { IgnoreMachineButton } from './IgnoreMachineButton'
 import { Badge, Button, Card, Checkbox, DebouncedInput, Field, Input, NumberInput, Segmented, StatusChip, Switch } from '../ui'
 
 function patchVast(patch: Partial<QuantVastOptions>): void {
@@ -365,6 +366,8 @@ function PriceBlock() {
             About {formatHours(offer.estimateHours)} hours, about ${formatUsd(offer.estimateUsd)}. Cap ${formatUsd(offer.capUsd)}.
           </p>
           <p className="text-xs text-faint">The real run searches again. The cap is what stops it. Traffic is billed apart.</p>
+          {offer.machineListError && <p className="text-xs break-words text-danger-text">{offer.machineListError}. This price ignores your favorite and ignored machines.</p>}
+          {offer.machineId ? <IgnoreMachineButton machineId={offer.machineId} gpu={offer.gpuName} dph={offer.dph} /> : null}
         </div>
       )}
       {!showOffer && !offerBusy && !offerError && <p className="text-[13px] text-muted">Check the price for these options. Nothing is rented yet.</p>}
@@ -458,10 +461,12 @@ export function VastRunDetails({ job, active }: { job: QuantMeasureJob; active: 
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
           {rental.label && <span className="break-all">Label {rental.label}</span>}
           {rental.instanceId !== null && <span>Instance {rental.instanceId}</span>}
+          {rental.offer?.machineId ? <span>Machine {rental.offer.machineId}</span> : null}
           {rental.rate !== null && <span>${formatUsd(rental.rate)} per hour</span>}
           <span>{spendSoFarText(rental.spentUsd)}</span>
         </p>
       )}
+      {rental?.offer?.machineId ? <IgnoreMachineButton machineId={rental.offer.machineId} gpu={rental.offer.gpuName} dph={rental.rate ?? rental.offer.dph} /> : null}
       {notice && (
         <div className="flex flex-wrap items-center gap-2">
           <p className={notice.tone === 'ok' ? 'inline-flex items-center gap-1.5 text-[13px] font-medium text-ok' : 'text-[13px] break-words text-danger-text'}>

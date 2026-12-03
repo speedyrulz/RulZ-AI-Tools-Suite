@@ -67,6 +67,52 @@ def _api(method, path, key, **kwargs):
         raise VastError("Vast API request failed: " + method + " " + path, status) from None
 
 
+FAVORITE_PRICE_MARGIN = 0.15
+
+
+def _machine_ids(job, key):
+    """The machine ids in a job.json list ("ignore_machines", "favorite_machines"; docs/vast-ignore-contract.md).
+
+    Missing key = none. Compared as integers; 0, negative, non-integer and boolean entries never match."""
+    ids = set()
+    for item in job.get(key) or []:
+        if isinstance(item, bool):
+            continue
+        try:
+            number = int(item) if isinstance(item, (int, str)) else None
+        except ValueError:
+            number = None
+        if number is not None and number > 0:
+            ids.add(number)
+    return ids
+
+
+def _ignored_machines(job):
+    return _machine_ids(job, "ignore_machines")
+
+
+def _pick_offer(eligible, favorites):
+    """The cheapest offer, or the cheapest favorite whose price is at most base * (1 + FAVORITE_PRICE_MARGIN).
+
+    base is the price of the offer picked without favorites; when it is 0 a favorite wins only at an equal or lower price."""
+    best = min(eligible, key=lambda o: float(o["dph_total"]))
+    base = float(best["dph_total"])
+    close = [o for o in eligible if _machine_id(o) in favorites and float(o["dph_total"]) <= base * (1 + FAVORITE_PRICE_MARGIN) + 1e-9]
+    return min(close, key=lambda o: float(o["dph_total"])) if close else best
+
+
+def _machine_id(offer):
+    """The offer's vast.ai machine_id as a positive int, or None."""
+    value = offer.get("machine_id")
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
 def _offer(job, key):
     v = job.get("vast", {})
     names = v.get("gpu_names") or ["RTX 5090"]
@@ -121,7 +167,13 @@ def _offer(job, key):
     eligible = [o for o in offers if matches(o)]
     if not eligible:
         raise RuntimeError("No matching Vast offer")
-    return min(eligible, key=lambda o: float(o["dph_total"]))
+    ignored = _ignored_machines(job)
+    if ignored:
+        kept = [o for o in eligible if _machine_id(o) not in ignored]
+        if not kept:
+            raise RuntimeError(f"Every matching Vast offer ({len(eligible)}) is on a machine on your ignored list. Un-ignore a machine or change the rental options.")
+        eligible = kept
+    return _pick_offer(eligible, _machine_ids(job, "favorite_machines") - ignored)
 
 
 def _hours(job):
@@ -469,7 +521,9 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     _check_remote_sources(job)
     offer = _offer(job, key)
     rate, estimate = float(offer["dph_total"]), _hours(job)
-    print(f"Offer {offer['id']}: {offer['gpu_name']}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f})")
+    machine_id = _machine_id(offer)
+    machine_note = f", machine {machine_id}" if machine_id is not None else ""
+    print(f"Offer {offer['id']}: {offer['gpu_name']}, ${rate:.3f}/hour; estimate {estimate:.2f} hours, ${rate * estimate:.2f} (limit ${max_cost:.2f}){machine_note}")
     if dry_run:
         return out_dir
     if rate * estimate > max_cost:
@@ -760,7 +814,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         used = elapsed_h()
                         with contextlib.suppress(Exception):
                             (out_dir / "remote_run.json").write_text(json.dumps({
-                                "schema": "mqo/1", "kind": "remote_run", "gpu": offer["gpu_name"], "instance_id": instance,
+                                "schema": "mqo/1", "kind": "remote_run", "gpu": offer["gpu_name"], "instance_id": instance, "machine_id": machine_id,
                                 "label": label, "hours": used, "cost_usd": used * rate,
                                 "outcome": ("complete" if retrieved else "results_missing") if success else ("capped" if capped else "failed")}, indent=2) + "\n", encoding="utf-8")
                         with contextlib.suppress(OSError):

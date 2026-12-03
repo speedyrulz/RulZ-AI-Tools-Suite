@@ -261,7 +261,7 @@ export interface MeasureJobParts {
 }
 
 /** The mqo/1 job file of a measurement (CONTRACTS.md "job.json"). Never holds a secret. */
-export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadCustomNodes: boolean): Record<string, unknown> {
+export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadCustomNodes: boolean, ignoreMachines: number[] = [], favoriteMachines: number[] = []): Record<string, unknown> {
   const local: Record<string, unknown> = { comfy_root: p.comfyRoot, load_custom_nodes: loadCustomNodes }
   if (req.device?.kind === 'gpu') local.cuda_device = req.device.index
   if (req.maxRamGb !== null) local.max_ram_gb = req.maxRamGb
@@ -289,7 +289,7 @@ export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadC
     measure: { formats: ['int8_convrot', 'nvfp4'], benchmark: req.benchmark, bench_iters: 20 },
     verify: { enabled: false },
     output: { dir: p.runDir },
-    ...(remote ? vastJobBlocks(req) : { local })
+    ...(remote ? vastJobBlocks(req, ignoreMachines, favoriteMachines) : { local })
   }
 }
 

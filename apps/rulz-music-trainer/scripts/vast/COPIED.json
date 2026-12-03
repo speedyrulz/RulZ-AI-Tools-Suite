@@ -124,5 +124,12 @@
     "source_version": "4.22.0",
     "status": "adapted",
     "source_sha256": "c29b27e99ac22b9bcec40bf146840b4d6d8a4d859d74c18865dec22453da44cc"
+  },
+  {
+    "file": "scripts/vast/rulz_machines.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_machines.py",
+    "source_version": "4.33.0",
+    "status": "adapted",
+    "source_sha256": "0c20f40ae6d11b8687c35cdc1d0aea32579037223dc36360e5b420e72db4f46e"
   }
 ]

@@ -1377,3 +1377,19 @@ def test_a_partial_rest_list_is_never_returned(monkeypatch):
     broken = mk.Api(opener=lambda *a: (200, json.dumps(page)) if "after_token" not in a[1] else (500, ""), key=KEY)
     monkeypatch.setattr(mk, "Api", lambda *a, **k: broken)
     assert remote.list_instances() == [{"id": 3}]  # the second page failed: the CLI answers, not page one alone
+
+
+def test_rent_refuses_a_machine_ignored_since_the_results_were_shown(world, monkeypatch, tmp_path):
+    import rulz_machines
+
+    monkeypatch.setenv("RULZ_VAST_MACHINES_FILE", str(tmp_path / "vast-machines.json"))
+    world.vast.home = world.home
+    rulz_machines.ignore(5)  # offer_row's machine_id is 5
+    with pytest.raises(mk.MarketError) as e:
+        rent_it(world, disk=200)
+    assert e.value.kind == "ignored" and e.value.definite
+    assert str(e.value) == "Hidden: this machine is on your ignored list. Un-ignore it to rent it."
+    assert world.vast.of("PUT", "asks") == [] and world.intents() == [] and world.rentals() == []
+    rulz_machines.unignore(5)
+    world.vast.instances = {555: inst_row(555, label="x", dph_total=0.5)}
+    assert rent_it(world, disk=200)["id"] == 555

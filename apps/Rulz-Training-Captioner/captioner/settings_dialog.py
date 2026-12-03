@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpin
 
 from .check import CHECKS
 from .config import detect_gpus
+from .ignore_ui import IgnoredList
 
 
 def find_llama_server():
@@ -172,6 +173,10 @@ class SettingsDialog(QDialog):
         v.addLayout(f3)
         v.addStretch(1)
         tabs.addTab(w, "Caption check")
+
+        # ---- favorite and ignored vast.ai machines (the lists are shared by all RulZ apps; Un-ignore applies at once)
+        self.ignored = IgnoredList()
+        tabs.addTab(self.ignored, "vast.ai machines")
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)

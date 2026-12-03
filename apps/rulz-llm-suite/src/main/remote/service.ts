@@ -17,6 +17,7 @@ import { createRemoteLauncher } from './remoteServer'
 import { RentalManager } from './rentals'
 import { SecretStore } from './secrets'
 import { SshRunner, sshKeyInfo } from './ssh'
+import { readMachines } from './ignoredMachines'
 import { VastApi } from './vastApi'
 
 const MiB = 1024 * 1024
@@ -126,7 +127,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     getModeLoads: deps.getModeLoads
   })
   const manager = new RentalManager({
-    api: new VastApi({ key: async () => (await secrets.vastKey())?.value ?? null }),
+    api: new VastApi({ key: async () => (await secrets.vastKey())?.value ?? null, ignored: () => readMachines() }),
     ops,
     secrets,
     statePath: join(deps.userData, 'remote.json'),

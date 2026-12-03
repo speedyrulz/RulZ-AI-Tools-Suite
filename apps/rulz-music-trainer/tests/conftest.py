@@ -28,6 +28,7 @@ def _no_real_vast_or_hugging_face(tmp_path_factory, monkeypatch):
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     monkeypatch.setenv("HF_HOME", str(home / "hf"))
+    monkeypatch.setenv("RULZ_VAST_MACHINES_FILE", str(home / "vast-machines.json"))  # never the user's list
     monkeypatch.setenv("RULZMUSIC_VAST_HOME", str(tmp_path_factory.mktemp("rulzmusic_vast_home")))
     vast = str(Path(__file__).resolve().parents[1] / "scripts" / "vast")
     if vast not in sys.path:
