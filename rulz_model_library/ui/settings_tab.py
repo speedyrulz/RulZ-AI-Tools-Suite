@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable
 from typing import Any
 
@@ -208,14 +207,7 @@ class SettingsTab:
                         ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
 
     def _toggle_root(self, root_id: str, enabled: bool) -> None:
-        s = self.library.settings()
-        if not s.roots:
-            s.roots = list(self.library.roots())
-        for r in s.roots:
-            if r.id == root_id:
-                r.enabled = enabled
-                break
-        self.library.save_settings(s)
+        self.library.set_root_enabled(root_id, enabled)
         if self.on_roots_changed:
             self.on_roots_changed()
 
@@ -268,12 +260,11 @@ class SettingsTab:
             if not new_roots:
                 notify_ok('No new folders found.')
                 return
-            s = self.library.settings()
-            if not s.roots:
-                s.roots = list(existing)
-            s.roots.extend(new_roots)
-            self.library.save_settings(s)
-            notify_ok(f'Added {len(new_roots)} detected folder(s).')
+            added = await run.io_bound(self.library.add_detected_roots, new_roots)
+            if not added:
+                notify_ok('No new folders found.')
+                return
+            notify_ok(f'Added {added} detected folder(s).')
             self.refresh()
             if self.on_roots_changed:
                 self.on_roots_changed()
@@ -294,8 +285,8 @@ class SettingsTab:
             return
         try:
             # The distro in use never changes while the app runs: the choice is only saved, and takes effect on the
-            # next start. Save a copy so the settings object the rest of the app reads is not edited in place.
-            await run.io_bound(self.library.save_settings, dataclasses.replace(s, wsl_distro=distro))
+            # next start. set_wsl_distro changes that one field on the current settings, under the library's lock.
+            await run.io_bound(self.library.set_wsl_distro, distro)
         except Exception as exc:
             notify_error(f'Could not save the WSL distro: {exc}')
             self._show_saved_distro()
@@ -322,9 +313,7 @@ class SettingsTab:
                 self._syncing_distro = False
 
     def _save_bool(self, field: str, value: bool) -> None:
-        s = self.library.settings()
-        setattr(s, field, value)
-        self.library.save_settings(s)
+        self.library.update_settings(**{field: value})
 
     def _civitai_lookup_all(self) -> None:
         try:

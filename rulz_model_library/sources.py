@@ -12,6 +12,7 @@ from .config import Root, Settings
 log = logging.getLogger(__name__)
 
 FORBIDDEN = ('c:\\ai\\comfyui',)  # an install nobody wants scanned or touched
+DISCOVERY_IDLE = 30.0  # a discovery run (find-comfyui, find-hf-cache) that prints nothing this long is killed
 
 
 def _forbidden(path: str) -> bool:
@@ -31,24 +32,30 @@ def _read_json(path: Path):
         return None
 
 
-def agent_lines(distro: str, args: list[str]) -> list[dict]:
-    """All lines one agent command printed (errors included)."""
+def agent_lines(distro: str, args: list[str], cancel=None) -> list[dict]:
+    """All lines one agent command printed (errors included). A run that goes silent for DISCOVERY_IDLE seconds, or
+    that `cancel` stops, is killed."""
     out: list[dict] = []
-    wsl.run_agent(distro, args, out.append)
+    wsl.run_agent(distro, args, out.append, cancel, idle_timeout=DISCOVERY_IDLE)
     return out
 
 
-def pick_distro(settings: Settings) -> str:
-    """settings.wsl_distro, else the distro that holds a ComfyUI folder, else the default one ('' = no WSL)."""
+def pick_distro(settings: Settings, cancel=None) -> str:
+    """settings.wsl_distro, else the distro that holds a ComfyUI folder, else the default one ('' = no WSL).
+    When `cancel` is set the search stops and gives ''."""
     if settings.wsl_distro:
         return settings.wsl_distro
     names = wsl.distros()
     for name in names:
+        if cancel is not None and cancel.is_set():
+            return ''
         try:
-            if any(line.get('type') == 'comfyui' for line in agent_lines(name, ['find-comfyui'])):
+            if any(line.get('type') == 'comfyui' for line in agent_lines(name, ['find-comfyui'], cancel)):
                 return name
         except Exception:  # one broken distro must not hide the others
             log.exception('looking for ComfyUI in %s failed', name)
+    if cancel is not None and cancel.is_set():
+        return ''
     return names[0] if names else ''
 
 
@@ -123,10 +130,12 @@ def _win_hf_roots() -> list[Root]:
     return roots
 
 
-def detect_roots(settings: Settings) -> list[Root]:
-    """Every default folder that exists. One source failing does not stop the others."""
+def detect_roots(settings: Settings, wsl: bool = True) -> list[Root]:
+    """Every default folder that exists (wsl=False: Windows folders only). One source failing does not stop the
+    others."""
     roots: list[Root] = []
-    for source in (lambda: _wsl_roots(settings), lambda: [_trainer_root()], lambda: [_llm_root()], _win_hf_roots):
+    wsl_source = (lambda: _wsl_roots(settings)) if wsl else (lambda: [])
+    for source in (wsl_source, lambda: [_trainer_root()], lambda: [_llm_root()], _win_hf_roots):
         try:
             for r in source():
                 if r is not None and not (r.side == 'win' and _forbidden(r.path)):

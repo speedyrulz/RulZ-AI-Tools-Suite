@@ -237,7 +237,11 @@ class Library:
     def __init__(self, settings: Settings | None = None, data_dir: Path | None = None): ...
     # settings and roots
     def settings(self) -> Settings
-    def save_settings(self, s: Settings) -> None        # a new wsl_distro is stored in settings.json only
+    def save_settings(self, s: Settings) -> None        # writes first, publishes after; a new wsl_distro only reaches settings.json
+    def update_settings(self, **fields) -> None          # change single fields on the current settings, under the lock
+    def set_wsl_distro(self, name: str) -> None          # saved for the next start ('' = auto); the distro in use stays
+    def set_root_enabled(self, root_id: str, enabled: bool) -> None
+    def add_detected_roots(self, found: list[Root]) -> int   # adds those not overlapping a listed folder
     def roots(self) -> list[Root]
     def detect_roots(self) -> list[Root]                 # fresh detection, not saved
     def add_root(self, side: Side, path: str, label: str = '') -> Root   # ValueError: missing, or overlaps a root
@@ -290,15 +294,27 @@ thread resolves the distro once: `Settings.wsl_distro` when set, else auto-detec
 holding ComfyUI, else the default one; `wsl.exe -l` can take seconds, hence the thread). Still on that thread, before
 any WSL job may run, it compares the distro with the one stored in the index's `meta` table (`wsl_distro`): when they
 differ (or none is stored and WSL rows exist) it deletes all `side='wsl'` rows (rows only, never files) and stores the
-new name; then it sets the `_ready` event. Every WSL job waits for `_ready` first: a scan when it reaches its first WSL
-root (Windows roots do not wait), a WSL hash, `add_root` of a WSL folder, and `detect_roots` (which looks in the
-distro in use). If no distro resolves (no WSL), WSL roots are reported as "WSL is not available" by scans and nothing
-is dropped. `active_distro()` returns the result (read only, '' until resolved or when there is none). The resolved
+new name; then it sets the `_ready` event (always, in a `finally`). Every WSL job waits for `_ready` first: a scan when
+it reaches its first WSL root (Windows roots do not wait), a WSL hash (the worker waits *before* it reads the row, and
+skips a row that is gone), `add_root` of a WSL folder, and `detect_roots` (which looks in the distro in use; with no
+distro it detects Windows folders only, `sources.detect_roots(settings, wsl=False)`). If no distro resolves (no WSL),
+WSL roots are reported as "WSL is not available" by scans and nothing is dropped.
+
+The wait is bounded. The distro search uses `sources.pick_distro(settings, cancel)`: every discovery run
+(`find-comfyui`, `find-hf-cache`) has an idle timeout of `sources.DISCOVERY_IDLE` = 30 s, and the whole search is
+cancelled after `service.DISCOVERY_TIMEOUT` = 30 s (`wsl -l` itself times out at 15 s). On timeout no distro is
+resolved, scans report "WSL did not answer" and `add_root` raises `ValueError('WSL did not answer.')`. Waiters also give
+up after `STARTUP_WAIT_MAX` = 90 s, and at once on shutdown. `close()` sets a separate `_shutdown` event (waiters
+return '', startup does not sync, no WSL work starts), cancels the search, cancels the scan and the hash queue, joins
+the startup thread (at most 5 s) and only then closes the index. `windows_path` waits at most 1 s for the startup and
+re-reads the row afterwards (`ValueError` when the startup dropped it); if the startup is not ready in time it uses the
+distro stored in the index meta. `active_distro()` returns the result (read only, '' until resolved or when there is none). The resolved
 distro never changes while the process runs, so there is no generation token, no cancel-and-wait and no live switch.
 
 `save_settings` with a different `wsl_distro` only writes `settings.json`; the rows, the index and the distro in use are
-untouched. The Settings tab saves a copy of the settings with the new value (never edits the live object in place) and
-shows "Restart RulZ Model Library to use this distro." beside the dropdown while `distro_restart_needed()` is true; the
+untouched. Settings are written first and published only when the write succeeded. The Settings tab changes single
+fields through `set_wsl_distro`, `update_settings`, `set_root_enabled` and `add_detected_roots` (each applies the change
+to the current settings under the lock, so it cannot overwrite another change) and shows "Restart RulZ Model Library to use this distro." beside the dropdown while `distro_restart_needed()` is true; the
 new distro is read at the next start.
 
 **Locks.** `Library._lock` guards small in-memory state only and is never held while waiting for SQLite (the scan

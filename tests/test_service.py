@@ -38,7 +38,7 @@ def sha_of(path):
 @pytest.fixture(autouse=True)
 def no_real_detection(monkeypatch):
     """A Library with no roots runs detection on first start: never against this PC's WSL in tests."""
-    monkeypatch.setattr(sources, 'detect_roots', lambda s: [])
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: [])
 
 
 @pytest.fixture
@@ -549,7 +549,7 @@ def test_save_settings_persists(libs, tmp_path):
 def test_first_start_detects_roots_saves_and_scans(tmp_path, make_st, monkeypatch):
     models = tmp_path / 'detected'
     make_st(models / 'a.safetensors')
-    monkeypatch.setattr(sources, 'detect_roots', lambda s: [win_root(models)])
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: [win_root(models)])
     lib = Library(data_dir=tmp_path / 'data')
     try:
         lib._init_thread.join(10)
@@ -607,7 +607,7 @@ def test_the_distro_is_resolved_once_at_start(libs, monkeypatch):
     FakeWsl(monkeypatch)
     picks = []
 
-    def pick(settings):
+    def pick(settings, cancel=None):
         picks.append(1)
         return 'Ubuntu-24.04'
 
@@ -623,7 +623,7 @@ def test_the_distro_is_resolved_once_at_start(libs, monkeypatch):
 
 
 def test_an_explicit_distro_is_used_without_looking_for_one(libs, monkeypatch):
-    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda s: pytest.fail('auto-detect must not run')))
+    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda s, cancel=None: pytest.fail('auto-detect must not run')))
     lib = libs([], wsl_distro='Debian')
     wait_until(lambda: lib.active_distro() == 'Debian')
 
@@ -688,7 +688,7 @@ def test_a_wsl_job_waits_for_startup_but_windows_work_does_not(libs, models, mon
     fake = FakeWsl(monkeypatch)
     gate = threading.Event()
 
-    def slow_pick(settings):
+    def slow_pick(settings, cancel=None):
         gate.wait(10)
         return 'Ubuntu-24.04'
 
@@ -708,7 +708,7 @@ def test_a_wsl_job_waits_for_startup_but_windows_work_does_not(libs, models, mon
 
 def test_add_wsl_root_waits_for_startup(libs, monkeypatch):
     gate = threading.Event()
-    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda s: (gate.wait(10), 'Ubuntu-24.04')[1]))
+    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda s, cancel=None: (gate.wait(10), 'Ubuntu-24.04')[1]))
     monkeypatch.setattr(service.os.path, 'isdir', lambda p: p == '\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\m')
     lib = libs([])
     out = {}
@@ -782,7 +782,7 @@ def test_detection_skips_roots_that_overlap(libs, tmp_path, monkeypatch):
     (parent / 'sub').mkdir(parents=True)
     other = tmp_path / 'o'
     other.mkdir()
-    monkeypatch.setattr(sources, 'detect_roots', lambda s: [
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: [
         win_root(parent, 'a', label='Parent'), win_root(parent / 'sub', 'b', label='Sub'),
         win_root(other, 'c', label='Other')])
     far = tmp_path / 'far'
@@ -838,3 +838,155 @@ def test_wsl_distros_never_blocks_and_refreshes_in_the_background(libs, monkeypa
     assert lib.wsl_distros() == ['Ubuntu-24.04', 'Debian']  # old list returned at once
     wait_until(lambda: len(calls) == n + 1)
     release.set()
+
+
+# ---- third review: bounded startup, shutdown, detection, settings writes
+
+WSL_ROOT = Root('wsl-comfyui', 'ComfyUI models (WSL)', 'wsl', '/home/u/ComfyUI/models', 'comfyui')
+
+
+def test_discovery_runs_get_an_idle_timeout_and_stop_on_cancel(monkeypatch):
+    seen = []
+
+    def fake_run(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        seen.append((distro, args[0], idle_timeout, cancel))
+        return 0
+
+    monkeypatch.setattr(wsl, 'distros', lambda: ['A', 'B'])
+    monkeypatch.setattr(wsl, 'run_agent', fake_run)
+    stop = threading.Event()
+    assert sources.pick_distro(Settings(), stop) == 'A'
+    assert seen and all(t[2] == sources.DISCOVERY_IDLE and t[3] is stop for t in seen)
+    stop.set()
+    seen.clear()
+    assert sources.pick_distro(Settings(), stop) == '' and seen == []  # cancelled: nothing is started
+
+
+def test_a_hung_discovery_times_out_and_wsl_reports_it(libs, monkeypatch):
+    monkeypatch.setattr(service, 'DISCOVERY_TIMEOUT', 0.3)
+    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda s, cancel=None: (cancel.wait(20), '')[1]))
+    lib = libs([WSL_ROOT])
+    assert lib._ready.wait(10)  # the startup ended by itself
+    assert lib.active_distro() == ''
+    scan_and_wait(lib)
+    assert 'WSL did not answer' in lib.scan_status()['errors'][0]
+    with pytest.raises(ValueError, match='WSL did not answer'):
+        lib.add_root('wsl', '/home/u/x')
+
+
+def test_a_wsl_row_dropped_during_startup_is_skipped_by_the_hash_worker(tmp_path, monkeypatch):
+    from rulz_model_library.index import Index
+    index = Index(tmp_path / 'i.sqlite')
+    path = '/home/u/ComfyUI/models/loras/wsl-lora.safetensors'
+    index.upsert_file({'key': 'wsl:' + path, 'side': 'wsl', 'path': path, 'name': 'wsl-lora.safetensors',
+                       'folder': '/x', 'root_id': 'r', 'root_label': 'R', 'rel': 'a', 'size': 5, 'mtime': 1.0,
+                       'format': 'safetensors', 'kind': 'lora', 'real_path': path}, 1)
+    gate = threading.Event()
+    calls = []
+    monkeypatch.setattr(wsl, 'run_agent', lambda *a, **k: calls.append(a) or 0)
+
+    def distro():
+        gate.wait(10)
+        return 'Debian'
+
+    q = hashing.HashQueue(index, distro)
+    q.start(['wsl:' + path])
+    time.sleep(0.2)
+    assert q.status()['running'] and q.status()['current'] == 'wsl:' + path
+    index.delete_side('wsl')  # what the startup sync does
+    gate.set()
+    wait_until(lambda: not q.status()['running'])
+    assert calls == [] and q.status()['errors'] == []
+    q.close()
+    index.close()
+
+
+def test_close_during_startup_aborts_waiters_and_skips_the_sync(tmp_path, monkeypatch):
+    from rulz_model_library.index import Index
+    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda s, cancel=None: (cancel.wait(20), 'Ubuntu')[1]))
+    lib = Library(Settings(roots=[WSL_ROOT], hash_auto=False), data_dir=tmp_path / 'data')
+    out = {}
+
+    def add():
+        try:
+            lib.add_root('wsl', '/home/u/x')
+        except ValueError as e:
+            out['err'] = str(e)
+
+    t = threading.Thread(target=add)
+    t.start()
+    time.sleep(0.3)
+    assert t.is_alive()
+    t0 = time.time()
+    lib.close()
+    t.join(10)
+    assert not t.is_alive() and 'WSL' in out['err'] and time.time() - t0 < 8
+    assert not lib._startup_thread.is_alive()
+    ix = Index(tmp_path / 'data' / 'index.sqlite')
+    assert ix.get_meta('wsl_distro') is None  # startup did not sync after the close
+    ix.close()
+
+
+def test_detect_roots_without_a_distro_asks_for_windows_folders_only(libs, monkeypatch):
+    asked = []
+    monkeypatch.setattr(sources, 'detect_roots', lambda s, wsl=True: asked.append((wsl, s.wsl_distro)) or [])
+    lib = libs([win_root('C:/x')])
+    lib.detect_roots()
+    assert asked == [(False, '')]
+    lib.set_wsl_distro('Pending')  # saved for the next start: must not be used for detection
+    lib.detect_roots()
+    assert asked[-1][0] is False
+    lib2 = libs([win_root('C:/y')], wsl_distro='Ubuntu-24.04')
+    wait_until(lambda: lib2.active_distro() == 'Ubuntu-24.04')
+    lib2.save_settings(dataclasses.replace(lib2.settings(), wsl_distro='Later'))
+    lib2.detect_roots()
+    assert asked[-1] == (True, 'Ubuntu-24.04')
+
+
+def test_a_failed_write_leaves_the_old_settings_in_place(libs, monkeypatch):
+    lib = libs([])
+    old = lib.settings()
+
+    def boom(s, d):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(service.config, 'save_settings', boom)
+    with pytest.raises(OSError):
+        lib.save_settings(dataclasses.replace(old, civitai_auto=True))
+    with pytest.raises(OSError):
+        lib.set_wsl_distro('Debian')
+    assert lib.settings() is old and old.civitai_auto is False and old.wsl_distro == ''
+
+
+def test_field_updates_apply_to_the_current_settings(libs, tmp_path):
+    lib = libs([win_root('C:/x', 'a'), win_root('C:/y', 'b')])
+    lib.update_settings(civitai_auto=True)
+    lib.set_wsl_distro('Debian')  # does not undo the change before it
+    lib.set_root_enabled('b', False)
+    saved = json.loads((tmp_path / 'data' / 'settings.json').read_text())
+    assert saved['civitai_auto'] is True and saved['wsl_distro'] == 'Debian'
+    assert [(r['id'], r['enabled']) for r in saved['roots']] == [('a', True), ('b', False)]
+    with pytest.raises(ValueError):
+        lib.update_settings(nonsense=1)
+    assert lib.add_detected_roots([win_root('C:/x/sub', 'c'), win_root('C:/z', 'd')]) == 1  # 'c' overlaps 'a'
+    assert [r.id for r in lib.roots()] == ['a', 'b', 'd']
+
+
+def test_windows_path_does_not_block_and_refetches_after_startup(tmp_path, models, monkeypatch):
+    FakeWsl(monkeypatch)
+    _seed_two_sides(tmp_path, models, 'Ubuntu-24.04')
+    gate = threading.Event()
+    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda s, cancel=None: (gate.wait(20), 'Debian')[1]))
+    lib = Library(Settings(roots=[WSL_ROOT], hash_auto=False), data_dir=tmp_path / 'data')
+    try:
+        key = [r['key'] for r in lib.files() if r['side'] == 'wsl'][0]
+        t0 = time.time()
+        p = lib.windows_path(key)  # startup is not ready: the stored distro is used after about a second
+        assert 0.8 < time.time() - t0 < 5 and p.startswith('\\\\wsl.localhost\\Ubuntu-24.04\\')
+        gate.set()  # Debian: the startup drops the Ubuntu rows
+        wait_until(lambda: lib.active_distro() == 'Debian')
+        with pytest.raises(ValueError, match='not in the library'):
+            lib.windows_path(key)
+    finally:
+        gate.set()
+        lib.close()
