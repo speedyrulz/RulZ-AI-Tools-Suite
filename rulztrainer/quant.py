@@ -488,6 +488,13 @@ if HAS_TRITON:
                                  (256, 128, 64, 8, 3), (64, 128, 64, 4, 4), (128, 64, 64, 4, 4),
                                  (64, 256, 32, 4, 4), (128, 128, 128, 8, 2)]:
             out.append(triton.Config({"BM": bm, "BK": bk, "BN": bn, "GROUP_M": 8}, num_warps=w, num_stages=s))
+        # the best per Krea 2 shape in scripts/bench_i8_grad.py on an RTX 5090 (2026-12-02; every config bit-identical):
+        # one 1 MP step's grad_x GEMMs 216.7 -> 203.3 ms, at 4096 tokens 216.1 -> 195.9 ms
+        for bm, bk, bn, g, w, s in [(128, 64, 64, 8, 4, 3), (128, 64, 64, 4, 4, 4), (128, 128, 128, 16, 4, 2),
+                                    (128, 128, 32, 16, 4, 5), (128, 128, 64, 4, 4, 3), (128, 256, 128, 8, 8, 3),
+                                    (128, 128, 128, 4, 4, 2), (128, 256, 128, 16, 8, 3), (256, 128, 64, 16, 8, 3),
+                                    (256, 128, 128, 16, 8, 2)]:
+            out.append(triton.Config({"BM": bm, "BK": bk, "BN": bn, "GROUP_M": g}, num_warps=w, num_stages=s))
         return out
 
     # Keyed on a power-of-two bucket of M (M_KEY), not on M: training sees many token counts and must not re-tune
@@ -804,8 +811,10 @@ if HAS_TRITON:
     _WT_DTYPES = {torch.bfloat16: 0, torch.float16: 1, torch.float32: 2}
 
     @torch.compiler.disable
-    def _nvfp4_weight_t_triton(qw: "QuantWeight", dtype, g: torch.Tensor | None = None, block_k: int = 64,
-                               groups: int = 8, num_warps: int = 4):
+    def _nvfp4_weight_t_triton(qw: "QuantWeight", dtype, g: torch.Tensor | None = None, block_k: int = 32,
+                               groups: int = 4, num_warps: int = 4):
+        # block_k 32 / groups 4: the fastest tile on an RTX 5090 for every Krea 2 weight (scripts/bench_i8_grad.py,
+        # 2026-12-02: 6144 x 6144 0.307 -> 0.148 ms), half the time of 64 / 8
         """W^T requantized (see _nvfp4_wt_kernel): (packed uint8 [K, N/2], swizzled e4m3 scales, fp32 per-tensor scale
         [1]) as _quantize_act_nvfp4_triton(qw.dequantize(dtype).t().contiguous()) returns them. `g`: W^T's per-tensor
         scale when already known (it depends on the weight and dtype only); else one extra pass over the codes."""
