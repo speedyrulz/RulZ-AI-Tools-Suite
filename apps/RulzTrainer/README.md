@@ -989,8 +989,14 @@ and closer to the exact rotation (about 5% of the two-step values are 1 LSB off 
 
 | value | effect |
 |---|---|
-| `bf16` (default) | exact: the int8 weight is widened to bf16 once per backward and grad_x = grad_out @ W (no activation or gradient quantization; convrot applies the inverse Hadamard to grad_x) |
-| `int8` | the weight scale is folded into grad_out, grad_out is quantized per token to int8 and multiplied with the int8 weight; about 1% gradient error, saves the bf16 weight copy and is slightly faster |
+| `int8` (default since 4.33.0) | the weight scale is folded into grad_out, grad_out is quantized per token to int8 and multiplied with the int8 weight; about 1% gradient error, saves the bf16 weight copy; 13-18% less step time on an RTX 5090 (Krea 2, 1 MP) |
+| `bf16` | exact: the int8 weight is widened to bf16 once per backward and grad_x = grad_out @ W (no activation or gradient quantization; convrot applies the inverse Hadamard to grad_x) |
+
+Why `int8` became the default (4.33.0): a 9-run Krea 2 character race (rank 64 Keel, 1500 steps, two seeds per arm
+and a twin) scored the int8 backward above the bf16 one on both seeds (combined likeness 62.3 vs 51.1 averaged over
+the last five probes) and ran 13% faster. The seed-to-seed noise (11 points, mostly the body score) was larger than
+the gap that would matter, so this shows no loss, not a proven gain. Configs that set `int8_backward` keep it; set
+`bf16` for the exact backward.
 
 Fallbacks: CPU tensors and shapes the int8 kernel rejects (in/out features not multiples of 8) use the
 dequantize path silently; a kernel error at run time logs one warning and falls back for that call. Rows are

@@ -1049,7 +1049,8 @@ class TrainConfig:
     checkpoint_keep_blocks: int = -1  # with checkpointing: blocks that keep their activations instead (no recompute);
     #                                   -1 = as many as the free GPU memory allows (measured), 0 = none, N = the last N
     int8_matmul: bool = True  # int8/int8_convrot layers: W8A8 (int8 activations x int8 weight via torch._int_mm)
-    int8_backward: str = "bf16"  # bf16 (exact: grad = grad_out @ W in bf16) | int8 (also quantizes grad_out)
+    int8_backward: str = "int8"  # int8 (default since 4.33.0: also quantizes grad_out, -13 to -18% step time on a 5090;
+    #                                2026-12-02 Krea 2 likeness race: no loss seen, within noise) | bf16 (exact: grad = grad_out @ W in bf16)
     nvfp4_matmul: bool = True  # nvfp4 layers on Blackwell GPUs (RTX 50): activations to NVFP4, FP4 tensor-core matmul
     #                            (W4A4, backward exact in bf16); off, or on older GPUs: weight dequantized to bf16
     nvfp4_backward: str = "bf16"  # native nvfp4 layers' grad_x: bf16 (exact) | fp4 (FP4 tensor cores, faster, approx.)
