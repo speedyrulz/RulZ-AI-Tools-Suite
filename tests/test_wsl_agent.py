@@ -202,8 +202,8 @@ def test_hash_and_scan_use_their_idle_timeouts(monkeypatch, tmp_path, make_st):
     from rulz_model_library.config import Root
     seen = {}
 
-    def fake(distro, args, on_line, cancel=None, idle_timeout=None):
-        seen[args[0]] = idle_timeout
+    def fake(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        seen[args[0]] = (idle_timeout, stall_timeout)
         if args[0] == 'scan':
             on_line({'type': 'done', 'count': 0})
         return 0
@@ -212,7 +212,7 @@ def test_hash_and_scan_use_their_idle_timeouts(monkeypatch, tmp_path, make_st):
     scan.scan_root(Root('r', 'R', 'wsl', '/x', 'custom'), 'U', lambda rec: None, [])
     q = hashing.HashQueue(None, lambda: 'U')
     q._hash_wsl('/x/a.safetensors', 'U')
-    assert seen == {'scan': 600.0, 'hash': 120.0}
+    assert seen == {'scan': (120.0, 600.0), 'hash': (120.0, 300.0)}
 
 
 def test_agent_heartbeat_exits_when_the_pipe_is_closed(monkeypatch):
@@ -285,3 +285,71 @@ def test_agent_writes_no_bytecode(tmp_path):
     proc = subprocess.run([sys.executable, str(code / 'wsl_agent.py'), 'ping'], capture_output=True, text=True)
     assert proc.returncode == 0 and '"ok": true' in proc.stdout
     assert not (code / '__pycache__').exists()
+
+
+# ---- stall rule: a stuck read keeps the heartbeat going, so the bytes read must keep growing
+
+def _script(tmp_path, body):
+    path = tmp_path / 'agent.py'
+    path.write_text(body)
+    return path
+
+
+def test_run_agent_kills_a_helper_whose_progress_does_not_grow(monkeypatch, tmp_path):
+    """The heartbeat goes on (so the idle rule never fires) but 'done' stays at 0: a stuck read()."""
+    script = _script(tmp_path, 'import time\nwhile True:\n    print(\'{"type": "progress", "done": 0, "total": 9}\', '
+                               'flush=True)\n    time.sleep(0.1)\n')
+    monkeypatch.setattr(wsl, 'agent_command', lambda d, a: [sys.executable, str(script)])
+    got = []
+    t0 = time.time()
+    rc = wsl.run_agent('x', ['hash', 'f'], got.append, idle_timeout=30.0, stall_timeout=1.0)
+    assert rc == -1 and time.time() - t0 < 20
+    assert got[-1] == {'type': 'error', 'path': '',
+                       'message': 'the WSL helper stopped reading (no progress for 1 seconds)'}
+
+
+def test_run_agent_stall_message_says_minutes():
+    assert wsl._span(300.0) == '5 minutes' and wsl._span(600.0) == '10 minutes' and wsl._span(60.0) == '1 minute'
+
+
+def test_run_agent_growing_progress_is_not_a_stall(monkeypatch, tmp_path):
+    script = _script(tmp_path, 'import time\nfor i in range(10):\n    print(\'{"type": "progress", "done": %d}\' % i, '
+                               'flush=True)\n    time.sleep(0.3)\n')
+    monkeypatch.setattr(wsl, 'agent_command', lambda d, a: [sys.executable, str(script)])
+    got = []
+    assert wsl.run_agent('x', ['hash', 'f'], got.append, stall_timeout=1.0) == 0  # 3 s long, never 1 s without growth
+    assert len(got) == 10
+
+
+def test_run_agent_scan_files_count_as_progress(monkeypatch, tmp_path):
+    """A scan: the heartbeat carries 'files'; a file or error line is progress too."""
+    script = _script(tmp_path, 'import time\nfor i in range(8):\n    print(\'{"type": "progress", "files": 3}\', '
+                               'flush=True)\n    time.sleep(0.2)\n    if i == 3:\n        print(\'{"type": "file"}\', '
+                               'flush=True)\n')
+    monkeypatch.setattr(wsl, 'agent_command', lambda d, a: [sys.executable, str(script)])
+    got = []
+    assert wsl.run_agent('x', ['scan', 'r'], got.append, stall_timeout=1.2) == 0
+    assert any(x.get('type') == 'file' for x in got)
+    # the same heartbeat without the file line and with no growth is a stall
+    script2 = _script(tmp_path, 'import time\nwhile True:\n    print(\'{"type": "progress", "files": 3}\', '
+                                'flush=True)\n    time.sleep(0.1)\n')
+    monkeypatch.setattr(wsl, 'agent_command', lambda d, a: [sys.executable, str(script2)])
+    got = []
+    assert wsl.run_agent('x', ['scan', 'r'], got.append, stall_timeout=1.0) == -1
+    assert 'no progress' in got[-1]['message']
+
+
+def test_a_stalled_wsl_hash_is_an_error_and_is_not_retried(monkeypatch):
+    from rulz_model_library import hashing
+    calls = []
+
+    def fake(distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None):
+        calls.append(stall_timeout)
+        on_line({'type': 'error', 'path': '', 'message': 'the WSL helper stopped reading (no progress for 5 minutes)'})
+        return -1
+
+    monkeypatch.setattr(wsl, 'run_agent', fake)
+    q = hashing.HashQueue(None, lambda: 'U')
+    assert q._hash_wsl('/x/a.safetensors', 'U') == {
+        'error': 'the WSL helper stopped reading (no progress for 5 minutes)'}
+    assert calls == [300.0]

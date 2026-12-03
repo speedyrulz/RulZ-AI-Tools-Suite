@@ -19,14 +19,16 @@ log = logging.getLogger(__name__)
 
 CHUNK = 8 * 1024 * 1024
 MAX_ERRORS = 30
-WSL_IDLE_TIMEOUT = 120.0  # the agent prints progress every 0.5 s
+WSL_IDLE_TIMEOUT = 120.0  # the agent prints a heartbeat every 0.5 s: silence this long means it is gone
+WSL_STALL_TIMEOUT = 300.0  # the heartbeat comes even when read() is stuck: the bytes read must keep growing
 
 
 class HashQueue:
     def __init__(self, index, distro: Callable[[], str], on_done: Callable[[list[str]], None] | None = None,
-                 on_idle: Callable[[], None] | None = None) -> None:
+                 on_idle: Callable[[], None] | None = None, gen: Callable[[], int] | None = None) -> None:
         self.index = index
         self._distro = distro
+        self._gen = gen or (lambda: 0)  # changes whenever the WSL rows are dropped (a distro change)
         self._on_done = on_done
         self._on_idle = on_idle
         self._lock = threading.Lock()
@@ -88,6 +90,14 @@ class HashQueue:
         self._cancel.set()
         self._gate.set()
 
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait for the worker thread to end (after cancel()). False when it is still running after timeout."""
+        worker = self._worker
+        if worker is None or worker is threading.current_thread():
+            return True
+        worker.join(max(0.0, timeout))
+        return not worker.is_alive()
+
     def close(self) -> None:
         self._closed = True
         self.cancel()
@@ -133,17 +143,18 @@ class HashQueue:
                     self._current = key
                     self._current_done = 0
                     self._cancel.clear()
+                gen = self._gen()  # before the row is read: a later change of distro makes the job's result void
                 row = self.index.get(key)
                 try:
                     if row is not None:
                         with self._lock:
                             self._current_real = (row['side'], row['real_path'])
                             self._pending_real.pop(self._current_real, None)
-                        self._hash_one(row)
+                        self._hash_one(row, gen)
                 except Exception as e:  # one bad file must not stop the queue
                     log.exception('hashing %s failed', key)
                     self._error('%s: %s' % (key, e))
-                    if row is not None:
+                    if row is not None and (row['side'] != 'wsl' or self._gen() == gen):
                         self.index.set_hash_error(row['side'], row['real_path'], str(e))
                 finally:
                     with self._lock:
@@ -161,7 +172,7 @@ class HashQueue:
             except Exception:
                 log.exception('after-hashing hook failed')
 
-    def _hash_one(self, row: dict) -> None:
+    def _hash_one(self, row: dict, gen: int | None = None) -> None:
         side, path, real = row['side'], row['path'], row['real_path']
         log.info('hashing %s', row['key'])
         started = time.monotonic()
@@ -173,7 +184,8 @@ class HashQueue:
             result = self._hash_wsl(path, distro)
         if result is None:  # cancelled
             return
-        if side == 'wsl' and self._distro() != distro:
+        if side == 'wsl' and (self._distro() != distro or (gen is not None and self._gen() != gen)):
+            # the rows of the distro this was hashed in are gone (A -> B -> A counts as a change too)
             log.info('the WSL distro changed while %s was hashed: result dropped', row['key'])
             return
         if 'error' in result:
@@ -237,7 +249,8 @@ class HashQueue:
                 elif t == 'stderr':
                     notes.append('exit %s: %s' % (line.get('code'), line.get('message') or ''))
 
-            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel, idle_timeout=WSL_IDLE_TIMEOUT)
+            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel, idle_timeout=WSL_IDLE_TIMEOUT,
+                               stall_timeout=WSL_STALL_TIMEOUT)
             if self._cancel.is_set():
                 return None
             if result:

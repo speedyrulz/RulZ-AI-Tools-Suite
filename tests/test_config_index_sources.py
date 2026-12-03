@@ -264,3 +264,64 @@ def test_index_side_rows_and_meta(tmp_path):
     assert ix.get_meta('wsl_distro') == 'Debian'
     ix.close()
     assert Index(tmp_path / 'i.sqlite').get_meta('wsl_distro') == 'Debian'
+
+
+def _hash_fixture(tmp_path):
+    ix = Index(tmp_path / 'i.sqlite')
+    s = ix.begin_scan()
+    ix.upsert_file(rec(key='win:C:\\m\\real', real_path='C:\\m\\real'), s)
+    ix.upsert_file(rec(key='win:C:\\m\\link', real_path='C:\\m\\real', is_link=True), s)
+    ix.upsert_file(rec(key='win:C:\\m\\moved', real_path='C:\\m\\real', size=11), s)  # a scan saw a newer size
+    return ix
+
+
+def test_set_hash_is_one_statement_with_returning(tmp_path):
+    from rulz_model_library import index
+    assert index.USE_RETURNING  # SQLite here is newer than 3.35
+    ix = _hash_fixture(tmp_path)
+    statements = []
+    ix._conn().set_trace_callback(statements.append)
+    keys = ix.set_hash('win', 'C:\\m\\real', 'a' * 64, 10, 100.0)
+    assert sorted(keys) == ['win:C:\\m\\link', 'win:C:\\m\\real']
+    updates = [x for x in statements if x.startswith('UPDATE files')]
+    assert len(updates) == 1 and 'RETURNING key' in updates[0]
+    assert not any(x.startswith('SELECT key') for x in statements)  # no separate SELECT that could disagree
+    assert ix.get('win:C:\\m\\moved')['sha256'] is None
+    ix.close()
+
+
+def test_set_hash_falls_back_to_one_immediate_transaction(tmp_path, monkeypatch):
+    from rulz_model_library import index
+    monkeypatch.setattr(index, 'USE_RETURNING', False)  # SQLite older than 3.35
+    ix = _hash_fixture(tmp_path)
+    statements = []
+    ix._conn().set_trace_callback(statements.append)
+    keys = ix.set_hash('win', 'C:\\m\\real', 'a' * 64, 10, 100.0)
+    assert sorted(keys) == ['win:C:\\m\\link', 'win:C:\\m\\real']
+    assert statements[0] == 'BEGIN IMMEDIATE' and 'COMMIT' in statements[-1]
+    assert ix.get('win:C:\\m\\real')['hash_state'] == 'done' and ix.get('win:C:\\m\\moved')['sha256'] is None
+    assert ix.set_hash('win', 'C:\\m\\nothing', 'b' * 64, 10, 100.0) == []
+    ix.close()
+
+
+def test_set_hash_returns_exactly_the_rows_it_updated_under_concurrent_scans(tmp_path):
+    ix = Index(tmp_path / 'i.sqlite')
+    ix.upsert_file(rec(key='win:C:\\m\\real', real_path='C:\\m\\real'), ix.begin_scan())
+    stop = threading.Event()
+
+    def scanner():
+        n = 0
+        while not stop.is_set():
+            n += 1
+            ix.upsert_file(rec(key='win:C:\\m\\real', real_path='C:\\m\\real', mtime=100.0 + (n % 2) * 50), n)
+
+    t = threading.Thread(target=scanner)
+    t.start()
+    try:
+        for _ in range(100):
+            keys = ix.set_hash('win', 'C:\\m\\real', 'a' * 64, 10, 100.0)
+            assert keys in ([], ['win:C:\\m\\real'])
+    finally:
+        stop.set()
+        t.join()
+    ix.close()

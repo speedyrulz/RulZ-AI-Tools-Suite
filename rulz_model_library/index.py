@@ -33,6 +33,7 @@ JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
 MTIME_TOLERANCE = 0.002
 HASH_MTIME_TOLERANCE = 1e-3
+USE_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)  # UPDATE ... RETURNING
 FILE_COLUMNS = ('key', 'side', 'path', 'name', 'folder', 'root_id', 'root_label', 'rel', 'size', 'mtime', 'format',
                 'kind', 'base_model', 'meta', 'tensors', 'header_ok', 'error', 'is_link', 'real_path', 'sig', 'hf')
 
@@ -226,18 +227,41 @@ class Index:
         conn = self._conn()
         where = "side=? AND real_path=? AND size=? AND ABS(mtime-?) < ?"
         args = (side, real_path, size, mtime, HASH_MTIME_TOLERANCE)
-        keys = [r['key'] for r in conn.execute('SELECT key FROM files WHERE ' + where, args)]
-        total = int(conn.execute('SELECT COUNT(*) AS n FROM files WHERE side=? AND real_path=?',
-                                 (side, real_path)).fetchone()['n'])
+        update = ("UPDATE files SET sha256=?, hash_state='done', hash_error=NULL, sha_size=?, sha_mtime=? WHERE "
+                  + where)
+        values = (sha256, size, mtime) + args
+        if USE_RETURNING:
+            # One statement: the keys returned are exactly the rows that took the hash, even when a scan updates
+            # a row at the same moment (a SELECT first and an UPDATE after could disagree).
+            try:
+                keys = [r['key'] for r in conn.execute(update + ' RETURNING key', values).fetchall()]
+                total = self._count_real(conn, side, real_path)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        else:  # SQLite older than 3.35: the same, as one transaction that takes the write lock first
+            conn.execute('BEGIN IMMEDIATE')
+            try:
+                keys = [r['key'] for r in conn.execute('SELECT key FROM files WHERE ' + where, args)]
+                if keys:
+                    conn.execute(update, values)
+                total = self._count_real(conn, side, real_path)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
         if len(keys) < total:
             log.info('hash of %s was made at an older size or time than %d of its rows now have: left alone',
                      real_path, total - len(keys))
         if keys:
-            conn.execute("UPDATE files SET sha256=?, hash_state='done', hash_error=NULL, sha_size=?, sha_mtime=? "
-                         "WHERE " + where, (sha256, size, mtime) + args)
-            conn.commit()
             self._bump()
         return keys
+
+    @staticmethod
+    def _count_real(conn: sqlite3.Connection, side: str, real_path: str) -> int:
+        return int(conn.execute('SELECT COUNT(*) AS n FROM files WHERE side=? AND real_path=?',
+                                (side, real_path)).fetchone()['n'])
 
     def set_hash_error(self, side: str, real_path: str, message: str) -> None:
         conn = self._conn()
