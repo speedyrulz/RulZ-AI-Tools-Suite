@@ -29,6 +29,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | --- | --- | --- | --- |
 | [RulZ AI Trainer](apps/RulzTrainer) | AI Training | Trains LoRAs for image and video models (Krea 2, Qwen-Image, FLUX, Z-Image, Wan 2.2, LTX and more) with a guided WebUI, on your GPU or on rented vast.ai GPUs | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulzTrainer) |
 | [RulZ Music Trainer](apps/rulz-music-trainer) | AI Training | Trains music LoRAs (ACE-Step 1.5 and Stable Audio 3) and plays every sample it makes | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Music-Trainer) |
+| [RulZ LLM Trainer](apps/rulz-llm-trainer) | AI Training | Trains LoRA adapters for local language models on one 16 GB card, including long sessions from RulZ LLM Suite, and exports them as GGUF | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Trainer) |
 | [RulZ AI Trainer Optimizer](apps/RulZ-AI-Trainer-Optimizer) | AI Training | Suggests starting settings for a character LoRA, reads finished runs and suggests fixes. Needs no GPU | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Trainer-Optimizer) |
 | [Rulz Training Captioner](apps/Rulz-Training-Captioner) | AI Training | Writes captions for training images with a vision model on your GPUs or a rented one | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captioner) |
 | [RulZ Image Preparer](apps/RulZ-Image-Preparer) | AI Training | Cleans up training images (noise, JPEG damage, dark shadows) and crops them to what you describe | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Preparer) |
@@ -66,8 +67,8 @@ npm test
 npm run build:win    # installer in dist/
 ```
 
-Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `trainer-optimizer-v`,
-`training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
+Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
+`trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
 `image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
 `comfyui-launcher-v`, `model-merger-v`, `coding-agent-android-v` or `writer-android-v`, then the version. The
 launcher itself uses plain `v<version>` tags.

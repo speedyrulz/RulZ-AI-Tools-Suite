@@ -1,0 +1,322 @@
+"""Training checkpoints: `<job dir>/checkpoints/step-N/` (M1 contract 4.4). They hold what an exact resume needs and
+are never the export format (rsLoRA folding is export-only: rulzllm.model.peft_io.save_peft).
+
+    lora.safetensors     LoraSet.raw_state(): the factors as trained ("<module>.lora_A" / ".lora_B", fp32, unfolded)
+    lora_config.json     LoraSet.config() plus what rebuilding the adapters without the model needs: the module kind
+                         (linear / embedding), peft_exclude (written as PEFT's exclude_modules) and the ModelInfo
+    optimizer.pt         {"optimizer": AdamW state_dict, "scheduler": LambdaLR state_dict}
+    rng.pt               python, numpy, torch CPU and every CUDA device's generator state
+    trainer_state.json   step, epoch, index in the epoch's step plan, kept blocks, data fingerprint, training_hash,
+                         losses and held-out history, versions; written LAST, so its presence marks a complete folder
+
+A checkpoint is written into `checkpoints/.tmp-step-N-<pid>-<hex>/` and renamed to `step-N` only when every file is
+there, so a crash or a full disk during a save leaves the previous checkpoints and never a torn one. Every file loads
+with `torch.load(weights_only=True)` or as JSON / safetensors: nothing in a checkpoint runs code when it is read.
+
+    path = save(job_dir, step, lora_set=..., info=..., optimizer=..., scheduler=..., state={...}, keep=3)
+    ckpt = latest(job_dir)                      # newest complete step-N folder, or None
+    restore(ckpt, lora_set=..., optimizer=..., scheduler=...); restore_rng(ckpt)
+    lora_set, info = lora_from_checkpoint(ckpt) # for the export: no model weights needed
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import os
+import random
+import re
+import shutil
+import time
+import uuid
+from pathlib import Path
+
+import torch
+from safetensors.torch import load_file, save_file
+
+log = logging.getLogger("rulzllm")
+
+FORMAT = "rulzllm-checkpoint-1"
+DIR = "checkpoints"
+LORA_FILE = "lora.safetensors"
+LORA_CONFIG_FILE = "lora_config.json"
+OPTIMIZER_FILE = "optimizer.pt"
+RNG_FILE = "rng.pt"
+STATE_FILE = "trainer_state.json"
+FILES = (LORA_FILE, LORA_CONFIG_FILE, OPTIMIZER_FILE, RNG_FILE, STATE_FILE)
+STEP_RE = re.compile(r"step-(\d+)")
+TMP_PREFIX = ".tmp-step-"
+RENAME_TRIES = 6  # on Windows a reader (the WebUI's poll, a virus scan) can briefly lock a folder
+
+
+class CheckpointError(RuntimeError):
+    """A checkpoint that is missing, incomplete or does not match what it is restored into."""
+
+
+# ------------------------------------------------------------------------------------------------ finding them
+def checkpoints_dir(job_dir) -> Path:
+    return Path(job_dir) / DIR
+
+
+def step_dir(job_dir, step: int) -> Path:
+    return checkpoints_dir(job_dir) / f"step-{int(step)}"
+
+
+def is_complete(path) -> bool:
+    """Every checkpoint file is there (trainer_state.json is written last, so a folder renamed into place always is;
+    this also refuses a folder someone emptied or a copy that was cut short)."""
+    p = Path(path)
+    return p.is_dir() and all((p / f).is_file() for f in FILES)
+
+
+def list_steps(job_dir, *, complete_only: bool = True) -> list[int]:
+    """Step numbers of the `step-N` folders, ascending (only complete ones unless `complete_only` is False)."""
+    root = checkpoints_dir(job_dir)
+    if not root.is_dir():
+        return []
+    out = []
+    for p in root.iterdir():
+        m = STEP_RE.fullmatch(p.name)
+        if m and p.is_dir() and (not complete_only or is_complete(p)):
+            out.append(int(m.group(1)))
+    return sorted(out)
+
+
+def latest(job_dir) -> Path | None:
+    """The newest complete checkpoint folder, or None."""
+    steps = list_steps(job_dir)
+    return step_dir(job_dir, steps[-1]) if steps else None
+
+
+# ------------------------------------------------------------------------------------------------ rng
+def rng_state() -> dict:
+    """Every random generator the run could draw from, as tensors and plain numbers (weights_only-loadable): python's
+    Mersenne Twister, numpy's, torch's CPU generator and every CUDA device's."""
+    version, internal, gauss = random.getstate()
+    out = {"python": {"version": int(version), "state": torch.tensor(internal, dtype=torch.int64),
+                      "gauss": gauss}, "torch": torch.get_rng_state(), "cuda": []}
+    try:
+        import numpy as np
+
+        name, keys, pos, has_gauss, cached = np.random.get_state()
+        out["numpy"] = {"name": str(name), "keys": torch.from_numpy(keys.astype("int64")), "pos": int(pos),
+                        "has_gauss": int(has_gauss), "cached": float(cached)}
+    except ImportError:
+        out["numpy"] = None
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        out["cuda"] = list(torch.cuda.get_rng_state_all())
+    return out
+
+
+def set_rng_state(state: dict) -> None:
+    """The inverse of rng_state(). CUDA states are restored when this process has as many devices (a resume on a
+    machine with fewer visible cards restores the ones it has and says so)."""
+    py = state["python"]
+    random.setstate((py["version"], tuple(int(x) for x in py["state"].tolist()), py["gauss"]))
+    torch.set_rng_state(state["torch"])
+    npst = state.get("numpy")
+    if npst is not None:
+        try:
+            import numpy as np
+
+            np.random.set_state((npst["name"], npst["keys"].numpy().astype(np.uint32), npst["pos"],
+                                 npst["has_gauss"], npst["cached"]))
+        except ImportError:
+            pass
+    cuda = state.get("cuda") or []
+    if cuda and torch.cuda.is_available():
+        n = torch.cuda.device_count()
+        if n < len(cuda):
+            log.warning("The checkpoint has %d CUDA generator states, this process sees %d devices: restoring %d",
+                        len(cuda), n, n)
+        for i, s in enumerate(cuda[:n]):
+            torch.cuda.set_rng_state(s, i)
+
+
+def restore_rng(ckpt) -> None:
+    set_rng_state(torch.load(Path(ckpt) / RNG_FILE, weights_only=True, map_location="cpu"))
+
+
+# ------------------------------------------------------------------------------------------------ saving
+def _lora_config(lora_set, info) -> dict:
+    """LoraSet.config() plus what lora_from_checkpoint needs to rebuild the adapters without the model."""
+    from rulzllm.model.lora import LoraEmbedding
+
+    d = dict(lora_set.config())
+    d["kinds"] = {n: ("embedding" if isinstance(m, LoraEmbedding) else "linear") for n, m in lora_set.layers.items()}
+    d["peft_exclude"] = list(lora_set.peft_exclude)
+    d["model_info"] = dataclasses.asdict(info) if dataclasses.is_dataclass(info) else dict(vars(info))
+    return d
+
+
+def _write_json(path: Path, data) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, default=str)
+        f.write("\n")
+
+
+def _rename(src: Path, dst: Path) -> None:
+    for attempt in range(RENAME_TRIES):
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError:
+            if attempt == RENAME_TRIES - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _sweep_tmp(root: Path) -> None:
+    """Remove temporary checkpoint folders of earlier processes (a save that was killed half way)."""
+    mine = f"-{os.getpid()}-"
+    for p in root.glob(TMP_PREFIX + "*"):
+        if p.is_dir() and mine not in p.name:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dict, keep: int | None = None,
+         rng: dict | None = None) -> Path:
+    """Write `checkpoints/step-<step>/` (see the module docstring) and, with `keep`, prune to the newest `keep`
+    complete checkpoints. A complete `step-<step>` that is already there is kept as it is (the same step saved twice:
+    a STOP or the end of the run on a save_every step) and returned. `state` is the trainer_state.json content; the
+    step, format and time are added here. `rng` (an rng_state() taken earlier) is saved instead of the generators'
+    state now: after an attempted step the generators have moved on, the checkpoint must hold where step `step`
+    left them."""
+    root = checkpoints_dir(job_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    final = step_dir(job_dir, step)
+    if is_complete(final):
+        if keep:
+            prune(job_dir, keep)
+        return final
+    _sweep_tmp(root)
+    tmp = root / f"{TMP_PREFIX}{int(step)}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    tmp.mkdir()
+    try:
+        save_file(lora_set.raw_state(), str(tmp / LORA_FILE), metadata={"format": FORMAT})
+        _write_json(tmp / LORA_CONFIG_FILE, _lora_config(lora_set, info))
+        torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict()}, tmp / OPTIMIZER_FILE)
+        torch.save(rng if rng is not None else rng_state(), tmp / RNG_FILE)
+        _write_json(tmp / STATE_FILE, {"format": FORMAT, **state, "step": int(step), "saved": time.time()})
+        if final.exists():  # an incomplete leftover of the same step (a copy cut short): replaced
+            shutil.rmtree(final)
+        _rename(tmp, final)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    if keep:
+        prune(job_dir, keep)
+    return final
+
+
+def prune(job_dir, keep: int) -> list[Path]:
+    """Delete all but the newest `keep` complete checkpoints (and incomplete step folders older than the newest
+    complete one). Returns the folders removed."""
+    keep = max(1, int(keep))
+    steps = list_steps(job_dir)
+    removed = []
+    for s in steps[:-keep]:
+        p = step_dir(job_dir, s)
+        shutil.rmtree(p, ignore_errors=True)
+        removed.append(p)
+    if steps:
+        for s in list_steps(job_dir, complete_only=False):
+            p = step_dir(job_dir, s)
+            if s < steps[-1] and not is_complete(p):
+                shutil.rmtree(p, ignore_errors=True)
+                removed.append(p)
+    return removed
+
+
+# ------------------------------------------------------------------------------------------------ reading
+def read_state(ckpt) -> dict:
+    """trainer_state.json of a checkpoint folder (refuses an incomplete folder or another format)."""
+    ckpt = Path(ckpt)
+    if not is_complete(ckpt):
+        missing = [f for f in FILES if not (ckpt / f).is_file()]
+        raise CheckpointError(f"checkpoint {ckpt} is incomplete (missing {', '.join(missing)})")
+    with open(ckpt / STATE_FILE, encoding="utf-8") as f:
+        state = json.load(f)
+    if state.get("format") != FORMAT:
+        raise CheckpointError(f"checkpoint {ckpt} has format {state.get('format')!r}, this trainer reads {FORMAT}")
+    return state
+
+
+def update_state(ckpt, **fields) -> dict:
+    """Add or change fields of a complete checkpoint's trainer_state.json, written whole (temporary file, then
+    replaced: the folder never lacks its completeness marker). Returns the new state."""
+    from rulzllm.common.atomic import writing
+
+    ckpt = Path(ckpt)
+    state = read_state(ckpt)
+    state.update(fields)
+    with writing(ckpt / STATE_FILE) as tmp:
+        _write_json(Path(tmp), state)
+    return state
+
+
+def read_lora_config(ckpt) -> dict:
+    with open(Path(ckpt) / LORA_CONFIG_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def restore(ckpt, *, lora_set, optimizer, scheduler) -> dict:
+    """Load a checkpoint into a fresh run: the LoRA factors in place (LoraSet.load_raw; the optimizer's parameters
+    stay the same objects), then the optimizer and scheduler state. The adapters must match the checkpoint's module
+    for module (same targets, ranks and alphas). Returns trainer_state.json. RNG is restored separately and last
+    (restore_rng), after everything that draws from the generators."""
+    ckpt = Path(ckpt)
+    state = read_state(ckpt)
+    saved = read_lora_config(ckpt)
+    own = lora_set.config()
+    for key in ("rank", "alpha", "rslora", "modules", "rank_per_module", "alpha_per_module"):
+        if saved.get(key) != own.get(key):
+            raise CheckpointError(f"checkpoint {ckpt}: LoRA {key} differs from the adapters built for this run")
+    lora_set.load_raw(load_file(str(ckpt / LORA_FILE)))
+    # onto the CPU first: load_state_dict moves the state to its parameters' device (a resume may use another card)
+    opt = torch.load(ckpt / OPTIMIZER_FILE, weights_only=True, map_location="cpu")
+    optimizer.load_state_dict(opt["optimizer"])
+    scheduler.load_state_dict(opt["scheduler"])
+    return state
+
+
+def lora_from_checkpoint(ckpt):
+    """(LoraSet, ModelInfo) rebuilt from a checkpoint alone, for the export (rulzllm.model.peft_io.save_peft): each
+    adapter wraps a weightless stand-in of its base layer (meta device, the shapes read from the factors), so no model
+    weights are read. The factors are the checkpoint's own, on the CPU."""
+    from torch import nn
+
+    from rulzllm.model.load import ModelInfo
+    from rulzllm.model.lora import LoraEmbedding, LoraLinear, LoraSet
+
+    ckpt = Path(ckpt)
+    if not is_complete(ckpt):
+        missing = [f for f in FILES if not (ckpt / f).is_file()]
+        raise CheckpointError(f"checkpoint {ckpt} is incomplete (missing {', '.join(missing)})")
+    cfg = read_lora_config(ckpt)
+    raw = load_file(str(ckpt / LORA_FILE))
+    cpu = torch.device("cpu")
+    ranks, alphas, kinds = cfg.get("rank_per_module") or {}, cfg.get("alpha_per_module") or {}, cfg.get("kinds") or {}
+    layers = {}
+    with torch.random.fork_rng(devices=[]):  # the wrappers' init draws from the global generator: leave it alone
+        for name in cfg["modules"]:
+            a, b = raw.get(f"{name}.lora_A"), raw.get(f"{name}.lora_B")
+            if a is None or b is None:
+                raise CheckpointError(f"checkpoint {ckpt}: {LORA_FILE} has no factors for {name}")
+            rank, alpha = int(ranks.get(name, cfg["rank"])), float(alphas.get(name, cfg["alpha"]))
+            if kinds.get(name) == "embedding":  # A [r, vocab], B [dim, r]
+                base = nn.Embedding(int(a.shape[1]), int(b.shape[0]), device="meta")
+                layers[name] = LoraEmbedding(base, rank, alpha, bool(cfg["rslora"]), device=cpu)
+            else:  # A [r, in], B [out, r]
+                base = nn.Linear(int(a.shape[1]), int(b.shape[0]), bias=False, device="meta")
+                layers[name] = LoraLinear(base, rank, alpha, bool(cfg["rslora"]), device=cpu)
+    lora_set = LoraSet(layers=layers, rank=int(cfg["rank"]), alpha=float(cfg["alpha"]), rslora=bool(cfg["rslora"]),
+                       targets=cfg.get("targets"), exclude=list(cfg.get("exclude") or []),
+                       peft_exclude=list(cfg.get("peft_exclude") or []))
+    try:
+        lora_set.load_raw(raw)
+    except ValueError as e:
+        raise CheckpointError(f"checkpoint {ckpt}: {e}") from e
+    mi = cfg.get("model_info") or {}
+    info = ModelInfo(**{f.name: mi.get(f.name) for f in dataclasses.fields(ModelInfo)})
+    return lora_set, info

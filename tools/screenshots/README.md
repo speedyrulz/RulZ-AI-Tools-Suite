@@ -332,3 +332,30 @@ encoding or sampling job is started, so no GPU work happens. The Train page's ru
 steps come from the Wizard's own recommendation, because the demo run already holds the name `neon-lofi`. The README
 set is the same five files in `apps/rulz-music-trainer/docs/screenshots/`; the gallery is
 `catalog/music-trainer/screenshots/` (via `finalize.py`).
+
+## rulz-llm-trainer (NiceGUI)
+
+```bat
+python -B capture_llm_trainer.py --work R:\llm-trainer --out R:\out\llm-trainer --port 7893
+```
+
+The script itself needs only Playwright (the `chrome` channel, headless, 1600 wide at scale 1) and Chrome; the WebUI is
+started with the app's own venv (`--webui-python` changes it), which has nicegui, torch and PyYAML. `--work` must be a
+new folder. The script makes all the demo content there with the standard library: a finished 75-step run
+`demo-qwen3-8b-chat` (a `status.json` in the trainer's format with loss and held-out curves drawn from random numbers,
+tokens per second about 540, memory 12.6 of 14.8 GiB, placeholder checkpoints, a placeholder PEFT folder and GGUF file,
+a logits check verdict, and a `train.log` in the trainer's line format), a shorter stopped run, and the results of a
+data check (`report.json`), a fit estimate (`plan.json`) and a fit check (`fit.json`) under `output\_checks`, with the
+helper jobs' records in the scratch app folder so the Data and Train pages show them. No dataset, model or real run
+appears, and no training, data check or fit check is started, so no GPU work happens. `RULZLLM_APP_DIR` points the
+WebUI at `--work\app` (the real app folder's settings are never read or written, and the light look the last shot
+switches to is saved there), `APPDATA` at `--work\appdata` (so the Export page's default folder is a made-up LLM Suite
+models folder, not this PC's), and `CUDA_VISIBLE_DEVICES=-1` keeps the WebUI from looking at a GPU. The WebUI starts on
+`--port` (7893) and is stopped with `taskkill /T` at the end.
+
+It writes `01-monitor.png` (the finished run: progress, memory, both loss charts; 1600x1240 so the charts are in it),
+`02-data.png` (the data check's report and histogram), `03-train.png` (the fit estimate and the fit measured on the GPU),
+`04-export.png` (checkpoint picker, PEFT folder, GGUF adapter and logits check) and `05-monitor-light.png` (1600x1240).
+The README set is the same five files in `apps/rulz-llm-trainer/docs/screenshots/`; the gallery is
+`catalog/llm-trainer/screenshots/` (via `finalize.py`), and `python tools/sync_catalog.py llm-trainer` copies the README
+and the pictures it names.

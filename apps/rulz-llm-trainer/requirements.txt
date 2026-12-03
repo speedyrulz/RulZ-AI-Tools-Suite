@@ -1,0 +1,19 @@
+torch>=2.14
+transformers==5.25.1
+peft==0.22.0
+safetensors>=0.8
+accelerate>=1.16
+pyyaml>=6
+numpy
+huggingface_hub>=2.5
+liger-kernel==0.8.5  # Windows: pip install --no-deps (it asks for triton; triton-windows provides it)
+flash-linear-attention==0.6.0
+triton-windows>=3.9; sys_platform == "win32"
+pytest
+# llama.cpp's convert_hf_to_gguf.py / convert_lora_to_gguf.py (GGUF export and the logits check): the Qwen converter
+# imports sentencepiece even for BPE tokenizers (found by the M2 rental check: the base GGUF failed without it)
+sentencepiece
+protobuf
+# the WebUI (python webui.py)
+nicegui>=3
+psutil

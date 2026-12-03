@@ -1,0 +1,315 @@
+"""Data page: the model (for its tokenizer), the data sources and how they are cut, and **Check data**.
+
+Check data runs `python -m rulzllm.prepare <cfg> --out report.json` (the tokenizer only: no weights, no GPU, so it can
+run while another run trains) and shows what the data layer made of the files: rows read, refused by reason, kept,
+cut, dropped, the train / held-out split, how many assistant turns will be trained, and a length histogram with the
+max_tokens line.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from nicegui import ui
+
+from . import runconfig, state
+from .frame import frame, notify_error, notify_ok
+from .jobs import check_dir, tail_lines
+from .theme import button
+from .widgets import bound_fields, card, file_input, folder_input, page_title, show_error
+
+REASON_TEXT = {
+    "bad_tool_call_arguments": "Tool-call arguments are not a JSON object",
+    "over_limit": "Longer than the limit (dropped)", "too_long": "Longer than the limit (dropped)",
+    "not_prefix_stable": "Template is not prefix-stable", "template not prefix-stable": "Template is not prefix-stable",
+}
+MAX_LOG_LINES = 12
+
+
+def progress_lines(text: str, lines: int = MAX_LOG_LINES) -> str:
+    """The progress and error lines of the prepare command's output: everything from the line where it prints the
+    report JSON on is dropped (the report cards show it), then the last `lines` lines are kept."""
+    kept = []
+    for ln in (text or "").splitlines():
+        if ln.startswith("{"):
+            break
+        kept.append(ln)
+    return "\n".join(kept[-lines:])
+
+
+def fmt_int(v: Any) -> str:
+    try:
+        return f"{int(v):,}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def reason_text(key: str) -> str:
+    return REASON_TEXT.get(key) or str(key).replace("_", " ").capitalize()
+
+
+def report_numbers(report: dict | None) -> dict[str, Any]:
+    """The Data page's figures from a `rulzllm.prepare` report (`{settings, sources, total, held_out, fingerprint}`):
+    the counts, the refusals by reason (readable), the assistant-turn and token totals, the length statistics. Missing
+    parts give zeros, so a report from another version still shows."""
+    total = (report or {}).get("total") or {}
+    turns, tokens = total.get("turns") or {}, total.get("tokens") or {}
+    refused = total.get("refused") or {}
+    hist = total.get("histogram") or {}
+    return {
+        "read": int(total.get("read") or 0), "kept": int(total.get("kept") or 0),
+        "refused_total": sum(int(v) for v in refused.values()),
+        "refused": [(reason_text(k), int(v), k) for k, v in sorted(refused.items(), key=lambda kv: -int(kv[1]))],
+        "cut": int(total.get("cut") or 0) + int(total.get("middle_dropped") or 0),
+        "dropped": int(total.get("dropped") or 0),
+        "train": int(total.get("train") or 0), "held_out": int(total.get("held_out") or 0),
+        "turns_total": int(turns.get("total") or 0), "turns_trained": int(turns.get("trained") or 0),
+        "turns_unstable": int(turns.get("not_prefix_stable") or 0), "turns_cut_off": int(turns.get("cut_off") or 0),
+        "tokens_trained": int(tokens.get("trained") or 0), "tokens_total": int(tokens.get("total") or 0),
+        "lengths": total.get("lengths") or {}, "limit": int(hist.get("limit") or 0),
+        "over_limit": int(hist.get("over_limit") or 0),
+        "fingerprint": str((report or {}).get("fingerprint") or ""),
+    }
+
+
+def histogram_options(report: dict | None, palette: dict[str, str]) -> dict:
+    """A bar chart of the whole-row lengths (before any cut) with a dashed line at the max_tokens limit."""
+    hist = ((report or {}).get("total") or {}).get("histogram") or {}
+    buckets = hist.get("buckets") or []
+    limit = hist.get("limit")
+    cats, counts, limit_cat = [], [], None
+    for b in buckets:
+        hi = b.get("to")
+        cats.append(f"{int(hi):,}" if hi is not None else f"over {int(b.get('from') or 0):,}")
+        counts.append(int(b.get("count") or 0))
+        if hi is not None and limit is not None and int(hi) == int(limit):
+            limit_cat = cats[-1]
+    axis = {"axisLine": {"lineStyle": {"color": palette["border"]}}, "axisLabel": {"color": palette["faint"]},
+            "splitLine": {"lineStyle": {"color": palette["border"]}}, "nameTextStyle": {"color": palette["muted"]}}
+    series: dict[str, Any] = {"type": "bar", "data": counts, "itemStyle": {"color": palette["muted"]}}
+    if limit_cat is not None:
+        series["markLine"] = {"silent": True, "symbol": "none",
+                              "lineStyle": {"color": palette["accent"], "type": "dashed", "width": 1.5},
+                              "label": {"color": palette["accent"], "formatter": f"max_tokens {int(limit):,}"},
+                              "data": [{"xAxis": limit_cat}]}
+    return {
+        "animation": False, "backgroundColor": "transparent", "textStyle": {"color": palette["muted"]},
+        "grid": {"left": 44, "right": 16, "top": 24, "bottom": 52},
+        "tooltip": {"trigger": "axis", "backgroundColor": palette["surface"], "borderColor": palette["border"],
+                    "textStyle": {"color": palette["text"]}},
+        "xAxis": {"type": "category", "data": cats, "name": "tokens in the whole row (up to)", "nameLocation": "middle",
+                  "nameGap": 36, **axis, "axisLabel": {"color": palette["faint"], "rotate": 25}},
+        "yAxis": {"type": "value", "name": "rows", **axis},
+        "series": [series],
+    }
+
+
+def fmt_when(path: Path) -> str:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M")
+    except OSError:
+        return ""
+
+
+def metric(label: str, value: str, hint: str = "") -> None:
+    with ui.column().classes("rz-metric gap-0"):
+        ui.label(label).classes("k")
+        ui.label(value).classes("v")
+        if hint:
+            ui.label(hint).classes("rz-hint")
+
+
+def render_report(box: ui.element, report: dict | None, palette: dict[str, str], chart_holder: dict) -> None:
+    """Fill `box` with the report's figures and histogram."""
+    box.clear()
+    n = report_numbers(report)
+    with box:
+        with ui.row().classes("w-full gap-3"):
+            metric("Rows read", fmt_int(n["read"]))
+            metric("Refused", fmt_int(n["refused_total"]))
+            metric("Kept", fmt_int(n["kept"]))
+            metric("Cut", fmt_int(n["cut"]), "ended at the last answer that fits")
+            metric("Dropped", fmt_int(n["dropped"]), "too long to use")
+            metric("Train", fmt_int(n["train"]))
+            metric("Held out", fmt_int(n["held_out"]))
+        if n["refused"]:
+            ui.label("Refused rows, by reason").classes("rz-card-title")
+            for text, count, _key in n["refused"]:
+                ui.label(f"{fmt_int(count)}  {text}").classes("text-sm rz-num")
+        ui.label("Assistant turns").classes("rz-card-title")
+        with ui.row().classes("w-full gap-3"):
+            metric("Trained", fmt_int(n["turns_trained"]), f"of {fmt_int(n['turns_total'])}")
+            metric("Not prefix-stable", fmt_int(n["turns_unstable"]),
+                   "the template renders them differently once later turns follow: left untrained")
+            metric("Cut off", fmt_int(n["turns_cut_off"]), "after the cut")
+            metric("Trained tokens", fmt_int(n["tokens_trained"]), f"of {fmt_int(n['tokens_total'])} in the samples")
+        lengths = n["lengths"]
+        if lengths:
+            ui.label("Sample lengths (tokens): min {}, median {}, 90th percentile {}, max {}; {} row(s) over the limit "
+                     "of {}".format(*(fmt_int(lengths.get(k)) for k in ("min", "median", "p90", "max")),
+                                    fmt_int(n["over_limit"]), fmt_int(n["limit"]))).classes("text-sm rz-num")
+        chart_holder["chart"] = ui.echart(histogram_options(report, palette)).classes("w-full").style("height: 260px")
+        sources = (report or {}).get("sources") or []
+        if len(sources) > 1:
+            ui.label("By source").classes("rz-card-title")
+            for s in sources:
+                ui.label(f"{s.get('file') or s.get('path')} ({s.get('kind')}): read {fmt_int(s.get('read'))}, "
+                         f"kept {fmt_int(s.get('kept'))}, train {fmt_int(s.get('train'))}, "
+                         f"held out {fmt_int(s.get('held_out'))}").classes("text-sm rulz-mono")
+        if n["fingerprint"]:
+            ui.label(f"Data fingerprint {n['fingerprint'][:16]}: a resume refuses a run whose data changed.") \
+                .classes("rz-hint")
+
+
+def show_problem(problem: runconfig.ConfigProblem | None, registry: dict[str, ui.element]) -> bool:
+    """Clear every field's error, then show `problem` next to the field it names (and as a message). True when there
+    was a problem."""
+    for el in registry.values():
+        if hasattr(el, "_props") and "error" in el._props:  # noqa: SLF001
+            show_error(el, None)
+    if problem is None:
+        return False
+    el = registry.get(problem.field) if problem.field else None
+    if el is not None:
+        show_error(el, problem.message)
+    notify_error(problem.message)
+    return True
+
+
+def build() -> None:
+    st = state.get()
+    form = st.form
+    form["output_root"] = str(st.output_root())
+    registry: dict[str, ui.element] = {}
+    holder: dict[str, Any] = {}
+    with frame("data") as look:
+        page_title("Data", "Choose the model and the files to train on, then check what the trainer will make of them.")
+        text, number, select, switch = bound_fields(form, lambda: None, registry)
+
+        with card("Model", "psychology", "Only its tokenizer and chat template are read here; no weights are loaded."):
+            model = folder_input("Model", form.get("model_path", ""), title="Choose the model folder",
+                                 hint="A Hugging Face repo id (Qwen/Qwen3-8B) or a folder with config.json and "
+                                      "the weights.")
+            model.on_value_change(lambda e: form.__setitem__("model_path", e.value))
+            registry["model_path"] = model
+            text("Revision (optional)", "model_revision", "Pin a Hugging Face commit; a resume then refuses another.",
+                 mono=True)
+
+        with card("Data sources", "folder_copy", "Files or folders of sessions (RE), chats, writing or plain text. "
+                                                   "Kind auto reads each file's shape."):
+            @ui.refreshable
+            def source_rows() -> None:
+                sources = form.setdefault("sources", [{"path": "", "kind": "auto"}])
+                for i, src in enumerate(sources):
+                    with ui.row().classes("w-full items-start no-wrap gap-2"):
+                        field = file_input("File or folder", src.get("path", ""), title="Choose a data file or folder")
+                        field.on_value_change(lambda e, s=src: s.__setitem__("path", e.value))
+                        ui.select(runconfig.KIND_CHOICES, label="Kind", value=src.get("kind", "auto"),
+                                  on_change=lambda e, s=src: s.__setitem__("kind", e.value)) \
+                            .props("outlined dense").classes("w-36")
+                        if i == 0:
+                            registry["sources"] = field
+                        ui.button(icon="delete", on_click=lambda _e, idx=i: remove(idx), color=None) \
+                            .props("flat round dense").classes("rz-icon-btn").tooltip("Remove this source")
+
+            def remove(idx: int) -> None:
+                if len(form["sources"]) > 1:
+                    form["sources"].pop(idx)
+                else:
+                    form["sources"] = [{"path": "", "kind": "auto"}]
+                source_rows.refresh()
+
+            def add() -> None:
+                form["sources"].append({"path": "", "kind": "auto"})
+                source_rows.refresh()
+
+            source_rows()
+            button("Add a source", icon="add", on_click=add)
+
+        with card("Length and held-out split", "content_cut"):
+            with ui.row().classes("w-full gap-3 items-start"):
+                with ui.column().classes("w-56"):
+                    number("Longest sample (tokens)", "max_tokens", minimum=256, integer=True,
+                           hint="16384 is what fits a 16 GB card.")
+                with ui.column().classes("w-72"):
+                    select("Longer sessions", "long_sessions", runconfig.LONG_SESSION_CHOICES)
+                with ui.column().classes("w-56"):
+                    number("Hold out one in", "held_out_every", minimum=0, integer=True,
+                           hint="0 holds none out. RE sessions are held out by task, so a task is never split.")
+            text("Held-out ids (optional)", "held_out_ids", "Sample ids to hold out as well, separated by commas.",
+                 mono=True)
+            with ui.expansion("Plain-text windows", icon="notes").classes("w-full"):
+                with ui.row().classes("w-full gap-3"):
+                    with ui.column().classes("w-56"):
+                        number("Window (tokens)", "text_window", minimum=1, integer=True)
+                    with ui.column().classes("w-56"):
+                        number("Overlap (tokens)", "text_overlap", minimum=0, integer=True)
+
+        with card("Check data", "fact_check", "Reads the files with the model's tokenizer; takes a minute or two for "
+                                              "a large export."):
+            with ui.row().classes("items-center gap-3"):
+                check_btn = button("Check data", icon="fact_check", kind="primary")
+                button("Next: Train", icon="arrow_forward", on_click=lambda: ui.navigate.to("/train"))
+            status = ui.label("").classes("text-sm")
+            log_box = ui.element("div").classes("rz-well w-full").style("max-height: 200px; overflow: auto")
+            with log_box:
+                log_label = ui.label("")
+            log_box.set_visibility(False)
+            report_box = ui.column().classes("w-full gap-3")
+
+        def start_check() -> None:
+            form["output_root"] = str(st.output_root())
+            work = check_dir(st.output_root(), "data")
+            text_yaml, problem = runconfig.check_config_text(form, work, llama_cpp_dir=st.settings.effective_llama_cpp_dir())
+            if show_problem(problem, registry):
+                return
+            try:
+                st.prep.start(work, text_yaml)
+            except Exception as e:  # noqa: BLE001
+                notify_error(e)
+                return
+            holder["shown"] = None
+            report_box.clear()
+            notify_ok("Checking the data.")
+            refresh()
+
+        check_btn.on_click(start_check)
+
+        def refresh() -> None:
+            running = st.prep.is_running()
+            check_btn.set_enabled(not running)
+            work = st.prep.current_job_dir()
+            if running:
+                status.set_text("Checking the data...")
+                log_box.set_visibility(True)
+                log_label.set_text(progress_lines(st.prep.tail(400)))
+                return
+            if work is None:
+                status.set_text("")
+                log_box.set_visibility(False)
+                return
+            report = st.prep.result()
+            if report is not None:
+                log_box.set_visibility(False)
+                key = (str(work), (work / "report.json").stat().st_mtime if (work / "report.json").exists() else 0)
+                if holder.get("shown") != key:
+                    holder["shown"] = key
+                    render_report(report_box, report, look.palette, holder)
+                status.set_text("Result of the last check (" + fmt_when(work / "report.json") + "): this is what "
+                                "the trainer makes of the files. Check again after changing the form.")
+            else:
+                last = progress_lines(tail_lines(Path(work) / st.prep.log_name, 400))
+                status.set_text("The data check did not finish." if last else "")
+                log_box.set_visibility(bool(last))
+                log_label.set_text(last)
+
+        def on_look(_light: bool) -> None:
+            chart = holder.get("chart")
+            if chart is not None and st.prep.result() is not None:
+                chart.options.update(histogram_options(st.prep.result(), look.palette))
+                chart.update()
+
+        look.on_change(on_look)
+        refresh()
+        ui.timer(1.0, refresh)

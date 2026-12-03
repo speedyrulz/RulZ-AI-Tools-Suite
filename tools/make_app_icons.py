@@ -78,6 +78,15 @@ APPS = {
     "rulz-trainer": TRAINER_OPTIONS[TRAINER_CHOICE],
     "music-trainer": ("RulZ Music Trainer", "audio-lines", [
         p("M2 10v3", W), p("M6 6v11", W), p("M10 3v18", R), p("M14 8v7", W), p("M18 5v13", W), p("M22 10v3", W)], (0, 0)),
+    # Lucide brain-cog: white brain, red cog.
+    "llm-trainer": ("RulZ LLM Trainer", "brain-cog", [
+        p("M17.598 6.5A3 3 0 1 0 12 5a3 3 0 0 0-5.63-1.446 3 3 0 0 0-.368 1.571 4 4 0 0 0-2.525 5.771", W),
+        p("M17.998 5.125a4 4 0 0 1 2.525 5.771", W), p("M19.505 10.294a4 4 0 0 1-1.5 7.706", W),
+        p("M4.032 17.483A4 4 0 0 0 11.464 20c.18-.311.892-.311 1.072 0a4 4 0 0 0 7.432-2.516", W),
+        p("M4.5 10.291A4 4 0 0 0 6 18", W), p("M6.002 5.125a3 3 0 0 0 .4 1.375", W),
+        circ(12, 12, 3, R), p("m10.852 14.772-.383.923", R), p("m10.852 9.228-.383-.923", R),
+        p("m13.148 14.772.382.924", R), p("m13.531 8.305-.383.923", R), p("m14.772 10.852.923-.383", R),
+        p("m14.772 13.148.923.383", R), p("m9.228 10.852-.923-.383", R), p("m9.228 13.148-.923.383", R)], (0, 0)),
     "image-organizer": ("RulZ Image Organizer", "scan-face", SCAN + [
         p("M8 14s1.5 2 4 2 4-2 4-2", W), p("M9 9h.01", W), p("M15 9h.01", W)], (0, 0)),
     "image-tournament": ("RulZ Image Tournament", "trophy", [
@@ -254,6 +263,8 @@ INSTALL = [
     ("rulz-trainer", "RulzTrainer/assets/icon.png", "png", 256),
     ("music-trainer", "rulz-music-trainer/assets/icon.png", "png", 256),
     ("music-trainer", "rulz-music-trainer/assets/icon.ico", "ico", ICO_SIZES),
+    ("llm-trainer", "rulz-llm-trainer/assets/icon.png", "png", 256),
+    ("llm-trainer", "rulz-llm-trainer/assets/icon.ico", "ico", ICO_SIZES),
     ("image-organizer", "RulZ-Image-Organizer/assets/icon.png", "png", 256),
     ("image-organizer", "RulZ-Image-Organizer/assets/icon.ico", "ico", ICO9),
     ("image-tournament", "RulZ-Image-Tournament/assets/app.png", "png", 256),

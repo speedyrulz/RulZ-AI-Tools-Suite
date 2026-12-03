@@ -1,0 +1,253 @@
+"""The run config: one YAML file, read into dataclasses (M1 contract section 3).
+
+    cfg = load("run.yaml")        # or from_dict({...})
+
+Unknown keys are refused with their dotted name, so a typo never silently falls back to a default. Paths stay
+strings (a Hugging Face repo id is a valid `model.path`). `training_hash(cfg)` covers the keys that change what a
+step computes; resume refuses a checkpoint whose hash differs.
+"""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+BASE_FORMATS = ("bf16", "int8", "4bit")
+SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
+LONG_SESSIONS = ("cut", "drop", "middle")
+SCHEDULES = ("cosine", "linear", "constant")
+LOSSES = ("liger", "chunked")
+
+
+class ConfigError(ValueError):
+    """A config the trainer refuses, with the dotted key in the message."""
+
+
+@dataclass
+class ModelConfig:
+    path: str = ""
+    base_format: str = "int8"
+    prepared_dir: str | None = None
+    revision: str | None = None  # a Hugging Face repo's branch, tag or commit to pin (None = its main branch)
+
+
+@dataclass
+class SourceConfig:
+    path: str = ""
+    kind: str = "auto"
+
+
+@dataclass
+class HeldOutConfig:
+    every: int = 8
+    ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class DataConfig:
+    sources: list[SourceConfig] = field(default_factory=list)
+    max_tokens: int = 16384
+    long_sessions: str = "cut"
+    held_out: HeldOutConfig = field(default_factory=HeldOutConfig)
+    text_window: int = 4096
+    text_overlap: int = 256
+
+
+@dataclass
+class LoraConfig:
+    rank: int = 16
+    alpha: float = 32.0
+    rslora: bool = False
+    targets: Any = "all-linear"  # "all-linear" or a list of module-name suffixes (q_proj, ...)
+    exclude: list[str] = field(default_factory=list)
+
+
+@dataclass
+class TrainConfig:
+    epochs: float = 2.0
+    max_steps: int | None = None
+    tokens_per_step: int = 16384
+    lr: float = 1e-4
+    warmup_steps: int = 10
+    schedule: str = "cosine"
+    weight_decay: float = 0.0
+    max_grad_norm: float = 1.0
+    seed: int = 1234
+    eval_every: int = 25
+    save_every: int = 25
+    keep_checkpoints: int = 3
+
+
+@dataclass
+class MemoryConfig:
+    tile_mlp: int = 2048
+    activation_offload: bool = True
+    keep_blocks: Any = "auto"  # "auto" or an int >= 0
+    block_swap: int = 0
+    loss: str = "liger"
+    ce_chunk: int = 1024
+    vram_limit_gb: float | None = None  # cap on the card's usable memory (GiB); None = what the card has free
+
+
+@dataclass
+class ExportConfig:
+    gguf: bool = True
+    llama_cpp_dir: str | None = None
+    logits_check: bool = True
+
+
+@dataclass
+class RunConfig:
+    name: str = "run"
+    output_dir: str = ""
+    model: ModelConfig = field(default_factory=ModelConfig)
+    data: DataConfig = field(default_factory=DataConfig)
+    lora: LoraConfig = field(default_factory=LoraConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    export: ExportConfig = field(default_factory=ExportConfig)
+
+
+def _build(cls, raw: Any, where: str):
+    """Fill dataclass `cls` from a dict, refusing unknown keys; nested dataclasses and lists of them recurse."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where or 'config'}: expected a mapping, got {type(raw).__name__}")
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    unknown = sorted(set(raw) - set(fields))
+    if unknown:
+        raise ConfigError(f"unknown key {where + '.' if where else ''}{unknown[0]}")
+    kwargs = {}
+    for name, f in fields.items():
+        if name not in raw:
+            continue
+        val, key = raw[name], f"{where}.{name}" if where else name
+        sub = _nested_type(cls, name)
+        if sub is not None:
+            val = _build(sub, val, key)
+        elif name == "sources":
+            if not isinstance(val, list):
+                raise ConfigError(f"{key}: expected a list")
+            val = [_build(SourceConfig, v if isinstance(v, dict) else {"path": v}, f"{key}[{i}]")
+                   for i, v in enumerate(val)]
+        kwargs[name] = val
+    return cls(**kwargs)
+
+
+_NESTED = {
+    (RunConfig, "model"): ModelConfig, (RunConfig, "data"): DataConfig, (RunConfig, "lora"): LoraConfig,
+    (RunConfig, "train"): TrainConfig, (RunConfig, "memory"): MemoryConfig, (RunConfig, "export"): ExportConfig,
+    (DataConfig, "held_out"): HeldOutConfig,
+}
+
+
+def _nested_type(cls, name):
+    return _NESTED.get((cls, name))
+
+
+def _check(cfg: RunConfig) -> None:
+    def need(ok: bool, msg: str) -> None:
+        if not ok:
+            raise ConfigError(msg)
+
+    # name goes into file names (exports): a plain name only, never a path (no / \ : or ..)
+    need(isinstance(cfg.name, str) and bool(NAME_RE.fullmatch(cfg.name)) and ".." not in cfg.name,
+         "name must be 1-64 letters, digits, dot, dash or underscore, starting with a letter or digit")
+    need(bool(cfg.output_dir), "output_dir is required")
+    need(bool(cfg.model.path), "model.path is required")
+    need(cfg.model.base_format in BASE_FORMATS, f"model.base_format must be one of {', '.join(BASE_FORMATS)}")
+    need(cfg.model.revision is None or (isinstance(cfg.model.revision, str) and bool(cfg.model.revision.strip())),
+         "model.revision must be empty or a branch, tag or commit hash in quotes (YAML reads 1234567 as a number)")
+    need(bool(cfg.data.sources), "data.sources needs at least one source")
+    for i, s in enumerate(cfg.data.sources):
+        need(bool(s.path), f"data.sources[{i}].path is required")
+        need(s.kind in SOURCE_KINDS, f"data.sources[{i}].kind must be one of {', '.join(SOURCE_KINDS)}")
+    need(int(cfg.data.max_tokens) >= 256, "data.max_tokens must be at least 256")
+    need(cfg.data.long_sessions in LONG_SESSIONS, f"data.long_sessions must be one of {', '.join(LONG_SESSIONS)}")
+    need(int(cfg.data.held_out.every) >= 0, "data.held_out.every must be 0 (none) or more")
+    need(0 <= int(cfg.data.text_overlap) < int(cfg.data.text_window), "data.text_overlap must be below text_window")
+    need(int(cfg.lora.rank) >= 1, "lora.rank must be at least 1")
+    need(float(cfg.lora.alpha) > 0, "lora.alpha must be positive")
+    need(cfg.lora.targets == "all-linear" or (isinstance(cfg.lora.targets, list) and bool(cfg.lora.targets)),
+         'lora.targets must be "all-linear" or a non-empty list of module names')
+    need(float(cfg.train.epochs) > 0 or bool(cfg.train.max_steps), "train.epochs or train.max_steps must be set")
+    need(cfg.train.max_steps is None or int(cfg.train.max_steps) >= 1, "train.max_steps must be at least 1")
+    need(int(cfg.train.tokens_per_step) >= 1, "train.tokens_per_step must be at least 1")
+    need(float(cfg.train.lr) > 0, "train.lr must be positive")
+    need(cfg.train.schedule in SCHEDULES, f"train.schedule must be one of {', '.join(SCHEDULES)}")
+    need(int(cfg.train.eval_every) >= 0 and int(cfg.train.save_every) >= 0, "eval_every / save_every must be >= 0")
+    need(int(cfg.train.keep_checkpoints) >= 1, "train.keep_checkpoints must be at least 1")
+    need(int(cfg.memory.tile_mlp) >= 0, "memory.tile_mlp must be 0 (off) or more")
+    need(cfg.memory.keep_blocks == "auto" or (isinstance(cfg.memory.keep_blocks, int) and cfg.memory.keep_blocks >= 0),
+         'memory.keep_blocks must be "auto" or a number >= 0')
+    need(int(cfg.memory.block_swap) >= 0, "memory.block_swap must be 0 or more")
+    need(cfg.memory.loss in LOSSES, f"memory.loss must be one of {', '.join(LOSSES)}")
+    need(int(cfg.memory.ce_chunk) >= 1, "memory.ce_chunk must be at least 1")
+    need(cfg.memory.vram_limit_gb is None or float(cfg.memory.vram_limit_gb) >= 2,
+         "memory.vram_limit_gb must be empty or at least 2")
+
+
+def from_dict(raw: dict) -> RunConfig:
+    cfg = _build(RunConfig, raw, "")
+    _check(cfg)
+    return cfg
+
+
+def load(path: str | Path) -> RunConfig:
+    import yaml
+
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return from_dict(raw)
+
+
+def to_dict(cfg: RunConfig) -> dict:
+    return dataclasses.asdict(cfg)
+
+
+# Keys that do not change what a training step computes (where files go, how often things are saved or exported).
+# memory.block_swap / keep_blocks / activation_offload / tile_mlp / vram_limit_gb only change where tensors live and
+# what is recomputed, not what a step computes, so a resume may change them (the out-of-memory advice relies on it).
+# memory.loss (liger vs chunked) and ce_chunk stay in: they change the arithmetic of the loss.
+# model.revision is left out like model.path: a run resolves the hub revision to one commit at its start and records
+# it in the base identity; a resume loads exactly that recorded commit (it does not look a branch up again), so a run
+# whose branch moved on still resumes on its own commit, and a model.revision naming another commit is refused.
+_NOT_TRAINING = {"name", "output_dir", "export", ("train", "eval_every"), ("train", "save_every"),
+                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
+                 ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
+                 ("memory", "tile_mlp"), ("memory", "vram_limit_gb")}
+
+
+def _numbers_as_floats(v):
+    """2 and 2.0 hash the same (a YAML edit must not refuse a resume); booleans stay booleans."""
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, dict):
+        return {k: _numbers_as_floats(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_numbers_as_floats(x) for x in v]
+    return v
+
+
+def training_hash(cfg: RunConfig) -> str:
+    """sha256 of the training-relevant config; a resume with another hash is refused.
+
+    The data files' paths are left out: the data fingerprint (rulzllm.data) already covers their content, so the same
+    data in another folder (copied to a rental, say) resumes, and changed data never does. model.path is left out for
+    the same reason: the trainer's base identity check compares the model's config and weights by sha256."""
+    d = to_dict(cfg)
+    for k in list(d):
+        if k in _NOT_TRAINING:
+            d.pop(k)
+    for sec, key in [x for x in _NOT_TRAINING if isinstance(x, tuple)]:
+        d.get(sec, {}).pop(key, None)
+    d["data"]["sources"] = [{"kind": s["kind"]} for s in d["data"]["sources"]]
+    d = _numbers_as_floats(d)
+    return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode("utf-8")).hexdigest()

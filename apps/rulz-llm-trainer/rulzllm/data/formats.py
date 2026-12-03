@@ -1,0 +1,409 @@
+"""Data sources: find out what a file or folder holds and read its rows as chat conversations (or text documents).
+
+    kind, file = resolve(path, "auto")      # re | chat | sharegpt | alpaca | writing | text
+    src = read_source(path, "auto")         # SourceRead: rows (conversations) or docs (text), refusals by reason
+
+Formats (M1 contract section 4.1, plan section 5.7):
+- `re`: LLM Suite's Reverse Engineering export / the RE kit's `train.jsonl`, rows `{"messages", "tools", "meta"}` in
+  OpenAI chat form (assistant `reasoning_content`, `tool_calls` whose `function.arguments` is a JSON string or object,
+  tool messages with `tool_call_id`). `meta.task` is the task id the held-out split groups by.
+- `writing`: LLM Suite's Writing export folder (or its `train.jsonl`), rows `{messages, meta}`. `pairs.jsonl` and
+  `manifest.json` beside it are counted, not trained (DPO is M6).
+- `chat`: OpenAI `{"messages": [...]}` with optional `tools`; `sharegpt`: `{"conversations": [{"from", "value"}]}`;
+  `alpaca`: `{instruction, input, output}`. A `.json` file holding one JSON array of rows works too.
+- `text`: a `.txt` / `.md` file, or a folder of them (sorted by relative path, hidden files and folders skipped).
+
+`kind: auto` decides from the first rows: ShareGPT and Alpaca by their keys; `messages` rows are `re` when `meta.task`
+is set, `writing` when the folder is a Writing export (a `pairs.jsonl` beside the file, a manifest listing one, or
+`meta.action` in the rows), else `chat`. The RE export folder has a `manifest.json` of its own, so a manifest alone
+does not make a folder a Writing export.
+
+Rows are never trusted: a line that is not JSON, a row without the format's keys or a tool call whose arguments are
+not a JSON object is refused with its reason and counted; nothing here raises for one bad row. A missing source or a
+format that cannot be told raises DataError, because a run on the wrong data must not start.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+KINDS = ("re", "chat", "sharegpt", "alpaca", "writing", "text")
+TEXT_SUFFIXES = (".txt", ".md")
+JSON_SUFFIXES = (".jsonl", ".json")
+DETECT_ROWS = 50  # rows looked at by `kind: auto`
+
+REFUSE_JSON = "not valid JSON"
+REFUSE_NOT_OBJECT = "not a JSON object"
+REFUSE_NO_MESSAGES = "no messages list"
+REFUSE_BAD_MESSAGE = "a message is not an object with a role"
+REFUSE_BAD_TOOLS = "tools is not a list"
+REFUSE_BAD_ARGS = "a tool call's arguments are not a JSON object"  # the RE kit's wording
+REFUSE_SHAREGPT = "not a ShareGPT row (conversations of {from, value})"
+REFUSE_SHAREGPT_ROLE = "unknown ShareGPT role"
+REFUSE_ALPACA = "not an Alpaca row (instruction and output strings)"
+REFUSE_NOT_UTF8 = "not UTF-8 text"
+REFUSE_EMPTY = "empty document"
+
+SHAREGPT_ROLES = {"human": "user", "user": "user", "gpt": "assistant", "assistant": "assistant",
+                  "model": "assistant", "chatgpt": "assistant", "system": "system", "tool": "tool"}
+
+
+class DataError(ValueError):
+    """A data source the trainer cannot use at all (missing, unreadable, format not recognisable)."""
+
+
+@dataclass
+class Row:
+    """One conversation row of a JSONL / JSON source, normalised to OpenAI chat messages."""
+    index: int                 # 1-based line number in a .jsonl file, 1-based element number in a .json array
+    messages: list[dict]       # tool-call arguments already parsed into objects
+    tools: list | None
+    meta: dict
+    task_id: str | None        # RE `meta.task`
+    content_hash: str          # sha256 of the row's canonical JSON (key order and whitespace do not matter)
+
+
+@dataclass
+class TextDoc:
+    """One plain-text document."""
+    index: int                 # position in the source's sorted file list
+    name: str                  # stable name: the file name, or <folder name>/<path inside the folder>
+    path: Path
+    text: str                  # CRLF normalised to LF, so the tokens do not depend on how the file was checked out
+
+
+@dataclass
+class SourceRead:
+    """What one configured source holds: conversation rows or text documents, and the rows refused while reading."""
+    path: Path                 # the path as configured
+    file: Path                 # the file read (train.jsonl inside a folder), or the folder of a text source
+    name: str                  # stable source name for sample ids (file name, not the machine's absolute path)
+    kind: str                  # re | chat | sharegpt | alpaca | writing | text
+    detected: bool             # True when `kind: auto` decided it
+    read: int = 0              # rows (or documents) read, refused ones included
+    rows: list[Row] = field(default_factory=list)
+    docs: list[TextDoc] = field(default_factory=list)
+    refused: Counter = field(default_factory=Counter)
+    extra: dict = field(default_factory=dict)   # writing: pairs / manifest counts
+
+
+# ----------------------------------------------------------------------------------------------- detection
+
+
+def resolve(path: str | Path, kind: str = "auto") -> tuple[str, Path]:
+    """(kind, file to read) for a configured source. A folder means its `train.jsonl` (RE kit data folder, Writing
+    export), else its text files. Raises DataError when the source is missing or its format cannot be told."""
+    p = Path(path)
+    if kind != "auto" and kind not in KINDS:
+        raise DataError(f"{p}: unknown data kind {kind!r} (one of auto, {', '.join(KINDS)})")
+    if not p.exists():
+        raise DataError(f"data source not found: {p}")
+    if kind == "text":
+        if p.is_dir() and not text_files(p):
+            raise DataError(f"{p}: no .txt or .md files in this folder")
+        return "text", p
+    if p.is_dir():
+        train = p / "train.jsonl"
+        if train.is_file():
+            file = train
+        elif kind == "auto" and text_files(p):
+            return "text", p
+        else:
+            raise DataError(f"{p}: this folder has no train.jsonl" + (" and no .txt or .md files" if kind == "auto"
+                                                                       else ""))
+    else:
+        file = p
+        if kind == "auto" and p.suffix.lower() in TEXT_SUFFIXES:
+            return "text", p
+    if kind != "auto":
+        return kind, file
+    if file.suffix.lower() not in JSON_SUFFIXES:
+        raise DataError(f"{file}: cannot tell the format of a {file.suffix or 'extension-less'} file; "
+                        f"set the source's kind")
+    return detect_rows(file), file
+
+
+def detect_rows(file: Path) -> str:
+    """The format of a JSONL / JSON file from its first rows (see the module docstring for the rules)."""
+    rows = []
+    for _, obj, _ in iter_json_rows(file):
+        if isinstance(obj, dict):
+            rows.append(obj)
+            if len(rows) >= DETECT_ROWS:
+                break
+    if not rows:
+        raise DataError(f"{file}: no JSON object rows to detect the format from")
+    if any(isinstance(r.get("conversations"), list) for r in rows):
+        return "sharegpt"
+    if any("instruction" in r and "output" in r for r in rows):
+        return "alpaca"
+    if any(isinstance(r.get("messages"), list) for r in rows):
+        metas = [r.get("meta") for r in rows if isinstance(r.get("meta"), dict)]
+        if any(m.get("task") not in (None, "") for m in metas):
+            return "re"
+        if is_writing_folder(file.parent) or any("action" in m for m in metas):
+            return "writing"
+        return "chat"
+    keys = sorted({k for r in rows[:5] for k in r})[:12]
+    raise DataError(f"{file}: unknown row format (keys {', '.join(keys)}); expected messages, conversations or "
+                    f"instruction/output rows, or set the source's kind")
+
+
+def is_writing_folder(folder: Path) -> bool:
+    """True for an LLM Suite Writing export folder: `pairs.jsonl` beside `train.jsonl`, or a manifest listing it."""
+    if (folder / "pairs.jsonl").is_file():
+        return True
+    manifest = _read_manifest(folder)
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    return isinstance(files, dict) and "pairs.jsonl" in files
+
+
+def _read_manifest(folder: Path) -> dict | None:
+    path = folder / "manifest.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig") or "null")
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def text_files(folder: Path) -> list[Path]:
+    """The .txt / .md files under `folder`, sorted by their path inside it; hidden files and folders are skipped."""
+    found = []
+    for p in folder.rglob("*"):
+        rel = p.relative_to(folder)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if p.is_file() and p.suffix.lower() in TEXT_SUFFIXES:
+            found.append((rel.as_posix(), p))
+    return [p for _, p in sorted(found)]
+
+
+# ----------------------------------------------------------------------------------------------- reading
+
+
+def iter_json_rows(file: Path):
+    """(index, object or None, refusal reason or None) per row. A file whose first character is "[" is one JSON
+    array (index = element number); anything else is JSONL (index = line number, blank lines skipped). Lines are
+    split on "\\n" only: JSON strings may hold U+2028, U+2029 or U+0085 raw (JSON.stringify and json.dumps write
+    them so), and str.splitlines() would cut such a row in two."""
+    text = file.read_text(encoding="utf-8-sig")
+    if text.lstrip().startswith("["):
+        try:
+            items = json.loads(text)
+        except ValueError:
+            yield 1, None, REFUSE_JSON
+            return
+        if not isinstance(items, list):
+            yield 1, None, REFUSE_NOT_OBJECT
+            return
+        for i, obj in enumerate(items, 1):
+            yield i, obj, None
+        return
+    for i, line in enumerate(text.split("\n"), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            yield i, json.loads(line), None
+        except ValueError:
+            yield i, None, REFUSE_JSON
+
+
+def content_hash(obj) -> str:
+    """sha256 of an object's canonical JSON: the same row hashes the same whatever its key order or spacing."""
+    data = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def read_source(path: str | Path, kind: str = "auto") -> SourceRead:
+    """Read one configured source. Rows that cannot be used are counted in `refused` by reason; the rest come back
+    as Rows (chat kinds) or TextDocs (text)."""
+    resolved, file = resolve(path, kind)
+    p = Path(path)
+    if resolved == "text":
+        return _read_text(p, file, detected=kind == "auto")
+    src = SourceRead(path=p, file=file, name=file.name, kind=resolved, detected=kind == "auto")
+    convert = {"sharegpt": sharegpt_row, "alpaca": alpaca_row}.get(resolved, chat_row)
+    for index, obj, err in iter_json_rows(file):
+        src.read += 1
+        if err:
+            src.refused[err] += 1
+            continue
+        if not isinstance(obj, dict):
+            src.refused[REFUSE_NOT_OBJECT] += 1
+            continue
+        out = convert(obj)
+        if isinstance(out, str):
+            src.refused[out] += 1
+            continue
+        messages, tools, meta = out
+        fixed = fix_tool_calls(messages)
+        if isinstance(fixed, str):
+            src.refused[fixed] += 1
+            continue
+        task = meta.get("task") if resolved == "re" else None
+        src.rows.append(Row(index=index, messages=fixed, tools=tools, meta=meta,
+                            task_id=None if task in (None, "") else str(task), content_hash=content_hash(obj)))
+    if resolved == "writing":
+        src.extra = writing_extras(file.parent)
+    return src
+
+
+def _read_text(path: Path, target: Path, *, detected: bool) -> SourceRead:
+    files = text_files(target) if target.is_dir() else [target]
+    src = SourceRead(path=path, file=target, name=target.name, kind="text", detected=detected)
+    for i, f in enumerate(files):
+        src.read += 1
+        name = f"{target.name}/{f.relative_to(target).as_posix()}" if target.is_dir() else f.name
+        try:
+            text = f.read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            src.refused[REFUSE_NOT_UTF8] += 1
+            continue
+        text = text.replace("\r\n", "\n")
+        if not text.strip():
+            src.refused[REFUSE_EMPTY] += 1
+            continue
+        src.docs.append(TextDoc(index=i, name=name, path=f, text=text))
+    return src
+
+
+# ----------------------------------------------------------------------------------------------- row formats
+
+
+def _check_messages(messages) -> list[dict] | str:
+    if not isinstance(messages, list) or not messages:
+        return REFUSE_NO_MESSAGES
+    for m in messages:
+        if not isinstance(m, dict) or not isinstance(m.get("role"), str):
+            return REFUSE_BAD_MESSAGE
+    return messages
+
+
+def _tools(row: dict) -> list | None | str:
+    tools = row.get("tools")
+    if isinstance(tools, str):  # some ShareGPT variants keep the tool list as a JSON string
+        try:
+            tools = json.loads(tools) if tools.strip() else None
+        except ValueError:
+            return REFUSE_BAD_TOOLS
+    if tools in (None, [], ""):
+        return None
+    return tools if isinstance(tools, list) else REFUSE_BAD_TOOLS
+
+
+def chat_row(row: dict) -> tuple[list[dict], list | None, dict] | str:
+    """(messages, tools, meta) of an OpenAI chat row (re, writing, chat), or the refusal reason."""
+    messages = _check_messages(row.get("messages"))
+    if isinstance(messages, str):
+        return messages
+    tools = _tools(row)
+    if isinstance(tools, str):
+        return tools
+    meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+    return messages, tools, meta
+
+
+def sharegpt_row(row: dict) -> tuple[list[dict], list | None, dict] | str:
+    """ShareGPT `{"conversations": [{"from", "value"}]}` (optional top-level `system`, `tools`) as OpenAI messages:
+    human -> user, gpt -> assistant, system -> system."""
+    conv = row.get("conversations")
+    if not isinstance(conv, list) or not conv:
+        return REFUSE_SHAREGPT
+    messages = []
+    if isinstance(row.get("system"), str) and row["system"].strip():
+        messages.append({"role": "system", "content": row["system"]})
+    for turn in conv:
+        if not isinstance(turn, dict) or not isinstance(turn.get("value"), str):
+            return REFUSE_SHAREGPT
+        role = SHAREGPT_ROLES.get(str(turn.get("from", "")).lower())
+        if role is None:
+            return REFUSE_SHAREGPT_ROLE
+        messages.append({"role": role, "content": turn["value"]})
+    tools = _tools(row)
+    if isinstance(tools, str):
+        return tools
+    return messages, tools, row.get("meta") if isinstance(row.get("meta"), dict) else {}
+
+
+def alpaca_row(row: dict) -> tuple[list[dict], list | None, dict] | str:
+    """Alpaca `{instruction, input, output}` (optional `system`) as system? + user + assistant messages; a non-empty
+    `input` follows the instruction after a blank line."""
+    instruction, inp, output = row.get("instruction"), row.get("input", ""), row.get("output")
+    if not isinstance(instruction, str) or not isinstance(output, str) or not isinstance(inp, (str, type(None))):
+        return REFUSE_ALPACA
+    user = instruction if not (inp or "").strip() else f"{instruction}\n\n{inp}"
+    messages = []
+    if isinstance(row.get("system"), str) and row["system"].strip():
+        messages.append({"role": "system", "content": row["system"]})
+    messages += [{"role": "user", "content": user}, {"role": "assistant", "content": output}]
+    return messages, None, row.get("meta") if isinstance(row.get("meta"), dict) else {}
+
+
+def fix_tool_calls(messages: list[dict]) -> list[dict] | str:
+    """Messages as llama-server hands them to the chat template: tool-call arguments that are JSON strings (the API
+    form the exports keep) parsed into objects, because Qwen-family templates iterate them and fail on a string.
+    An empty string becomes {} (the RE kit's rule); arguments that are missing, not JSON, or JSON but not an object
+    refuse the row. The input is not modified."""
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls")
+        if not calls:
+            out.append(m)
+            continue
+        if not isinstance(calls, list):
+            return REFUSE_BAD_ARGS
+        fixed = []
+        for c in calls:
+            if not isinstance(c, dict):
+                return REFUSE_BAD_ARGS
+            nested = isinstance(c.get("function"), dict)
+            fn = c["function"] if nested else c
+            args = _parse_args(fn.get("arguments"))
+            if args is None:
+                return REFUSE_BAD_ARGS
+            fn = {**fn, "arguments": args}
+            fixed.append({**c, "function": fn} if nested else fn)
+        out.append({**m, "tool_calls": fixed})
+    return out
+
+
+def _parse_args(args) -> dict | None:
+    if isinstance(args, dict):
+        return args
+    if isinstance(args, str):
+        if not args.strip():
+            return {}
+        try:
+            parsed = json.loads(args)
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+def writing_extras(folder: Path) -> dict:
+    """Counts of a Writing export's `pairs.jsonl` (rows with prompt, chosen and rejected; others counted as invalid)
+    and the main fields of its `manifest.json`. Pairs are read for the report only; DPO training is M6."""
+    out: dict = {}
+    pairs = folder / "pairs.jsonl"
+    if pairs.is_file():
+        good = bad = 0
+        for _, obj, err in iter_json_rows(pairs):
+            if not err and isinstance(obj, dict) and all(k in obj for k in ("prompt", "chosen", "rejected")):
+                good += 1
+            else:
+                bad += 1
+        out["pairs"] = good
+        out["pairs_invalid"] = bad
+    manifest = _read_manifest(folder)
+    if manifest is not None:
+        out["manifest"] = {k: manifest[k] for k in ("format", "project", "created", "files", "dropped")
+                           if k in manifest}
+    return out

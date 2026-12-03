@@ -1,0 +1,66 @@
+[
+  {
+    "file": "rulzllm/common/quant.py",
+    "source": "apps/RulzTrainer/rulztrainer/quant.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "7e9343dd7d9a10ee23e11144ee09b75bcd773e33d0d95df6d4ff4d96ce199831",
+    "note": "sha256 with line endings normalised to LF"
+  },
+  {
+    "file": "rulzllm/common/lora.py",
+    "source": "apps/RulzTrainer/rulztrainer/lora.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "b62ba0ee0a06733d0633d6cf01432ee77bf44f694ea82b7f5f035c8afe71c529",
+    "note": "sha256 with line endings normalised to LF"
+  },
+  {
+    "file": "rulzllm/common/checkpointing.py",
+    "source": "apps/RulzTrainer/rulztrainer/checkpointing.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "75f4aff4243e9ed26ca2ee061b55a4a0d25e590c3c15cbaeaabf285c6d185dfb",
+    "note": "sha256 with line endings normalised to LF"
+  },
+  {
+    "file": "rulzllm/common/actoffload.py",
+    "source": "apps/RulzTrainer/rulztrainer/actoffload.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "e78ef6f44c0977041b9a663a42ec04b4c2e66ce0ee4f7999922cc98d5c381c18",
+    "note": "sha256 with line endings normalised to LF"
+  },
+  {
+    "file": "rulzllm/common/multigpu.py",
+    "source": "apps/RulzTrainer/rulztrainer/multigpu.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "0dd74d1993a105d8509d4e4207056d4cafea001acd5493eb31dd4e9703c57bb6",
+    "note": "sha256 with line endings normalised to LF"
+  },
+  {
+    "file": "rulzllm/common/blockswap.py",
+    "source": "apps/RulzTrainer/rulztrainer/blockswap.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "b2b224d28d81430fc7878c90fc91f80f084f86b58e15fcb122961da99b832399",
+    "note": "sha256 with line endings normalised to LF"
+  },
+  {
+    "file": "rulzllm/common/atomic.py",
+    "source": "apps/RulzTrainer/rulztrainer/atomic.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "b65757c9b01e011baff6491be5050287af0b0c38d01c51ffa5869cfcc44ea948",
+    "note": "sha256 with line endings normalised to LF"
+  },
+  {
+    "file": "rulzllm/common/oom_recovery.py",
+    "source": "apps/RulzTrainer/rulztrainer/oom_recovery.py",
+    "source_version": "4.33.0",
+    "status": "same",
+    "source_sha256": "af820a75e8136b52ec63dbece2b88c3b407ff424141ed5f18a5644ab2c151594",
+    "note": "sha256 with line endings normalised to LF"
+  }
+]

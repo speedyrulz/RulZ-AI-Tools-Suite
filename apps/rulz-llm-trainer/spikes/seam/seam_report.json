@@ -1,0 +1,6062 @@
+{
+ "versions": {
+  "torch": "2.14.1+cu130",
+  "transformers": "5.25.1"
+ },
+ "qwen3": {
+  "repo": "Qwen/Qwen3-8B",
+  "causal_lm": "Qwen3ForCausalLM",
+  "decoder": "Qwen3Model",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 4,
+  "layer_types_tiny": [
+   "full_attention",
+   "full_attention",
+   "full_attention",
+   "full_attention"
+  ],
+  "tail": [
+   "norm: Qwen3RMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "full_attention": {
+    "first_layer": 0,
+    "class": "Qwen3DecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Qwen3Attention",
+     "mlp: Qwen3MLP",
+     "input_layernorm: Qwen3RMSNorm",
+     "post_attention_layernorm: Qwen3RMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "eager",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "Qwen3RMSNorm",
+     "RMSNorm"
+    ],
+    [
+     "SiLUActivation",
+     "SiLU"
+    ]
+   ],
+   "kernelizable_funcs": [
+    "rotary_pos_emb"
+   ]
+  },
+  "resolved_kernel_functions": {
+   "apply_rotary_pos_emb": "transformers.models.qwen3.modeling_qwen3.apply_rotary_pos_emb (no package fallback)"
+  },
+  "keys_to_ignore_on_load_unexpected": null,
+  "no_split_modules": [
+   "Qwen3DecoderLayer"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "attention_mask",
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 47
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad"
+   ],
+   "offload_packed_count": 4,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 36,
+   "hidden_size": 4096,
+   "vocab_size": 151936,
+   "by_type": {
+    "full_attention": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        4096
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        1024,
+        4096
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        1024,
+        4096
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        4096,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        12288,
+        4096
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        12288,
+        4096
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        4096,
+        12288
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        128
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        128
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        4096
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        4096
+       ]
+      ]
+     ]
+    }
+   },
+   "layer_type_counts": {
+    "full_attention": 36
+   },
+   "total_params_b": 8.191
+  }
+ },
+ "gemma4": {
+  "repo": "google/gemma-4-31B",
+  "causal_lm": "Gemma4ForCausalLM",
+  "decoder": "Gemma4TextModel",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 4,
+  "layer_types_tiny": [
+   "sliding_attention",
+   "sliding_attention",
+   "sliding_attention",
+   "full_attention"
+  ],
+  "tail": [
+   "norm: Gemma4RMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "sliding_attention": {
+    "first_layer": 0,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm"
+    ]
+   },
+   "full_attention": {
+    "first_layer": 3,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "grouped_mm",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "GELUTanh",
+     "GeluTanh"
+    ]
+   ],
+   "kernelizable_funcs": []
+  },
+  "resolved_kernel_functions": {},
+  "keys_to_ignore_on_load_unexpected": null,
+  "no_split_modules": [
+   "Gemma4TextDecoderLayer",
+   "Gemma4VisionEncoderLayer",
+   "Gemma4VisionPatchEmbedder",
+   "Gemma4AudioLayer"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 53
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad"
+   ],
+   "offload_packed_count": 4,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 60,
+   "hidden_size": 5376,
+   "vocab_size": 262144,
+   "by_type": {
+    "sliding_attention/none": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        8192,
+        5376
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        4096,
+        5376
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        4096,
+        5376
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        5376,
+        8192
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        5376,
+        21504
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ]
+     ]
+    },
+    "full_attention/none": {
+     "first_layer": 5,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        16384,
+        5376
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        2048,
+        5376
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        5376,
+        16384
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        5376,
+        21504
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ]
+     ]
+    },
+    "sliding_attention/store": {
+     "first_layer": 58,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        8192,
+        5376
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        4096,
+        5376
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        4096,
+        5376
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        5376,
+        8192
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        5376,
+        21504
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ]
+     ]
+    },
+    "full_attention/store": {
+     "first_layer": 59,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        16384,
+        5376
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        2048,
+        5376
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        5376,
+        16384
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        21504,
+        5376
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        5376,
+        21504
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        5376
+       ]
+      ]
+     ]
+    }
+   },
+   "layer_type_counts": {
+    "full_attention": 10,
+    "sliding_attention": 50
+   },
+   "total_params_b": 30.697
+  },
+  "kv_sharing_dict_lifetime": {
+   "alive_after_forward": true,
+   "stored_keys": [
+    "full_attention",
+    "sliding_attention"
+   ],
+   "alive_after_backward": false
+  }
+ },
+ "gemma4_unified": {
+  "repo": "google/gemma-4-12B",
+  "causal_lm": "Gemma4UnifiedForCausalLM",
+  "decoder": "Gemma4UnifiedTextModel",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 4,
+  "layer_types_tiny": [
+   "sliding_attention",
+   "sliding_attention",
+   "sliding_attention",
+   "full_attention"
+  ],
+  "tail": [
+   "norm: Gemma4UnifiedRMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "sliding_attention": {
+    "first_layer": 0,
+    "class": "Gemma4UnifiedTextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4UnifiedTextAttention",
+     "mlp: Gemma4UnifiedTextMLP",
+     "input_layernorm: Gemma4UnifiedRMSNorm",
+     "post_attention_layernorm: Gemma4UnifiedRMSNorm",
+     "pre_feedforward_layernorm: Gemma4UnifiedRMSNorm",
+     "post_feedforward_layernorm: Gemma4UnifiedRMSNorm"
+    ]
+   },
+   "full_attention": {
+    "first_layer": 3,
+    "class": "Gemma4UnifiedTextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4UnifiedTextAttention",
+     "mlp: Gemma4UnifiedTextMLP",
+     "input_layernorm: Gemma4UnifiedRMSNorm",
+     "post_attention_layernorm: Gemma4UnifiedRMSNorm",
+     "pre_feedforward_layernorm: Gemma4UnifiedRMSNorm",
+     "post_feedforward_layernorm: Gemma4UnifiedRMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "eager",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "GELUTanh",
+     "GeluTanh"
+    ]
+   ],
+   "kernelizable_funcs": []
+  },
+  "resolved_kernel_functions": {},
+  "keys_to_ignore_on_load_unexpected": null,
+  "no_split_modules": [
+   "Gemma4UnifiedTextDecoderLayer"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 53
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad"
+   ],
+   "offload_packed_count": 4,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 48,
+   "hidden_size": 3840,
+   "vocab_size": 262144,
+   "by_type": {
+    "sliding_attention/none": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        3840
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        2048,
+        3840
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        2048,
+        3840
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        3840,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        3840,
+        15360
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ]
+     ]
+    },
+    "full_attention/none": {
+     "first_layer": 5,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        8192,
+        3840
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        512,
+        3840
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        3840,
+        8192
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        3840,
+        15360
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ]
+     ]
+    },
+    "sliding_attention/store": {
+     "first_layer": 46,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        3840
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        2048,
+        3840
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        2048,
+        3840
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        3840,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        3840,
+        15360
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ]
+     ]
+    },
+    "full_attention/store": {
+     "first_layer": 47,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        8192,
+        3840
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        512,
+        3840
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        3840,
+        8192
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        15360,
+        3840
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        3840,
+        15360
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        3840
+       ]
+      ]
+     ]
+    }
+   },
+   "layer_type_counts": {
+    "full_attention": 8,
+    "sliding_attention": 40
+   },
+   "total_params_b": 11.907
+  },
+  "kv_sharing_dict_lifetime": {
+   "alive_after_forward": true,
+   "stored_keys": [
+    "full_attention",
+    "sliding_attention"
+   ],
+   "alive_after_backward": false
+  }
+ },
+ "gemma4_e2b": {
+  "repo": "google/gemma-4-E2B",
+  "causal_lm": "Gemma4ForCausalLM",
+  "decoder": "Gemma4TextModel",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 6,
+  "layer_types_tiny": [
+   "sliding_attention",
+   "sliding_attention",
+   "full_attention",
+   "sliding_attention",
+   "sliding_attention",
+   "full_attention"
+  ],
+  "tail": [
+   "norm: Gemma4RMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "sliding_attention/none": {
+    "first_layer": 0,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "per_layer_input_gate",
+      [
+       16,
+       64
+      ]
+     ],
+     [
+      "per_layer_projection",
+      [
+       64,
+       16
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm",
+     "act_fn: GELUTanh",
+     "per_layer_input_gate: Linear",
+     "per_layer_projection: Linear",
+     "post_per_layer_input_norm: Gemma4RMSNorm"
+    ]
+   },
+   "full_attention/store": {
+    "first_layer": 2,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "per_layer_input_gate",
+      [
+       16,
+       64
+      ]
+     ],
+     [
+      "per_layer_projection",
+      [
+       64,
+       16
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm",
+     "act_fn: GELUTanh",
+     "per_layer_input_gate: Linear",
+     "per_layer_projection: Linear",
+     "post_per_layer_input_norm: Gemma4RMSNorm"
+    ]
+   },
+   "sliding_attention/store": {
+    "first_layer": 3,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "per_layer_input_gate",
+      [
+       16,
+       64
+      ]
+     ],
+     [
+      "per_layer_projection",
+      [
+       64,
+       16
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm",
+     "act_fn: GELUTanh",
+     "per_layer_input_gate: Linear",
+     "per_layer_projection: Linear",
+     "post_per_layer_input_norm: Gemma4RMSNorm"
+    ]
+   },
+   "sliding_attention/reuse": {
+    "first_layer": 4,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       256,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       256,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       256
+      ]
+     ],
+     [
+      "per_layer_input_gate",
+      [
+       16,
+       64
+      ]
+     ],
+     [
+      "per_layer_projection",
+      [
+       64,
+       16
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm",
+     "act_fn: GELUTanh",
+     "per_layer_input_gate: Linear",
+     "per_layer_projection: Linear",
+     "post_per_layer_input_norm: Gemma4RMSNorm"
+    ]
+   },
+   "full_attention/reuse": {
+    "first_layer": 5,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       256,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       256,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       256
+      ]
+     ],
+     [
+      "per_layer_input_gate",
+      [
+       16,
+       64
+      ]
+     ],
+     [
+      "per_layer_projection",
+      [
+       64,
+       16
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm",
+     "act_fn: GELUTanh",
+     "per_layer_input_gate: Linear",
+     "per_layer_projection: Linear",
+     "post_per_layer_input_norm: Gemma4RMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "grouped_mm",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "GELUTanh",
+     "GeluTanh"
+    ]
+   ],
+   "kernelizable_funcs": []
+  },
+  "resolved_kernel_functions": {},
+  "keys_to_ignore_on_load_unexpected": null,
+  "no_split_modules": [
+   "Gemma4TextDecoderLayer",
+   "Gemma4VisionEncoderLayer",
+   "Gemma4VisionPatchEmbedder",
+   "Gemma4AudioLayer"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{full_attention: (float32[B, 2, S, 32], float32[B, 2, S, 32])}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer4",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{full_attention: (float32[B, 2, S, 32], float32[B, 2, S, 32]), sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer5",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{full_attention: (float32[B, 2, S, 32], float32[B, 2, S, 32]), sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{full_attention: (float32[B, 2, S, 32], float32[B, 2, S, 32])}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer4",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{full_attention: (float32[B, 2, S, 32], float32[B, 2, S, 32]), sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer5",
+     "args": [
+      "float32[B, S, 64]",
+      "float32[B, S, 16]"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{full_attention: (float32[B, 2, S, 32], float32[B, 2, S, 32]), sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2,
+     "4": 2,
+     "5": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 95
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2,
+     "4": 2,
+     "5": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 16] grad",
+    "[B, S, 64] grad",
+    "[B, S, 16] grad",
+    "[B, S, 64] grad",
+    "[B, S, 16] grad",
+    "[B, S, 64] grad",
+    "[B, S, 16] grad",
+    "[B, S, 64] grad",
+    "[B, S, 16] grad",
+    "[B, S, 64] grad",
+    "[B, S, 16] grad"
+   ],
+   "offload_packed_count": 12,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 35,
+   "hidden_size": 1536,
+   "vocab_size": 262144,
+   "by_type": {
+    "sliding_attention/none": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        2048,
+        1536
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        1536,
+        2048
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        1536,
+        6144
+       ]
+      ],
+      [
+       "per_layer_input_gate",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "per_layer_projection",
+       [
+        1536,
+        256
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_per_layer_input_norm.weight",
+       [
+        1536
+       ]
+      ]
+     ]
+    },
+    "full_attention/none": {
+     "first_layer": 4,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        1536
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        512,
+        1536
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        512,
+        1536
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        1536,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        1536,
+        6144
+       ]
+      ],
+      [
+       "per_layer_input_gate",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "per_layer_projection",
+       [
+        1536,
+        256
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_per_layer_input_norm.weight",
+       [
+        1536
+       ]
+      ]
+     ]
+    },
+    "sliding_attention/store": {
+     "first_layer": 13,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        2048,
+        1536
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        1536,
+        2048
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        1536,
+        6144
+       ]
+      ],
+      [
+       "per_layer_input_gate",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "per_layer_projection",
+       [
+        1536,
+        256
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_per_layer_input_norm.weight",
+       [
+        1536
+       ]
+      ]
+     ]
+    },
+    "full_attention/store": {
+     "first_layer": 14,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        1536
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        512,
+        1536
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        512,
+        1536
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        1536,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        6144,
+        1536
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        1536,
+        6144
+       ]
+      ],
+      [
+       "per_layer_input_gate",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "per_layer_projection",
+       [
+        1536,
+        256
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_per_layer_input_norm.weight",
+       [
+        1536
+       ]
+      ]
+     ]
+    },
+    "sliding_attention/reuse": {
+     "first_layer": 15,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        2048,
+        1536
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        1536,
+        2048
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        12288,
+        1536
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        12288,
+        1536
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        1536,
+        12288
+       ]
+      ],
+      [
+       "per_layer_input_gate",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "per_layer_projection",
+       [
+        1536,
+        256
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_per_layer_input_norm.weight",
+       [
+        1536
+       ]
+      ]
+     ]
+    },
+    "full_attention/reuse": {
+     "first_layer": 19,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        1536
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        1536,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        12288,
+        1536
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        12288,
+        1536
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        1536,
+        12288
+       ]
+      ],
+      [
+       "per_layer_input_gate",
+       [
+        256,
+        1536
+       ]
+      ],
+      [
+       "per_layer_projection",
+       [
+        1536,
+        256
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        1536
+       ]
+      ],
+      [
+       "post_per_layer_input_norm.weight",
+       [
+        1536
+       ]
+      ]
+     ]
+    }
+   },
+   "layer_type_counts": {
+    "full_attention": 7,
+    "sliding_attention": 28
+   },
+   "total_params_b": 4.629
+  },
+  "kv_sharing_dict_lifetime": {
+   "alive_after_forward": true,
+   "stored_keys": [
+    "full_attention",
+    "sliding_attention"
+   ],
+   "alive_after_backward": false
+  }
+ },
+ "granite41": {
+  "repo": "ibm-granite/granite-4.1-8b",
+  "causal_lm": "GraniteForCausalLM",
+  "decoder": "GraniteModel",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 4,
+  "layer_types_tiny": null,
+  "tail": [
+   "norm: GraniteRMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "decoder": {
+    "first_layer": 0,
+    "class": "GraniteDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: GraniteAttention",
+     "mlp: GraniteMLP",
+     "input_layernorm: GraniteRMSNorm",
+     "post_attention_layernorm: GraniteRMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "eager",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "GraniteRMSNorm",
+     "RMSNorm"
+    ],
+    [
+     "SiLUActivation",
+     "SiLU"
+    ]
+   ],
+   "kernelizable_funcs": [
+    "rotary_pos_emb"
+   ]
+  },
+  "resolved_kernel_functions": {
+   "apply_rotary_pos_emb": "transformers.models.granite.modeling_granite.apply_rotary_pos_emb (no package fallback)"
+  },
+  "keys_to_ignore_on_load_unexpected": null,
+  "no_split_modules": [
+   "GraniteDecoderLayer"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "attention_mask",
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 38
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad"
+   ],
+   "offload_packed_count": 4,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 40,
+   "hidden_size": 4096,
+   "vocab_size": 100352,
+   "by_type": {
+    "decoder": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        4096
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        1024,
+        4096
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        1024,
+        4096
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        4096,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        12800,
+        4096
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        12800,
+        4096
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        4096,
+        12800
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "input_layernorm.weight",
+       [
+        4096
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        4096
+       ]
+      ]
+     ]
+    }
+   },
+   "total_params_b": 8.381
+  }
+ },
+ "qwen36_27b": {
+  "repo": "Qwen/Qwen3.6-27B",
+  "causal_lm": "Qwen3_5ForCausalLM",
+  "decoder": "Qwen3_5TextModel",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 4,
+  "layer_types_tiny": [
+   "linear_attention",
+   "linear_attention",
+   "linear_attention",
+   "full_attention"
+  ],
+  "tail": [
+   "norm: Qwen3_5RMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "linear_attention": {
+    "first_layer": 0,
+    "class": "Qwen3_5DecoderLayer",
+    "linear": [
+     [
+      "linear_attn.out_proj",
+      [
+       64,
+       96
+      ]
+     ],
+     [
+      "linear_attn.in_proj_qkv",
+      [
+       160,
+       64
+      ]
+     ],
+     [
+      "linear_attn.in_proj_z",
+      [
+       96,
+       64
+      ]
+     ],
+     [
+      "linear_attn.in_proj_b",
+      [
+       6,
+       64
+      ]
+     ],
+     [
+      "linear_attn.in_proj_a",
+      [
+       6,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [
+     [
+      "linear_attn.conv1d.weight",
+      [
+       160,
+       1,
+       4
+      ],
+      "Conv1d"
+     ]
+    ],
+    "children": [
+     "linear_attn: Qwen3_5GatedDeltaNet",
+     "mlp: Qwen3_5MLP",
+     "input_layernorm: Qwen3_5RMSNorm",
+     "post_attention_layernorm: Qwen3_5RMSNorm"
+    ]
+   },
+   "full_attention": {
+    "first_layer": 3,
+    "class": "Qwen3_5DecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       256,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ]
+    ],
+    "experts_3d": [],
+    "children": [
+     "self_attn: Qwen3_5Attention",
+     "mlp: Qwen3_5MLP",
+     "input_layernorm: Qwen3_5RMSNorm",
+     "post_attention_layernorm: Qwen3_5RMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "eager",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "Qwen3_5GatedDeltaNet",
+     "Qwen3_5GatedDeltaNet"
+    ],
+    [
+     "Qwen3_5RMSNorm",
+     "RMSNormZeroCentered"
+    ],
+    [
+     "Qwen3_5RMSNormGated",
+     "RMSNormGated"
+    ],
+    [
+     "SiLUActivation",
+     "SiLU"
+    ]
+   ],
+   "kernelizable_funcs": [
+    "causal_conv1d_fn",
+    "causal_conv1d_forward",
+    "causal_conv1d_update",
+    "chunk_gated_delta_rule",
+    "fused_recurrent_gated_delta_rule"
+   ]
+  },
+  "resolved_kernel_functions": {
+   "causal_conv1d_update": "transformers.models.qwen3_5.modeling_qwen3_5.causal_conv1d_update (torch reference)",
+   "causal_conv1d_fn": "transformers.models.qwen3_5.modeling_qwen3_5.causal_conv1d_fn (torch reference)",
+   "causal_conv1d_forward": "transformers.models.qwen3_5.modeling_qwen3_5.causal_conv1d_forward (no package fallback)",
+   "torch_chunk_gated_delta_rule": "fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule on ('cuda', 'xpu', 'mlu', 'npu')",
+   "torch_recurrent_gated_delta_rule": "fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule on ('cuda', 'xpu', 'mlu', 'npu')"
+  },
+  "keys_to_ignore_on_load_unexpected": [
+   "^mtp.*",
+   "^model.visual.*"
+  ],
+  "no_split_modules": [
+   "Qwen3_5DecoderLayer",
+   "Qwen3_5VisionBlock"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "int64[B, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "int64[B, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "int64[B, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 56
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad"
+   ],
+   "offload_packed_count": 4,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 64,
+   "hidden_size": 5120,
+   "vocab_size": 248320,
+   "by_type": {
+    "linear_attention": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "linear_attn.out_proj",
+       [
+        5120,
+        6144
+       ]
+      ],
+      [
+       "linear_attn.in_proj_qkv",
+       [
+        10240,
+        5120
+       ]
+      ],
+      [
+       "linear_attn.in_proj_z",
+       [
+        6144,
+        5120
+       ]
+      ],
+      [
+       "linear_attn.in_proj_b",
+       [
+        48,
+        5120
+       ]
+      ],
+      [
+       "linear_attn.in_proj_a",
+       [
+        48,
+        5120
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        17408,
+        5120
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        17408,
+        5120
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        5120,
+        17408
+       ]
+      ]
+     ],
+     "experts_3d": [
+      [
+       "linear_attn.conv1d.weight",
+       [
+        10240,
+        1,
+        4
+       ],
+       "Conv1d"
+      ]
+     ],
+     "other_params": [
+      [
+       "linear_attn.dt_bias",
+       [
+        48
+       ]
+      ],
+      [
+       "linear_attn.A_log",
+       [
+        48
+       ]
+      ],
+      [
+       "linear_attn.norm.weight",
+       [
+        128
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        5120
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        5120
+       ]
+      ]
+     ]
+    },
+    "full_attention": {
+     "first_layer": 3,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        12288,
+        5120
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        1024,
+        5120
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        1024,
+        5120
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        5120,
+        6144
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        17408,
+        5120
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        17408,
+        5120
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        5120,
+        17408
+       ]
+      ]
+     ],
+     "experts_3d": [],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        5120
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        5120
+       ]
+      ]
+     ]
+    }
+   },
+   "layer_type_counts": {
+    "full_attention": 16,
+    "linear_attention": 48
+   },
+   "total_params_b": 26.896
+  }
+ },
+ "qwen36_35b_a3b": {
+  "repo": "Qwen/Qwen3.6-35B-A3B",
+  "causal_lm": "Qwen3_5MoeForCausalLM",
+  "decoder": "Qwen3_5MoeTextModel",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 4,
+  "layer_types_tiny": [
+   "linear_attention",
+   "linear_attention",
+   "linear_attention",
+   "full_attention"
+  ],
+  "tail": [
+   "norm: Qwen3_5MoeRMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "linear_attention": {
+    "first_layer": 0,
+    "class": "Qwen3_5MoeDecoderLayer",
+    "linear": [
+     [
+      "linear_attn.out_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "linear_attn.in_proj_qkv",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "linear_attn.in_proj_z",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "linear_attn.in_proj_b",
+      [
+       4,
+       64
+      ]
+     ],
+     [
+      "linear_attn.in_proj_a",
+      [
+       4,
+       64
+      ]
+     ],
+     [
+      "mlp.shared_expert.gate_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "mlp.shared_expert.up_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "mlp.shared_expert.down_proj",
+      [
+       64,
+       32
+      ]
+     ],
+     [
+      "mlp.shared_expert_gate",
+      [
+       1,
+       64
+      ]
+     ]
+    ],
+    "experts_3d": [
+     [
+      "linear_attn.conv1d.weight",
+      [
+       128,
+       1,
+       4
+      ],
+      "Conv1d"
+     ],
+     [
+      "mlp.experts.gate_up_proj",
+      [
+       8,
+       64,
+       64
+      ],
+      "Qwen3_5MoeExperts"
+     ],
+     [
+      "mlp.experts.down_proj",
+      [
+       8,
+       64,
+       32
+      ],
+      "Qwen3_5MoeExperts"
+     ]
+    ],
+    "children": [
+     "linear_attn: Qwen3_5MoeGatedDeltaNet",
+     "mlp: Qwen3_5MoeSparseMoeBlock",
+     "input_layernorm: Qwen3_5MoeRMSNorm",
+     "post_attention_layernorm: Qwen3_5MoeRMSNorm"
+    ]
+   },
+   "full_attention": {
+    "first_layer": 3,
+    "class": "Qwen3_5MoeDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       256,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "mlp.shared_expert.gate_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "mlp.shared_expert.up_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "mlp.shared_expert.down_proj",
+      [
+       64,
+       32
+      ]
+     ],
+     [
+      "mlp.shared_expert_gate",
+      [
+       1,
+       64
+      ]
+     ]
+    ],
+    "experts_3d": [
+     [
+      "mlp.experts.gate_up_proj",
+      [
+       8,
+       64,
+       64
+      ],
+      "Qwen3_5MoeExperts"
+     ],
+     [
+      "mlp.experts.down_proj",
+      [
+       8,
+       64,
+       32
+      ],
+      "Qwen3_5MoeExperts"
+     ]
+    ],
+    "children": [
+     "self_attn: Qwen3_5MoeAttention",
+     "mlp: Qwen3_5MoeSparseMoeBlock",
+     "input_layernorm: Qwen3_5MoeRMSNorm",
+     "post_attention_layernorm: Qwen3_5MoeRMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "grouped_mm",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "Qwen3_5MoeGatedDeltaNet",
+     "Qwen3_5GatedDeltaNet"
+    ],
+    [
+     "Qwen3_5MoeRMSNorm",
+     "RMSNormZeroCentered"
+    ],
+    [
+     "Qwen3_5MoeRMSNormGated",
+     "RMSNormGated"
+    ],
+    [
+     "Qwen3_5MoeTopKRouter",
+     "SoftmaxTopKRouter"
+    ],
+    [
+     "SiLUActivation",
+     "SiLU"
+    ]
+   ],
+   "kernelizable_funcs": [
+    "causal_conv1d_fn",
+    "causal_conv1d_forward",
+    "causal_conv1d_update",
+    "chunk_gated_delta_rule",
+    "fused_recurrent_gated_delta_rule"
+   ]
+  },
+  "resolved_kernel_functions": {
+   "causal_conv1d_update": "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe.causal_conv1d_update (torch reference)",
+   "causal_conv1d_fn": "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe.causal_conv1d_fn (torch reference)",
+   "causal_conv1d_forward": "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe.causal_conv1d_forward (no package fallback)",
+   "torch_chunk_gated_delta_rule": "fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule on ('cuda', 'xpu', 'mlu', 'npu')",
+   "torch_recurrent_gated_delta_rule": "fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule on ('cuda', 'xpu', 'mlu', 'npu')"
+  },
+  "keys_to_ignore_on_load_unexpected": [
+   "^mtp.*",
+   "^model.visual.*"
+  ],
+  "no_split_modules": [
+   "Qwen3_5MoeDecoderLayer",
+   "Qwen3_5MoeVisionBlock"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "experts_hit_per_layer": [
+   8,
+   8,
+   8,
+   8
+  ],
+  "eager_vs_grouped_mm_max_rel_diff": [
+   0.00017815263083503034,
+   "model.layers.1.linear_attn.dt_bias"
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "int64[B, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "int64[B, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "int64[B, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]"
+     ],
+     "kwargs": {
+      "position_embeddings": "(float32[B, S, 8], float32[B, S, 8])",
+      "attention_mask": "None",
+      "position_ids": "int64[B, S]",
+      "cache": "None",
+      "use_cache": "False",
+      "output_router_logits": "False"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_embeddings",
+    "position_ids"
+   ],
+   "kwargs_differing_between_layers": [],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 72
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad"
+   ],
+   "offload_packed_count": 4,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 40,
+   "hidden_size": 2048,
+   "vocab_size": 248320,
+   "by_type": {
+    "linear_attention": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "linear_attn.out_proj",
+       [
+        2048,
+        4096
+       ]
+      ],
+      [
+       "linear_attn.in_proj_qkv",
+       [
+        8192,
+        2048
+       ]
+      ],
+      [
+       "linear_attn.in_proj_z",
+       [
+        4096,
+        2048
+       ]
+      ],
+      [
+       "linear_attn.in_proj_b",
+       [
+        32,
+        2048
+       ]
+      ],
+      [
+       "linear_attn.in_proj_a",
+       [
+        32,
+        2048
+       ]
+      ],
+      [
+       "mlp.shared_expert.gate_proj",
+       [
+        512,
+        2048
+       ]
+      ],
+      [
+       "mlp.shared_expert.up_proj",
+       [
+        512,
+        2048
+       ]
+      ],
+      [
+       "mlp.shared_expert.down_proj",
+       [
+        2048,
+        512
+       ]
+      ],
+      [
+       "mlp.shared_expert_gate",
+       [
+        1,
+        2048
+       ]
+      ]
+     ],
+     "experts_3d": [
+      [
+       "linear_attn.conv1d.weight",
+       [
+        8192,
+        1,
+        4
+       ],
+       "Conv1d"
+      ],
+      [
+       "mlp.experts.gate_up_proj",
+       [
+        256,
+        1024,
+        2048
+       ],
+       "Qwen3_5MoeExperts"
+      ],
+      [
+       "mlp.experts.down_proj",
+       [
+        256,
+        2048,
+        512
+       ],
+       "Qwen3_5MoeExperts"
+      ]
+     ],
+     "other_params": [
+      [
+       "linear_attn.dt_bias",
+       [
+        32
+       ]
+      ],
+      [
+       "linear_attn.A_log",
+       [
+        32
+       ]
+      ],
+      [
+       "linear_attn.norm.weight",
+       [
+        128
+       ]
+      ],
+      [
+       "mlp.gate.weight",
+       [
+        256,
+        2048
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        2048
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        2048
+       ]
+      ]
+     ]
+    },
+    "full_attention": {
+     "first_layer": 3,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        8192,
+        2048
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        512,
+        2048
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        512,
+        2048
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        2048,
+        4096
+       ]
+      ],
+      [
+       "mlp.shared_expert.gate_proj",
+       [
+        512,
+        2048
+       ]
+      ],
+      [
+       "mlp.shared_expert.up_proj",
+       [
+        512,
+        2048
+       ]
+      ],
+      [
+       "mlp.shared_expert.down_proj",
+       [
+        2048,
+        512
+       ]
+      ],
+      [
+       "mlp.shared_expert_gate",
+       [
+        1,
+        2048
+       ]
+      ]
+     ],
+     "experts_3d": [
+      [
+       "mlp.experts.gate_up_proj",
+       [
+        256,
+        1024,
+        2048
+       ],
+       "Qwen3_5MoeExperts"
+      ],
+      [
+       "mlp.experts.down_proj",
+       [
+        256,
+        2048,
+        512
+       ],
+       "Qwen3_5MoeExperts"
+      ]
+     ],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "mlp.gate.weight",
+       [
+        256,
+        2048
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        2048
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        2048
+       ]
+      ]
+     ]
+    }
+   },
+   "layer_type_counts": {
+    "full_attention": 10,
+    "linear_attention": 30
+   },
+   "total_params_b": 34.661
+  }
+ },
+ "gemma4_26b_a4b": {
+  "repo": "google/gemma-4-26B-A4B",
+  "causal_lm": "Gemma4ForCausalLM",
+  "decoder": "Gemma4TextModel",
+  "layers_path": "model.layers",
+  "layer_count_tiny": 4,
+  "layer_types_tiny": [
+   "sliding_attention",
+   "sliding_attention",
+   "sliding_attention",
+   "full_attention"
+  ],
+  "tail": [
+   "norm: Gemma4RMSNorm",
+   "lm_head: Linear"
+  ],
+  "layers_by_type": {
+   "sliding_attention": {
+    "first_layer": 0,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.v_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       64
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "router.proj",
+      [
+       8,
+       64
+      ]
+     ]
+    ],
+    "experts_3d": [
+     [
+      "experts.gate_up_proj",
+      [
+       8,
+       64,
+       64
+      ],
+      "Gemma4TextExperts"
+     ],
+     [
+      "experts.down_proj",
+      [
+       8,
+       64,
+       32
+      ],
+      "Gemma4TextExperts"
+     ]
+    ],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm",
+     "router: Gemma4TextRouter",
+     "experts: Gemma4TextExperts",
+     "post_feedforward_layernorm_1: Gemma4RMSNorm",
+     "post_feedforward_layernorm_2: Gemma4RMSNorm",
+     "pre_feedforward_layernorm_2: Gemma4RMSNorm"
+    ]
+   },
+   "full_attention": {
+    "first_layer": 3,
+    "class": "Gemma4TextDecoderLayer",
+    "linear": [
+     [
+      "self_attn.q_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "self_attn.k_proj",
+      [
+       32,
+       64
+      ]
+     ],
+     [
+      "self_attn.o_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "mlp.gate_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.up_proj",
+      [
+       128,
+       64
+      ]
+     ],
+     [
+      "mlp.down_proj",
+      [
+       64,
+       128
+      ]
+     ],
+     [
+      "router.proj",
+      [
+       8,
+       64
+      ]
+     ]
+    ],
+    "experts_3d": [
+     [
+      "experts.gate_up_proj",
+      [
+       8,
+       64,
+       64
+      ],
+      "Gemma4TextExperts"
+     ],
+     [
+      "experts.down_proj",
+      [
+       8,
+       64,
+       32
+      ],
+      "Gemma4TextExperts"
+     ]
+    ],
+    "children": [
+     "self_attn: Gemma4TextAttention",
+     "mlp: Gemma4TextMLP",
+     "input_layernorm: Gemma4RMSNorm",
+     "post_attention_layernorm: Gemma4RMSNorm",
+     "pre_feedforward_layernorm: Gemma4RMSNorm",
+     "post_feedforward_layernorm: Gemma4RMSNorm",
+     "router: Gemma4TextRouter",
+     "experts: Gemma4TextExperts",
+     "post_feedforward_layernorm_1: Gemma4RMSNorm",
+     "post_feedforward_layernorm_2: Gemma4RMSNorm",
+     "pre_feedforward_layernorm_2: Gemma4RMSNorm"
+    ]
+   }
+  },
+  "plain_tensor_attributes": [],
+  "mtp_modules": [],
+  "experts_implementation_default": "grouped_mm",
+  "kernel_state_fresh": {
+   "use_kernels": false,
+   "fusion_config": null,
+   "instance_forward_replaced": [],
+   "kernel_repos": [],
+   "kernel_funcs_replaced": [],
+   "fused_classes": [],
+   "kernelizable_classes": [
+    [
+     "GELUTanh",
+     "GeluTanh"
+    ]
+   ],
+   "kernelizable_funcs": []
+  },
+  "resolved_kernel_functions": {},
+  "keys_to_ignore_on_load_unexpected": null,
+  "no_split_modules": [
+   "Gemma4TextDecoderLayer",
+   "Gemma4VisionEncoderLayer",
+   "Gemma4VisionPatchEmbedder",
+   "Gemma4AudioLayer"
+  ],
+  "foreign_tensors_per_layer": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "experts_hit_per_layer": [
+   8,
+   8,
+   8,
+   8
+  ],
+  "eager_vs_grouped_mm_max_rel_diff": [
+   2.9336912436650606e-07,
+   "model.layers.1.experts.gate_up_proj"
+  ],
+  "inputs_padded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "inputs_unpadded": {
+   "layers": [
+    {
+     "layer": "layer0",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer1",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer2",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{}",
+      "position_embeddings": "(float32[1, S, 16], float32[1, S, 16])",
+      "attention_mask": "bool[B, 1, S, S]",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    },
+    {
+     "layer": "layer3",
+     "args": [
+      "float32[B, S, 64]",
+      "None"
+     ],
+     "kwargs": {
+      "shared_kv_states": "KVSharingDict{sliding_attention: (float32[B, 2, S, 16], float32[B, 2, S, 16])}",
+      "position_embeddings": "(float32[1, S, 32], float32[1, S, 32])",
+      "attention_mask": "None",
+      "position_ids": "int64[1, S]",
+      "cache": "None"
+     }
+    }
+   ],
+   "shared_kwargs_same_object_every_layer": [
+    "position_ids",
+    "shared_kv_states"
+   ],
+   "kwargs_differing_between_layers": [
+    "attention_mask",
+    "position_embeddings"
+   ],
+   "tail": [
+    {
+     "module": "norm",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    },
+    {
+     "module": "lm_head",
+     "args": [
+      "float32[B, S, 64]"
+     ]
+    }
+   ]
+  },
+  "grads": {
+   "all_checkpointed": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 2
+    },
+    "zero_grad_tensors": [],
+    "trainable_tensors": 85
+   },
+   "last_layer_kept": {
+    "max_rel_diff": 0.0,
+    "runs": {
+     "0": 2,
+     "1": 2,
+     "2": 2,
+     "3": 1
+    }
+   },
+   "save_attention": {
+    "max_rel_diff": 0.0
+   },
+   "offload_packed": [
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad",
+    "[B, S, 64] grad"
+   ],
+   "offload_packed_count": 4,
+   "device_hook_clone_all_inputs": {
+    "max_rel_diff": 0.0
+   },
+   "module_prehook_calls_per_layer_under_hf_checkpointing": [
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "real_size": {
+   "num_hidden_layers": 30,
+   "hidden_size": 2816,
+   "vocab_size": 262144,
+   "by_type": {
+    "sliding_attention/none": {
+     "first_layer": 0,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        2816
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        2048,
+        2816
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        2048,
+        2816
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        2816,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        2816,
+        2112
+       ]
+      ],
+      [
+       "router.proj",
+       [
+        128,
+        2816
+       ]
+      ]
+     ],
+     "experts_3d": [
+      [
+       "experts.gate_up_proj",
+       [
+        128,
+        1408,
+        2816
+       ],
+       "Gemma4TextExperts"
+      ],
+      [
+       "experts.down_proj",
+       [
+        128,
+        2816,
+        704
+       ],
+       "Gemma4TextExperts"
+      ]
+     ],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.scale",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.per_expert_scale",
+       [
+        128
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_1.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ]
+     ]
+    },
+    "full_attention/none": {
+     "first_layer": 5,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        8192,
+        2816
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        1024,
+        2816
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        2816,
+        8192
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        2816,
+        2112
+       ]
+      ],
+      [
+       "router.proj",
+       [
+        128,
+        2816
+       ]
+      ]
+     ],
+     "experts_3d": [
+      [
+       "experts.gate_up_proj",
+       [
+        128,
+        1408,
+        2816
+       ],
+       "Gemma4TextExperts"
+      ],
+      [
+       "experts.down_proj",
+       [
+        128,
+        2816,
+        704
+       ],
+       "Gemma4TextExperts"
+      ]
+     ],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.scale",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.per_expert_scale",
+       [
+        128
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_1.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ]
+     ]
+    },
+    "sliding_attention/store": {
+     "first_layer": 28,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        4096,
+        2816
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        2048,
+        2816
+       ]
+      ],
+      [
+       "self_attn.v_proj",
+       [
+        2048,
+        2816
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        2816,
+        4096
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        2816,
+        2112
+       ]
+      ],
+      [
+       "router.proj",
+       [
+        128,
+        2816
+       ]
+      ]
+     ],
+     "experts_3d": [
+      [
+       "experts.gate_up_proj",
+       [
+        128,
+        1408,
+        2816
+       ],
+       "Gemma4TextExperts"
+      ],
+      [
+       "experts.down_proj",
+       [
+        128,
+        2816,
+        704
+       ],
+       "Gemma4TextExperts"
+      ]
+     ],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        256
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.scale",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.per_expert_scale",
+       [
+        128
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_1.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ]
+     ]
+    },
+    "full_attention/store": {
+     "first_layer": 29,
+     "linear": [
+      [
+       "self_attn.q_proj",
+       [
+        8192,
+        2816
+       ]
+      ],
+      [
+       "self_attn.k_proj",
+       [
+        1024,
+        2816
+       ]
+      ],
+      [
+       "self_attn.o_proj",
+       [
+        2816,
+        8192
+       ]
+      ],
+      [
+       "mlp.gate_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.up_proj",
+       [
+        2112,
+        2816
+       ]
+      ],
+      [
+       "mlp.down_proj",
+       [
+        2816,
+        2112
+       ]
+      ],
+      [
+       "router.proj",
+       [
+        128,
+        2816
+       ]
+      ]
+     ],
+     "experts_3d": [
+      [
+       "experts.gate_up_proj",
+       [
+        128,
+        1408,
+        2816
+       ],
+       "Gemma4TextExperts"
+      ],
+      [
+       "experts.down_proj",
+       [
+        128,
+        2816,
+        704
+       ],
+       "Gemma4TextExperts"
+      ]
+     ],
+     "other_params": [
+      [
+       "self_attn.q_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "self_attn.k_norm.weight",
+       [
+        512
+       ]
+      ],
+      [
+       "input_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_attention_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.scale",
+       [
+        2816
+       ]
+      ],
+      [
+       "router.per_expert_scale",
+       [
+        128
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_1.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "post_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ],
+      [
+       "pre_feedforward_layernorm_2.weight",
+       [
+        2816
+       ]
+      ]
+     ]
+    }
+   },
+   "layer_type_counts": {
+    "full_attention": 5,
+    "sliding_attention": 25
+   },
+   "total_params_b": 25.233
+  },
+  "kv_sharing_dict_lifetime": {
+   "alive_after_forward": true,
+   "stored_keys": [
+    "full_attention",
+    "sliding_attention"
+   ],
+   "alive_after_backward": false
+  }
+ }
+}

@@ -1,0 +1,60 @@
+# RulZ LLM Trainer: Qwen3-8B LoRA on reverse-engineering sessions at 16k tokens, one 16 GB card (M1).
+#
+#   python -m rulzllm.fitplan configs/qwen3-8b-re-example.yaml            # memory estimate, no weights, no GPU
+#   python -m rulzllm.train configs/qwen3-8b-re-example.yaml --check     # data + planned steps, no weights
+#   python -m rulzllm.train configs/qwen3-8b-re-example.yaml --fit-check --out fit.json   # one real step, nothing saved
+#   python -m rulzllm.train configs/qwen3-8b-re-example.yaml             # train
+#   python -m rulzllm.train configs/qwen3-8b-re-example.yaml --resume    # continue after STOP / Ctrl+C
+#
+# Change output_dir and data.sources to your own paths. M0 estimate for this setup: about 12.6 GiB allocated / 12.9
+# GiB reserved at 16k on one card (int8 base, tiled MLP, activation offload), about 23 s per 16k-token step on an
+# RTX 5060 Ti.
+name: re-qwen3-8b
+output_dir: D:/llm-runs/re-qwen3-8b       # job dir: status.json, STOP, train.log, checkpoints/, export/
+model:
+  path: Qwen/Qwen3-8B                     # HF repo id or a local folder with config.json + safetensors
+  base_format: int8                       # bf16 | int8 | 4bit; int8 is prepared once on the CPU and cached
+  prepared_dir: null                      # default <HF cache or folder>/.rulz_prepared/int8
+  revision: null                          # pin a hub repo's branch, tag or commit (quote it); null = main. A pinned
+                                          # commit lets a run resume after the repo gets a new commit
+data:
+  sources:
+    - {path: C:/llm-rea-training/train.jsonl, kind: re}   # LLM Suite's RE export
+  max_tokens: 16384
+  long_sessions: cut                      # cut at the last assistant turn that fits
+  held_out: {every: 8, ids: []}           # 1 in 8 RE tasks (meta.task) held out, stable by hash
+  text_window: 4096
+  text_overlap: 256
+lora:
+  rank: 16
+  alpha: 32
+  rslora: false
+  targets: all-linear                     # every Linear in the decoder layers (attention + MLP)
+  exclude: []
+train:
+  epochs: 2
+  max_steps: null
+  tokens_per_step: 16384                  # whole sessions up to this many tokens per optimizer step
+  lr: 1.0e-4
+  warmup_steps: 10
+  schedule: cosine
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  seed: 1234
+  eval_every: 25                          # held-out loss (also at step 0 and at the end)
+  save_every: 25                          # checkpoint (also at STOP and at the end)
+  keep_checkpoints: 3
+memory:
+  tile_mlp: 2048                          # the MLP runs over 2,048-token slices
+  activation_offload: true                # checkpointed layer inputs wait in pinned RAM (about 4.5 GiB at 16k)
+  keep_blocks: auto                       # measured before step 1; a resume keeps the recorded count
+  block_swap: 0
+  loss: liger                             # Liger fused cross-entropy (chunked fallback where it cannot run)
+  ce_chunk: 1024
+  vram_limit_gb: 14.8                     # use at most this much of the card (what a 16 GB card here has free), so
+                                          # keep_blocks auto and the memory check mean the same on a bigger rented
+                                          # card; null = whatever the card has free
+export:
+  gguf: true                              # GGUF adapter through llama.cpp's convert_lora_to_gguf.py
+  llama_cpp_dir: null                     # export.llama_cpp_dir, then LLM Suite's enginePath, then C:/coding/llama.cpp
+  logits_check: true                      # needs about 32 GB of free RAM for the 8B on the CPU
