@@ -308,6 +308,11 @@ that account (the app offers to add this PC's key). Set
 - **Rent GPUs** lists offers with their hourly price, rents one from a confirmed click, and starts, stops or destroys
   this app's own instances. Before renting it reads the price again and refuses if it went up by more than 0.5%.
   Instances bill while they sit idle, and a stopped one still bills for its disk.
+- **Favorite and ignored machines** (0.13.0): the star on an offer marks its machine as a favorite (listed first from
+  then on), and **Ignore** hides the machine from every later search, each with an optional note. "N ignored · Show"
+  brings hidden ones back with **Un-ignore**; **Your instances** has **Favorite** and **Ignore this machine** for a
+  rented machine (it keeps running); the **vast.ai machines** card lists both. The lists are shared with every RulZ app
+  that rents on vast.ai (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
 - **Send to vast.ai** (Train page, or the wizard's vast.ai switch) sends one run to an instance: one you pick or a new
   rental. The dialog shows what goes up (the dataset, with its stems in `.rulz_stems/`; the encode cache stays here),
   which settings change for the instance (paths become instance paths; the rights note and the held-out songs are
