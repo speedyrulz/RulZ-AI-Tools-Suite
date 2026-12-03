@@ -26,6 +26,7 @@ from .widgets import bound_fields, card, folder_input, page_title
 DATA_FIELDS = {"sources", "max_tokens", "long_sessions", "held_out_every", "held_out_ids", "text_window",
                "text_overlap"}
 FIT_LOG_LINES = 10
+PLAN_CAPTION = "An estimate; Check fit on the GPU measures it."
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -164,7 +165,7 @@ def plan_summary(plan: dict | None, base_format: str | None = None) -> dict[str,
         return None
     if plan.get("ok") is False:
         return {"fits": None, "rows": [("The estimate could not be made", str(plan.get("error") or "unknown error"))],
-                "suggestion": [], "advice": []}
+                "suggestion": None, "advice": []}
     per = plan.get("per_format") if isinstance(plan.get("per_format"), dict) else None
     if per is not None:
         fmt = base_format or plan.get("base_format")
@@ -174,17 +175,17 @@ def plan_summary(plan: dict | None, base_format: str | None = None) -> dict[str,
         fits = plan.get("fits")
         rows = flatten_pairs({k: v for k, v in plan.items() if k not in {"advice", "suggestion", "fits", "label"}})
     sug = plan.get("suggestion")
-    suggestion: list[tuple[str, str]] = []
+    suggestion: str | None = None  # one plain sentence: "Suggestion: int8 at 16,384 tokens (the config fits as it is)"
     if isinstance(sug, dict):
+        reason = f" ({sug['reason']})" if sug.get("reason") else ""
         if sug.get("base_format") and sug.get("max_tokens"):
-            suggestion.append(("Try", f"{sug['base_format']} at {int(sug['max_tokens']):,} tokens"))
-        if sug.get("reason"):
-            suggestion.append(("Why", str(sug["reason"])))
+            suggestion = f"Suggestion: {sug['base_format']} at {int(sug['max_tokens']):,} tokens{reason}"
+        elif reason:
+            suggestion = f"Suggestion: {sug['reason']}"
     elif sug:
-        suggestion.append(("Try", str(sug)))
-    return {"fits": fits, "rows": rows, "suggestion": suggestion,
-            "advice": advice_lines(plan.get("advice")) + advice_lines(plan.get("warnings"))
-            + ([str(plan["note"])] if plan.get("note") else [])}
+        suggestion = f"Suggestion: {sug}"
+    return {"fits": fits, "rows": rows, "suggestion": suggestion, "caption": PLAN_CAPTION,
+            "advice": advice_lines(plan.get("advice")) + advice_lines(plan.get("warnings"))}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -234,10 +235,12 @@ def render_plan(box: ui.element, summary: dict | None) -> None:
         _verdict_row(summary["fits"], "Estimated to fit", "Estimated not to fit")
         for label, value in summary["rows"]:
             ui.label(f"{label}: {value}").classes("text-sm rz-num")
-        for label, value in summary["suggestion"]:
-            ui.label(f"Suggestion (estimate) - {label}: {value}").classes("text-sm rz-num")
+        if summary["suggestion"]:
+            ui.label(summary["suggestion"]).classes("text-sm")
         for line in summary["advice"]:
             ui.label(line).classes("text-sm")
+        if summary.get("caption"):
+            ui.label(summary["caption"]).classes("rz-hint")
 
 
 def build() -> None:

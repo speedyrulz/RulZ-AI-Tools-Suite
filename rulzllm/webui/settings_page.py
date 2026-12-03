@@ -38,7 +38,7 @@ def build() -> None:
 
         with card("GGUF export", "inventory_2", "The GGUF adapter is made with llama.cpp's convert_lora_to_gguf.py."):
             llama = folder_input("llama.cpp folder", cfg.llama_cpp_dir, title="Choose the llama.cpp folder",
-                                 hint=f"Empty: {settings_mod.app_dir() / 'llama.cpp'} (made by install.bat), then "
+                                 hint=f"Empty: {settings_mod.app_dir() / 'llama.cpp'} (made by the installer), then "
                                       "LLM Suite's engine folder, then C:/coding/llama.cpp.")
             report = ui.label("").classes("rz-well w-full rulz-mono text-sm").style("white-space: pre-wrap")
 

@@ -132,7 +132,11 @@ def test_fit_summary_and_plan_summary():
     assert labels["int8"].startswith("weights 8.8 GiB, peak about 12.5 GiB allocated (13.5 GiB on the card)")
     assert labels["int8"].endswith("does not fit") and labels["4bit"].endswith(": fits")
     assert labels["Card 1"] == "RTX 4060 Ti, 14.4 of 16.0 GiB free; fits: int8, 4bit"
-    assert ("Why", "no base format fits") in p["suggestion"] and "a warning" in p["advice"]
+    assert p["suggestion"] == "Suggestion: no base format fits" and "a warning" in p["advice"]
+    assert p["caption"] == "An estimate; Check fit on the GPU measures it." and not any("estimate;" in a for a in p["advice"])
+    fits = plan_summary({**real, "suggestion": {"base_format": "int8", "max_tokens": 16384, "fits": True,
+                                                "reason": "the config fits as it is"}})
+    assert fits["suggestion"] == "Suggestion: int8 at 16,384 tokens (the config fits as it is)"
     assert plan_summary({"ok": False, "error": "no config.json"})["rows"][0][1] == "no config.json"
     generic = plan_summary({"estimate": {"weights_gb": 8.94}, "free_gb": 15.1, "fits": True, "advice": ["ok"]})
     assert generic["fits"] is True and ("Estimate: Weights", "8.9 GiB") in generic["rows"] and generic["advice"] == ["ok"]
@@ -187,3 +191,20 @@ def test_copy_removes_its_temp_file_on_failure(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         export_page.copy_unique(src, dst)
     assert list(dst.iterdir()) == []
+
+
+def test_data_check_log_box_shows_progress_not_the_report_json():
+    from rulzllm.webui.data_page import progress_lines
+
+    out = 'reading train.jsonl\ntokenizing 12 rows\n{\n  "settings": {},\n  "sources": [{"task": "s1-keygen-000"}]\n}\n'
+    assert progress_lines(out) == "reading train.jsonl\ntokenizing 12 rows"
+    assert progress_lines('{"a": 1}') == "" and progress_lines("") == ""
+    many = "\n".join(f"line {i}" for i in range(30))
+    assert progress_lines(many, 5).splitlines() == [f"line {i}" for i in range(25, 30)]
+
+
+def test_llama_cpp_hint_names_the_installer_not_a_bat_file():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "rulzllm" / "webui" / "settings_page.py").read_text(encoding="utf-8")
+    assert "made by the installer" in text and "install.bat" not in text

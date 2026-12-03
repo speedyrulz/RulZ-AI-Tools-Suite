@@ -416,11 +416,20 @@ def _popen(cmd: Sequence[str], cwd: Path, log, extra_env: dict | None = None) ->
                             env=env, **kwargs)
 
 
+_record_write_lock = threading.Lock()  # threads of this process write records one at a time
+
+
 def _write_record(path: Path, rec: dict) -> None:
-    """Write a job record atomically: a temp file of its own (two writers never share one), then os.replace, retried
-    a few times because on Windows a reader (or a virus scanner) can briefly hold the target."""
+    """Write a job record atomically: a temp file of its own (two writers never share one), then os.replace, one writer
+    at a time within this process (a module lock). The replace is retried a few times for what the lock cannot stop:
+    on Windows another WebUI, a reader or a virus scanner can briefly hold the target."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
+    with _record_write_lock:  # the whole write (temp file and replace): threads here never race each other
+        _write_record_locked(path, tmp, rec)
+
+
+def _write_record_locked(path: Path, tmp: Path, rec: dict) -> None:
     try:
         tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
         for attempt in range(15):

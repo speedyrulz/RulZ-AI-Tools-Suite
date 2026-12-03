@@ -27,6 +27,17 @@ REASON_TEXT = {
 MAX_LOG_LINES = 12
 
 
+def progress_lines(text: str, lines: int = MAX_LOG_LINES) -> str:
+    """The progress and error lines of the prepare command's output: everything from the line where it prints the
+    report JSON on is dropped (the report cards show it), then the last `lines` lines are kept."""
+    kept = []
+    for ln in (text or "").splitlines():
+        if ln.startswith("{"):
+            break
+        kept.append(ln)
+    return "\n".join(kept[-lines:])
+
+
 def fmt_int(v: Any) -> str:
     try:
         return f"{int(v):,}"
@@ -272,7 +283,7 @@ def build() -> None:
             if running:
                 status.set_text("Checking the data...")
                 log_box.set_visibility(True)
-                log_label.set_text(st.prep.tail(MAX_LOG_LINES))
+                log_label.set_text(progress_lines(st.prep.tail(400)))
                 return
             if work is None:
                 status.set_text("")
@@ -288,7 +299,7 @@ def build() -> None:
                 status.set_text("Result of the last check (" + fmt_when(work / "report.json") + "): this is what "
                                 "the trainer makes of the files. Check again after changing the form.")
             else:
-                last = tail_lines(Path(work) / st.prep.log_name, MAX_LOG_LINES)
+                last = progress_lines(tail_lines(Path(work) / st.prep.log_name, 400))
                 status.set_text("The data check did not finish." if last else "")
                 log_box.set_visibility(bool(last))
                 log_label.set_text(last)
