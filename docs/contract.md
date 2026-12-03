@@ -342,3 +342,251 @@ settings) and tabs:
   saved value when saving fails; a saved choice that is not the distro in use shows the restart note.
 
 Design: the RulZ design guide's tokens, applied the way HF Manager's `ui/theme.py` does (copy and adapt it).
+
+# 0.2.0: file actions (rename, move, delete, holding folder)
+
+0.2.0 adds the first actions that change model files. A wrong step here loses the owner's model files (up to 1 TB,
+some 30+ GB each, some possibly damaged by a RAM fault before 2026-12-01), so the rules below are strict. Nothing is
+ever removed for good except by **Empty** (the owner's confirmed action) and by the **30-day auto-empty** of the
+holding folder (the owner's choice, 2026-12-03). Nothing is ever removed because of a hash mismatch.
+
+## Owner's decisions (2026-12-03)
+
+- Delete moves the file to a **holding folder**, not the Recycle Bin. Held entries older than `Settings.holding_days`
+  (default **30**, 0 = never) are removed for good once at each app start (after the startup thread is ready); the
+  Holding tab says when each entry will go.
+- After a verified copy to another drive or the other side, the **source goes to holding** (space freed only after
+  Empty or the auto-empty).
+- **Side files travel with the model** (rename, move, delete, restore), listed in every confirm dialog.
+- One file at a time (detail panel) plus a per-copy *Delete this copy* button in the Duplicates tab. No multi-select.
+
+## New and changed files
+
+| File | Owner | What |
+| --- | --- | --- |
+| `rulz_model_library/fsops.py` | backend (Opus) | **stdlib only, Python 3.8+**: every primitive that changes a file; imported by `fileops.py` and `wsl_agent.py` (one code path) |
+| `rulz_model_library/fileops.py` | backend (Opus) | Windows-side ops in-process, WSL-side ops through the agent's `fileop` command; same result dicts for both |
+| `rulz_model_library/wsl_agent.py` | backend (Opus) | new `fileop <json>` command |
+| `rulz_model_library/service.py`, `index.py`, `hashing.py`, `config.py` | backend (Opus) | Library methods below, index row moves, hash hold-off, `holding_days` |
+| `rulz_model_library/hostcheck.py` | backend (Opus) | also refuse a foreign `Origin` (below) |
+| `rulz_model_library/ui/*` | UI (Sonnet) | buttons, dialogs, Holding tab |
+
+## Names, side files, folders (`fsops.py`)
+
+- **Model file name check** (`check_name(name, keep_ext)`), the same on both sides so a later cross-side move works:
+  a plain name (no `/`, `\`, NUL, control characters, none of `< > : " | ? *`), not `.`/`..`, no leading or trailing
+  space, no trailing dot, at most 255 UTF-8 bytes, stem not a Windows reserved name (`CON PRN AUX NUL COM1-9
+  LPT1-9`, any case, with or without an extension), and it must end with the **same model extension** as before
+  (case-insensitive), so the file stays in the index.
+- **Side files** of `<dir>/<stem>.<ext>`: the regular files (not links, not folders) in the same folder named
+  `<stem>` + one of `SIDE_SUFFIXES` = `.preview.png .preview.jpg .preview.jpeg .preview.webp .png .jpg .jpeg .webp
+  .json .yaml .yml .txt .md .civitai.info .info .metadata.json .sha256` (case-insensitive compare). Never another
+  model file, never a `.rulz-partial-*` file. They follow the model: rename maps `<stem><suffix>` to
+  `<newstem><suffix>`. If any target name of the model **or** a side file exists, the whole action is refused before
+  anything changes. When another model file in the folder has the same stem (`x.safetensors` and `x.gguf`), the side
+  files belong to both: none are carried, and `plan_action` warns that they stay where they are.
+- **Move target folder**: a root id (enabled, not `hf_cache`, same or other side) plus a relative folder: segments
+  checked like names (minus the extension rule), no `..`, not absolute, no drive; created with `makedirs` if missing;
+  after creation its real path must still be inside the root's real path.
+
+## No-overwrite rename (`fsops.rename_noreplace(src, dst)`)
+
+The one call every same-filesystem change goes through. Never replaces an existing `dst`.
+
+- Linux: `renameat2(AT_FDCWD, src, AT_FDCWD, dst, RENAME_NOREPLACE)` through ctypes (glibc 2.28+). Only when that
+  call is **not supported** (ENOSYS, EINVAL, EOPNOTSUPP/ENOTSUP, or the symbol is missing) fall back to
+  `os.link(src, dst, follow_symlinks=False)` + `os.unlink(src)`. **EEXIST is never a reason to fall back**; it is
+  `FileExistsError`. If the link fallback is not supported either (EPERM/EOPNOTSUPP on some drvfs mounts), refuse
+  with "this drive cannot rename without the risk of overwriting".
+- Windows: `os.rename` (refuses an existing target). A case-only rename of the same file is allowed (`samefile`).
+- A symlink is renamed as a link; its target is never touched. Hard links: only the name moves.
+
+## Copy with verification (`fsops.copy_verify`)
+
+Used for every move to another filesystem (another Windows drive, Windows <-> WSL). Arguments: source, destination
+folder, final name, **partial path chosen by the caller** (`<final name>.rulz-partial-<op id>`, op id = 12 hex), an
+**expected SHA-256**, the source size+mtime from the index, cancel.
+
+1. The expected hash must be independent of this copy: the stored hash when the row's hash is `done` and its
+   size/mtime match the file now; otherwise the Library first hashes the source in a separate pass (the normal hash
+   path) and uses that. `copy_verify` never runs without an expected hash.
+2. Re-check the source size/mtime; check free space on the destination >= size + 1 GiB.
+3. Copy into the partial path (open with `O_EXCL` / `'xb'`), hashing the bytes read; flush and `fsync`.
+4. Re-read the partial from disk and hash it again.
+5. Source-read hash, re-read hash and expected hash must all be equal; the source size/mtime must be unchanged after
+   the copy. Then set the partial's mtime to the source's (`os.utime`) and `rename_noreplace` it to the final name.
+6. On any mismatch, error or cancel: delete **only the partial path**, keep the source, report. A mismatch is reported
+   as "the copy does not match (possible disk or memory damage); the original is kept"; the UI offers *Hash the
+   original again* (a stored hash may itself be from the RAM-fault period) and then a retry.
+7. Progress counts the bytes of both passes (`done` grows to 2 x size), so `run_agent`'s stall timeout sees steady
+   progress; the stall timeout for `fileop` is 900 s (covers the fsync of a large file).
+
+Side files of a cross-filesystem move are copied the same way (with their own fresh hash pass: they are small).
+Every file (side files first, the model last) is copied and verified into its partial before any partial is renamed
+to its final name; a failure in that rename phase puts the renamed ones back to their partial names and removes all
+partials.
+After a successful copy the **source side** moves the source (and its side files) to its own holding folder with
+reason `move-source`. The destination row is stored with the verified hash and the destination's size/mtime **read
+on the destination's own side**, so it is `done`, not `stale`.
+
+If the app or helper dies mid-copy the partial stays behind under a name that is not a model file (not indexed, not
+listed by ComfyUI, which filters by extension). The Library removes partials it started (`cleanup-partial` with the
+exact path, which must match `*.rulz-partial-[0-9a-f]{12}`) when the action ends in failure, and at start it logs
+(does not delete) partials found in the action log without an end line.
+
+## Holding folder
+
+Name `.rulz-model-trash` (already skipped by scans). Location per file, which must be on the **same filesystem** as
+the file (checked with `st_dev`) and **not inside any root** (checked by real path):
+
+- Windows: `<drive>:\.rulz-model-trash` for a file on drive `<drive>:`. UNC and network paths: delete refused ("no
+  holding folder for network paths").
+- WSL: `~/.rulz-model-trash` when the file's `st_dev` equals the home folder's; `/mnt/<x>/.rulz-model-trash` for a
+  file under `/mnt/<x>/`; anything else refused ("no holding folder on this drive").
+- Tests: env `RULZ_ML_HOLDING_WIN` (Windows) and `RULZ_ML_HOLDING_WSL` (passed to the agent as `holding` in the op
+  JSON) replace the location; the same-filesystem and not-inside-a-root checks still apply.
+
+Layout of one entry (`<id>` = `YYYYMMDDTHHMMSSZ-<8 hex>`, pattern `^\d{8}T\d{6}Z-[0-9a-f]{8}$`):
+
+```
+<holding>/<id>.json          journal, written (atomically: temp + rename) before the first file moves
+<holding>/<id>/<name>        the model file and its side files, original names
+```
+
+Journal: `{"version": 1, "id", "side": "win"|"wsl", "state": "moving"|"held", "reason": "delete"|"move-source",
+"held_at": <unix time>, "root_id", "files": [{"orig_path", "name", "size", "mtime", "sha256": str|null, "is_link",
+"model": bool}]}`. State goes `moving` -> `held` after every file is in. Each side lists, restores and empties only
+entries with its own `side`; WSL ignores `/mnt/*` entries made by Windows and the other way round.
+
+- **List** (`held-list`): every valid entry with its files present/missing; an entry stuck in `moving` or with files
+  missing is shown with a `problem` text, never cleaned up automatically.
+- **Restore** (`restore`): every file back to its `orig_path` (or the model under a new checked name, side files
+  following it) with `rename_noreplace`; refused as a whole when any target exists; the parent folder is recreated
+  only when it is inside an enabled root. Then the journal and the empty entry folder are removed.
+- **Empty** (`empty`), the only permanent delete: the entry id must match the pattern; the journal must parse and its
+  `side` match; the real path of `<holding>/<id>` must be directly inside the real holding folder; each file listed in
+  the journal is removed with `os.unlink` on `<holding>/<id>/<name>` (name checked: no separators), never following a
+  link (`lstat` first; a folder there is refused); then `os.rmdir` of the entry folder (fails if anything else is in it:
+  reported, left alone) and unlink of the journal. **No `rmtree` anywhere.**
+- **Auto-empty**: once per app start, after `_ready`, entries in state `held` with `held_at` older than
+  `holding_days` days are emptied the same way; each is logged to `actions.log`. Entries with a `problem` are skipped.
+
+## WSL agent: `fileop <json>`
+
+`python3 wsl_agent.py fileop '<json>'` (one argument, through `--exec`, so no shell). JSON:
+`{"op": ..., "roots": [<real POSIX root paths the app allows for this op>], "holding": <override or absent>, ...}`.
+Ops: `stat` (path -> size, mtime, st_dev, is_link, exists), `rename` (path, new_name, expect_size, expect_mtime),
+`move` (path, dest_dir, expect_size, expect_mtime; same filesystem only), `copy` (copy_verify args), `hold` (path,
+expect_size, expect_mtime, sha256, root_id, reason), `held-list`, `restore` (id, holding, new_name), `empty` (ids,
+holding), `cleanup-partial` (path), `free` (path -> free bytes). Every path argument must be inside one of `roots`
+by real path (for a link: the link's own folder), except holding-folder paths and the Windows end of a cross-side copy
+(`/mnt/<x>/...`, which must be inside a root of the other side, given in `dest_roots`). Lines: `{"type":"progress",
+"done","total","phase"}` (heartbeat as for `hash`), `{"type":"result", ...}`, `{"type":"error","message","code"}`
+(`code`: `exists`, `changed`, `outside`, `nospace`, `mismatch`, `cancelled`, `unsupported`, `invalid`, `cross`,
+`os`; `cross` = a `move` whose folder is on another filesystem, so the Library plans a verified copy instead).
+Before changing anything every op re-checks `expect_size`/`expect_mtime` against the file (`changed` if they differ).
+Every op takes `"dry_run": true`: all checks, the file list and targets, nothing changed (`plan_action` uses it, so
+the dialog and the action run the same checks). Only a non-dry `copy` prints progress lines (heartbeat); the other
+ops are short and print just their result, so a closed pipe can never stop a `hold` or `restore` half way. Extra
+fields as built: `stat` also returns `side_files`, `shared` and `dev` (st_dev of the nearest existing folder of each
+path in `dev_of`); `hold` takes `all_roots` (every root of that side, for the not-inside-a-root check of the holding
+folder); `held-list` takes `holdings` (a list) or `holding` or derives the candidates from `roots`/`all_roots`;
+`copy` takes `op_id` (12 hex, the partial suffix) and answers `partials` in a dry run and `copied` (each file's
+destination path, size, mtime, sha256) when done.
+
+## Library (service.py) additions
+
+```python
+def plan_action(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
+                entry: str = '') -> dict
+    # dry run for the confirm dialog: {'ok', 'refusal': str, 'files': [{'path','size','model'}], 'target': str,
+    #  'cross': bool (copy + verify), 'needs_hash': bool, 'warnings': [str]}. Warnings: other indexed rows that are
+    #  links to this file (rows_by_real), a Trainer run linked by folder, "ComfyUI workflows that name this file need
+    #  the new name", "Delete frees no space until the holding folder is emptied or the entry is 30 days old".
+def rename(self, key: str, new_name: str) -> None       # each of these starts the action in the background
+def move(self, key: str, root_id: str, folder: str) -> None
+def delete(self, key: str) -> None
+def held(self) -> list[dict]   # [{'entry': '<side>|<holding>|<id>', 'side', 'id', 'reason', 'held_at', 'expires_at'|None,
+                               #   'root_id', 'size', 'files': [{'name','orig_path','size','present'}], 'problem': str}]
+                               #   newest first; 'size' counts the files present
+def restore(self, entry: str, new_name: str = '') -> None
+def empty(self, entries: list[str]) -> None   # entries must be ones the latest held() listing returned
+def action_status(self) -> dict  # {'running','op','name','phase','done','total','message','error','error_code',
+                                 #  'last': {'op','ok','message','time'} | None}
+def cancel_action(self) -> None
+```
+
+Rules:
+
+- One action at a time, on one worker thread. `rename/move/delete/restore/empty` raise `ValueError` with a plain
+  message when an action or a scan is running, the key is unknown, the root is `hf_cache` or disabled, the row is a
+  broken link, or `plan_action` refuses. `rescan` is refused (`ValueError`) while an action runs.
+- Before an action touches a file the hash queue lets go of it: queued keys of that real file are dropped, and if
+  that file is being hashed the job is cancelled **and waited for** (an open handle blocks a Windows rename).
+- The browser only ever sends keys, root ids, entry ids and names; every path is derived on the server.
+- `actions_allowed` in a record is True unless the root is `hf_cache`, the row is a broken link, or the side's
+  distro is not available.
+- Index after success: rename/move keep the row (new key, path, name, folder, rel, root; header data, hash and
+  hash state carried over: the bytes are the same or verified); delete removes the row; restore does not add rows
+  (the next scan finds the file; the UI suggests a rescan of that root). `index.move_row(old_key, new_fields)`,
+  `index.delete_key(key)`.
+- Every action, its result and every auto-empty entry are appended as one JSON line to `<data dir>/actions.log`
+  (time, op, side, paths, sizes, result, error). Start lines and end lines, so an interrupted action is visible.
+- `Settings.holding_days: int = 30` (0 = never auto-empty), shown in Settings.
+
+### As built (backend notes for the UI)
+
+- **Blocking calls.** `plan_action`, `rename`, `move`, `delete`, `restore`, `empty` (they plan first) and `held()`
+  run the WSL agent once for a WSL file or the WSL holding folders, and may wait for the startup thread: call them
+  off the UI loop (`run.io_bound`), like `add_root`.
+- **Refusals.** `rename/move/delete/restore/empty` raise `ValueError` with the plan's refusal text. `rescan` raises
+  `ValueError` while a user action runs (the UI's *Rescan* button must catch it; `main.py`'s start-up rescan cannot
+  meet one, see the auto-empty below).
+- **Auto-empty and scans.** The auto-empty shows in `action_status()` as op `auto-empty` and blocks other file
+  actions while it runs, but scans may run beside it (it only touches holding folders, which scans skip).
+- **Cancel** stops a copy or the hash pass before it (the partial is removed, the original stays). Other steps (a
+  rename, a hold, a restore, an empty) run to their end, so a holding entry is never left half moved by a cancel.
+- **`action_status()['error_code']`** is one of the agent codes above, or `busy` (the hash worker did not let go of
+  the file within 120 s).
+- **A cross move whose original cannot be held** after a verified copy ends with an error that says both copies are
+  there; the index keeps the source row and adds the destination row.
+- **Restore** puts back the files present in the entry; files missing from it are skipped (listed in the plan's
+  warnings). Refused when none are present. When the entry folder cannot be removed afterwards (other files in it),
+  the journal stays, so the entry stays listed.
+- **Empty** refuses an entry (before the first unlink) when a listed file is a folder, or is a link although the
+  journal recorded a regular file; a held link row (journal `is_link`) is unlinked as the link. When `os.rmdir` of
+  the entry folder fails the journal is kept, so the entry stays listed.
+- **Journal updates** (`moving` -> `held`) replace the entry's own journal with `os.replace` (temp file, fsync); model
+  files only ever move with `rename_noreplace`.
+- **Holding folders listed by `held()`:** Windows `<drive>:\.rulz-model-trash` for the drive of every Windows root
+  (or `RULZ_ML_HOLDING_WIN`); WSL `~/.rulz-model-trash` plus `/mnt/<x>/.rulz-model-trash` for every WSL root under
+  `/mnt/<x>` (or `RULZ_ML_HOLDING_WSL`). A mapped network drive on Windows has no holding folder either.
+- **Case-only renames** work on Windows; on WSL's `/mnt/<x>` (drvfs, case-insensitive) they are refused as
+  `exists`. Checked on this PC (2026-12-03): on drvfs `renameat2(RENAME_NOREPLACE)` answers `EINVAL` for a new name
+  (the link fallback runs and works) and `EEXIST` for an existing one; mtimes read through `/mnt/c` equal the
+  Windows ones to the nanosecond.
+- **Hash hold-off** keeps the file blocked in the hash queue until the action ends, so a scan's auto-hash cannot
+  queue it again in between.
+- **A link with a relative target** (`x.safetensors -> ../blobs/y`) is not moved to another folder (it would point to
+  the wrong place there); renaming it in its folder is allowed.
+- **Empty and auto-empty** run one operation (one agent run on WSL) per entry, so a long list cannot outlast the
+  agent's idle timeout or the Windows command-line length.
+
+## `hostcheck.py`
+
+Besides the Host header, an `Origin` header that is present must name an allowed host (same `allowed()` rule) for
+websocket and HTTP requests; otherwise 403 / websocket close 1008. Requests with no `Origin` header pass as before.
+
+## UI (0.2.0)
+
+- Detail panel: *Rename*, *Move*, *Delete* (disabled with a tooltip when `actions_allowed` is False; HF cache says
+  "Hugging Face cache files are look-only").
+- Each opens a dialog that first shows `plan_action`'s result: every file with its size, the target, warnings, and the
+  refusal (no OK button then). Delete's dialog says the file goes to the holding folder, frees no space yet, and is
+  removed for good after `holding_days` days.
+- A progress bar with *Cancel* while an action runs (cross-side copies take minutes; two passes).
+- Duplicates tab: *Delete this copy* on each copy (same dialog), never on the last remaining copy of a group.
+- New **Holding** tab (both sides): entry, original path, size, reason, held date, "removed for good on <date>",
+  problem text; *Restore* (with a new-name field when the original name is taken) and *Empty* per entry and *Empty
+  all*, each behind a confirm dialog listing files and the total size, saying it cannot be undone.
+- Settings: "Keep deleted files for N days (0 = until I empty them)".

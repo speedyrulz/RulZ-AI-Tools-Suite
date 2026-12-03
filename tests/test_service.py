@@ -80,7 +80,8 @@ def test_scan_lists_files_with_headers_and_kinds(libs, models):
     assert face['rel'] == 'loras/face.safetensors' and face['side'] == 'win' and face['tensors'] == 1
     assert face['meta']['ss_seed'] == '1' and face['header_ok'] is True and face['error'] == ''
     assert face['key'] == 'win:' + face['path'] and face['root_label'] == 'Test models'
-    assert face['sha256'] is None and face['hash_state'] == 'none' and face['actions_allowed'] is False
+    # 0.2.0: actions are allowed outside Hugging Face caches (see test_fileops_service.py for the other cases)
+    assert face['sha256'] is None and face['hash_state'] == 'none' and face['actions_allowed'] is True
     assert face['hf'] is None and face['civitai'] is None and face['run'] is None and face['is_link'] is False
     assert recs['sdxl.safetensors']['kind'] == 'checkpoint'
     assert recs['tiny.gguf']['kind'] == 'llm' and recs['tiny.gguf']['base_model'] == 'Tiny Llama'

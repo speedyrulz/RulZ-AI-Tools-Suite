@@ -1,8 +1,13 @@
-"""The Library facade: the only thing the UI calls. Read only for model files: 0.1.0 changes nothing on disk except
-its own data folder (settings.json, index.sqlite, app.log)."""
+"""The Library facade: the only thing the UI calls.
+
+Scanning, hashing and lookups only read model files. The file actions of 0.2.0 (rename, move, delete to the holding
+folder, restore, empty) change them, one at a time on one worker thread, always through fsops (in this process for
+Windows files, through the WSL agent for WSL files). Every action is logged to actions.log (a start line and an end
+line)."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import ntpath
 import os
@@ -13,10 +18,11 @@ import threading
 import time
 from pathlib import Path
 
-from . import civitai, config, runs, scan, sources, wsl
+from . import civitai, config, fileops, fsops, hashing, runs, scan, sources, wsl
 from .config import Root, RootKind, Settings, Side
+from .fileops import OpFailed
 from .hashing import HashQueue
-from .index import Index
+from .index import Index, same_stat
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +33,10 @@ COMMIT_EVERY = 200
 DISCOVERY_TIMEOUT = 30.0  # the whole distro search at start; after it no distro is resolved
 STARTUP_WAIT_MAX = 90.0  # no job waits for the startup longer than this
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
+ACTIONS_LOG = 'actions.log'
+HASH_RELEASE_TIMEOUT = 120.0  # how long an action waits for the hash worker to let go of its file
+AUTO_EMPTY_WAIT = 900.0  # the auto-empty waits this long at most for a running scan or action to end
+DAY = 86400.0
 
 
 def _norm_path(side: str, path: str) -> str:
@@ -39,6 +49,11 @@ def _is_inside(side: str, child: str, parent: str) -> bool:
     """child is the same folder as parent or below it (both already normalized)."""
     sep = '\\' if side == 'win' else '/'
     return child == parent or child.startswith(parent.rstrip(sep) + sep)
+
+
+def _broken_link(r: dict) -> bool:
+    """A link whose target is missing (an unfinished download): nothing to rename, move or hash."""
+    return bool(r.get('is_link') and not r.get('size') and r.get('error'))
 
 
 def find_overlap(side: str, path: str, roots) -> tuple[Root, str] | None:
@@ -59,6 +74,8 @@ def find_overlap(side: str, path: str, roots) -> tuple[Root, str] | None:
 
 
 class Library:
+    AUTO_EMPTY = True  # empty held entries older than holding_days once at each start (tests turn it off)
+
     def __init__(self, settings: Settings | None = None, data_dir: Path | None = None) -> None:
         self._dir = Path(data_dir) if data_dir else config.data_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -88,12 +105,22 @@ class Library:
         self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0}
         self._closed = False
         self._init_thread: threading.Thread | None = None
+        # file actions: one at a time, on one worker thread
+        self._act = {'running': False, 'op': '', 'name': '', 'phase': '', 'done': 0, 'total': 0, 'message': '',
+                     'error': '', 'error_code': '', 'last': None}
+        self._act_cancel = threading.Event()
+        self._act_thread: threading.Thread | None = None
+        self._log_lock = threading.Lock()
+        self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
+        self._note_unfinished_actions()
         self._startup_thread = threading.Thread(target=self._startup, name='ml-startup', daemon=True)
         self._startup_thread.start()
         self._refresh_distros()  # fills the cache in the background; wsl.exe -l can take seconds
         if not self._settings.roots:
             self._init_thread = threading.Thread(target=self._first_start, name='ml-first-start', daemon=True)
             self._init_thread.start()
+        if self.AUTO_EMPTY:
+            threading.Thread(target=self._auto_empty, name='ml-auto-empty', daemon=True).start()
 
     # ------------------------------------------------------------------ settings and roots
 
@@ -317,7 +344,10 @@ class Library:
                 config.save_settings(self._settings, self._dir)
             except OSError:
                 log.exception('could not save the detected folders')
-        self.rescan()
+        try:
+            self.rescan()
+        except ValueError:
+            log.warning('the first scan did not start: a file action is running')
 
     # ------------------------------------------------------------------ scanning
 
@@ -328,7 +358,11 @@ class Library:
                 self._scan_cancel.set()
 
     def rescan(self, root_ids: list[str] | None = None) -> None:
+        """Start a scan in the background (nothing happens when one is running). ValueError while a file action
+        runs: scans and actions exclude each other."""
         with self._lock:
+            if self._act['running'] and self._act['op'] != 'auto-empty':  # it only touches holding folders
+                raise ValueError('A file action is running: scan when it has finished.')
             if self._scan['running'] or self._closed:
                 return
             self._scan.update(running=True, root='', files=0, errors=[])
@@ -402,11 +436,13 @@ class Library:
         return tuple(sorted(r.id for r in self._settings.roots if r.enabled))
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
-        sig = (self._index.revision, self._enabled_ids())
+        sig = (self._index.revision, self._enabled_ids(), self._active,
+               tuple(sorted((r.id, r.kind) for r in self._settings.roots)))
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
         enabled = set(sig[1])
+        root_kinds = dict(sig[3])
         rows = [r for r in self._index.all_files() if r['root_id'] in enabled]
         civ = self._index.civitai_map()
         done = [r for r in rows if r['sha256'] and r['hash_state'] == 'done']
@@ -462,7 +498,9 @@ class Library:
                 'is_link': r['is_link'], 'real_path': r['real_path'], 'sha256': sha,
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
-                'flags': [f for f in FLAG_ORDER if f in flags], 'actions_allowed': False,
+                'flags': [f for f in FLAG_ORDER if f in flags],
+                'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
+                                    and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
             })
         records.sort(key=lambda x: (x['root_label'].lower(), x['rel'].lower()))
         by_key = {x['key']: x for x in records}
@@ -671,6 +709,629 @@ class Library:
             with self._lock:
                 self._civ['running'] = False
 
+    # ------------------------------------------------------------------ file actions (0.2.0)
+    #
+    # The browser sends only keys, root ids, entry strings and names; every path is derived here. Each action is
+    # planned (a dry run of the same fsops operation, on the file's own side) right before it starts, and every
+    # operation re-checks the file's size and mtime against the row before it changes anything.
+
+    def _root_by_id(self, root_id: str) -> Root | None:
+        for r in self._settings.roots:
+            if r.id == root_id:
+                return r
+        return None
+
+    def _action_roots(self, side: str) -> list[str]:
+        """The folders the app may change on one side: enabled roots that are not a Hugging Face cache."""
+        return [r.path for r in self._settings.roots if r.side == side and r.enabled and r.kind != 'hf_cache']
+
+    def _all_roots(self, side: str) -> list[str]:
+        return [r.path for r in self._settings.roots if r.side == side]
+
+    @staticmethod
+    def _holding_override(side: str) -> str:
+        return os.environ.get('RULZ_ML_HOLDING_WIN' if side == 'win' else 'RULZ_ML_HOLDING_WSL', '') or ''
+
+    def _refusal(self, row: dict) -> str:
+        """Why no action may touch this row ('' = allowed)."""
+        root = self._root_by_id(row['root_id'])
+        if root is None or not root.enabled:
+            return 'That source is turned off or no longer listed.'
+        if root.kind == 'hf_cache':
+            return 'Hugging Face cache files are look-only.'
+        if _broken_link(row):
+            return 'This link points to a missing file.'
+        if row['side'] == 'wsl' and not self._active:
+            return 'WSL is not available.'
+        return ''
+
+    def _op(self, side: str, req: dict, cancel: threading.Event | None = None, track: bool = False) -> dict:
+        """Run one fsops operation on a side (Windows in this process, WSL through the agent)."""
+        if side == 'win':
+            return fileops.run_win(req, self._progress_add if track else None, cancel)
+        distro = self._wsl_distro()
+        if not distro:
+            raise OpFailed('unsupported', 'WSL did not answer.' if self._unanswered else 'WSL is not available.')
+        return fileops.run_wsl(distro, req, self._progress_set if track else None, cancel)
+
+    def _progress_add(self, n: int, phase: str) -> None:
+        with self._lock:
+            self._act['done'] += int(n)
+            self._act['phase'] = phase
+
+    def _progress_set(self, done: int, total: int, phase: str) -> None:
+        with self._lock:
+            base = self._act.get('_base', 0)
+            self._act['done'] = base + int(done)
+            if total:
+                self._act['total'] = max(self._act['total'], base + int(total))
+            self._act['phase'] = phase or self._act['phase']
+
+    @staticmethod
+    def _join(side: str, folder: str, *parts: str) -> str:
+        return (posixpath if side == 'wsl' else ntpath).join(folder, *parts)
+
+    @staticmethod
+    def _to_mnt(win_path: str) -> str:
+        p = wsl.to_wsl_path(win_path)
+        if not p.startswith('/mnt/'):
+            raise ValueError('Only files on a drive letter can be moved between Windows and WSL.')
+        return p
+
+    def _row_fields(self, side: str, path: str, root: Root, row: dict) -> dict:
+        pm = posixpath if side == 'wsl' else ntpath
+        if side == 'wsl':
+            rel = posixpath.relpath(path, root.path)
+        else:
+            rel = ntpath.relpath(path, root.path).replace('\\', '/')
+        return {'key': '%s:%s' % (side, path), 'side': side, 'path': path, 'name': pm.basename(path),
+                'folder': pm.dirname(path), 'root_id': root.id, 'root_label': root.label, 'rel': rel,
+                'real_path': row['real_path'] if row.get('is_link') else path}
+
+    def _hash_ok(self, row: dict) -> bool:
+        """The stored hash can stand in for an independent hash: state done and made at the row's size and mtime."""
+        return bool(row.get('sha256')) and row.get('hash_state') == 'done' and \
+            same_stat(row.get('sha_size'), row.get('sha_mtime'), row['size'], row['mtime'])
+
+    def _parse_entry(self, entry: str) -> dict:
+        """An entry string from the latest held() listing (others are refused)."""
+        e = self._held_seen.get(entry or '')
+        if e is None:
+            raise ValueError('That holding entry is not in the latest list: refresh the Holding tab.')
+        return e
+
+    def _warnings(self, op: str, row: dict, root: Root | None, cross: bool) -> list[str]:
+        out = []
+        if not row.get('is_link'):
+            links = [r for r in self._index.rows_by_real(row['side'], row['real_path'])
+                     if r['key'] != row['key'] and r.get('is_link')]
+            if links:
+                out.append('%d other listed file%s link%s to this file and will point to a missing file: %s'
+                           % (len(links), '' if len(links) == 1 else 's', 's' if len(links) == 1 else '',
+                              ', '.join(r['path'] for r in links[:5])))
+        run = row.get('run') or {}
+        if run.get('how') == 'folder':
+            out.append('This file belongs to the RulZ AI Trainer run "%s" (found by its folder); after this the run '
+                       'is found by hash only.' % (run.get('job') or run.get('run_id') or ''))
+        if root is not None and root.kind == 'comfyui':
+            out.append('ComfyUI workflows that name this file need the new name.' if op != 'delete' else
+                       'ComfyUI workflows that name this file will not find it.')
+        days = self._settings.holding_days
+        when = ('or the entry is %d days old' % days) if days > 0 else '(automatic removal is off)'
+        if op == 'delete':
+            out.append('Delete frees no space until the holding folder is emptied %s.' % when)
+        if cross:
+            out.append('The original goes to the holding folder after the copy is verified: the space is freed only '
+                       'when the holding folder is emptied %s.' % when)
+        return out
+
+    def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
+              entry: str = '') -> dict:
+        """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal."""
+        if op in ('rename', 'move', 'delete'):
+            row = self._index.get(key or '')
+            if row is None:
+                raise ValueError('That file is not in the library any more.')
+            why = self._refusal(row)
+            if why:
+                raise ValueError(why)
+            side = row['side']
+            root = self._root_by_id(row['root_id'])
+            base = {'path': row['path'], 'roots': self._action_roots(side), 'expect_size': row['size'],
+                    'expect_mtime': row['mtime']}
+            info = {'op': op, 'row': row, 'side': side, 'root': root, 'cross': False, 'needs_hash': False,
+                    'name': row['name']}
+            if op == 'rename':
+                req = dict(base, op='rename', new_name=new_name or '')
+                plan = self._op(side, dict(req, dry_run=True))
+                info.update(kind='rename', req=req, target=plan['target'],
+                            files=[{'path': f['path'], 'size': f['size'], 'model': f['model']} for f in plan['files']])
+            elif op == 'delete':
+                req = dict(base, op='hold', holding=self._holding_override(side), root_id=row['root_id'],
+                           reason='delete', sha256=row['sha256'] if self._hash_ok(row) else None,
+                           all_roots=self._all_roots(side))
+                plan = self._op(side, dict(req, dry_run=True))
+                info.update(kind='hold', req=req, target=plan['holding'],
+                            files=[{'path': f['orig_path'], 'size': f['size'], 'model': f['model']}
+                                   for f in plan['files']])
+            else:
+                self._plan_move(info, base, root_id, folder)
+            info['warnings'] = self._warnings(op, row, root, info['cross'])
+            if info.get('shared'):
+                info['warnings'].append('The side files (previews, notes) are shared with %s and stay where they '
+                                        'are.' % info['shared'])
+            elif op != 'move' and plan.get('shared'):
+                info['warnings'].append('The side files (previews, notes) are shared with %s and stay where they '
+                                        'are.' % plan['shared'])
+            return info
+        if op == 'restore':
+            e = self._parse_entry(entry)
+            req = {'op': 'restore', 'holding': e['holding'], 'id': e['id'], 'new_name': new_name or '',
+                   'roots': self._action_roots(e['side'])}
+            plan = self._op(e['side'], dict(req, dry_run=True))
+            warnings = []
+            if plan.get('skipped'):
+                warnings.append('Not in the holding folder, so not restored: %s' % ', '.join(plan['skipped']))
+            root = self._root_by_id(e.get('root_id') or '')
+            warnings.append('Rescan %s afterwards to list the file again.' % (root.label if root else 'its folder'))
+            return {'op': op, 'kind': 'restore', 'side': e['side'], 'req': req, 'entry': e, 'cross': False,
+                    'needs_hash': False, 'name': next((f['name'] for f in e['files'] if f.get('model')), e['id']),
+                    'target': plan['files'][0]['path'] if plan['files'] else '',
+                    'files': [{'path': f['path'], 'size': f['size'], 'model': i == 0}
+                              for i, f in enumerate(plan['files'])], 'warnings': warnings}
+        if op == 'empty':
+            e = self._parse_entry(entry)
+            return {'op': op, 'kind': 'empty', 'side': e['side'], 'entries': [e], 'cross': False,
+                    'needs_hash': False, 'name': e['id'], 'target': e['holding'],
+                    'files': [{'path': self._join(e['side'], e['holding'], e['id'], f['name']), 'size': f['size'],
+                               'model': bool(f.get('model'))} for f in e['files'] if f.get('present')],
+                    'warnings': ['This removes the files for good. It cannot be undone.']}
+        raise ValueError('Unknown action.')
+
+    def _plan_move(self, info: dict, base: dict, root_id: str, folder: str) -> None:
+        row, side = info['row'], info['side']
+        dest = self._root_by_id(root_id or '')
+        if dest is None or not dest.enabled:
+            raise ValueError('Choose a source that is turned on.')
+        if dest.kind == 'hf_cache':
+            raise ValueError('Files cannot be moved into a Hugging Face cache.')
+        if dest.side == 'wsl' and not self._active:
+            raise ValueError('WSL is not available.')
+        try:
+            segs = fsops.check_folder(folder or '')
+        except fsops.OpError as e:
+            raise ValueError(e.message)
+        dest_dir = self._join(dest.side, dest.path, *segs) if segs else dest.path
+        info.update(dest=dest, dest_dir=dest_dir)
+        if dest.side == side:
+            req = dict(base, op='move', dest_dir=dest_dir)
+            try:
+                plan = self._op(side, dict(req, dry_run=True))
+                info.update(kind='move', req=req, target=plan['target'], shared=plan.get('shared') or '',
+                            files=[{'path': f['path'], 'size': f['size'], 'model': f['model']}
+                                   for f in plan['files']])
+                return
+            except OpFailed as e:
+                if e.code != 'cross':
+                    raise
+        if row.get('is_link'):
+            raise ValueError('A link cannot be moved to another drive: move the file it points to.')
+        # a verified copy, then the original goes to its own side's holding folder
+        if side == dest.side == 'win':
+            runner, src, ddir = 'win', row['path'], dest_dir
+            roots, dest_roots = self._action_roots('win'), []
+        else:
+            runner = 'wsl'
+            src = row['path'] if side == 'wsl' else self._to_mnt(row['path'])
+            ddir = dest_dir if dest.side == 'wsl' else self._to_mnt(dest_dir)
+            roots = self._action_roots('wsl')
+            dest_roots = []
+            for p in self._action_roots('win'):
+                try:
+                    dest_roots.append(self._to_mnt(p))
+                except ValueError:
+                    pass
+        req = {'op': 'copy', 'src': src, 'dest_dir': ddir, 'op_id': os.urandom(6).hex(), 'roots': roots,
+               'dest_roots': dest_roots, 'expect_size': row['size'], 'expect_mtime': row['mtime']}
+        plan = self._op(runner, dict(req, dry_run=True))
+        hold_req = dict(base, op='hold', holding=self._holding_override(side), root_id=row['root_id'],
+                        reason='move-source', all_roots=self._all_roots(side))
+        self._op(side, dict(hold_req, dry_run=True))  # the original must have a holding folder before we copy
+        target = self._join(dest.side, dest_dir, row['name'])
+        info.update(kind='copy', req=req, hold_req=hold_req, runner=runner, target=target, cross=True,
+                    needs_hash=not self._hash_ok(row), partials=plan['partials'], shared=plan.get('shared') or '',
+                    files=[{'path': f['path'], 'size': f['size'], 'model': f['model']} for f in plan['files']])
+
+    def plan_action(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
+                    entry: str = '') -> dict:
+        """Dry run for the confirm dialog. Blocks for a WSL file (one agent run): call it off the UI loop."""
+        out = {'ok': False, 'refusal': '', 'files': [], 'target': '', 'cross': False, 'needs_hash': False,
+               'warnings': []}
+        try:
+            info = self._plan(op, key, new_name, root_id, folder, entry)
+        except (ValueError, OpFailed) as e:
+            out['refusal'] = getattr(e, 'message', None) or str(e)
+            return out
+        except Exception as e:  # never let a dialog crash
+            log.exception('planning %s failed', op)
+            out['refusal'] = str(e)
+            return out
+        out.update(ok=True, files=info['files'], target=info['target'], cross=info['cross'],
+                   needs_hash=info['needs_hash'], warnings=info['warnings'])
+        return out
+
+    def rename(self, key: str, new_name: str) -> None:
+        self._start_action('rename', key=key, new_name=new_name)
+
+    def move(self, key: str, root_id: str, folder: str) -> None:
+        self._start_action('move', key=key, root_id=root_id, folder=folder)
+
+    def delete(self, key: str) -> None:
+        self._start_action('delete', key=key)
+
+    def restore(self, entry: str, new_name: str = '') -> None:
+        self._start_action('restore', entry=entry, new_name=new_name)
+
+    def empty(self, entries: list[str]) -> None:
+        """Remove held entries for good (entries must come from the latest held() listing)."""
+        if not entries:
+            raise ValueError('Choose an entry.')
+        self._check_idle()
+        infos = [self._plan('empty', entry=e) for e in entries]
+        info = {'op': 'empty', 'kind': 'empty', 'side': '', 'name': '%d entr%s' % (len(infos), 'y' if len(infos) == 1
+                                                                                  else 'ies'),
+                'entries': [i['entries'][0] for i in infos]}
+        self._launch(info)
+
+    def _check_idle(self) -> None:
+        with self._lock:
+            if self._closed:
+                raise ValueError('The app is closing.')
+            if self._act['running']:
+                raise ValueError('Another file action is running: wait for it to finish.')
+            if self._scan['running']:
+                raise ValueError('A scan is running: wait for it to finish.')
+
+    def _start_action(self, op: str, **kw) -> None:
+        self._check_idle()
+        try:
+            info = self._plan(op, **kw)
+        except OpFailed as e:
+            raise ValueError(e.message)
+        self._launch(info)
+
+    def _take_slot(self, op: str, name: str, allow_scan: bool = False) -> bool:
+        """Become the one running action. allow_scan: the auto-empty only touches holding folders, which scans
+        skip, so it may run beside a scan (and a scan may start beside it)."""
+        with self._lock:
+            if self._closed or self._act['running'] or (self._scan['running'] and not allow_scan):
+                return False
+            self._act.update(running=True, op=op, name=name, phase='', done=0, total=0, message='', error='',
+                             error_code='', _base=0)
+            self._act_cancel.clear()
+            return True
+
+    def _launch(self, info: dict) -> None:
+        if not self._take_slot(info['op'], info.get('name', '')):
+            self._check_idle()
+            raise ValueError('Another file action is running: wait for it to finish.')
+        t = threading.Thread(target=self._action_worker, args=(info,), name='ml-action', daemon=True)
+        self._act_thread = t
+        t.start()
+
+    def action_status(self) -> dict:
+        with self._lock:
+            return {k: (dict(v) if isinstance(v, dict) else v) for k, v in self._act.items() if not k.startswith('_')}
+
+    def cancel_action(self) -> None:
+        """Stop a running copy (its partial copy is removed, the original stays). Other steps run to their end."""
+        self._act_cancel.set()
+
+    # ---- the worker
+
+    def _action_worker(self, info: dict) -> None:
+        aid = os.urandom(6).hex()
+        row = info.get('row')
+        released = None
+        ok, message, code, result = False, '', '', None
+        self._log_action({'event': 'start', 'action': aid, 'op': info['op'], 'kind': info['kind'],
+                          'side': info.get('side'), 'paths': [f['path'] for f in info.get('files') or []],
+                          'sizes': [f['size'] for f in info.get('files') or []], 'target': info.get('target'),
+                          'partials': info.get('partials') or []})
+        try:
+            if row is not None:
+                with self._lock:
+                    self._act['phase'] = 'waiting for the hash queue'
+                released = (row['side'], row['real_path'])
+                if not self._hash.release(row['side'], row['real_path'], HASH_RELEASE_TIMEOUT):
+                    raise OpFailed('busy', 'The file is still being hashed: try again in a moment.')
+            result, message = getattr(self, '_do_' + info['kind'])(info)
+            ok = True
+        except OpFailed as e:
+            code, message = e.code, e.message
+        except Exception as e:
+            log.exception('file action %s failed', info['op'])
+            code, message = 'os', str(e)
+        finally:
+            if released is not None:
+                self._hash.unblock(*released)
+            self._log_action({'event': 'end', 'action': aid, 'op': info['op'], 'ok': ok, 'code': code,
+                              'message': message, 'result': result})
+            (log.info if ok else log.warning)('file action %s %s: %s', info['op'], 'done' if ok else 'failed',
+                                              message)
+            with self._lock:
+                self._act.update(running=False, phase='', message=message if ok else '',
+                                 error='' if ok else message, error_code=code,
+                                 last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time()})
+
+    def _do_rename(self, info: dict) -> tuple:
+        row = info['row']
+        res = self._op(info['side'], info['req'])
+        self._index.move_row(row['key'], self._row_fields(info['side'], res['path'], info['root'], row))
+        return {'path': res['path']}, 'Renamed to %s.' % posixpath.basename(res['path'].replace('\\', '/'))
+
+    def _do_move(self, info: dict) -> tuple:
+        row = info['row']
+        res = self._op(info['side'], info['req'])
+        self._index.move_row(row['key'], self._row_fields(info['side'], res['path'], info['dest'], row))
+        return {'path': res['path']}, 'Moved to %s.' % info['dest_dir']
+
+    def _do_hold(self, info: dict) -> tuple:
+        row = info['row']
+        res = self._op(info['side'], info['req'])
+        self._index.delete_key(row['key'])
+        return {'id': res.get('id'), 'holding': res.get('holding')}, \
+            'Moved to the holding folder (%s).' % res.get('holding')
+
+    def _hash_source(self, row: dict) -> str:
+        """A separate hash pass over the source, made before the copy, so the copy is checked against a hash that
+        does not come from the copy itself. Stored in the index like any hash."""
+        with self._lock:
+            self._act.update(phase='hash', done=0, total=int(row['size'] or 0) * 3, _base=0)
+        if row['side'] == 'win':
+            try:
+                sha, st = fsops.sha256_file(row['path'], self._act_cancel, self._progress_add, 'hash')
+            except fsops.OpError as e:
+                raise OpFailed(e.code, e.message)
+            except OSError as e:
+                raise OpFailed('os', str(e))
+            size, mtime = st.st_size, st.st_mtime
+        else:
+            got: dict = {}
+
+            def on_line(line: dict) -> None:
+                if line.get('type') == 'progress':
+                    self._progress_set(int(line.get('done') or 0), 0, 'hash')
+                elif line.get('type') == 'hash':
+                    got.update(sha256=line['sha256'], size=int(line['size']), mtime=float(line['mtime']))
+                elif line.get('type') == 'error':
+                    got.setdefault('error', line.get('message') or 'error')
+
+            wsl.run_agent(self._wsl_distro(), ['hash', row['path']], on_line, self._act_cancel,
+                          idle_timeout=hashing.WSL_IDLE_TIMEOUT, stall_timeout=hashing.WSL_STALL_TIMEOUT)
+            if self._act_cancel.is_set():
+                raise OpFailed('cancelled', 'Cancelled.')
+            if 'sha256' not in got:
+                raise OpFailed('os', 'The file could not be hashed: %s' % got.get('error', 'no result'))
+            sha, size, mtime = got['sha256'], got['size'], got['mtime']
+        if not same_stat(size, mtime, row['size'], row['mtime']):
+            raise OpFailed('changed', 'The file changed on disk since the last scan: rescan first.')
+        self._index.set_hash(row['side'], row['real_path'], sha, size, mtime)
+        return sha
+
+    def _do_copy(self, info: dict) -> tuple:
+        row, side, runner = info['row'], info['side'], info['runner']
+        total = sum(int(f['size'] or 0) for f in info['files'])
+        expected = row['sha256'] if not info['needs_hash'] else self._hash_source(row)
+        with self._lock:
+            base = int(row['size'] or 0) if info['needs_hash'] else 0
+            self._act.update(phase='copy', done=base, total=base + 2 * total, _base=base)
+        req = dict(info['req'], sha256=expected)
+        try:
+            res = self._op(runner, req, cancel=self._act_cancel, track=True)
+        except OpFailed:
+            if runner == 'wsl':  # the agent may have been killed (cancel, timeout): remove what it left
+                for p in info.get('partials') or []:
+                    try:
+                        self._op('wsl', {'op': 'cleanup-partial', 'path': p, 'roots': req['roots'],
+                                         'dest_roots': req['dest_roots']})
+                    except OpFailed as e:
+                        log.warning('could not remove the partial copy %s: %s', p, e.message)
+            raise
+        dest = info['dest']
+        target = info['target']  # the model's final path on the destination's own side
+        if dest.side == 'win':
+            st = os.stat(target)  # read on the destination's own side
+            size, mtime = st.st_size, st.st_mtime
+        else:
+            size, mtime = int(res['size']), float(res['mtime'])
+        if size != int(row['size'] or 0):
+            raise OpFailed('mismatch', fsops.MISMATCH)
+        fields = self._row_fields(dest.side, target, dest, dict(row, is_link=False))
+        fields.update(is_link=False, size=size, mtime=mtime, sha256=expected, hash_state='done', hash_error=None,
+                      sha_size=size, sha_mtime=mtime)
+        with self._lock:
+            self._act['phase'] = 'holding the original'
+        try:
+            held = self._op(side, dict(info['hold_req'], sha256=expected))
+        except OpFailed as e:
+            self._index.move_row(row['key'], fields, keep_old=True)
+            raise OpFailed(e.code, 'Copied and verified, but the original could not be moved to the holding folder '
+                                   '(%s). Both copies are there now.' % e.message)
+        self._index.move_row(row['key'], fields)
+        return {'path': target, 'sha256': expected, 'held': held.get('id')}, \
+            'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
+
+    def _do_restore(self, info: dict) -> tuple:
+        res = self._op(info['side'], info['req'])
+        self._held_seen.pop(info['entry']['entry'], None)
+        msg = 'Restored %s. Rescan to list it again.' % ', '.join(
+            (posixpath if info['side'] == 'wsl' else ntpath).basename(f['path']) for f in res['files'])
+        if res.get('warning'):
+            msg += ' ' + res['warning']
+        return {'files': [f['path'] for f in res['files']]}, msg
+
+    def _do_empty(self, info: dict) -> tuple:
+        groups: dict[tuple, list] = {}
+        for e in info['entries']:
+            groups.setdefault((e['side'], e['holding']), []).append(e['id'])
+        results, failed, freed = [], [], 0
+        for (side, holding), ids in groups.items():
+            for r in self._empty_ids(side, holding, ids):
+                r = dict(r, side=side, holding=holding)
+                results.append(r)
+                self._log_action({'event': 'empty', 'side': side, 'holding': holding, 'id': r.get('id'),
+                                  'ok': r.get('ok'), 'freed': r.get('freed'), 'error': r.get('error') or '',
+                                  'warning': r.get('warning') or ''})
+                if r.get('ok'):
+                    freed += int(r.get('freed') or 0)
+                    self._held_seen.pop('%s|%s|%s' % (side, holding, r.get('id')), None)
+                else:
+                    failed.append('%s: %s' % (r.get('id'), r.get('error')))
+        if failed:
+            raise OpFailed('os', 'Not emptied: %s' % '; '.join(failed))
+        return {'results': results}, 'Emptied: %.1f GB freed.' % (freed / 1e9)
+
+    # ---- the holding folders
+
+    def _empty_ids(self, side: str, holding: str, ids: list[str]) -> list[dict]:
+        """Empty entries one agent run (or one call) each: a long list can neither outlast the agent's idle timeout
+        nor the Windows command-line length."""
+        out = []
+        for i in ids:
+            if self._shutdown.is_set():
+                out.append({'id': i, 'ok': False, 'error': 'the app is closing'})
+                continue
+            try:
+                out += self._op(side, {'op': 'empty', 'holding': holding, 'ids': [i]})['results']
+            except OpFailed as e:
+                out.append({'id': i, 'ok': False, 'error': e.message})
+        return out
+
+    def _list_held(self, side: str) -> list[dict]:
+        override = self._holding_override(side)
+        if side == 'win':
+            holdings = [override] if override else fsops._candidate_holdings(self._all_roots('win')) \
+                if fsops.IS_WINDOWS else []
+            req = {'op': 'held-list', 'holdings': holdings}
+        else:
+            req = {'op': 'held-list', 'holding': override, 'roots': self._all_roots('wsl')}
+        return self._op(side, req)['entries']
+
+    def held(self) -> list[dict]:
+        """Every holding entry on both sides. Blocks for WSL (one agent run): call it off the UI loop."""
+        out, seen = [], {}
+        days = self._settings.holding_days
+        for side in ('win', 'wsl'):
+            if side == 'wsl' and not self._wsl_distro():
+                continue
+            try:
+                entries = self._list_held(side)
+            except OpFailed as e:
+                log.warning('listing the %s holding folders failed: %s', side, e.message)
+                continue
+            for e in entries:
+                ent = '%s|%s|%s' % (side, e['holding'], e['id'])
+                e = dict(e, entry=ent, side=side)
+                seen[ent] = e
+                held_at = e.get('held_at')
+                out.append({'entry': ent, 'side': side, 'id': e['id'], 'reason': e.get('reason') or '',
+                            'held_at': held_at, 'root_id': e.get('root_id') or '',
+                            'expires_at': (held_at + days * DAY) if (held_at and days > 0) else None,
+                            'size': sum(int(f.get('size') or 0) for f in e['files'] if f.get('present')),
+                            'files': [{'name': f['name'], 'orig_path': f['orig_path'], 'size': f.get('size') or 0,
+                                       'present': bool(f.get('present'))} for f in e['files']],
+                            'problem': e.get('problem') or ''})
+        out.sort(key=lambda x: -(x['held_at'] or 0))
+        self._held_seen = seen
+        return out
+
+    def _auto_empty(self) -> None:
+        """Once per start, after the startup thread: held entries older than holding_days are removed for good.
+        Entries with a problem (stuck in moving, files missing) are skipped. Each one is logged."""
+        try:
+            if not self._wait_startup():
+                return
+            init = self._init_thread
+            if init is not None:
+                init.join(AUTO_EMPTY_WAIT)
+            days = self._settings.holding_days
+            if days <= 0:
+                return
+            end = time.monotonic() + AUTO_EMPTY_WAIT
+            while not self._take_slot('auto-empty', 'old held entries', allow_scan=True):
+                if self._shutdown.is_set() or time.monotonic() > end:
+                    log.warning('auto-empty skipped: a scan or file action kept running')
+                    return
+                time.sleep(0.5)
+        except Exception:
+            log.exception('auto-empty could not start')
+            return
+        try:
+            now = time.time()
+            cutoff = now - days * DAY
+            for side in ('win', 'wsl'):
+                if side == 'wsl' and not self._active:
+                    continue
+                try:
+                    entries = self._list_held(side)
+                except OpFailed as e:
+                    log.warning('auto-empty: listing the %s holding folders failed: %s', side, e.message)
+                    continue
+                groups: dict[str, list] = {}
+                for e in entries:
+                    t = e.get('held_at')
+                    if e.get('state') != 'held' or e.get('problem') or not isinstance(t, (int, float)) or t > now:
+                        continue
+                    if t < cutoff:
+                        groups.setdefault(e['holding'], []).append(e['id'])
+                for holding, ids in groups.items():
+                    for r in self._empty_ids(side, holding, ids):
+                        self._log_action({'event': 'auto-empty', 'side': side, 'holding': holding, 'id': r.get('id'),
+                                          'ok': r.get('ok'), 'freed': r.get('freed'), 'error': r.get('error') or '',
+                                          'warning': r.get('warning') or ''})
+                        log.info('auto-empty %s %s: %s', side, r.get('id'),
+                                 'removed' if r.get('ok') else r.get('error'))
+        except Exception:
+            log.exception('auto-empty failed')
+        finally:
+            with self._lock:
+                self._act.update(running=False, phase='')
+
+    # ---- the action log
+
+    def _log_action(self, rec: dict) -> None:
+        rec = dict(rec, time=time.time())
+        try:
+            with self._log_lock:
+                with open(self._dir / ACTIONS_LOG, 'a', encoding='utf-8') as f:
+                    f.write(json.dumps(rec, default=str) + '\n')
+        except OSError:
+            log.exception('could not write the action log')
+
+    def _note_unfinished_actions(self) -> None:
+        """Log (never delete) actions that started and never ended, with the partial copies they may have left."""
+        path = self._dir / ACTIONS_LOG
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            return
+        open_ = {}
+        for line in text.splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if rec.get('event') == 'start':
+                open_[rec.get('action')] = rec
+            elif rec.get('event') == 'end':
+                open_.pop(rec.get('action'), None)
+        for rec in open_.values():
+            log.warning('a file action did not finish (%s %s); partial copies it may have left: %s',
+                        rec.get('op'), rec.get('paths'), rec.get('partials') or 'none')
+
     # ------------------------------------------------------------------ helpers for the UI
 
     def windows_path(self, key: str) -> str:
@@ -706,6 +1367,10 @@ class Library:
         self._shutdown.set()  # waiters give up, startup does not sync
         self._startup_cancel.set()
         self._scan_cancel.set()
+        self._act_cancel.set()  # a copy stops (its partial is removed); a hold or restore runs to its end
+        act = self._act_thread
+        if act is not None and act is not threading.current_thread():
+            act.join(10)
         self._hash.close()
         if self._startup_thread is not threading.current_thread():
             self._startup_thread.join(5)
