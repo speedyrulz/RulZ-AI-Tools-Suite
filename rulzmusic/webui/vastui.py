@@ -148,6 +148,7 @@ VAST_CSS = r'''
 .rz-vast-dialog .q-btn--dense, .rz-banner .q-btn--dense.rz-vast-btn { padding: 4px 12px; min-height: 32px; }
 .rz-vast-table .q-btn--dense { padding: 2px 12px; min-height: 28px; }
 .rz-vast-send { min-width: 0; }
+.q-btn--flat.q-btn--round.text-primary.rz-fav-on .q-icon { color: var(--rz-red-bright); }
 @media (max-width: 900px) {
   .rz-vast-layout { grid-template-columns: minmax(0, 1fr); }
   .rz-vast-inst, .rz-vast-file { grid-template-columns: minmax(0, 1fr); }
@@ -350,8 +351,8 @@ def sentence(e: BaseException, fallback: str = "That did not work.") -> str:
 
 NOTE_LIMIT = 200
 MACHINES_SHARED = ("These lists are shared by all RulZ apps that rent on vast.ai: a machine marked here is marked in "
-                   "all of them. Favorites are listed first in a search, and an automatic pick takes a favorite up to "
-                   "15% dearer than its normal choice. Offers from an ignored machine are left out of every search. "
+                   "all of them. Favorites are listed first in a search (Model Merger, which picks a machine by itself, "
+                   "takes a favorite up to 15% dearer). Offers from an ignored machine are left out of every search. "
                    "An entry stays until you remove it; a machine is a favorite or ignored, never both.")
 APP_NAMES = {"rulz-trainer": "RulZ AI " + "Trainer",  # MT: the other app's name, built so the user-text test passes
              "music-trainer": "RulZ Music Trainer",
@@ -1235,6 +1236,7 @@ RENT_SLOT = """
      class="rz-vast-link">Open on vast.ai</a>
   <span v-else class="rz-hint">{{ props.row.reason }}</span>
   <q-btn v-if="props.row.machine_id" dense flat round size="sm" class="q-ml-xs"
+         :class="props.row.favorite ? 'rz-fav-on' : ''"
          :icon="props.row.favorite ? 'star' : 'star_border'" :color="props.row.favorite ? 'primary' : undefined"
          @click="() => $parent.$emit('favorite', props.row.id)">
     <q-tooltip>{{ props.row.favorite ? 'Remove favorite' : 'Favorite' }}</q-tooltip>
