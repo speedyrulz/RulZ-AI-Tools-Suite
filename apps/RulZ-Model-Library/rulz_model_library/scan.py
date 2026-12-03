@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 MAX_ERRORS = 50
+WSL_IDLE_TIMEOUT = 600.0  # the agent prints a heartbeat every 0.5 s
 
 
 def hf_info(root: Root, rel: str, real_path: str) -> dict | None:
@@ -117,7 +118,8 @@ def _scan_wsl(root: Root, distro: str, emit, note, cancel) -> bool:
         elif t == 'done':
             state['done'] = True
 
-    rc = wsl.run_agent(distro, ['scan', '%s=%s' % (root.kind, root.path)], on_line, cancel)
+    rc = wsl.run_agent(distro, ['scan', '%s=%s' % (root.kind, root.path)], on_line, cancel,
+                        idle_timeout=WSL_IDLE_TIMEOUT)
     if cancel is not None and cancel.is_set():
         return False
     if rc != 0 or not state['done']:

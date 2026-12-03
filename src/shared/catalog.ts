@@ -143,7 +143,7 @@ export const CATALOG: CatalogApp[] = [
   {
     id: 'model-library',
     name: 'RulZ Model Library',
-    tagline: 'Every model file on this PC in one table, with duplicates and damaged copies',
+    tagline: 'Every model file on this PC in one table, duplicates and damage found',
     description:
       'Lists the checkpoints, LoRAs, VAEs, text encoders and GGUF models on this PC: your ComfyUI models folder in ' +
       'WSL, RulZ AI Trainer outputs, the LLM Suite models folder, the Hugging Face cache and any folder you add. ' +

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from nicegui import ui
+from nicegui import run, ui
 
 from .common import notify_error, notify_ok
 from .theme import PageLook
@@ -23,6 +23,8 @@ class SettingsTab:
         self._side_select: Any = None
         self._path_input: Any = None
         self._label_input: Any = None
+        self._add_button: Any = None
+        self._detect_button: Any = None
         self._distro_select: Any = None
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
@@ -43,7 +45,7 @@ class SettingsTab:
                             ui.label('Folders to scan').classes('rz-title')
                             ui.label('Removing or turning off a folder only updates the library index. Files on disk are never touched.') \
                                 .classes('text-xs rulz-muted')
-                    ui.button('Detect folders', icon='radar', on_click=self._detect_folders) \
+                    self._detect_button = ui.button('Detect folders', icon='radar', on_click=self._detect_folders) \
                         .props('outline dense no-caps color=primary')
 
                 self._roots_box = ui.column().classes('w-full gap-2')
@@ -64,7 +66,7 @@ class SettingsTab:
                         label='Label (optional)',
                         placeholder='My models',
                     ).props('dense outlined').classes('w-48')
-                    ui.button('Add folder', icon='add', on_click=self._add_folder) \
+                    self._add_button = ui.button('Add folder', icon='add', on_click=self._add_folder) \
                         .props('unelevated dense no-caps color=primary')
 
             # WSL distro
@@ -78,6 +80,8 @@ class SettingsTab:
                 distro_options = {'': 'Auto-detect'}
                 for d in distros:
                     distro_options[d] = d
+                if settings.wsl_distro and settings.wsl_distro not in distro_options:
+                    distro_options[settings.wsl_distro] = settings.wsl_distro  # the list may not be loaded yet
                 current_distro = settings.wsl_distro if settings.wsl_distro in distro_options else ''
                 self._distro_select = ui.select(
                     options=distro_options,
@@ -173,15 +177,18 @@ class SettingsTab:
         if self.on_roots_changed:
             self.on_roots_changed()
 
-    def _add_folder(self) -> None:
+    async def _add_folder(self) -> None:
         side = self._side_select.value if self._side_select is not None else 'win'
         path = (self._path_input.value or '').strip() if self._path_input is not None else ''
         label = (self._label_input.value or '').strip() if self._label_input is not None else ''
         if not path:
             notify_error('Enter a folder path to add.')
             return
+        if self._add_button is not None:
+            self._add_button.disable()
         try:
-            added = self.library.add_root(side, path, label)
+            # add_root checks the folder on disk (a WSL folder through a UNC path can take seconds)
+            added = await run.io_bound(self.library.add_root, side, path, label)
             if self._path_input is not None:
                 self._path_input.value = ''
             if self._label_input is not None:
@@ -194,6 +201,9 @@ class SettingsTab:
             notify_error(str(exc))
         except Exception as exc:
             notify_error(f'Could not add folder: {exc}')
+        finally:
+            if self._add_button is not None:
+                self._add_button.enable()
 
     def _remove_root(self, root_id: str) -> None:
         try:
@@ -205,9 +215,11 @@ class SettingsTab:
         except Exception as exc:
             notify_error(f'Could not remove folder: {exc}')
 
-    def _detect_folders(self) -> None:
+    async def _detect_folders(self) -> None:
+        if self._detect_button is not None:
+            self._detect_button.disable()
         try:
-            detected = self.library.detect_roots() or []
+            detected = await run.io_bound(self.library.detect_roots) or []
             existing = self.library.roots() or []
             existing_keys = {(r.side, r.path.lower()) for r in existing}
             new_roots = [r for r in detected if (r.side, r.path.lower()) not in existing_keys]
@@ -225,12 +237,17 @@ class SettingsTab:
                 self.on_roots_changed()
         except Exception as exc:
             notify_error(f'Folder detection failed: {exc}')
+        finally:
+            if self._detect_button is not None:
+                self._detect_button.enable()
 
     def _save_wsl_distro(self, distro: str) -> None:
         s = self.library.settings()
         s.wsl_distro = distro
         self.library.save_settings(s)
         notify_ok('WSL distro saved.')
+        if self.on_roots_changed:  # a different distro drops the WSL rows: the lists must reload
+            self.on_roots_changed()
 
     def _save_bool(self, field: str, value: bool) -> None:
         s = self.library.settings()

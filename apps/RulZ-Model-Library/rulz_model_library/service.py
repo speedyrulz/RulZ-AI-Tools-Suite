@@ -23,6 +23,36 @@ __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 
 FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'duplicate')
 COMMIT_EVERY = 200
+DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
+
+
+def _norm_path(side: str, path: str) -> str:
+    if side == 'win':
+        return ntpath.normcase(ntpath.normpath(path))
+    return posixpath.normpath(path.replace('\\', '/'))
+
+
+def _is_inside(side: str, child: str, parent: str) -> bool:
+    """child is the same folder as parent or below it (both already normalized)."""
+    sep = '\\' if side == 'win' else '/'
+    return child == parent or child.startswith(parent.rstrip(sep) + sep)
+
+
+def find_overlap(side: str, path: str, roots) -> tuple[Root, str] | None:
+    """The first root on this side that is the same folder as path, holds it ('inside') or sits in it
+    ('contains'). A file row has one root, so overlapping roots would take each other's files."""
+    me = _norm_path(side, path)
+    for r in roots:
+        if r.side != side:
+            continue
+        other = _norm_path(side, r.path)
+        if me == other:
+            return r, 'same'
+        if _is_inside(side, me, other):
+            return r, 'inside'
+        if _is_inside(side, other, me):
+            return r, 'contains'
+    return None
 
 
 class Library:
@@ -35,6 +65,10 @@ class Library:
         self._lock = threading.RLock()
         self._distro_cache: str | None = None
         self._distros_cache: tuple[float, list[str]] = (0.0, [])
+        self._distros_busy = False
+        self._distros_asked = False
+        self._wsl_gen = 0  # bumped whenever the WSL rows are dropped; a running scan checks it
+        self._setting_distro = self._settings.wsl_distro
         self._hash = HashQueue(self._index, self._distro, on_done=None, on_idle=self._after_hashing)
         self._scan_cancel = threading.Event()
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
@@ -43,6 +77,7 @@ class Library:
         self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0}
         self._closed = False
         self._init_thread: threading.Thread | None = None
+        self._refresh_distros()  # fills the cache in the background; wsl.exe -l can take seconds
         if not self._settings.roots:
             self._init_thread = threading.Thread(target=self._first_start, name='ml-first-start', daemon=True)
             self._init_thread.start()
@@ -54,22 +89,72 @@ class Library:
 
     def save_settings(self, s: Settings) -> None:
         with self._lock:
-            if s.wsl_distro != self._settings.wsl_distro:
+            # The UI edits the settings object in place, so compare with the last value seen, not with the object.
+            if s.wsl_distro != self._setting_distro:
                 self._distro_cache = None
+                self._setting_distro = s.wsl_distro
             self._settings = s
             config.save_settings(s, self._dir)
+            if s.wsl_distro:  # an explicit choice is known now; 'auto' is looked at when the next scan starts
+                self._sync_wsl_rows(s.wsl_distro)
+
+    def _sync_wsl_rows(self, distro: str) -> int:
+        """The WSL rows (and their hashes) belong to the distro they were scanned in. When the distro in use is
+        another one, drop all WSL rows (rows only, never files) so the next scan rebuilds them. Returns how many."""
+        if not distro:
+            return 0
+        with self._lock:
+            stored = self._index.get_meta('wsl_distro')
+            if stored == distro:
+                return 0
+            removed = 0
+            if stored is not None or self._index.count_side('wsl'):
+                removed = self._index.delete_side('wsl')
+                self._wsl_gen += 1
+                log.info('WSL distro is now %s (was %s): dropped %d WSL rows', distro, stored, removed)
+            self._index.set_meta('wsl_distro', distro)
+            return removed
 
     def roots(self) -> list[Root]:
         return list(self._settings.roots)
 
     def detect_roots(self) -> list[Root]:
-        return sources.detect_roots(self._settings)
+        """Default folders that exist, minus those that overlap a folder already listed or an earlier detected one."""
+        kept: list[Root] = []
+        for r in sources.detect_roots(self._settings):
+            if find_overlap(r.side, r.path, list(self._settings.roots) + kept) is None:
+                kept.append(r)
+            else:
+                log.info('detected folder %s skipped: it overlaps a folder that is already listed', r.path)
+        return kept
+
+    @staticmethod
+    def _list_distros() -> list[str]:
+        return wsl.distros()
+
+    def _refresh_distros(self) -> None:
+        with self._lock:
+            if self._distros_busy or self._closed:
+                return
+            self._distros_busy = True
+            self._distros_asked = True
+
+        def work() -> None:
+            try:
+                names = self._list_distros()
+                self._distros_cache = (time.monotonic(), list(names))
+            except Exception:
+                log.exception('listing the WSL distros failed')
+            finally:
+                self._distros_busy = False
+
+        threading.Thread(target=work, name='ml-distros', daemon=True).start()
 
     def wsl_distros(self) -> list[str]:
+        """The cached distro list (never blocks); refreshed in the background when older than five minutes."""
         at, names = self._distros_cache
-        if time.monotonic() - at > 10:
-            names = wsl.distros()
-            self._distros_cache = (time.monotonic(), names)
+        if not self._distros_asked or time.monotonic() - at > DISTROS_MAX_AGE:
+            self._refresh_distros()
         return list(names)
 
     def add_root(self, side: Side, path: str, label: str = '') -> Root:
@@ -80,7 +165,6 @@ class Library:
             path = os.path.normpath(path)
             if not os.path.isdir(path):
                 raise ValueError('That folder does not exist: %s' % path)
-            same = lambda r: r.side == 'win' and ntpath.normcase(ntpath.normpath(r.path)) == ntpath.normcase(path)
         else:
             path = posixpath.normpath(path.replace('\\', '/'))
             distro = self._distro()
@@ -90,10 +174,15 @@ class Library:
                 raise ValueError('Give the folder as a path inside WSL, like /home/me/models.')
             if not os.path.isdir(wsl.unc_path(distro, path)):
                 raise ValueError('That folder does not exist in %s: %s' % (distro, path))
-            same = lambda r: r.side == 'wsl' and posixpath.normpath(r.path) == path
         with self._lock:
-            if any(same(r) for r in self._settings.roots):
-                raise ValueError('That folder is already in the list.')
+            hit = find_overlap(side, path, self._settings.roots)
+            if hit is not None:
+                other, how = hit
+                if how == 'same':
+                    raise ValueError('That folder is already in the list.')
+                if how == 'inside':
+                    raise ValueError('That folder is inside %s, which is already scanned.' % other.label)
+                raise ValueError('That folder contains %s, which is already scanned.' % other.label)
             used = {r.id for r in self._settings.roots}
             n = 1
             while 'custom-%d' % n in used:
@@ -144,6 +233,12 @@ class Library:
 
     # ------------------------------------------------------------------ scanning
 
+    def cancel_scan(self) -> None:
+        """Stop a running scan. The root being scanned counts as incomplete, so its rows are kept."""
+        with self._lock:
+            if self._scan['running']:
+                self._scan_cancel.set()
+
     def rescan(self, root_ids: list[str] | None = None) -> None:
         with self._lock:
             if self._scan['running'] or self._closed:
@@ -162,6 +257,11 @@ class Library:
         started_hash = False
         try:
             roots = [r for r in self._settings.roots if r.enabled and (not root_ids or r.id in root_ids)]
+            distro, gen = '', self._wsl_gen
+            if any(r.side == 'wsl' for r in roots):
+                distro = self._distro()  # once per scan
+                self._sync_wsl_rows(distro)
+                gen = self._wsl_gen
             scan_id = self._index.begin_scan([r.id for r in roots])
             errors: list[str] = self._scan['errors']
             for root in roots:
@@ -171,7 +271,9 @@ class Library:
                     self._scan['root'] = root.id
                 count = {'n': 0}
 
-                def emit(rec: dict) -> None:
+                def emit(rec: dict, root=root) -> None:
+                    if root.side == 'wsl' and self._wsl_gen != gen:
+                        return  # the distro changed under this scan: its rows are from the old one
                     self._index.upsert_file(rec, scan_id, commit=False)
                     count['n'] += 1
                     if count['n'] % COMMIT_EVERY == 0:
@@ -180,8 +282,10 @@ class Library:
                         self._scan['files'] += 1
 
                 try:
-                    distro = self._distro() if root.side == 'wsl' else ''
-                    complete = scan.scan_root(root, distro, emit, errors, self._scan_cancel, known=self._index.get)
+                    complete = scan.scan_root(root, distro if root.side == 'wsl' else '', emit, errors,
+                                              self._scan_cancel, known=self._index.get)
+                    if root.side == 'wsl' and self._wsl_gen != gen:
+                        complete = False
                 except Exception as e:
                     log.exception('scanning %s failed', root.id)
                     errors.append('%s: %s' % (root.label, e))
@@ -377,6 +481,7 @@ class Library:
     # ------------------------------------------------------------------ hashing
 
     def start_hashing(self, keys: list[str] | None = None) -> None:
+        self._sync_wsl_rows(self._settings.wsl_distro or self._distro_cache or '')  # known values only: no blocking
         self._hash.start(keys)
 
     def pause_hashing(self) -> None:

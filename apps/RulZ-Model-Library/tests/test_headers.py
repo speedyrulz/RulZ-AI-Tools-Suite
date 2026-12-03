@@ -181,3 +181,29 @@ def test_symlinks_are_marked(tmp_path):
     (tmp_path / 'broken.safetensors').symlink_to(tmp_path / 'nowhere')
     got = {i['path']: i for i in headers.iter_model_files(str(tmp_path))}
     assert 'broken link' in got[str(tmp_path / 'broken.safetensors')]['error']
+
+
+def test_gguf_cut_off_skips_are_refused(tmp_path):
+    """Seeking past the end of a file succeeds, so a skipped array or string must be checked against the size."""
+    head = b'GGUF' + struct.pack('<I', 3) + struct.pack('<QQ', 1, 1)
+    # a float array of 1000 items whose data is missing
+    arr = tmp_path / 'array.gguf'
+    arr.write_bytes(head + struct.pack('<Q', 3) + b'a.b' + struct.pack('<IIQ', 9, 6, 1000) + b'\x00' * 40)
+    with pytest.raises(HeaderError, match='cut off'):
+        read_gguf(arr)
+    # a string that claims a million bytes but ends after 600
+    text = tmp_path / 'string.gguf'
+    text.write_bytes(head + struct.pack('<Q', 3) + b'a.b' + struct.pack('<IQ', 8, 1000000) + b'x' * 600)
+    with pytest.raises(HeaderError, match='cut off'):
+        read_gguf(text)
+    # an array of strings whose last string is cut off
+    strs = tmp_path / 'strings.gguf'
+    body = struct.pack('<IIQ', 9, 8, 100) + (struct.pack('<Q', 5) + b'hello') * 3 + struct.pack('<Q', 999) + b'xy'
+    strs.write_bytes(head + struct.pack('<Q', 3) + b'a.b' + body)
+    with pytest.raises(HeaderError, match='cut off'):
+        read_gguf(strs)
+
+
+def test_gguf_complete_skips_still_pass(tmp_path, make_gguf):
+    p = make_gguf(tmp_path / 'ok.gguf', {'general.name': 'Tiny'}, big_array=True)
+    assert read_gguf(p)['metadata']['general.name'] == 'Tiny'

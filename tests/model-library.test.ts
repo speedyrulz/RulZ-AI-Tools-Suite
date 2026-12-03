@@ -19,7 +19,7 @@ describe('RulZ Model Library', () => {
     expect(app.category).toBe('AI Training')
     expect(app.install.kind).toBe('source')
     expect(app.launch.target).toBe('start-windows.bat')
-    expect(app.tagline.length).toBeLessThanOrEqual(80)
+    expect(app.tagline.length).toBeLessThanOrEqual(72)
   })
 
   it('is built by the release workflow and split into its own branch', () => {

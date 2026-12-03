@@ -117,6 +117,22 @@ class _Budget(Exception):
     pass
 
 
+class _GgufFile:
+    """A file for the GGUF reader that knows its size, so a skip past the end is an error (a plain seek past EOF
+    succeeds and would let a cut-off header pass)."""
+
+    def __init__(self, f, size: int) -> None:
+        self._f = f
+        self.size = size
+        self.read = f.read
+        self.tell = f.tell
+
+    def skip(self, n: int) -> None:
+        if self._f.tell() + n > self.size:
+            raise HeaderError('GGUF header is cut off')
+        self._f.seek(n, 1)
+
+
 def _gguf_read(f, n: int) -> bytes:
     b = f.read(n)
     if len(b) != n:
@@ -131,7 +147,7 @@ def _gguf_string(f, limit: int = META_VALUE_LIMIT) -> str:
     keep = min(n, limit)
     s = _gguf_read(f, keep).decode('utf-8', errors='replace')
     if n > keep:
-        f.seek(n - keep, 1)
+        f.skip(n - keep)
         s += '…'
     return s
 
@@ -153,12 +169,12 @@ def _gguf_value(f, vtype: int, in_array: bool = False):
 
 def _gguf_skip_array(f, etype: int, count: int) -> None:
     if etype in _GGUF_FIXED:
-        f.seek(count * _GGUF_FIXED[etype], 1)
+        f.skip(count * _GGUF_FIXED[etype])
         return
     if etype == 8:
         for _ in range(count):
             (n,) = struct.unpack('<Q', _gguf_read(f, 8))
-            f.seek(n, 1)
+            f.skip(n)
             if f.tell() > GGUF_BUDGET:
                 raise _Budget()
         return
@@ -169,7 +185,8 @@ def read_gguf(path) -> dict:
     """{'metadata': {...}, 'tensor_count': n}. Reads key/value pairs up to a 16 MB budget (a cut-off read keeps what
     it got), skips arrays over 64 items. Raises HeaderError."""
     try:
-        with open(path, 'rb') as f:
+        with open(path, 'rb') as raw:
+            f = _GgufFile(raw, os.fstat(raw.fileno()).st_size)
             if f.read(4) != b'GGUF':
                 raise HeaderError('not a GGUF file (wrong magic)')
             (version,) = struct.unpack('<I', _gguf_read(f, 4))
@@ -193,6 +210,8 @@ def read_gguf(path) -> dict:
                         metadata[key] = _trim(value) if not isinstance(value, list) else value
             except _Budget:
                 pass
+            if f.tell() > f.size:
+                raise HeaderError('GGUF header is cut off')
     except OSError as e:
         raise HeaderError('cannot read the file: %s' % e)
     except struct.error as e:

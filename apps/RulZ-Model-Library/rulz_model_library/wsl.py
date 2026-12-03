@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -75,14 +76,16 @@ def agent_command(distro: str, args: list[str]) -> list[str]:
     if IS_WINDOWS:
         # --exec runs python3 directly. With "--" wsl.exe hands the line to the distro's shell, and a model file
         # named "x $(cmd).safetensors" would run cmd.
-        return ['wsl.exe', '-d', distro, '--exec', 'python3', to_wsl_path(str(AGENT)), *args]
-    return ['python3', str(AGENT), *args]
+        # -B: no __pycache__ written from WSL into the Windows install folder.
+        return ['wsl.exe', '-d', distro, '--exec', 'python3', '-B', to_wsl_path(str(AGENT)), *args]
+    return ['python3', '-B', str(AGENT), *args]
 
 
 def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
-              cancel: threading.Event | None = None) -> int:
-    """Run the agent, calling on_line for each JSON line it prints. Returns its exit code (-1: could not start, or
-    killed because cancel was set). No shell, no console window."""
+              cancel: threading.Event | None = None, idle_timeout: float | None = None) -> int:
+    """Run the agent, calling on_line for each JSON line it prints. Returns its exit code (-1: could not start,
+    killed because cancel was set, or killed because it printed nothing for idle_timeout seconds: then on_line gets
+    an error line first). No shell, no console window."""
     cmd = agent_command(distro, args)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
@@ -93,6 +96,8 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         return -1
     stop = threading.Event()
     killed = threading.Event()
+    timed_out = threading.Event()
+    last_output = [time.monotonic()]
     err_tail: list[bytes] = []
 
     def drain_stderr() -> None:  # keep the last few KB, so a failure can say why
@@ -114,6 +119,10 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
                 killed.set()
                 _kill(proc)
                 return
+            if idle_timeout and time.monotonic() - last_output[0] > idle_timeout:
+                timed_out.set()
+                _kill(proc)
+                return
             stop.wait(0.2)
 
     watcher = threading.Thread(target=watch, name='wsl-agent-watch', daemon=True)
@@ -121,6 +130,7 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
     try:
         assert proc.stdout is not None
         for raw in iter(proc.stdout.readline, b''):
+            last_output[0] = time.monotonic()
             line = raw.decode('utf-8', errors='replace').strip()
             if not line.startswith('{'):
                 continue
@@ -139,6 +149,10 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         if proc.stdout:
             proc.stdout.close()
         drainer.join(2)
+    if timed_out.is_set() and not killed.is_set():
+        log.warning('WSL agent %s printed nothing for %s s: killed', args[:1], idle_timeout)
+        on_line({'type': 'error', 'path': '', 'message': 'the WSL helper stopped responding'})
+        return -1
     if not killed.is_set() and proc.returncode not in (0, None):
         tail = b''.join(err_tail).decode('utf-8', errors='replace').strip().splitlines()[-3:]
         log.warning('WSL agent %s exited with %s: %s', args[:1], proc.returncode, ' | '.join(tail))

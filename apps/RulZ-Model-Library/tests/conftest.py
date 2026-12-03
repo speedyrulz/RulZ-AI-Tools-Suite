@@ -18,6 +18,9 @@ def _ml_home(tmp_path, monkeypatch):
     monkeypatch.setenv('APPDATA', str(tmp_path / 'appdata'))
     for var in ('HF_HUB_CACHE', 'HUGGINGFACE_HUB_CACHE', 'HF_HOME'):
         monkeypatch.delenv(var, raising=False)
+    # The Library lists WSL distros in a background thread at start: never ask this PC's wsl.exe in tests.
+    from rulz_model_library.service import Library
+    monkeypatch.setattr(Library, '_list_distros', staticmethod(lambda: []))
 
 
 def _make_safetensors(path, tensors=None, metadata=None, payload=None, cut=0, header_len=None):

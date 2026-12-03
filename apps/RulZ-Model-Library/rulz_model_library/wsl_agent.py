@@ -16,8 +16,9 @@ import hashlib
 import json
 import os
 import sys
-import time
+import threading
 
+sys.dont_write_bytecode = True  # nothing is written next to the code (it may sit in the Windows install folder)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import headers  # noqa: E402
 
@@ -26,9 +27,38 @@ CHUNK = 8 * 1024 * 1024
 PROGRESS_EVERY = 0.5
 
 
+_EMIT_LOCK = threading.Lock()
+
+
 def emit(obj) -> None:
-    sys.stdout.write(json.dumps(obj) + '\n')
-    sys.stdout.flush()
+    with _EMIT_LOCK:
+        sys.stdout.write(json.dumps(obj) + '\n')
+        sys.stdout.flush()
+
+
+class Heartbeat:
+    """Prints a progress line every PROGRESS_EVERY seconds from its own thread, so a long read still shows signs of
+    life to the app, and a closed pipe (the app killed us) is noticed within that time: then the process exits."""
+
+    def __init__(self, make_line) -> None:
+        self._make_line = make_line
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name='heartbeat', daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        self._thread.join(2)
+
+    def _run(self) -> None:
+        while not self._stop.wait(PROGRESS_EVERY):
+            try:
+                emit(self._make_line())
+            except (OSError, ValueError):  # BrokenPipeError is an OSError: nobody is listening any more
+                os._exit(0)
 
 
 def cmd_ping(_args) -> int:
@@ -47,23 +77,24 @@ def cmd_scan(args) -> int:
     if not args:
         sys.stderr.write('scan needs at least one folder\n')
         return 2
-    count = 0
-    for arg in args:
-        kind, root = _split_root(arg)
-        if not os.path.isdir(root):
-            emit({'type': 'error', 'path': root, 'message': 'folder not found'})
-            continue
-        for item in headers.iter_model_files(
-                root, kind, on_error=lambda p, m: emit({'type': 'error', 'path': p, 'message': m})):
-            if item['error']:  # a broken link: there is nothing to read
-                header, error = None, item['error']
-            else:
-                header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
-            emit({'type': 'file', 'root': root, 'path': item['path'], 'size': item['size'], 'mtime': item['mtime'],
-                  'is_link': item['is_link'], 'real_path': item['real_path'], 'format': item['fmt'],
-                  'header': header, 'error': error})
-            count += 1
-    emit({'type': 'done', 'count': count})
+    state = {'count': 0}
+    with Heartbeat(lambda: {'type': 'progress', 'files': state['count']}):
+        for arg in args:
+            kind, root = _split_root(arg)
+            if not os.path.isdir(root):
+                emit({'type': 'error', 'path': root, 'message': 'folder not found'})
+                continue
+            for item in headers.iter_model_files(
+                    root, kind, on_error=lambda p, m: emit({'type': 'error', 'path': p, 'message': m})):
+                if item['error']:  # a broken link: there is nothing to read
+                    header, error = None, item['error']
+                else:
+                    header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
+                emit({'type': 'file', 'root': root, 'path': item['path'], 'size': item['size'],
+                      'mtime': item['mtime'], 'is_link': item['is_link'], 'real_path': item['real_path'],
+                      'format': item['fmt'], 'header': header, 'error': error})
+                state['count'] += 1
+    emit({'type': 'done', 'count': state['count']})
     return 0
 
 
@@ -76,19 +107,15 @@ def cmd_hash(args) -> int:
         st = os.stat(path)
         total = st.st_size
         h = hashlib.sha256()
-        done = 0
-        last = 0.0
-        with open(path, 'rb') as f:
-            while True:
-                block = f.read(CHUNK)
-                if not block:
-                    break
-                h.update(block)
-                done += len(block)
-                now = time.time()
-                if now - last >= PROGRESS_EVERY:
-                    last = now
-                    emit({'type': 'progress', 'done': done, 'total': total})
+        state = {'done': 0}
+        with Heartbeat(lambda: {'type': 'progress', 'done': state['done'], 'total': total}):
+            with open(path, 'rb') as f:
+                while True:
+                    block = f.read(CHUNK)
+                    if not block:
+                        break
+                    h.update(block)
+                    state['done'] += len(block)
         st2 = os.stat(path)
         if st2.st_size != st.st_size or st2.st_mtime != st.st_mtime:
             emit({'type': 'error', 'path': path, 'message': 'the file changed while it was hashed'})
