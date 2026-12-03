@@ -40,7 +40,7 @@ class DuplicatesTab:
         if self._summary is not None:
             if groups:
                 self._summary.set_text(
-                    f'{len(groups):,} duplicate groups · {fmt_size(total_wasted)} extra across {total_copies:,} copies'
+                    f'{len(groups):,} duplicate group{"" if len(groups) == 1 else "s"} ·{fmt_size(total_wasted)} extra across {total_copies:,} copies'
                 )
             else:
                 self._summary.set_text('0 duplicate groups')

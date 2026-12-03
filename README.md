@@ -10,6 +10,12 @@ only file actions are **Open folder** and **Copy path**. Rename, move, and delet
 Part of the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite): the easiest way to install it is
 through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Library).
 
+![The library: every model file with its kind, base model, hash state and training run](docs/screenshots/01-library.png)
+
+| Duplicates | Problems | Settings |
+| --- | --- | --- |
+| ![Duplicates](docs/screenshots/02-duplicates.png) | ![Problems](docs/screenshots/03-problems.png) | ![Settings](docs/screenshots/04-settings.png) |
+
 ## Quick start
 
 ### With the RulZ AI Tools Suite launcher

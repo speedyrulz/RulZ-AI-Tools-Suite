@@ -61,11 +61,11 @@ class SettingsTab:
                     self._path_input = ui.input(
                         label='Folder path',
                         placeholder=r'C:\LLM or /home/user/ComfyUI/models',
-                    ).props('dense outlined').classes('flex-1 min-w-[260px] rulz-mono')
+                    ).props('dense outlined stack-label').classes('flex-1 min-w-[260px] rulz-mono')
                     self._label_input = ui.input(
                         label='Label (optional)',
                         placeholder='My models',
-                    ).props('dense outlined').classes('w-48')
+                    ).props('dense outlined stack-label').classes('w-48')
                     self._add_button = ui.button('Add folder', icon='add', on_click=self._add_folder) \
                         .props('unelevated dense no-caps color=primary')
 
