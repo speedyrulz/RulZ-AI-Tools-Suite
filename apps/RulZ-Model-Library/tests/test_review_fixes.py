@@ -268,8 +268,9 @@ def test_s1_restore_into_an_existing_folder_outside_the_roots_is_refused(tree):
 @pytest.mark.skipif(not IS_WIN, reason='Windows ACLs')
 def test_s2_a_new_holding_folder_is_private_on_windows(tree):
     hold(tree)
-    owner, protected = fsops._win_security(str(tree['holding']))
-    assert owner == fsops.win_user_sid() and protected and fsops.holding_problem(str(tree['holding'])) == ''
+    owner, protected, dacl_problem = fsops._win_security(str(tree['holding']))
+    assert owner == fsops.win_user_sid() and protected and dacl_problem == ''
+    assert fsops.holding_problem(str(tree['holding'])) == ''
     acl = subprocess.run(['icacls', str(tree['holding'])], capture_output=True, text=True).stdout
     assert 'Authenticated Users' not in acl and 'BUILTIN\\Users' not in acl and 'Everyone' not in acl
     assert '(I)' not in acl.split('\n')[0]  # nothing inherited from the parent
@@ -391,10 +392,10 @@ def test_a8_stat_and_free_check_the_roots(tree):
 def test_a4_a_failed_cleanup_is_reported_not_swallowed(tree, monkeypatch):
     real = fsops.remove_partial
 
-    def stuck(path):
+    def stuck(path, ident=None):
         if path.endswith('.rulz-partial-0123456789ab'):
             raise PermissionError(13, 'in use', path)
-        return real(path)
+        return real(path, ident)
 
     monkeypatch.setattr(fsops, 'remove_partial', stuck)
     with pytest.raises(OpError) as e:

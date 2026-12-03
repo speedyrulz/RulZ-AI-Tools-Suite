@@ -340,6 +340,60 @@ class PosixFsops(unittest.TestCase):
         self.assertEqual(lines[-1].get('code'), 'cancelled')
         self.assertEqual(os.listdir(self.other), [])
 
+    # ---- review round 2
+
+    def test_agy2_drvfs_is_decided_by_the_mount_not_the_name(self):
+        if os.path.isdir('/mnt/c'):
+            self.assertTrue(fsops._on_drvfs('/mnt/c'))
+        self.assertFalse(fsops._on_drvfs(self.base))
+        fake_mnt = os.path.join(self.base, 'mnt', 'x')  # looks like /.../mnt/x, is the home filesystem
+        os.makedirs(fake_mnt)
+        self.assertFalse(fsops._on_drvfs(fake_mnt))
+        self.assertNotIn(fsops._mount_fstype(self.base), ('9p', 'drvfs', 'v9fs'))
+
+    def test_agy2_a_holding_folder_with_group_bits_is_refused(self):
+        os.mkdir(self.holding)
+        os.chmod(self.holding, 0o750)  # no write for others, but not private either
+        self.assertTrue(fsops.holding_problem(self.holding))
+        res, _ = self.agent(dict(op='hold', path=self.model, holding=self.holding, root_id='r', reason='delete',
+                                 roots=[self.root], **self.expect(self.model)))
+        self.assertEqual(res.get('code'), 'unsafe')
+        os.chmod(self.holding, 0o700)
+        res, _ = self.agent(dict(op='hold', path=self.model, holding=self.holding, root_id='r', reason='delete',
+                                 roots=[self.root], **self.expect(self.model)))
+        self.assertEqual(res['type'], 'result', res)
+        self.assertEqual(os.stat(os.path.join(self.holding, res['id'])).st_mode & 0o777, 0o700)
+
+    def test_agy2_empty_checks_the_opened_entry_folder(self):
+        res, _ = self.agent(dict(op='hold', path=self.model, holding=self.holding, root_id='r', reason='delete',
+                                 roots=[self.root], **self.expect(self.model)))
+        eid = res['id']
+        os.chmod(os.path.join(self.holding, eid), 0o777)  # others could put things in it
+        res, _ = self.agent(dict(op='empty', holding=self.holding, ids=[eid]))
+        self.assertFalse(res['results'][0]['ok'])
+        self.assertEqual(res['results'][0]['code'], 'unsafe')
+        self.assertTrue(os.path.exists(os.path.join(self.holding, eid, 'face.safetensors')))
+
+    def test_agy5_extension_case_rename_keeps_side_files_in_place(self):
+        res, _ = self.agent(dict(op='rename', path=self.model, new_name='face.SAFETENSORS', roots=[self.root],
+                                 **self.expect(self.model)))
+        self.assertEqual(res['type'], 'result', res)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, 'loras'))),
+                         ['face.SAFETENSORS', 'face.json', 'face.preview.png'])
+
+    def test_agy7_a_side_file_swapped_for_a_link_after_the_check_stops_the_hold(self):
+        plan = fsops.run_op(dict(op='hold', side='wsl', path=self.model, holding=self.holding, root_id='r',
+                                 reason='delete', roots=[self.root], dry_run=True, **self.expect(self.model)))
+        verify = [dict(f['ident'], name=f['name']) for f in plan['files']]
+        side = os.path.join(self.root, 'loras', 'face.json')
+        os.unlink(side)
+        os.symlink('/etc/hostname', side)
+        with self.assertRaises(fsops.OpError) as e:
+            fsops.run_op(dict(op='hold', side='wsl', path=self.model, holding=self.holding, root_id='r',
+                              reason='delete', roots=[self.root], verify=verify, **self.expect(self.model)))
+        self.assertEqual(e.exception.code, 'changed')
+        self.assertTrue(os.path.exists(self.model))
+
     @unittest.skipUnless(os.environ.get('RULZ_ML_DRVFS_DIR'),
                          'set RULZ_ML_DRVFS_DIR to an empty /mnt/<x> test folder')
     def test_drvfs_rename_noreplace_and_hold(self):

@@ -69,10 +69,14 @@ class PlanDialog:
     """One confirm dialog: optional inputs, the plan, Cancel and one confirm button.
 
     `snapshot()` reads the inputs (on the event loop) and returns the keyword arguments for `planner`, which is run
-    off the loop. `confirm()` starts the action; a ValueError from it is shown and the dialog stays open.
+    off the loop. `confirm(inputs, plan)` starts the action with exactly the inputs that produced the plan on screen
+    and that plan (its 'fingerprint'); a ValueError from it is shown and the dialog stays open. When the Library
+    answers that the files changed since the plan (code 'changed'), the dialog plans again and shows the new plan,
+    and the user has to confirm again. Confirm stays off while an input change waits for its new plan.
     """
 
-    def __init__(self, title: str, confirm_label: str, planner: Callable[..., dict], confirm: Callable[[], Any],
+    def __init__(self, title: str, confirm_label: str, planner: Callable[..., dict],
+                 confirm: Callable[[dict, dict], Any],
                  snapshot: Callable[[], dict] | None = None, danger: bool = False,
                  intro: list[str] | None = None, on_done: Callable[[], None] | None = None) -> None:
         self.title = title
@@ -87,6 +91,8 @@ class PlanDialog:
         self.plan_box: Any = None
         self.confirm_btn: Any = None
         self.plan: dict[str, Any] = {}
+        self.plan_inputs: dict[str, Any] = {}  # the snapshot that produced the plan on screen
+        self.pending = False  # an input changed and its new plan is not on screen yet
         self._token = 0
         self._confirming = False
         self.initial: Any = None  # the first plan, started when the dialog opens
@@ -120,6 +126,7 @@ class PlanDialog:
     async def _debounced(self) -> None:
         self._token += 1
         token = self._token
+        self.pending = True
         if self.confirm_btn is not None:
             self.confirm_btn.disable()
         await asyncio.sleep(DEBOUNCE_SECONDS)
@@ -131,7 +138,9 @@ class PlanDialog:
         token = self._token
         if self.confirm_btn is None:
             return
+        self.pending = True
         self.confirm_btn.disable()
+        kwargs: dict[str, Any] = {}
         try:
             kwargs = self.snapshot()
             plan = await run.io_bound(self.planner, **kwargs)
@@ -140,6 +149,8 @@ class PlanDialog:
                     'needs_hash': False, 'warnings': []}
         if token != self._token or self.plan_box is None:
             return
+        self.plan_inputs = dict(kwargs)
+        self.pending = False
         self.render(plan)
 
     def render(self, plan: dict[str, Any]) -> None:
@@ -185,16 +196,19 @@ class PlanDialog:
             self.confirm_btn.disable()
 
     async def _confirm(self) -> None:
-        if self._confirming or not self.plan.get('ok'):
+        if self._confirming or self.pending or not self.plan.get('ok'):
             return
         self._confirming = True
         self.confirm_btn.disable()
         try:
-            await self.confirm_fn()
+            await self.confirm_fn(dict(self.plan_inputs), dict(self.plan))
         except ValueError as exc:
             notify_error(str(exc))
             self._confirming = False
-            self.confirm_btn.enable()
+            if getattr(exc, 'code', '') == 'changed':
+                await self.replan()  # show what is there now; the user confirms again
+            elif self.plan.get('ok') and not self.pending:
+                self.confirm_btn.enable()
             return
         except Exception as exc:
             notify_error(f'Could not start the action: {exc}')
@@ -251,8 +265,8 @@ class ActionDialogs:
         def new_name() -> str:
             return (fields['name'].value or '').strip() + ext
 
-        async def confirm() -> None:
-            await run.io_bound(self.library.rename, key, new_name())
+        async def confirm(inputs: dict, plan: dict) -> None:
+            await run.io_bound(self.library.rename, key, inputs['new_name'], plan.get('fingerprint'))
             self.last_key = key
 
         pd = PlanDialog('Rename file', 'Rename', self.library.plan_action, confirm,
@@ -290,9 +304,8 @@ class ActionDialogs:
             return {'op': 'move', 'key': key, 'root_id': fields['root'].value or '',
                     'folder': (fields['folder'].value or '').strip()}
 
-        async def confirm() -> None:
-            v = values()
-            await run.io_bound(self.library.move, key, v['root_id'], v['folder'])
+        async def confirm(inputs: dict, plan: dict) -> None:
+            await run.io_bound(self.library.move, key, inputs['root_id'], inputs['folder'], plan.get('fingerprint'))
             self.last_key = key
 
         pd = PlanDialog('Move file', 'Move', self.library.plan_action, confirm, snapshot=values,
@@ -318,8 +331,8 @@ class ActionDialogs:
             return None
         days = holding_days(self.library)
 
-        async def confirm() -> None:
-            await run.io_bound(self.library.delete, key)
+        async def confirm(inputs: dict, plan: dict) -> None:
+            await run.io_bound(self.library.delete, key, plan.get('fingerprint'))
             self.last_key = key
 
         pd = PlanDialog('Delete file', 'Delete', self.library.plan_action, confirm,
@@ -341,8 +354,8 @@ class ActionDialogs:
         def new_name() -> str:
             return (fields['name'].value or '').strip() if 'name' in fields else ''
 
-        async def confirm() -> None:
-            await run.io_bound(self.library.restore, entry_id, new_name())
+        async def confirm(inputs: dict, plan: dict) -> None:
+            await run.io_bound(self.library.restore, entry_id, inputs['new_name'], plan.get('fingerprint'))
             self.last_root_id = entry.get('root_id') or ''
 
         pd = PlanDialog('Restore file', 'Restore', self.library.plan_action, confirm,
@@ -369,20 +382,21 @@ class ActionDialogs:
 
         def planner(entry_ids: list[str]) -> dict:
             merged: dict[str, Any] = {'ok': True, 'refusal': '', 'files': [], 'target': '', 'cross': False,
-                                      'needs_hash': False, 'warnings': []}
+                                      'needs_hash': False, 'warnings': [], 'fingerprint': []}
             for eid in entry_ids:
                 one = library.plan_action('empty', entry=eid)
                 if not one.get('ok'):
                     merged.update(ok=False, refusal=one.get('refusal') or 'Cannot empty this entry.')
                     return merged
                 merged['files'] += one.get('files') or []
+                merged['fingerprint'].append(one.get('fingerprint'))  # one per entry, in order
                 for w in one.get('warnings') or []:
                     if w not in merged['warnings']:
                         merged['warnings'].append(w)
             return merged
 
-        async def confirm() -> None:
-            await run.io_bound(library.empty, ids)
+        async def confirm(inputs: dict, plan: dict) -> None:
+            await run.io_bound(library.empty, inputs['entry_ids'], plan.get('fingerprint'))
 
         n = len(ids)
         pd = PlanDialog('Remove for good' if n == 1 else f'Remove {n} held entries for good', 'Remove for good',

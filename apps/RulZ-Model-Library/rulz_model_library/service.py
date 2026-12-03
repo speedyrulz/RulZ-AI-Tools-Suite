@@ -7,6 +7,7 @@ line)."""
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import ntpath
@@ -73,6 +74,16 @@ def find_overlap(side: str, path: str, roots) -> tuple[Root, str] | None:
         if _is_inside(side, other, me):
             return r, 'contains'
     return None
+
+
+class PlanChanged(ValueError):
+    """The files are not what the confirm dialog showed: plan again and ask again."""
+    code = 'changed'
+
+    def __init__(self, message: str = 'The files changed since you looked: check the new list and confirm '
+                                      'again.') -> None:
+        super().__init__(message)
+        self.message = message
 
 
 class Library:
@@ -904,7 +915,8 @@ class Library:
                 req = dict(base, op='rename', new_name=new_name or '')
                 plan = self._op(side, dict(req, dry_run=True))
                 info.update(kind='rename', req=req, target=plan['target'],
-                            files=[{'path': f['path'], 'size': f['size'], 'model': f['model']} for f in plan['files']])
+                            files=[{'path': f['path'], 'size': f['size'], 'model': f['model'],
+                                    'ident': f.get('ident')} for f in plan['files']])
             elif op == 'delete':
                 req = dict(base, op='hold', holding=self._holding_override(side), root_id=row['root_id'],
                            reason='delete', sha256=row['sha256'] if self._hash_ok(row) else None,
@@ -914,7 +926,8 @@ class Library:
                 if problem:
                     raise OpFailed('unsafe', problem)
                 info.update(kind='hold', req=req, target=plan['holding'], holding_planned=plan['holding'],
-                            files=[{'path': f['orig_path'], 'size': f['size'], 'model': f['model']}
+                            files=[{'path': f['orig_path'], 'size': f['size'], 'model': f['model'],
+                                    'ident': f.get('ident')}
                                    for f in plan['files']])
             else:
                 self._plan_move(info, base, root_id, folder)
@@ -940,14 +953,16 @@ class Library:
             return {'op': op, 'kind': 'restore', 'side': e['side'], 'req': req, 'entry': e, 'cross': False,
                     'needs_hash': False, 'name': next((f['name'] for f in e['files'] if f.get('model')), e['id']),
                     'target': plan['files'][0]['path'] if plan['files'] else '',
-                    'files': [{'path': f['path'], 'size': f['size'], 'model': i == 0}
+                    'files': [{'path': f['path'], 'size': f['size'], 'model': i == 0, 'ident': f.get('ident'),
+                               'from': f.get('from')}
                               for i, f in enumerate(plan['files'])], 'warnings': warnings}
         if op == 'empty':
-            e = self._parse_entry(entry)
+            e = self._fresh_entry(self._parse_entry(entry))
             self._entry_usable(e)
             return {'op': op, 'kind': 'empty', 'side': e['side'], 'entries': [e], 'cross': False,
                     'needs_hash': False, 'name': e['id'], 'target': e['holding'],
                     'files': [{'path': self._join(e['side'], e['holding'], e['id'], f['name']), 'size': f['size'],
+                               'ident': f.get('ident'),
                                'model': bool(f.get('model'))} for f in e['files'] if f.get('present')],
                     'warnings': ['This removes the files for good. It cannot be undone.']}
         raise ValueError('Unknown action.')
@@ -972,8 +987,8 @@ class Library:
             try:
                 plan = self._op(side, dict(req, dry_run=True))
                 info.update(kind='move', req=req, target=plan['target'], shared=plan.get('shared') or '',
-                            files=[{'path': f['path'], 'size': f['size'], 'model': f['model']}
-                                   for f in plan['files']])
+                            files=[{'path': f['path'], 'size': f['size'], 'model': f['model'],
+                                    'ident': f.get('ident')} for f in plan['files']])
                 return
             except OpFailed as e:
                 if e.code != 'cross':
@@ -1013,13 +1028,36 @@ class Library:
         info.update(kind='copy', req=req, hold_req=hold_req, runner=runner, target=target, cross=True,
                     holding_planned=held_plan['holding'],
                     needs_hash=not self._hash_ok(row), partials=plan['partials'], shared=plan.get('shared') or '',
-                    files=[{'path': f['path'], 'size': f['size'], 'model': f['model']} for f in plan['files']])
+                    files=[{'path': f['path'], 'size': f['size'], 'model': f['model'], 'ident': f.get('ident')}
+                           for f in plan['files']])
+
+    @staticmethod
+    def _inputs(op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
+                entry: str = '') -> dict:
+        return {'op': op, 'key': key or '', 'new_name': new_name or '', 'root_id': root_id or '',
+                'folder': folder or '', 'entry': entry or ''}
+
+    @staticmethod
+    def _fingerprint(info: dict, inputs: dict) -> str:
+        """A hash over what the user is shown and asked to confirm: the action and its inputs, the target, and every
+        file with its size and identity (size, mtime_ns, inode, device as lstat reads them now). For Empty: each
+        entry's journal file list with what is present now."""
+        data = {'inputs': inputs, 'target': info.get('target'), 'cross': bool(info.get('cross')),
+                'files': [[f.get('path'), f.get('size'), f.get('ident')] for f in info.get('files') or []]}
+        if info.get('kind') == 'empty':
+            data['entries'] = [[e['holding'], e['id'], e.get('state'), e.get('held_at'),
+                                [[f.get('name'), f.get('present'), f.get('ident')] for f in e.get('files') or []]]
+                               for e in info.get('entries') or []]
+        raw = json.dumps(data, sort_keys=True, default=str).encode('utf-8')
+        return hashlib.sha256(raw).hexdigest()
 
     def plan_action(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
                     entry: str = '') -> dict:
-        """Dry run for the confirm dialog. Blocks for a WSL file (one agent run): call it off the UI loop."""
+        """Dry run for the confirm dialog. Blocks for a WSL file (one agent run): call it off the UI loop. The plan's
+        'fingerprint' goes back with the action (rename/move/delete/restore/empty(..., fingerprint=...)): the action
+        is refused (PlanChanged, code 'changed') when the files no longer match what the dialog showed."""
         out = {'ok': False, 'refusal': '', 'files': [], 'target': '', 'cross': False, 'needs_hash': False,
-               'warnings': []}
+               'warnings': [], 'fingerprint': ''}
         try:
             info = self._plan(op, key, new_name, root_id, folder, entry)
         except (ValueError, OpFailed) as e:
@@ -1030,27 +1068,34 @@ class Library:
             out['refusal'] = str(e)
             return out
         out.update(ok=True, files=info['files'], target=info['target'], cross=info['cross'],
-                   needs_hash=info['needs_hash'], warnings=info['warnings'])
+                   needs_hash=info['needs_hash'], warnings=info['warnings'],
+                   fingerprint=self._fingerprint(info, self._inputs(op, key, new_name, root_id, folder, entry)))
         return out
 
-    def rename(self, key: str, new_name: str) -> None:
-        self._start_action('rename', key=key, new_name=new_name)
+    def rename(self, key: str, new_name: str, fingerprint: str | None = None) -> None:
+        self._start_action('rename', fingerprint, key=key, new_name=new_name)
 
-    def move(self, key: str, root_id: str, folder: str) -> None:
-        self._start_action('move', key=key, root_id=root_id, folder=folder)
+    def move(self, key: str, root_id: str, folder: str, fingerprint: str | None = None) -> None:
+        self._start_action('move', fingerprint, key=key, root_id=root_id, folder=folder)
 
-    def delete(self, key: str) -> None:
-        self._start_action('delete', key=key)
+    def delete(self, key: str, fingerprint: str | None = None) -> None:
+        self._start_action('delete', fingerprint, key=key)
 
-    def restore(self, entry: str, new_name: str = '') -> None:
-        self._start_action('restore', entry=entry, new_name=new_name)
+    def restore(self, entry: str, new_name: str = '', fingerprint: str | None = None) -> None:
+        self._start_action('restore', fingerprint, entry=entry, new_name=new_name)
 
-    def empty(self, entries: list[str]) -> None:
-        """Remove held entries for good (entries must come from the latest held() listing)."""
+    def empty(self, entries: list[str], fingerprint: str | list[str] | None = None) -> None:
+        """Remove held entries for good (entries must come from the latest held() listing). fingerprint: one per
+        entry (a list, in the same order), as plan_action('empty', entry=...) gave them."""
         if not entries:
             raise ValueError('Choose an entry.')
         self._check_idle()
         infos = [self._plan('empty', entry=e) for e in entries]
+        if fingerprint is not None:
+            given = [fingerprint] if isinstance(fingerprint, str) else list(fingerprint)
+            now = [self._fingerprint(i, self._inputs('empty', entry=e)) for i, e in zip(infos, entries)]
+            if given != now:
+                raise PlanChanged()
         info = {'op': 'empty', 'kind': 'empty', 'side': '', 'name': '%d entr%s' % (len(infos), 'y' if len(infos) == 1
                                                                                   else 'ies'),
                 'entries': [i['entries'][0] for i in infos]}
@@ -1065,12 +1110,15 @@ class Library:
             if self._scan['running']:
                 raise ValueError('A scan is running: wait for it to finish.')
 
-    def _start_action(self, op: str, **kw) -> None:
+    def _start_action(self, op: str, fingerprint: str | None = None, **kw) -> None:
+        """Plan again right now; with a fingerprint the new plan must be the one the user confirmed."""
         self._check_idle()
         try:
             info = self._plan(op, **kw)
         except OpFailed as e:
             raise ValueError(e.message)
+        if fingerprint is not None and self._fingerprint(info, self._inputs(op, **kw)) != fingerprint:
+            raise PlanChanged()
         self._launch(info)
 
     def _take_slot(self, op: str, name: str, allow_scan: bool = False) -> bool:
@@ -1141,7 +1189,7 @@ class Library:
 
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
-        res = self._op(info['side'], info['req'])
+        res = self._op(info['side'], self._bound(info))
         fields = self._row_fields(info['side'], res['path'], info['root'], row)
         self._index.move_row(row['key'], fields)
         return {'path': res['path'], 'key': fields['key']}, \
@@ -1149,14 +1197,14 @@ class Library:
 
     def _do_move(self, info: dict) -> tuple:
         row = info['row']
-        res = self._op(info['side'], info['req'])
+        res = self._op(info['side'], self._bound(info))
         fields = self._row_fields(info['side'], res['path'], info['dest'], row)
         self._index.move_row(row['key'], fields)
         return {'path': res['path'], 'key': fields['key']}, 'Moved to %s.' % info['dest_dir']
 
     def _do_hold(self, info: dict) -> tuple:
         row = info['row']
-        req = self._ready_holding(info['side'], info['req'], info.get('holding_planned'))
+        req = self._ready_holding(info['side'], self._bound(info), info.get('holding_planned'))
         res = self._op(info['side'], req)
         self._index.delete_key(row['key'])
         return {'id': res.get('id'), 'holding': res.get('holding')}, \
@@ -1205,15 +1253,22 @@ class Library:
         with self._lock:
             base = int(row['size'] or 0) if info['needs_hash'] else 0
             self._act.update(phase='copy', done=base, total=base + 2 * total, _base=base)
-        req = dict(info['req'], sha256=expected)
-        made = {'partial': [], 'dir': []}  # what this copy created and has not taken away again, in order
+        req = dict(self._bound(info), sha256=expected)
+        # what this copy created and has not taken away again: partials with the identity (st_dev, st_ino) they
+        # had when made, folders in creation order
+        made: dict = {'partial': {}, 'dir': []}
 
-        def notify(kind: str, path: str) -> None:
+        def notify(kind: str, path: str, ident=None) -> None:
             what, _, how = kind.partition('-')
-            if how == 'created':
-                made[what].append(path)
-            elif path in made[what]:
-                made[what].remove(path)
+            if what == 'partial':
+                if how == 'created':
+                    made['partial'][path] = ident
+                else:
+                    made['partial'].pop(path, None)
+            elif how == 'created':
+                made['dir'].append(path)
+            elif path in made['dir']:
+                made['dir'].remove(path)
 
         try:
             res = self._op(runner, req, cancel=self._act_cancel, track=True, notify=notify)
@@ -1265,9 +1320,12 @@ class Library:
         time.sleep(CLEANUP_DELAY)
         roots = {'roots': req['roots'], 'dest_roots': req.get('dest_roots') or []}
         left = []
-        for p in list(made['partial']):
-            try:
-                self._op('wsl', dict(roots, op='cleanup-partial', path=p))
+        for p, ident in list(made['partial'].items()):
+            if not ident:  # no identity reported: not sure the file there is ours, so it stays
+                left.append('%s (not removed: not sure it is the copy this action made)' % p)
+                continue
+            try:  # removed only while it is still the very file the copy made (st_dev, st_ino)
+                self._op('wsl', dict(roots, op='cleanup-partial', path=p, dev=ident[0], ino=ident[1]))
             except OpFailed as e:
                 left.append('%s (%s)' % (p, e.message))
                 log.warning('could not remove the partial copy %s: %s', p, e.message)
@@ -1277,11 +1335,11 @@ class Library:
                 left += ['%s (folder not empty)' % d for d in res.get('left') or []]
             except OpFailed as e:
                 left.append('folders %s (%s)' % (', '.join(made['dir']), e.message))
-        self._log_action({'event': 'cleanup', 'partials': made['partial'], 'dirs': made['dir'], 'left': left})
+        self._log_action({'event': 'cleanup', 'partials': list(made['partial']), 'dirs': made['dir'], 'left': left})
         return (' Left behind: %s.' % '; '.join(left)) if left else ''
 
     def _do_restore(self, info: dict) -> tuple:
-        res = self._op(info['side'], info['req'])
+        res = self._op(info['side'], self._bound(info, key='from'))
         self._held_seen.pop(info['entry']['entry'], None)
         msg = 'Restored %s. Rescan to list it again.' % ', '.join(
             (posixpath if info['side'] == 'wsl' else ntpath).basename(f['path']) for f in res['files'])
@@ -1291,11 +1349,15 @@ class Library:
 
     def _do_empty(self, info: dict) -> tuple:
         groups: dict[tuple, list] = {}
+        expect: dict[str, list] = {}
         for e in info['entries']:
             groups.setdefault((e['side'], e['holding']), []).append(e['id'])
+            # exactly the files the dialog listed, as they were then (name + identity)
+            expect[e['id']] = [dict(f['ident'], name=f['name']) for f in e.get('files') or []
+                               if f.get('present') and f.get('ident')]
         results, failed, freed = [], [], 0
         for (side, holding), ids in groups.items():
-            for r in self._empty_ids(side, holding, ids):
+            for r in self._empty_ids(side, holding, ids, expect=expect):
                 r = dict(r, side=side, holding=holding)
                 results.append(r)
                 self._log_action({'event': 'empty', 'side': side, 'holding': holding, 'id': r.get('id'),
@@ -1321,7 +1383,29 @@ class Library:
         if problem:
             raise ValueError(problem)
 
-    def _empty_ids(self, side: str, holding: str, ids: list[str], older_than: float | None = None) -> list[dict]:
+    def _bound(self, info: dict, key: str = 'path') -> dict:
+        """The operation request with 'verify': exactly the files the plan listed, with the identity they had then
+        (the user confirmed that list; the operation refuses when the files differ)."""
+        pm = posixpath if (info.get('runner') or info.get('side')) == 'wsl' else ntpath
+        verify = [dict(f['ident'], name=pm.basename(f[key])) for f in info.get('files') or []
+                  if f.get('ident') and f.get(key)]
+        return dict(info['req'], verify=verify)
+
+    def _fresh_entry(self, e: dict) -> dict:
+        """The entry as it is now (one listing of its holding folder), so Empty shows and removes the current files."""
+        try:
+            listed = self._op(e['side'], {'op': 'held-list', 'holdings': [e['holding']]})['entries']
+        except OpFailed as err:
+            raise ValueError(err.message)
+        for x in listed:
+            if x['id'] == e['id']:
+                fresh = dict(x, entry=e['entry'], side=e['side'])
+                self._held_seen[e['entry']] = fresh
+                return fresh
+        raise ValueError('That holding entry is not there any more: refresh the Holding tab.')
+
+    def _empty_ids(self, side: str, holding: str, ids: list[str], older_than: float | None = None,
+                   expect: dict | None = None) -> list[dict]:
         """Empty entries one agent run (or one call) each: a long list can neither outlast the agent's idle timeout
         nor the Windows command-line length. older_than (the auto-empty): the operation itself checks again, at
         the moment of deleting, that each entry is still 'held', complete and older than that time."""
@@ -1338,6 +1422,8 @@ class Library:
                 req = {'op': 'empty', 'holding': holding, 'ids': [i]}
                 if older_than is not None:
                     req['older_than'] = older_than
+                if expect is not None and i in expect:
+                    req['expect'] = {i: expect[i]}
                 out += self._op(side, req)['results']
             except OpFailed as e:
                 out.append({'id': i, 'ok': False, 'error': e.message})

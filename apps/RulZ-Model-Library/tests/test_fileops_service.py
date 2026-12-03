@@ -552,8 +552,11 @@ class FakeAgent:
         self.reqs.append(req)
         self.graces.append((req['op'], cancel_grace, req.get('cancel_on_eof')))
         if req['op'] == 'copy' and not req.get('dry_run') and self.fail_copy:
-            for kind, path in self.notices:
-                on_line({'type': kind, 'path': path})
+            for kind, path, *ident in self.notices:
+                line = {'type': kind, 'path': path}
+                if ident:
+                    line.update(dev=ident[0], ino=ident[1])
+                on_line(line)
             on_line({'type': 'error', 'message': self.fail_copy, 'code': 'mismatch'})
             return 0
         on_line({'type': 'result', **self.answer(req)})
@@ -676,7 +679,8 @@ def test_a_failed_wsl_copy_cleans_up_only_what_it_made(libs, monkeypatch, tree):
     fake.fail_copy = 'the copy does not match'
     dest = wsl.to_wsl_path(str(tree['b'] / 'new'))
     mine = dest + '/w.safetensors.rulz-partial-0123456789ab'
-    fake.notices = [('dir-created', dest), ('partial-created', mine),
+    unsure = dest + '/w.txt.rulz-partial-0123456789ab'
+    fake.notices = [('dir-created', dest), ('partial-created', mine, 11, 22), ('partial-created', unsure),
                     ('partial-created', dest + '/w.json.rulz-partial-0123456789ab'),
                     ('partial-removed', dest + '/w.json.rulz-partial-0123456789ab')]
     lib = libs([WROOT] + roots_for(tree), wsl_distro='Ubuntu-24.04')
@@ -684,7 +688,9 @@ def test_a_failed_wsl_copy_cleans_up_only_what_it_made(libs, monkeypatch, tree):
     lib.move('wsl:' + fake.path, 'win-b', 'new')
     st = wait_action(lib)
     assert st['error_code'] == 'mismatch' and lib.file('wsl:' + fake.path) is not None
-    assert [r['path'] for r in fake.reqs if r['op'] == 'cleanup-partial'] == [mine]
+    cleanups = [r for r in fake.reqs if r['op'] == 'cleanup-partial']
+    assert [(r['path'], r['dev'], r['ino']) for r in cleanups] == [(mine, 11, 22)]  # only with its identity
+    assert 'not sure it is the copy' in st['error'] and unsure in st['error']  # no identity: left, reported
     assert [r['paths'] for r in fake.reqs if r['op'] == 'cleanup-dirs'] == [[dest]]
     assert not [r for r in fake.reqs if r['op'] == 'hold' and not r.get('dry_run')]
     assert ('copy', fileops.CANCEL_GRACE, True) in fake.graces  # a real copy can be cancelled cleanly

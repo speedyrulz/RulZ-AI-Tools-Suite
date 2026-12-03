@@ -38,6 +38,14 @@ def held_entry(n: int = 1, **over: Any) -> dict[str, Any]:
     return e
 
 
+async def settle(pd: Any, timeout: float = 5.0) -> None:
+    """Wait until the plan for the latest input is on screen (Confirm stays off until then)."""
+    end = time.monotonic() + timeout
+    while pd.pending and time.monotonic() < end:
+        await asyncio.sleep(0.05)
+    assert not pd.pending
+
+
 async def _page(user: Any, lib: FakeLibrary) -> dict[str, Any]:
     theme.setup()
     holder: dict[str, Any] = {}
@@ -166,6 +174,7 @@ def test_rename_keeps_the_extension_and_move_sends_root_and_folder() -> None:
             fields[0].value = 'renamed'
             await pd.initial
             await pd.replan()
+            await settle(pd)
             assert lib.calls[-1] == ('plan_action', ('rename', WIN_KEY, 'renamed.safetensors', '', '', ''))
             await pd._confirm()
             assert ('rename', (WIN_KEY, 'renamed.safetensors')) in lib.calls
@@ -181,6 +190,7 @@ def test_rename_keeps_the_extension_and_move_sends_root_and_folder() -> None:
             folder.value = 'loras/styles'
             await pm.initial
             await pm.replan()
+            await settle(pm)
             assert lib.calls[-1] == ('plan_action', ('move', WIN_KEY, '', 'wsl-comfyui', 'loras/styles', ''))
             await pm._confirm()
             assert ('move', (WIN_KEY, 'wsl-comfyui', 'loras/styles')) in lib.calls
@@ -261,6 +271,7 @@ def test_holding_restore_dialog_has_a_new_name_field() -> None:
             field.value = 'old_1_b.safetensors'
             await pd.initial
             await pd.replan()
+            await settle(pd)
             call = [c for c in lib.calls if c[0] == 'plan_action'][-1]
             assert call[1] == ('restore', '', 'old_1_b.safetensors', '', '', lib._held[0]['entry'])
             await pd._confirm()
@@ -466,6 +477,71 @@ def test_holding_tab_shows_the_restore_note() -> None:
             tab: holding_tab.HoldingTab = h['page'].holding_tab
             await tab.refresh_async()
             assert "Restore needs the source 'LLM' to be listed and on." in texts(tab._list_box)
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_confirm_sends_the_inputs_and_fingerprint_of_the_plan_on_screen() -> None:
+    """Fix round 2 (Codex 1 + 3): the action is bound to the plan the user saw."""
+    async def _run() -> None:
+        lib = FakeLibrary()
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            pd = h['page'].actions.open_rename(WIN_KEY)
+            await pd.initial
+            assert not pd.pending and pd.confirm_btn.enabled
+            field = [e for e in pd.dialog.descendants() if isinstance(e, ui.input)][0]
+            field.value = 'typed_but_not_planned'  # an input change: its plan is not on screen yet
+            pd.pending = True  # (what schedule() does at once)
+            await pd._confirm()
+            assert not any(c[0] == 'rename' for c in lib.calls)  # refused while the new plan is pending
+            await settle(pd)
+            lib.plan = dict(lib.plan, fingerprint='fp-2')
+            await pd.replan()
+            await pd._confirm()
+            assert ('rename', (WIN_KEY, 'typed_but_not_planned.safetensors')) in lib.calls
+            assert lib.fingerprints[-1] == ('rename', 'fp-2')
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_a_changed_plan_is_shown_again_and_needs_a_new_confirm() -> None:
+    """Fix round 2: the Library says the files changed since the plan: the dialog plans again and stays open."""
+    async def _run() -> None:
+        lib = FakeLibrary()
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            pd = h['page'].actions.open_delete(WIN_KEY)
+            await pd.initial
+            lib.refuse_changed = 1
+            lib.plan = dict(lib.plan, fingerprint='fp-new', files=[
+                {'path': '/x/a.safetensors', 'size': 100, 'model': True},
+                {'path': '/x/a.json', 'size': 5, 'model': False}])
+            n_plans = sum(1 for c in lib.calls if c[0] == 'plan_action')
+            await pd._confirm()
+            assert sum(1 for c in lib.calls if c[0] == 'plan_action') == n_plans + 1  # planned again
+            assert pd.dialog.value  # still open
+            assert any('/x/a.json' in t for t in texts(pd.dialog))  # the new list is shown
+            assert not any(c[0] == 'delete' for c in lib.calls)
+            await pd._confirm()  # the user confirms the new list
+            assert ('delete', (WIN_KEY,)) in lib.calls and lib.fingerprints[-1] == ('delete', 'fp-new')
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_empty_sends_one_fingerprint_per_entry() -> None:
+    async def _run() -> None:
+        lib = FakeLibrary()
+        lib._held = [held_entry(1), held_entry(2)]
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            pd = h['page'].actions.open_empty(list(lib._held))
+            await pd.initial
+            await pd._confirm()
+            assert lib.fingerprints[-1] == ('empty', ['fp-1', 'fp-1'])
             h['client'].__exit__(None, None, None)
 
     asyncio.run(_run())

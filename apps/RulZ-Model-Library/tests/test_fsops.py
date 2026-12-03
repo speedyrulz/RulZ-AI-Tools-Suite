@@ -330,7 +330,11 @@ def test_copy_verify_never_uses_an_existing_partial(tree):
 def test_cleanup_partial_only_removes_partials(tree):
     p = tree['other'] / 'x.safetensors.rulz-partial-0123456789ab'
     p.write_bytes(b'x')
-    fsops.run_op(req('cleanup-partial', path=str(p), roots=[str(tree['other'])]))
+    st = os.stat(p)
+    with pytest.raises(OpError) as e:  # without the identity it had when the copy made it: left alone
+        fsops.run_op(req('cleanup-partial', path=str(p), roots=[str(tree['other'])]))
+    assert e.value.code == 'changed' and p.exists()
+    fsops.run_op(req('cleanup-partial', path=str(p), roots=[str(tree['other'])], dev=st.st_dev, ino=st.st_ino))
     assert not p.exists()
     m = tree['other'] / 'x.safetensors'
     m.write_bytes(b'x')
