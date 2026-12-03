@@ -68,7 +68,11 @@ def offload_problem(log_text):
     the CPU makes it many times slower: that is a failed run, not a slow one)."""
     found = OFFLOAD.findall(log_text or "")
     if not found:
-        return "llama-server's log does not say that all layers are on the GPU (no 'offloaded N/N layers' line)."
+        # quote what the log does say about loading, so the next failure explains itself
+        hints = [ln.strip() for ln in (log_text or "").splitlines()
+                 if any(w in ln.lower() for w in ("offload", "buffer size", "error", "fail", "fit"))][-6:]
+        return ("llama-server's log does not say that all layers are on the GPU (no 'offloaded N/N layers' "
+                "line). Log: " + (" | ".join(hints) or (log_text or "").strip()[-400:] or "empty"))[:1200]
     bad = [(a, b) for a, b in found if a != b]
     if bad:
         return "Only %s of %s layers fit on the GPU(s); the rest would run on the CPU." % bad[-1]

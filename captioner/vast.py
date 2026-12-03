@@ -500,7 +500,7 @@ dl(){ local i n
 dl '@MODEL_URL@' @MODEL_SIZE@ model.gguf
 dl '@MMPROJ_URL@' @MMPROJ_SIZE@ mmproj.gguf
 st loading "Loading the model"
-setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@>server.log 2>&1 </dev/null & echo $!>server.pid
+setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -fit off -lv 4 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@>server.log 2>&1 </dev/null & echo $!>server.pid
 st waiting "Waiting for the images"
 while [ ! -f ready ];do sleep 5;done
 st running "Captioning"
@@ -574,8 +574,14 @@ def new_label():
 
 # --------------------------------------------------------------------------- ssh / scp
 def ssh_opts(known_hosts):
+    # Seen live: Git for Windows' ssh (an MSYS program) refused 'UserKnownHostsFile="C:\...\known_hosts"' with
+    # "invalid quotes" when Python started it: Python escapes the quotes as \" and MSYS keeps the backslashes
+    # unless the argument has a space. So: forward slashes (both Windows ssh programs take C:/...), and quotes only
+    # when the path has a space (ssh splits an unquoted value there).
+    path = str(known_hosts).replace("\\", "/") if known_hosts else os.devnull
+    value = '"%s"' % path if " " in path else path
     return ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", 'UserKnownHostsFile="%s"' % (known_hosts or os.devnull)]
+            "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + value]
 
 
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")

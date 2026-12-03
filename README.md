@@ -62,9 +62,11 @@ model from Hugging Face, uploads your images, captions them there and brings the
 next to the images exactly as in a local run (the same prefix, suffix, caption check, "kept your edit" rules, and
 the whole run is one undo step). At the end the instance is destroyed or stopped, as you chose before renting.
 
-**Not yet run live.** This feature has only been tested with fakes. The llama.cpp build it installs (`b12407`, the
-Linux CUDA 12.8 release packages, no checksum pinned) has not been checked with these models, including the 122B
-"MTP-Preserved" file. Try it first on a few images with the 16 GB model.
+**Tested live with the 16 GB model only.** A full run (one RTX A4000, 10 images) rented, installed llama.cpp `b12407`
+(the Linux CUDA 12.8 release packages, no checksum pinned), downloaded the model, captioned every image, wrote the
+captions and destroyed the instance in about 8 minutes. The instance's own stop request (the safety stop) was also
+checked on a real instance. The 24-96 GB models, multi-GPU instances, **Stop when finished** and recovery after a
+restart have not been run live yet: try a few images first.
 
 What you need:
 - A vast.ai API key: pasted in the dialog (**Save key** keeps it in Settings, shown masked), or `VAST_API_KEY`,
