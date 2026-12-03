@@ -1292,12 +1292,12 @@ class MiniMaxH3Arch(Arch):
 
         return encode_keyframe(self, vae, path, width, height)
 
-    def encode_reference(self, vae, path, width, height):
-        """A Ref2VA sample clip's reference picture as the normalized latent its condition rows take (its own size,
-        h3/reference.reference_size for a width x height clip)."""
+    def encode_reference(self, vae, pixels):
+        """A Ref2VA sample clip's reference picture ([H, W, 3] uint8, already at h3/reference.reference_size for the
+        clip) as the normalized latent its condition rows take."""
         from .h3.reference import encode_reference_latent
 
-        return encode_reference_latent(self, vae, path, width, height)
+        return encode_reference_latent(self, vae, pixels)
 
     def sample_sigmas(self, model, steps, height, width, shift):
         from .h3.sampler import h3_sigmas

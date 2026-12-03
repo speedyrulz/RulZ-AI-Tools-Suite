@@ -5308,7 +5308,7 @@ and against Fizgig's H3 port (tests/test_h3_keyframes.py, tiny random models in 
 `scripts/check_h3_keyframes.py` renders one such clip on a GPU and compares it with ComfyUI's frames.
 
 **MiniMax H3 clip samples on reference pictures** (Ref2VA, `sample_reference_images`; off by default). Give *Sample
-reference pictures* one line per sample prompt (by index, repeated when there are fewer; an empty line leaves that
+reference pictures* one line per sample prompt (by index, never repeated: an empty or missing line leaves that
 prompt text-only), each with one or two picture paths separated by `;`, and name them in the prompt as `<Picture 1>` /
 `<Picture 2>`. They need `sample_frames` above 1 (ComfyUI's *MiniMax H3 Reference to Video* node makes clips only) and
 the Ref2VA base, judged on the model the samples render as for the first / last frames (on stills, the FL2VA base or
@@ -5319,7 +5319,8 @@ and conditions the clip twice, as the node and diffusers' ref2va blocks do: the 
 `<Picture 1>: ` + the picture's vision block (Qwen3-VL's vision tower, 27 blocks, with its DeepStack features and 3D
 rotary positions), then the prompt, and the vision rows carry the video tag in the transformer; and the picture's VAE
 latent rides as condition rows after the text on its own grid, one rotary step per picture ahead of the clip, at time
-0.999 with the video tag (a trace of noise blended in, seeded by the sample seed). With a CFG above 1 the unconditional
+0.999 with the video tag (a trace of noise blended in, seeded by the sample seed). Qwen's vision tokens typed into
+the prompt (`<|image_pad|>` and the like) are taken out of it, with a warning. With a CFG above 1 the unconditional
 pass is the negative prompt alone, without the pictures (ComfyUI puts them on the positive conditioning only; diffusers
 runs this checkpoint without one, it is guidance-distilled): use CFG 1.
 
@@ -5327,9 +5328,13 @@ The vision tower is in the text encoder file already used: Comfy-Org's three `qw
 it in bf16 (1.19 GB, no extra download); with the `MiniMaxAI/MiniMax-H3` repository it is in
 `text_encoder/model-00014-of-00014.safetensors`, which the trainer then downloads (3.3 GB, once). It is loaded only
 when reference pictures are set, at the start while the text encoder is loaded for caching, runs in fp32 (0.6B
-parameters, about 2.4 GB plus the picture's activations; on the CPU when no GPU has about 4 GB free), and is freed
-right after: the prompts' features and row tags are cached in the text cache, named after the prompt, each picture
-file (path, size, time) and the sample size, so a changed picture or size is encoded again at the next start. The
+parameters, about 2.4 GB plus the picture's activations; on the text encoder's GPU or another of the run's GPUs
+with about 4 GB free, else on the CPU, always on the CPU with `text_encoder_device: cpu`), and is freed before the
+language model reads the prompts. A text encoder file whose vision tensors are quantized, or that has none, is refused
+at the start. The pictures are read once at the start: the prompts' features, row tags and the pictures' pixels (what
+the VAE encodes at render time) are cached in the text cache, named after the prompt, each picture file (path, size,
+time) and the sample size. A picture changed during the run is said once in the log and the samples keep the one read
+at the start; the next start encodes the new one. The
 transformer's sequence grows by about (w/32)(h/32) rows per picture in the text and as many again as reference rows
 (about 1,000 each for a 1 MP sample), on every step. Samples only: likeness probes, prompt checks and training never
 see the pictures, and these samples render on this machine, never on a remote render helper. Checked without weights
