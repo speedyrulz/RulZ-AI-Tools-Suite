@@ -564,6 +564,56 @@ def test_render_captions_are_encoded_once_and_the_text_encoder_loads_only_for_ne
     assert torch.equal(again, reference)
 
 
+def test_same_is_read_from_disk_once_and_kept_in_system_ram_between_render_sets(tmp_path, monkeypatch):
+    """SAME used to be dropped after every render set and read from model.safetensors again by the next one (every
+    seed of every probe set). Now a render set moves it to system RAM and the next one moves it back to the device;
+    only the cache's release (after encoding) still drops it."""
+    import rulzmusic.families.stableaudio3.vendor.loading_utils as loading
+
+    moves, loads = [], []
+
+    class Tracked(torch.nn.Linear):
+        def to(self, *args, **kw):
+            moves.append(str(args[0]))
+            return super().to(*args, **kw)
+
+    def fake_load(config_path, ckpt_path, device="cpu"):
+        loads.append(ckpt_path)
+        return Tracked(2, 2)
+
+    monkeypatch.setattr(loading, "load_autoencoder", fake_load)
+    codec = fam.StableAudio3Codec(tmp_path / "model_config.json", tmp_path / "model.safetensors", device="cpu",
+                                  chunked=False)
+    first = codec.autoencoder
+    assert len(loads) == 1 and moves == []
+    codec.offload()
+    assert moves == ["cpu"] and codec._autoencoder is first
+    assert codec.autoencoder is first and moves == ["cpu", "cpu"]  # back to the device, not read again
+    assert codec.autoencoder is first and len(moves) == 2  # no move when it was not offloaded
+    codec.release()
+    codec.autoencoder
+    assert len(loads) == 2  # a release still drops it
+
+    stage, _, _ = make_stage()
+    nets = stage.load_trainable({})
+    calls = []
+
+    class KeptCodec(FakeCodec):
+        def offload(self) -> None:
+            calls.append("offload")
+
+        def release(self) -> None:
+            calls.append("release")
+
+    stage.codec = KeptCodec()
+    monkeypatch.setattr(stage, "_reloadable", lambda: True)
+    for seed in (1, 2, 3):
+        stage.render_all(nets, [{"name": "a", "caption": "lofi"}], 1.0, seed, 2, 3.0, tmp_path, 0)
+    assert calls == ["offload"] * 3
+    stage.release_encoders()  # after encoding the cache
+    assert calls[-1] == "release"
+
+
 # ---- the whole run through train.run (encode, train, render, export, Keep via the CLI)
 
 def _songs(folder: Path, n: int = 3) -> Path:
