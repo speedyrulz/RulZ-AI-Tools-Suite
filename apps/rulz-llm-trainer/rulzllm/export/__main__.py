@@ -41,14 +41,17 @@ def _resolve_base(model_path: str) -> Path:
 
 
 def _lora_from_checkpoint(job_dir: Path, step: int, cfg):
-    """TODO(agent D): read `checkpoints/step-N/` (raw LoRA factors from LoraSet.raw_state(), the LoRA config) and
-    return what `rulzllm.model.peft_io.save_peft` needs, or write the PEFT folder directly. The checkpoint format is
-    defined by rulzllm/checkpoint.py, which does not exist yet; this is the one place that reads it."""
-    ckpt = job_dir / "checkpoints" / f"step-{step}"
+    """(LoraSet, ModelInfo) of `checkpoints/step-N/` for `save_peft`, read by rulzllm.checkpoint.lora_from_checkpoint
+    (the raw factors and the LoRA config; no model weights). This is the one place the export reads a checkpoint."""
+    ckpt = Path(job_dir) / "checkpoints" / f"step-{step}"
     if not ckpt.is_dir():
         raise ExportError(f"checkpoint {ckpt} does not exist")
-    raise NotImplementedError("reading a trainer checkpoint is not built yet (rulzllm.checkpoint, agent D); "
-                              "pass --peft-dir with a PEFT folder meanwhile")
+    from rulzllm import checkpoint
+
+    try:
+        return checkpoint.lora_from_checkpoint(ckpt)
+    except (checkpoint.CheckpointError, OSError, ValueError, KeyError) as e:
+        raise ExportError(f"cannot read {ckpt}: {e}. To export a PEFT folder instead, pass --peft-dir") from e
 
 
 def _peft_folder_from_checkpoint(job_dir: Path, step: int, cfg, base_path: Path, out_dir: Path) -> Path:

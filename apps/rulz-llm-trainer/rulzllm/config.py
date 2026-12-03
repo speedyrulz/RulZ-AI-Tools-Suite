@@ -88,6 +88,7 @@ class MemoryConfig:
     block_swap: int = 0
     loss: str = "liger"
     ce_chunk: int = 1024
+    vram_limit_gb: float | None = None  # cap on the card's usable memory (GiB); None = what the card has free
 
 
 @dataclass
@@ -180,6 +181,8 @@ def _check(cfg: RunConfig) -> None:
     need(int(cfg.memory.block_swap) >= 0, "memory.block_swap must be 0 or more")
     need(cfg.memory.loss in LOSSES, f"memory.loss must be one of {', '.join(LOSSES)}")
     need(int(cfg.memory.ce_chunk) >= 1, "memory.ce_chunk must be at least 1")
+    need(cfg.memory.vram_limit_gb is None or float(cfg.memory.vram_limit_gb) >= 2,
+         "memory.vram_limit_gb must be empty or at least 2")
 
 
 def from_dict(raw: dict) -> RunConfig:
@@ -200,8 +203,13 @@ def to_dict(cfg: RunConfig) -> dict:
 
 
 # Keys that do not change what a training step computes (where files go, how often things are saved or exported).
+# memory.block_swap / keep_blocks / activation_offload / tile_mlp / vram_limit_gb only change where tensors live and
+# what is recomputed, not what a step computes, so a resume may change them (the out-of-memory advice relies on it).
+# memory.loss (liger vs chunked) and ce_chunk stay in: they change the arithmetic of the loss.
 _NOT_TRAINING = {"name", "output_dir", "export", ("train", "eval_every"), ("train", "save_every"),
-                 ("train", "keep_checkpoints"), ("model", "prepared_dir")}
+                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("memory", "block_swap"),
+                 ("memory", "keep_blocks"), ("memory", "activation_offload"), ("memory", "tile_mlp"),
+                 ("memory", "vram_limit_gb")}
 
 
 def training_hash(cfg: RunConfig) -> str:

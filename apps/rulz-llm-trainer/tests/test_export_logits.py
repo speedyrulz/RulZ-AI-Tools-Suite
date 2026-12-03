@@ -84,3 +84,21 @@ def test_max_topk_gap_ignores_clamped_and_looks_only_at_hf_top_tokens():
     assert L.max_topk_gap(hf, other, k=3) == pytest.approx(0.25)
     other[..., 0] = np.nan  # clamped by llama.cpp: skipped, not an error
     assert L.max_topk_gap(hf, other, k=3) == pytest.approx(0.25)
+
+
+def test_judge_floor_cases():
+    res = L.judge(g=1e-6, gap=1.5e-6, effect=1.0, resolution=2.4e-4)  # floor applies, gap within 2 x G
+    assert res["g_floor_applied"] and res["G_effective"] == pytest.approx(1.2e-4)
+    assert res["passed"] and res["verdict"] == "pass" and res["resolution"] == 2.4e-4
+
+    res = L.judge(g=1e-6, gap=1e-4, effect=1.0, resolution=2.4e-4)  # between 2 x G and 2 x G_effective
+    assert res["passed"] is True and res["verdict"] == "pass (at measurement resolution)"
+
+    res = L.judge(g=1e-6, gap=1e-3, effect=1.0, resolution=2.4e-4)  # beyond the floor limit
+    assert res["passed"] is False and res["verdict"] == "fail"
+
+    res = L.judge(g=5e-4, gap=9e-4, effect=1.0, resolution=2.4e-4)  # G above the floor: no floor, plain pass
+    assert not res["g_floor_applied"] and res["verdict"] == "pass"
+
+    res = L.judge(g=1e-6, gap=1e-6, effect=1e-3, resolution=2.4e-4)  # adapter effect too small
+    assert res["passed"] is False and res["verdict"] == "fail"
