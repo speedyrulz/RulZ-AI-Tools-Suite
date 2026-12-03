@@ -111,11 +111,22 @@ def fingerprint(train: list[Sample], held_out: list[Sample], cfg_data, chat_temp
     return h.hexdigest()
 
 
-def build_dataset(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
+def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache_write: bool = True) -> DatasetBuild:
     """Read every source of `cfg_data` (a DataConfig or a `data:` mapping), render and label the conversations with
     the tokenizer's chat template, fit them into `max_tokens` (`long_sessions`), window plain text, split train /
     held out and report. Bad rows are refused and counted, never fatal; a source that cannot be read raises
-    DataError."""
+    DataError. With `cache_dir` the result is loaded from / stored in that folder (rulzllm.data.cache; `cache_write`
+    False only reads) and the report says `cache`: hit | miss | off."""
+    if cache_dir is not None:
+        from . import cache
+
+        return cache.cached_build(_build, cfg_data, tokenizer, max_tokens=max_tokens, cache_dir=cache_dir,
+                                  write=cache_write)
+    return _build(cfg_data, tokenizer, max_tokens=max_tokens)
+
+
+def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
+    """build_dataset without the cache."""
     cfg = _data_config(cfg_data)
     max_tokens = int(max_tokens)
     if max_tokens < 2:

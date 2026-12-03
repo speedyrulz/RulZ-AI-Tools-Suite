@@ -1,18 +1,28 @@
 """Train a LoRA on one card (M1 contract 4.4): the loop, held-out loss, checkpoints, exact resume, STOP, export.
 
     python -m rulzllm.train config.yaml [--job-dir DIR] [--check] [--resume] [--device cuda:0]
+    python -m rulzllm.train config.yaml --fit-check [--out fit.json] [--job-dir DIR] [--device cuda:0]
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
-`checkpoints/step-N/` and `export/`. A `STOP` file there ends the run after the step under way: checkpoint, export,
-state `stopped`; Ctrl+C does the same. Before the first step (preparing, loading, calibrating, the step-0 held-out
-loss) a STOP or a Ctrl+C ends the run once that phase is done, state `stopped`, nothing saved; during the final export
-a Ctrl+C lets the export finish, then the state is `stopped`. A second Ctrl+C aborts at once. `--check` validates the
-config, builds the data with the tokenizer alone (no weights) and prints one JSON line with the data summary and the
-planned steps.
+`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/` and `export/`. A `STOP` file there ends
+the run after the step under way: checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
+(preparing, loading, calibrating, the step-0 held-out loss) a STOP or a Ctrl+C ends the run once that phase is done,
+state `stopped`, nothing saved; during the final export a Ctrl+C lets the export finish, then the state is `stopped`.
+A second Ctrl+C aborts at once. `--check` validates the config, builds the data with the tokenizer alone (no weights)
+and prints one JSON line with the data summary and the planned steps.
+
+`--fit-check` (fit_check) runs a training run's path up to step 1 (data, load, LoRA, memory settings, vram_limit_gb,
+keep_blocks auto's calibration), then ONE forward + backward of the longest training sample with AdamW's state held
+as it is from step 2 on, and writes one JSON object (`--out`, and stdout): fits, the card, its free memory, the
+capacity, the kept layers, the peaks, the time, the sample, and the training run's advice when it does not fit. No
+optimizer step, no checkpoint, no status.json, train.log or data cache in the job dir; the random generators are put
+back. Exit 0 when the check ran (fits true or false), 1 for an error (printed).
 
 A run, in order:
 
-1. preparing: the data (rulzllm.data.build_dataset) with the model's tokenizer; no training samples is refused, no
+1. preparing: the data (rulzllm.data.build_dataset) with the model's tokenizer (at model.revision), through the job's
+   data cache: a resume or a repeated run with the same sources, tokenizer, template and data settings loads the
+   samples instead of building them (status.json `data.cache`: hit | miss | off). No training samples is refused, no
    held-out samples means no held-out loss (status says so).
 2. loading: `memory.vram_limit_gb` first (CUDA: torch.cuda.set_per_process_memory_fraction(limit / card), so the
    process cannot use more, as on a smaller card), then the base (rulzllm.model.load), LoRA (inject_lora, its init
@@ -49,8 +59,9 @@ linear (1 - p) or constant, p = (s - warmup) / (total - warmup).
 
 Resume (`--resume`): the newest complete checkpoint. Refused before anything in the job dir changes when the training
 settings differ (training_hash; the changed keys are named), the base model's weights do (base_identity: config.json,
-the shards' sha256 or the hub revision; the changed files are named), the device kind (cuda / cpu) or load dtype
-does, or the data does (fingerprint). The memory placement settings (memory.block_swap, keep_blocks,
+the shards' sha256 or the hub commit the repo resolved to; the changed files are named), the device kind (cuda / cpu)
+or load dtype does, or the data does (fingerprint). `model.revision` is outside training_hash: pinning the commit an
+unpinned run trained on resumes it even after the repo moved on, another commit is refused by the base identity. The memory placement settings (memory.block_swap, keep_blocks,
 activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so a resume may change them (after an
 out-of-memory stop, for one); memory.loss and ce_chunk are not. It restores the LoRA, AdamW, the schedule, every
 random generator and the kept-layer count (see 3.), and continues at the next step of the same epoch's plan: on the
@@ -95,6 +106,7 @@ GiB = 1024 ** 3
 CALIBRATION_RESERVE = int(1.25 * GiB)
 LOG_FILE = "train.log"
 CONFIG_COPY = "config.yaml"
+DATA_CACHE = "data_cache"  # <job>/data_cache: rulzllm.data.cache
 ADVICE = ("To fit, resume with more memory.block_swap (that many layers keep their weights in RAM), "
           "or start a new run with a lower data.max_tokens or model.base_format 4bit.")
 # memory keys whose change makes a resumed keep_blocks auto measure again
@@ -230,6 +242,36 @@ def config_changes(saved: dict, cfg) -> list[str]:
     return out
 
 
+def load_tokenizer(cfg_model):
+    """The tokenizer of model.path at model.revision (a hub repo: only its small metadata files, at the pinned
+    snapshot; never the weights)."""
+    from transformers import AutoTokenizer
+
+    from rulzllm.model.load import resolve_source
+
+    src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
+    return AutoTokenizer.from_pretrained(src.path)
+
+
+def build_data(cfg, job: Path | None, *, write: bool = True):
+    """rulzllm.data.build_dataset at data.max_tokens with the model's tokenizer, through the data cache in
+    `<job>/data_cache` (`write` False only reads it; no job: no cache). The report says `cache`: hit | miss | off."""
+    from rulzllm.data import build_dataset
+
+    return build_dataset(cfg.data, load_tokenizer(cfg.model), max_tokens=int(cfg.data.max_tokens),
+                         cache_dir=(Path(job) / DATA_CACHE) if job is not None else None, cache_write=write)
+
+
+def store_data_cache(build, job: Path) -> None:
+    """Write a build that missed a read-only cache lookup (a resume builds before its checks, which must leave the job
+    dir as it was) into `<job>/data_cache`, once the run has started."""
+    if build is None or build.report.get("cache") != "miss" or not build.report.get("cache_key"):
+        return
+    from rulzllm.data import cache as data_cache
+
+    data_cache.save(Path(job) / DATA_CACHE, build.report["cache_key"], build)
+
+
 def write_config_copy(cfg, job: Path) -> Path:
     """<job>/config.yaml: the run's config as the trainer read it, output_dir set to the job dir (the export and a
     resume read it)."""
@@ -259,18 +301,20 @@ def _prepared_shard_hashes(cfg_model, src) -> dict:
 def base_identity(cfg_model) -> dict:
     """What the base model is, recorded in every checkpoint (trainer_state.json "base") and compared on resume: the
     model path, base_format, config.json's sha256 and the weights: a Hugging Face repo's resolved revision (snapshot
-    commit), or a local folder's safetensors shards by name, size and sha256. A shard's sha256 is taken from the
-    prepared base's manifest when its size and modification time still match the ones hashed there (the prepared
-    base's own rule), else computed now (once per run: an 8B's bf16 shards take a minute or so)."""
+    commit, of model.revision when it is pinned; the pin itself is recorded as `pinned` and not compared), or a local
+    folder's safetensors shards by name, size and sha256. A shard's sha256 is taken from the prepared base's manifest
+    when its size and modification time still match the ones hashed there (the prepared base's own rule), else
+    computed now (once per run: an 8B's bf16 shards take a minute or so)."""
     from rulzllm.model import prepared
     from rulzllm.model.load import resolve_source
 
-    src = resolve_source(cfg_model.path, weights=False)
+    pinned = getattr(cfg_model, "revision", None)
+    src = resolve_source(cfg_model.path, weights=False, revision=pinned)
     ident = prepared.source_identity(src, with_sha256=False)
     out = {"path": str(cfg_model.path), "base_format": cfg_model.base_format, "kind": ident["kind"],
            "config_sha256": ident.get("config_sha256")}
     if ident["kind"] == "hub":
-        out.update(repo=ident.get("repo"), revision=ident.get("revision"))
+        out.update(repo=ident.get("repo"), revision=ident.get("revision"), pinned=pinned)
         return out
     known = _prepared_shard_hashes(cfg_model, src)
     shards = {}
@@ -557,16 +601,19 @@ class Trainer:
         if build is None:
             log.info("Preparing the data (%d source%s, max %d tokens)", len(self.cfg.data.sources),
                      "" if len(self.cfg.data.sources) == 1 else "s", self.cfg.data.max_tokens)
-            build = prepare.build_data(self.cfg, prepare.load_tokenizer(self.cfg.model))
+            build = build_data(self.cfg, self.job)
         self.build = build
         summ = prepare.summary(build)
+        if build.report.get("cache"):  # hit | miss | off (rulzllm.data.cache); absent for a build passed in
+            summ["cache"] = build.report["cache"]
         st.update(force=True, data=summ, train_samples=len(build.train), held_out_samples=len(build.held_out),
                   held_out=[])
         tot = summ["totals"]
         log.info("Data: %s rows read, %s kept, %s refused, %s cut, %s dropped; %d train / %d held out samples, %s "
-                 "trained tokens (fingerprint %s)", tot.get("read"), tot.get("kept"), sum(summ["refused"].values()),
-                 tot.get("cut"), tot.get("dropped"), len(build.train), len(build.held_out),
-                 summ["tokens"].get("train_trained"), build.fingerprint[:12])
+                 "trained tokens (fingerprint %s, cache %s)", tot.get("read"), tot.get("kept"),
+                 sum(summ["refused"].values()), tot.get("cut"), tot.get("dropped"), len(build.train),
+                 len(build.held_out), summ["tokens"].get("train_trained"), build.fingerprint[:12],
+                 summ.get("cache", "not used"))
         for reason, n in sorted(summ["refused"].items()):
             log.info("  refused %d: %s", n, reason)
         if not build.train:
@@ -850,6 +897,59 @@ class Trainer:
             raise OutOfMemoryStop(f"Out of GPU memory in step {self.step + 1} with every layer already checkpointed "
                                   f"({what}).{where} {ADVICE}")
 
+    def fit_step(self, sample) -> dict:
+        """The fit check's step (fit_check): forward + backward of `sample` alone, with AdamW's state held as it is
+        from step 2 on (stand-ins: two fp32 zero tensors per LoRA factor, the size of exp_avg / exp_avg_sq), no
+        optimizer step, the gradients and stand-ins dropped afterwards. Out of GPU memory: the kept layers shrink and
+        the pass runs again, as a training step's retry does; with nothing left to shrink OutOfMemoryStop is raised.
+        Returns {seconds, tokens, n_trained, loss, shrinks, optimizer_state_bytes, peak_allocated, peak_reserved,
+        capacity} (the last three CUDA only, else None)."""
+        from rulzllm.model import shrink_kept_blocks
+
+        dev = self.device
+        cuda = dev.type == "cuda"
+        params = self.lora.parameters()
+        state_bytes = 2 * sum(p.numel() * 4 for p in params)
+        shrinks = 0
+        while True:
+            what = None
+            standin = None
+            try:
+                standin = [torch.zeros(p.shape, dtype=torch.float32, device=p.device) for p in params for _ in "mv"]
+                capacity = None
+                if cuda:
+                    torch.cuda.synchronize(dev)
+                    capacity = self.capacity()
+                    torch.cuda.reset_peak_memory_stats(dev)
+                t0 = time.perf_counter()
+                total, n = accumulate(self.model, self.info, [sample], dev)
+                if cuda:
+                    torch.cuda.synchronize(dev)
+                seconds = time.perf_counter() - t0
+                out = {"seconds": seconds, "tokens": len(sample.input_ids), "n_trained": n,
+                       "loss": float(total) / max(n, 1), "shrinks": shrinks, "optimizer_state_bytes": state_bytes,
+                       "peak_allocated": None, "peak_reserved": None, "capacity": capacity}
+                if cuda:
+                    out.update(peak_allocated=int(torch.cuda.max_memory_allocated(dev)),
+                               peak_reserved=int(torch.cuda.max_memory_reserved(dev)))
+                return out
+            except Exception as e:  # noqa: BLE001  (out of memory, in either form, is handled; the rest raised)
+                if not is_oom(e):
+                    raise
+                what = _first_line(e)
+            finally:
+                standin = None
+                self._clear_grads()
+            # out of the except block: the traceback no longer pins the failed pass's tensors
+            self._free_after_oom()
+            if shrink_kept_blocks(self.mem):
+                shrinks += 1
+                log.warning("Fit check: out of GPU memory (%s): running the pass again with %d layers keeping their "
+                            "activations", what, self.mem.kept)
+                continue
+            raise OutOfMemoryStop(f"Out of GPU memory in the forward and backward of the longest sample with every "
+                                  f"layer already checkpointed ({what}). {ADVICE}")
+
     # ---- held-out loss
     @torch.no_grad()
     def evaluate(self) -> float | None:
@@ -999,6 +1099,23 @@ class Trainer:
         self.model = self.lora = self.mem = self.optimizer = self.scheduler = None
         free_cuda()
 
+    def export_base_path(self) -> Path | None:
+        """The base folder the export reads: for a Hugging Face repo, the local snapshot of the commit this run
+        trained on (base_identity's revision; the export's own lookup would take the main branch's snapshot, another
+        commit once the repo moved on). None for a local folder, or when that snapshot is not on disk: the export then
+        finds the base itself."""
+        b = self.base or {}
+        if b.get("kind") != "hub" or not b.get("repo") or not b.get("revision"):
+            return None
+        try:
+            from huggingface_hub import snapshot_download
+
+            return Path(snapshot_download(str(b["repo"]), revision=str(b["revision"]), local_files_only=True))
+        except Exception as e:  # noqa: BLE001  (not on disk: the export's own lookup, as before)
+            log.warning("The snapshot of %s at %s is not on disk (%s); the export looks the base up itself", b["repo"],
+                        b["revision"], e)
+            return None
+
     def export(self) -> dict:
         """export_job on the last checkpoint: PEFT always (a failure raises), then GGUF / logits check per config (a
         failure or a failed check is recorded, the run's state does not change)."""
@@ -1007,17 +1124,18 @@ class Trainer:
         cfg, st, step = self.cfg, self.status, self.step
         st.set_state("exporting")
         self.release_model()
+        base_path = self.export_base_path()
 
         def say(msg):
             log.info("%s", msg)
 
-        res = export_job(self.job, step, do_gguf=False, do_check=False, log=say)
+        res = export_job(self.job, step, do_gguf=False, do_check=False, base_path=base_path, log=say)
         exports = {"peft": rel_path(self.job, res["peft_dir"])}
         st.update(force=True, exports=dict(exports))
         if cfg.export.gguf or cfg.export.logits_check:
             try:
                 res2 = export_job(self.job, step, peft_dir=res["peft_dir"], do_gguf=True,
-                                  do_check=bool(cfg.export.logits_check), log=say)
+                                  do_check=bool(cfg.export.logits_check), base_path=base_path, log=say)
                 if res2.get("gguf"):
                     exports["gguf"] = rel_path(self.job, res2["gguf"])
                 check = res2.get("logits_check")
@@ -1223,7 +1341,7 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
         check_resume_runtime(ckpt, state, dev, dtype)
         log.info("Checking the base model and the data against %s", ckpt)
         base = check_resume_base(ckpt, state, cfg)
-        build = prepare.build_data(cfg, prepare.load_tokenizer(cfg.model))
+        build = build_data(cfg, job, write=False)  # the cache is only read until the checks passed
         check_resume_data(ckpt, state, build)
     else:
         old = ckptio.list_steps(job, complete_only=False)
@@ -1237,6 +1355,7 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
             (job / STOP_NAME).unlink()
             log.info("Removed a STOP file left by an earlier stop")
         write_config_copy(cfg, job)
+        store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
         status = StatusWriter(job, cfg.name, 0)
         log.info("RulZ LLM Trainer %s: %s run %s in %s on %s", __version__, "resuming" if resume else "starting",
                  cfg.name, job, dev)
@@ -1266,14 +1385,16 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
 def check(config_path, job_dir=None) -> dict:
     """What `--check` prints: {"ok": True, name, model, job_dir, steps, steps_per_epoch, epochs, max_steps,
     tokens_per_step, training_hash, data (the summary)} or {"ok": False, "error"}. Reads the tokenizer only: no
-    weights, no job dir, no status file."""
+    weights, no status file; the job dir's data cache is read when valid, nothing is written."""
     from rulzllm.data import DataError, step_plan
     from rulzllm.model.load import LoadError
 
     try:
         cfg = rcfg.load(config_path)
-        build = prepare.build_data(cfg, prepare.load_tokenizer(cfg.model))
+        build = build_data(cfg, Path(job_dir or cfg.output_dir), write=False)
         summ = prepare.summary(build)
+        if build.report.get("cache"):
+            summ["cache"] = build.report["cache"]
         out = {"ok": True, "name": cfg.name, "model": cfg.model.path, "base_format": cfg.model.base_format,
                "job_dir": str(job_dir or cfg.output_dir), "epochs": cfg.train.epochs, "max_steps": cfg.train.max_steps,
                "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg)}
@@ -1296,6 +1417,167 @@ def check(config_path, job_dir=None) -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+# ------------------------------------------------------------------------------------------------ fit check
+FIT_NOTE = ("measured: the longest training sample's forward and backward with the run's memory settings and AdamW's "
+            "state held; the update itself adds a few hundred MB at most")
+
+
+class _QuietStatus:
+    """StatusWriter's interface for the fit check, kept in memory: no status.json is written anywhere."""
+
+    def __init__(self):
+        self.data: dict = {"state": "starting"}
+
+    def set_state(self, state: str, **fields) -> None:
+        self.data["state"] = state
+        self.data.update(fields)
+
+    def update(self, force: bool = False, **fields) -> None:
+        self.data.update(fields)
+
+    def step(self, step: int, loss: float, lr: float) -> None:
+        self.data.update(step=step, loss=loss, lr=lr)
+
+    def add_checkpoint(self, path) -> None:
+        pass
+
+    def finish(self, state: str, error: str | None = None) -> None:
+        self.data.update(state=state, error=error)
+
+    def write(self, force: bool = False) -> bool:
+        return False
+
+
+def _gb(n) -> float | None:
+    return None if n is None else round(float(n) / GiB, 3)
+
+
+def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dtype: torch.dtype | None = None,
+              min_dim: int | None = None) -> dict:
+    """`--fit-check` (module docstring): the run's path up to step 1, then one forward + backward of the longest
+    training sample (Trainer.fit_step). Returns {fits, card, device, free_gb, vram_limit_gb, capacity_gb, kept_blocks,
+    peak_gb, peak_reserved_gb, seconds_per_step, tokens, sample_id, base_format, max_tokens, advice} plus: ok,
+    oom ({phase, error} or None), kept_source, calibration, oom_retries, optimizer_state_gb, headroom_gb,
+    tokens_per_s, n_trained, loss_head, card_gb, data_cache, train_samples, model, revision, seconds, note.
+
+    fits: the pass ran without running out of GPU memory (the kept layers may have shrunk on the way, as a training
+    step would). Out of memory anywhere (placing the model, the calibration, the pass) with nothing left to shrink:
+    fits false and `advice`, the training run's. GiB figures; the GPU ones are None on the CPU. peak_gb /
+    peak_reserved_gb are torch's peaks of the pass (AdamW's state included); free_gb is the card's free memory before
+    the model loaded; capacity_gb what this process may hold for the pass (free + its own cache, at most the card and
+    vram_limit_gb). Nothing is written into the job dir (the data cache is only read) and every random generator is
+    put back as it was. Errors other than out of memory are raised."""
+    job = Path(job_dir or cfg.output_dir)
+    dev = device if isinstance(device, torch.device) else resolve_device(device)
+    cuda = dev.type == "cuda"
+    dtype = dtype or (torch.bfloat16 if cuda else torch.float32)
+    out = {"ok": True, "fits": None, "card": None, "device": str(dev), "free_gb": None,
+           "vram_limit_gb": cfg.memory.vram_limit_gb, "capacity_gb": None, "kept_blocks": None, "peak_gb": None,
+           "peak_reserved_gb": None, "seconds_per_step": None, "tokens": None, "sample_id": None,
+           "base_format": cfg.model.base_format, "max_tokens": int(cfg.data.max_tokens), "advice": None,
+           "oom": None, "kept_source": None, "calibration": None, "oom_retries": 0, "optimizer_state_gb": None,
+           "headroom_gb": None, "tokens_per_s": None, "n_trained": None, "loss_head": None, "card_gb": None,
+           "data_cache": None, "train_samples": None, "model": cfg.model.path,
+           "revision": getattr(cfg.model, "revision", None), "seconds": None, "note": FIT_NOTE}
+    if cuda:
+        free, total = torch.cuda.mem_get_info(dev)
+        out.update(card=torch.cuda.get_device_name(dev), free_gb=_gb(free), card_gb=_gb(total))
+    rng = ckptio.rng_state()  # (load_model seeds every generator; they are put back at the end)
+    t_start = time.perf_counter()
+    trainer = None
+    phase = "preparing the data"
+    try:
+        build = build_data(cfg, job, write=False)
+        out["data_cache"] = build.report.get("cache")
+        trainer = Trainer(cfg, job, status=_QuietStatus(), device=dev, dtype=dtype, min_dim=min_dim,
+                          base={"skipped": "fit check"})  # (no sha256 of the weights: nothing is saved)
+        trainer.prepare_data(build)
+        out["train_samples"] = len(build.train)
+        longest = max(build.train, key=lambda s: len(s.input_ids))
+        out.update(tokens=len(longest.input_ids), sample_id=longest.sample_id)
+        phase = "loading the model"
+        trainer.load_model()
+        phase = "calibrating"
+        trainer.calibrate_kept()
+        out.update(kept_source=trainer.kept_source, calibration=trainer.calibration)
+        phase = "the forward and backward"
+        res = trainer.fit_step(longest)
+        out.update(fits=True, kept_blocks=trainer.mem.kept, oom_retries=res["shrinks"],
+                   seconds_per_step=round(res["seconds"], 3), n_trained=res["n_trained"],
+                   tokens_per_s=round(res["tokens"] / res["seconds"], 1) if res["seconds"] > 0 else None,
+                   optimizer_state_gb=_gb(res["optimizer_state_bytes"]), loss_head=trainer.mem.loss_head,
+                   peak_gb=_gb(res["peak_allocated"]), peak_reserved_gb=_gb(res["peak_reserved"]),
+                   capacity_gb=_gb(res["capacity"]))
+        if res["capacity"] is not None and res["peak_reserved"] is not None:
+            out["headroom_gb"] = _gb(res["capacity"] - res["peak_reserved"])
+    except OutOfMemoryStop as e:
+        out.update(fits=False, advice=ADVICE, oom={"phase": phase, "error": _first_line(e)})
+    except Exception as e:  # noqa: BLE001  (out of memory anywhere is an answer; the rest is raised)
+        if not is_oom(e):
+            raise
+        out.update(fits=False, advice=ADVICE, oom={"phase": phase, "error": _first_line(e)})
+    finally:
+        if trainer is not None:
+            if trainer.mem is not None and out["kept_blocks"] is None:
+                out["kept_blocks"] = trainer.mem.kept
+            if out["kept_source"] is None and trainer.mem is not None:
+                out["kept_source"] = trainer.kept_source
+            if out["optimizer_state_gb"] is None and trainer.lora is not None:
+                out["optimizer_state_gb"] = _gb(2 * sum(p.numel() * 4 for p in trainer.lora.parameters()))
+            trainer.release_model()
+            trainer.build = None
+        free_cuda()
+        ckptio.set_rng_state(rng)
+        out["seconds"] = round(time.perf_counter() - t_start, 1)
+    if cuda and out["capacity_gb"] is None and trainer is not None:
+        try:  # out of memory before the pass: what the process could have held
+            free, total = torch.cuda.mem_get_info(dev)
+            out["capacity_gb"] = _gb(capacity_bytes(free, torch.cuda.memory_reserved(dev), total,
+                                                    cfg.memory.vram_limit_gb))
+        except Exception:  # noqa: BLE001
+            pass
+    log.info("Fit check: %s (%s)", "fits" if out["fits"] else "does NOT fit",
+             ", ".join(f"{k} {out[k]}" for k in ("kept_blocks", "peak_gb", "peak_reserved_gb", "capacity_gb",
+                                                  "seconds_per_step", "tokens") if out[k] is not None))
+    return out
+
+
+def _write_json(path: Path | None, data: dict) -> None:
+    if path is None:
+        return
+    from rulzllm.common.atomic import writing
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with writing(path) as tmp:
+        Path(tmp).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def fit_check_main(config_path: Path, *, job_dir=None, out_path: Path | None = None, device=None) -> int:
+    """`--fit-check`: the JSON goes to `out_path` (written whole) and stdout. Exit 0 when the check ran (fits true or
+    false), 1 for an error: printed, and {"ok": false, "fits": null, "error"} written."""
+    try:
+        cfg = rcfg.load(config_path)
+        answer = fit_check(cfg, job_dir, device=device)
+    except KeyboardInterrupt:
+        print("fit check: interrupted", file=sys.stderr)
+        return 130
+    except Exception as e:  # noqa: BLE001  (a real error: the message, and the traceback for the unexpected ones)
+        known = isinstance(e, _known_errors() + (OSError, ValueError, yaml.YAMLError))
+        if not known:
+            log.error("%s: %s", type(e).__name__, e, exc_info=True)
+        msg = str(e) if known and str(e) else f"{type(e).__name__}: {e}"
+        print(f"fit check failed: {msg}", file=sys.stderr)
+        try:
+            _write_json(out_path, {"ok": False, "fits": None, "error": msg})
+        except OSError:
+            pass
+        return 1
+    _write_json(out_path, answer)
+    print(json.dumps(answer))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m rulzllm.train", description=(__doc__ or "").splitlines()[0])
     ap.add_argument("config", type=Path, help="run config (YAML)")
@@ -1303,6 +1585,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="validate the config and the data (tokenizer only), print "
                                                          "one JSON line, start nothing")
     ap.add_argument("--resume", action="store_true", help="continue from the newest checkpoint in the job dir")
+    ap.add_argument("--fit-check", action="store_true", help="load the model and run one forward + backward of the "
+                                                             "longest sample, write the fit JSON, train nothing")
+    ap.add_argument("--out", type=Path, default=None, help="--fit-check: write the JSON to this file too")
     ap.add_argument("--device", default=None, help="cuda:N (default cuda:0 when available, else cpu)")
     a = ap.parse_args(argv)
     if a.check:
@@ -1311,6 +1596,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if answer["ok"] else 1
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    if a.fit_check:
+        if a.resume:
+            ap.error("--fit-check and --resume do not go together")
+        if log.level == logging.NOTSET or log.level > logging.INFO:
+            log.setLevel(logging.INFO)
+        return fit_check_main(a.config, job_dir=a.job_dir, out_path=a.out, device=a.device)
     try:
         cfg = rcfg.load(a.config)
         result = run(cfg, a.job_dir, resume=a.resume, device=a.device)

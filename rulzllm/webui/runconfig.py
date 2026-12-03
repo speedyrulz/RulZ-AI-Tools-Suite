@@ -1,0 +1,262 @@
+"""The Data and Train pages' form <-> the run config YAML that `rulzllm.config` reads. No NiceGUI in here.
+
+    form = form_defaults(output_root)
+    result = build(form, job_dir)            # ConfigResult: .raw (dict), .cfg (RunConfig), .problem (or None)
+    yaml_text = to_yaml(result.raw)
+
+Every config is validated with `rulzllm.config.from_dict` before it is written. A refusal (`ConfigError`) is turned
+into a `ConfigProblem`: the trainer's message and the form key it names (`problem.field`), so the page can show it
+next to that field.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from rulzllm import config as rcfg
+
+DEFAULT_VRAM_LIMIT_GB = 14.8  # what a 16 GB card here has free for a run (the display and a browser take the rest)
+VRAM_LIMIT_NOTE = ("A 16 GB card has about 14.8 GiB free for a run; the desktop keeps the rest. The trainer treats "
+                   "the limit as the size of the card: going past it is an out-of-memory step, as on a smaller card. "
+                   "Empty: use whatever the card has free.")
+TARGET_CHOICES = {"all-linear": "All linear layers (attention and MLP)", "custom": "Only the modules I list"}
+BASE_FORMAT_CHOICES = {"bf16": "bf16 (full precision, 2 bytes a weight)", "int8": "int8 (8 bit, prepared once on the CPU)",
+                       "4bit": "4 bit (smallest, prepared once on the CPU)"}
+SCHEDULE_CHOICES = {"cosine": "Cosine", "linear": "Linear", "constant": "Constant"}
+LONG_SESSION_CHOICES = {"cut": "Cut at the last answer that fits", "drop": "Drop the session",
+                        "middle": "Drop middle turns (loses context)"}
+LOSS_CHOICES = {"liger": "Liger (fused, fastest)", "chunked": "Chunked (fallback)"}
+KIND_CHOICES = {k: k for k in rcfg.SOURCE_KINDS}
+
+
+@dataclass
+class ConfigProblem:
+    """What the trainer's config check refused: the message, and the form key it is about (None when it names none)."""
+
+    message: str
+    field: str | None = None
+
+
+@dataclass
+class ConfigResult:
+    raw: dict | None = None
+    cfg: Any = None
+    problem: ConfigProblem | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+
+# dotted config key -> form key (a prefix match covers the nested ones: data.sources[0].path, data.held_out.every)
+FIELD_OF = {
+    "output_dir": "name", "name": "name",
+    "model.path": "model_path", "model.base_format": "base_format", "model.revision": "model_revision",
+    "model.prepared_dir": "model_path",
+    "data.sources": "sources", "data.max_tokens": "max_tokens", "data.long_sessions": "long_sessions",
+    "data.held_out": "held_out_every", "data.held_out.every": "held_out_every", "data.held_out.ids": "held_out_ids",
+    "data.text_window": "text_window", "data.text_overlap": "text_overlap",
+    "lora.rank": "rank", "lora.alpha": "alpha", "lora.rslora": "rslora", "lora.targets": "targets",
+    "lora.exclude": "exclude",
+    "train.epochs": "epochs", "train.max_steps": "max_steps", "train.tokens_per_step": "tokens_per_step",
+    "train.lr": "lr", "train.warmup_steps": "warmup_steps", "train.schedule": "schedule",
+    "train.weight_decay": "weight_decay", "train.max_grad_norm": "max_grad_norm", "train.seed": "seed",
+    "train.eval_every": "eval_every", "train.save_every": "save_every", "train.keep_checkpoints": "keep_checkpoints",
+    "memory.tile_mlp": "tile_mlp", "memory.activation_offload": "activation_offload",
+    "memory.keep_blocks": "keep_blocks", "memory.block_swap": "block_swap", "memory.loss": "loss",
+    "memory.ce_chunk": "ce_chunk", "memory.vram_limit_gb": "vram_limit_gb",
+    "export.gguf": "export_gguf", "export.logits_check": "logits_check", "export.llama_cpp_dir": None,
+}
+_KEY_RE = re.compile(r"\b((?:model|data|lora|train|memory|export)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?|output_dir|name)\b")
+
+
+def problem_field(message: str) -> str | None:
+    """The form key a ConfigError message names, or None. Messages start with a dotted key ("lora.rank must be ...",
+    "unknown key train.lrr"); the longest known prefix of that key wins."""
+    m = _KEY_RE.search(message or "")
+    if not m:
+        return None
+    key = re.sub(r"\[\d+\]", "", m.group(1))
+    parts = key.split(".")
+    while parts:
+        cand = ".".join(parts)
+        if cand in FIELD_OF:
+            return FIELD_OF[cand]
+        parts.pop()
+    return None
+
+
+def _defaults() -> rcfg.RunConfig:
+    return rcfg.RunConfig()
+
+
+def form_defaults(output_root: str = "", name: str = "") -> dict[str, Any]:
+    """The form's starting values: the trainer's own config defaults, plus vram_limit_gb 14.8."""
+    d = _defaults()
+    return {
+        "name": name, "output_root": output_root,
+        "model_path": "", "model_revision": "", "base_format": d.model.base_format,
+        "sources": [{"path": "", "kind": "auto"}],
+        "max_tokens": d.data.max_tokens, "long_sessions": d.data.long_sessions,
+        "held_out_every": d.data.held_out.every, "held_out_ids": "",
+        "text_window": d.data.text_window, "text_overlap": d.data.text_overlap,
+        "rank": d.lora.rank, "alpha": d.lora.alpha, "rslora": d.lora.rslora, "targets": "all-linear",
+        "target_list": "", "exclude": "",
+        "epochs": d.train.epochs, "max_steps": None, "tokens_per_step": d.train.tokens_per_step, "lr": d.train.lr,
+        "warmup_steps": d.train.warmup_steps, "schedule": d.train.schedule, "weight_decay": d.train.weight_decay,
+        "max_grad_norm": d.train.max_grad_norm, "seed": d.train.seed, "eval_every": d.train.eval_every,
+        "save_every": d.train.save_every, "keep_checkpoints": d.train.keep_checkpoints,
+        "vram_limit_gb": DEFAULT_VRAM_LIMIT_GB, "tile_mlp": d.memory.tile_mlp,
+        "activation_offload": d.memory.activation_offload, "keep_blocks": "auto", "keep_blocks_n": 0,
+        "block_swap": d.memory.block_swap, "loss": d.memory.loss, "ce_chunk": d.memory.ce_chunk,
+        "export_gguf": d.export.gguf, "logits_check": d.export.logits_check,
+    }
+
+
+class FormError(ValueError):
+    """A form value that is not usable at all (not a number, ...): the message and the form key."""
+
+    def __init__(self, message: str, field: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def _num(form: dict, key: str, label: str, *, integer: bool = False, optional: bool = False):
+    v = form.get(key)
+    if v is None or (isinstance(v, str) and not v.strip()):
+        if optional:
+            return None
+        raise FormError(f"{label} needs a number.", key)
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise FormError(f"{label} must be a number.", key) from None
+    if f != f or f in (float("inf"), float("-inf")):
+        raise FormError(f"{label} must be a number.", key)
+    if integer:
+        if f != int(f):
+            raise FormError(f"{label} must be a whole number.", key)
+        return int(f)
+    return f
+
+
+def _list(text: Any) -> list[str]:
+    return [p.strip() for p in re.split(r"[,\n;]", str(text or "")) if p.strip()]
+
+
+def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | None = None) -> dict:
+    """The config as the dict `rulzllm.config.from_dict` reads. Raises FormError for a value that is no number."""
+    sources = [{"path": str(s.get("path") or "").strip(), "kind": s.get("kind") or "auto"}
+               for s in form.get("sources") or [] if str(s.get("path") or "").strip()]
+    keep = form.get("keep_blocks", "auto")
+    keep_value: Any = "auto" if keep == "auto" else _num(form, "keep_blocks_n", "Kept layers", integer=True)
+    targets: Any = "all-linear" if form.get("targets", "all-linear") == "all-linear" else _list(form.get("target_list"))
+    held_ids = _list(form.get("held_out_ids"))
+    model: dict[str, Any] = {"path": str(form.get("model_path") or "").strip(), "base_format": form.get("base_format")}
+    if str(form.get("model_revision") or "").strip():
+        model["revision"] = str(form["model_revision"]).strip()  # a pinned hub revision (refused if unsupported)
+    export: dict[str, Any] = {"gguf": bool(form.get("export_gguf")), "logits_check": bool(form.get("logits_check"))}
+    if llama_cpp_dir:
+        export["llama_cpp_dir"] = str(llama_cpp_dir)
+    limit = _num(form, "vram_limit_gb", "The memory limit", optional=True)
+    return {
+        "name": str(form.get("name") or "").strip() or Path(str(job_dir)).name,
+        "output_dir": str(job_dir),
+        "model": model,
+        "data": {
+            "sources": sources,
+            "max_tokens": _num(form, "max_tokens", "Longest sample", integer=True),
+            "long_sessions": form.get("long_sessions"),
+            "held_out": {"every": _num(form, "held_out_every", "Hold out one in", integer=True), "ids": held_ids},
+            "text_window": _num(form, "text_window", "Text window", integer=True),
+            "text_overlap": _num(form, "text_overlap", "Text overlap", integer=True),
+        },
+        "lora": {"rank": _num(form, "rank", "LoRA rank", integer=True), "alpha": _num(form, "alpha", "LoRA alpha"),
+                 "rslora": bool(form.get("rslora")), "targets": targets, "exclude": _list(form.get("exclude"))},
+        "train": {
+            "epochs": _num(form, "epochs", "Epochs"),
+            "max_steps": _num(form, "max_steps", "Maximum steps", integer=True, optional=True),
+            "tokens_per_step": _num(form, "tokens_per_step", "Tokens per step", integer=True),
+            "lr": _num(form, "lr", "Learning rate"),
+            "warmup_steps": _num(form, "warmup_steps", "Warmup steps", integer=True),
+            "schedule": form.get("schedule"),
+            "weight_decay": _num(form, "weight_decay", "Weight decay"),
+            "max_grad_norm": _num(form, "max_grad_norm", "Gradient clip"),
+            "seed": _num(form, "seed", "Seed", integer=True),
+            "eval_every": _num(form, "eval_every", "Held-out loss every", integer=True),
+            "save_every": _num(form, "save_every", "Save every", integer=True),
+            "keep_checkpoints": _num(form, "keep_checkpoints", "Checkpoints kept", integer=True),
+        },
+        "memory": {
+            "tile_mlp": _num(form, "tile_mlp", "MLP tile", integer=True),
+            "activation_offload": bool(form.get("activation_offload")),
+            "keep_blocks": keep_value,
+            "block_swap": _num(form, "block_swap", "Block swap", integer=True),
+            "loss": form.get("loss"),
+            "ce_chunk": _num(form, "ce_chunk", "Loss chunk", integer=True),
+            "vram_limit_gb": limit,
+        },
+        "export": export,
+    }
+
+
+def build(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | None = None) -> ConfigResult:
+    """Form -> validated config. Never raises: a refusal comes back as `.problem` with the key it names."""
+    try:
+        raw = to_raw(form, job_dir, llama_cpp_dir=llama_cpp_dir)
+    except FormError as e:
+        return ConfigResult(problem=ConfigProblem(str(e), e.field))
+    try:
+        cfg = rcfg.from_dict(raw)
+    except rcfg.ConfigError as e:
+        return ConfigResult(raw=raw, problem=ConfigProblem(str(e), problem_field(str(e))))
+    return ConfigResult(raw=raw, cfg=cfg)
+
+
+def to_yaml(raw: dict) -> str:
+    import yaml
+
+    return yaml.safe_dump(raw, sort_keys=False, allow_unicode=True, default_flow_style=False)
+
+
+def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
+    """The reverse: a config dict (a run's config.yaml) -> form values, so an earlier run's settings can be reused. Keys
+    the form has no field for are ignored. `output_root` is the folder above the run folder."""
+    form = form_defaults(output_root)
+    cfg = rcfg.from_dict(raw)
+    form["name"] = cfg.name
+    form["model_path"], form["base_format"] = cfg.model.path, cfg.model.base_format
+    form["model_revision"] = str(getattr(cfg.model, "revision", None) or "")
+    form["sources"] = [{"path": s.path, "kind": s.kind} for s in cfg.data.sources] or form["sources"]
+    d = cfg.data
+    form.update(max_tokens=d.max_tokens, long_sessions=d.long_sessions, held_out_every=d.held_out.every,
+                held_out_ids=", ".join(d.held_out.ids), text_window=d.text_window, text_overlap=d.text_overlap)
+    lo = cfg.lora
+    form.update(rank=lo.rank, alpha=lo.alpha, rslora=lo.rslora, exclude=", ".join(lo.exclude),
+                targets="all-linear" if lo.targets == "all-linear" else "custom",
+                target_list="" if lo.targets == "all-linear" else ", ".join(lo.targets))
+    form.update({k: getattr(cfg.train, k) for k in (
+        "epochs", "max_steps", "tokens_per_step", "lr", "warmup_steps", "schedule", "weight_decay", "max_grad_norm",
+        "seed", "eval_every", "save_every", "keep_checkpoints")})
+    m = cfg.memory
+    form.update(vram_limit_gb=m.vram_limit_gb, tile_mlp=m.tile_mlp, activation_offload=m.activation_offload,
+                block_swap=m.block_swap, loss=m.loss, ce_chunk=m.ce_chunk,
+                keep_blocks="auto" if m.keep_blocks == "auto" else "n",
+                keep_blocks_n=0 if m.keep_blocks == "auto" else int(m.keep_blocks))
+    form.update(export_gguf=cfg.export.gguf, logits_check=cfg.export.logits_check)
+    return form
+
+
+def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_dir: str | None = None) \
+        -> tuple[str | None, ConfigProblem | None]:
+    """The YAML a check (data check, fit plan, fit check) runs on: the form's config with `output_dir` pointing at the
+    check's own folder, so nothing a check does can touch a run folder."""
+    res = build(form, work_dir, llama_cpp_dir=llama_cpp_dir)
+    return (to_yaml(res.raw), None) if res.ok else (None, res.problem)
+
+
+__all__ = ["BASE_FORMAT_CHOICES", "ConfigProblem", "ConfigResult", "DEFAULT_VRAM_LIMIT_GB", "FIELD_OF", "FormError",
+           "VRAM_LIMIT_NOTE", "build", "check_config_text", "form_defaults", "form_from_dict", "problem_field",
+           "to_raw", "to_yaml"]

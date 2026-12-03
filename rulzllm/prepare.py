@@ -24,7 +24,7 @@ def load_tokenizer(cfg_model):
 
     from rulzllm.model.load import resolve_source
 
-    src = resolve_source(cfg_model.path, weights=False)
+    src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
     return AutoTokenizer.from_pretrained(src.path)
 
 

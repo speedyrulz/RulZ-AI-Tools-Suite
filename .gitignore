@@ -1,5 +1,9 @@
 .venv/
+venv/
 __pycache__/
 *.pyc
 /output/
 /models/
+/llama.cpp/
+.webui_*.json
+.webui_*.lock
