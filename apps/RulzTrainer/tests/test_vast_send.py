@@ -2364,6 +2364,9 @@ def zip_world(tmp_path, monkeypatch):
     return w
 
 
+def sid_text_has(snapshots, text):
+    return any(text in snap for snap in snapshots)
+
 def zip_config(**extra):
     return {"dataset_dir": "datasets/anna", "steps": 100, "output_dir": "C:/out", **extra}
 
@@ -2410,6 +2413,21 @@ def test_a_zip_dataset_counts_twice_its_size_against_the_instances_disk(zip_worl
     done = w.run_to_end(w.create(config=zip_config(), after="leave")["id"])
     assert done["state"] == "failed" and "not enough disk" in done["error"] and w.files.calls == []
 
+
+def test_the_instances_slow_unzip_note_shows_in_the_sends_step_text(zip_world):
+    w = zip_world
+    real = w.files.unzip_on_instance
+    slow = "old ZipCrypto encryption, unpacking runs at about 1 MB/s (about 17 min for 1.0 GB)"
+    shown = []
+
+    def noting(*args, **kw):
+        kw["note"](slow)
+        shown.append(json.dumps(w.mgr.sends(), default=str))
+        return real(*args, **kw)
+
+    w.files.unzip_on_instance = noting
+    done = w.run_to_end(w.create(config=zip_config(), after="leave")["id"])
+    assert done["state"] == "done" and sid_text_has(shown, "anna: " + slow)
 
 def test_a_wrong_password_fails_the_send_with_a_message_that_holds_no_password(zip_world):
     w = zip_world

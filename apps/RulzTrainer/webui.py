@@ -7050,6 +7050,18 @@ def hf_default_name(link: str) -> str:
 
 
 HF_KEPT = "Not downloaded: the files you changed here were kept."
+HF_REMOTE_PAGE_NOTE = "This page runs on another machine: the password is saved there, on its disk."
+
+
+def hf_page_is_remote(request) -> bool:
+    """True when this page was not opened on the machine that runs the Trainer (same check as the notify settings;
+    no request to look at counts as local, so no warning is shown for it)."""
+    if request is None:
+        return False
+    try:
+        return not is_local_viewer(request)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def hf_zip_actions(on_changed=None, on_forgotten=None, on_replaced=None):
@@ -7091,14 +7103,17 @@ def hf_zip_actions(on_changed=None, on_forgotten=None, on_replaced=None):
         hint("Leave off when you only train on vast.ai: the instance downloads it itself.")
         hint("The password is saved only on this PC (never in configs or reports). A private repo uses your Hugging "
              "Face sign-in token (huggingface-cli login or HF_TOKEN), which never goes to a rented instance. "
-             "AES-256 zips (7-Zip: Encryption method AES-256) unzip fastest.")
+             "Zip with AES-256 (7-Zip: Encryption method AES-256). The older ZipCrypto method (7-Zip's default for "
+             ".zip) unpacks very slowly on Windows, about 1 MB/s.")
+        if hf_page_is_remote(getattr(client, "request", None)):
+            hint(HF_REMOTE_PAGE_NOTE, warn=True)
         with ui.row().classes("w-full justify-end gap-2"):
             cancel_btn = ui.button("Cancel", on_click=lambda: close()).props("flat")
             add_go = ui.button("Add", icon="cloud_download").props("unelevated no-caps")
 
     with ui.dialog().props("persistent") as prog_dlg, ui.card().classes("w-[28rem] max-w-full"):
         prog_title = ui.label("").classes("rz-setting-title")
-        prog_label = ui.label("").classes("rz-hint")
+        prog_label = ui.label("").classes("rz-hint w-full").style("white-space: normal; overflow-wrap: anywhere")
         prog_bar = ui.linear_progress(value=0, show_value=False, size="6px").props("rounded").classes("w-full")
         with ui.row().classes("w-full justify-end gap-2"):
             prog_cancel = ui.button("Cancel", icon="close").props("flat")

@@ -316,6 +316,85 @@ def with_reg_folder(config, push) -> list:
     return push + [path]
 
 
+HF_DATASETS = None  # the datasets folder of the Hugging Face zip sources (rulztrainer.hfzip); None: hfzip's own
+
+
+def hf_zip_check(config, push) -> tuple[list[str], list[str]]:
+    """(refusals, names) for the Hugging Face zip datasets (rulztrainer.hfzip) a run's settings or folders to send
+    name. The fleet sends a dataset only as a folder on this computer (push), so one whose folder is not here as it
+    was unpacked (not downloaded, an older zip, or files changed here since) cannot go that way: a refusal saying to
+    use Send to vast.ai (the instance downloads the zip itself) or to download it here first; the same for one named
+    by its full path on this computer and not sent. A relative path (datasets/<name>, read like hfzip.source_for_path
+    reads it) that is not sent names the instance's own folder, which may be there from an earlier Send: those names
+    are returned, and check_entries refuses the run when the instance says it lacks one."""
+    if isinstance(config, dict) and not config:
+        return [], []
+    try:
+        from rulztrainer import hfzip
+
+        root = Path(HF_DATASETS) if HF_DATASETS is not None else hfzip.DATASETS_ROOT
+        quick = hfzip.list_sources(root, digests=False)
+    except Exception:  # noqa: BLE001  (no hfzip here, or its file unreadable: nothing to check)
+        return [], []
+    if not quick:
+        return [], []
+    folders = [(src["name"], (root / src["name"]).resolve()) for src in quick]
+    pushed = []
+    for p in push:
+        try:
+            pushed.append(Path(p).resolve())
+        except (OSError, ValueError):
+            pass
+    found = {}  # name -> how it is named: "pushed", "absolute" or "relative" (the strongest wins)
+
+    rank = {"relative": 0, "absolute": 1, "pushed": 2}
+
+    def note(value, sent):
+        try:
+            path = Path(value)
+            relative = not path.is_absolute()
+            path = (root.parent / path if relative else path).resolve()
+        except (OSError, ValueError, RuntimeError):
+            return
+        for name, folder in folders:
+            if not (path == folder or folder in path.parents or (sent and path in folder.parents)):
+                continue
+            if sent or any(path == r or r in path.parents for r in pushed):
+                how = "pushed"  # it goes as a folder of this computer
+            else:
+                how = "relative" if relative else "absolute"
+            if rank[how] > rank.get(found.get(name), -1):
+                found[name] = how
+
+    def walk(value):
+        if isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+        elif isinstance(value, str) and value and len(value) <= 400 and "\n" not in value:
+            note(value, False)
+
+    walk(config)
+    for p in push:
+        note(str(p), True)
+    refusals, names = [], []
+    for name, how in sorted(found.items()):
+        src = hfzip.source_for_path(str(root / name), root) or {}
+        if src.get("here"):
+            continue  # on this computer as it was unpacked: an ordinary folder for the fleet
+        if how == "relative":
+            names.append(name)
+        elif src.get("changed_here"):
+            refusals.append(f"{name} is a Hugging Face zip dataset whose files changed on this PC since it was "
+                            "unzipped: send this run with Send to vast.ai (it uploads the changed folder).")
+        else:
+            refusals.append(f"{name} is a Hugging Face zip dataset: send this run with Send to vast.ai, or Download "
+                            "it here first.")
+    return refusals, names
+
+
 class Lane:
     """Jobs done one after another on a daemon thread: an instance's downloads, or its dispatches. A daemon thread,
     so a wait that ends is not held up by a download still going (files copied in part come again: a pull skips a
@@ -1100,6 +1179,9 @@ class Fleet:
         bad = [f"{k}={v}" for k, v in modes.items() if k not in DOWNLOAD_KINDS or v not in DOWNLOAD_MODES]
         if bad:
             raise Refused(f"Not a download rule: {', '.join(bad)}")
+        hf_refusals, hf_names = ([], []) if send else hf_zip_check(config, push)
+        if hf_refusals:  # (Send to vast.ai has the instance download the zip itself: its runs come here with none)
+            raise Refused(" ".join(hf_refusals))
         missing = [str(p) for p in push if not Path(p).exists()]
         if missing:
             raise Refused(f"Not found here: {', '.join(missing)}")
@@ -1108,7 +1190,8 @@ class Fleet:
         push = with_reg_folder(config, push)
         base = {"config": point_at_pushed(config, push), "set": list(sets), "preset": preset or "", "push": [str(Path(p)) for p in push],
                 "instance": int(instance) if instance else None, "download": modes, "overwrite": bool(overwrite),
-                "label": label or "", "added": self.now(), **({"send": send} if send else {})}
+                "label": label or "", "added": self.now(), **({"send": send} if send else {}),
+                **({"hf_zip": hf_names} if hf_names else {})}
         if split:
             hands = race_parts(config, split)
             plans = [(f"{job}_{hand[0]}" if len(hand) == 1 else f"{job}_part{i + 1}", hand)
@@ -2486,14 +2569,28 @@ def config_from(fleet: Fleet, source: str) -> dict:
         raise Refused(str(e)) from e
 
 
+def _unconfirmed_zips(entry: dict, why: str) -> None:
+    """Refused for an entry whose settings read a Hugging Face zip dataset from the instance's own datasets folder
+    (entry["hf_zip"], see hf_zip_check) when no dry run confirmed an instance has it; nothing for other entries."""
+    names = entry.get("hf_zip") or []
+    if names:
+        raise Refused(f"{entry['job']}: {', '.join(names)} {'is a' if len(names) == 1 else 'are'} Hugging Face zip "
+                      f"dataset{'' if len(names) == 1 else 's'} the run reads from the instance's own datasets folder, "
+                      f"and no instance confirmed it has {'it' if len(names) == 1 else 'them'} ({why}): send this run "
+                      "with Send to vast.ai, or Download it here first and send its folder.")
+
+
 def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
-    """The trainer's own checks on a reachable instance before anything is queued (start --dry-run)."""
+    """The trainer's own checks on a reachable instance before anything is queued (start --dry-run). An entry that
+    reads a Hugging Face zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
+    passed (the instance has it)."""
     st = fleet.read()
     plans = []
     for entry in entries:
         pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
                 and not i.get("down") and entry.get("instance") in (None, int(iid))]
         if not pool:
+            _unconfirmed_zips(entry, "no instance in reach to check it on")
             plans.append({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
             continue
         inst = pool[0]
@@ -2505,6 +2602,12 @@ def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
                           "steps": plan.get("steps"), "datasets": plan.get("datasets"), "changed": plan.get("changed")})
             continue
         message = (done.stderr or b"").decode("utf-8", "replace").strip()
+        lacking = [n for n in entry.get("hf_zip") or [] if "Dataset folder not found" in message
+                   and re.search(rf"datasets[/\\]{re.escape(n)}(?:[/\\,]|$|\s)", message)]
+        if lacking:  # a Hugging Face zip dataset the instance does not have: no push of this computer brings it
+            raise Refused(f"{entry['job']} on instance {inst['id']}: " + " ".join(
+                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to vast.ai, "
+                "or Download it here first and send its folder." for n in lacking))
         # not a reason to refuse: the dataset is pushed at the start, another instance may have the name free, or
         # this one just dropped out of reach
         fine_later = (entry.get("push") and ("Dataset folder not found" in message
@@ -2512,6 +2615,7 @@ def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
             or ("already exists" in message and len(pool) > 1) or done.returncode == remote.SSH_FAILED
         if not fine_later:
             raise Refused(f"{entry['job']} on instance {inst['id']}: {message}")
+        _unconfirmed_zips(entry, f"instance {inst['id']}: {message[:200]}")
         plans.append({"job": entry["job"], "checked": inst["id"], "note": message})
     return plans
 

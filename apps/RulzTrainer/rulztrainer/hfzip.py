@@ -16,20 +16,27 @@ Unpacking (`extract_zip`) refuses absolute paths, drive letters, `..`, symbolic 
 backslashes count as folder separators; `__MACOSX` is skipped; a single top folder is stripped; the uncompressed size
 is checked against the free disk first. It unpacks into `datasets/.rulz_incoming/<name>-<random>` and only a whole,
 checked copy is renamed to `datasets/<name>`; any failure (a wrong password, a CRC error, a cancel) leaves nothing of
-it behind and the old `datasets/<name>` as it was. scripts/vast/rulz_agent.py carries a copy of the same code
-(UNZIP_PROGRAM: an instance may have an older checkout); tests run both on the same zips.
+it behind and the old `datasets/<name>` as it was. A ZipCrypto zip (7-Zip's default for .zip) goes through the
+system's own unzip where there is one, since Python decrypts ZipCrypto at about 1 MB/s: Info-ZIP's unzip through a
+pseudo-terminal on Linux, 7-Zip with the password on its standard input on Windows (never on a command line); the
+progress text says so when Python has to do it (`unpack`, `zip_encryption`). scripts/vast/rulz_agent.py carries a copy
+of the same code (UNZIP_PROGRAM: an instance may have an older checkout); tests run both on the same zips.
 
 Standard library at import time; pyzipper (AES and ZipCrypto) and huggingface_hub (the saved token) are optional."""
 from __future__ import annotations
 
 import errno
 import hashlib
+import importlib
 import http.client
 import json
 import os
 import re
 import secrets
 import shutil
+import signal
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -651,6 +658,317 @@ def extract_zip(zip_path, stage, password=None, progress=None, cancel=None, wind
             raise ZipRefused("A file could not be written (%s)." % (e.strerror or type(e).__name__), kind)
         raise ZipRefused("The zip could not be unpacked (%s)." % type(e).__name__)
 
+
+
+# The system's own unzip for ZipCrypto (Python decrypts it at about 1 MB/s; Info-ZIP's unzip and 7-Zip at disk speed).
+
+STALL = 300.0  # seconds the system unzip may go without output or a growing folder before Python takes over
+ZIPCRYPTO_RATE = 1.0e6  # bytes per second: Python decrypting ZipCrypto (measured at about 0.8 MB/s)
+SEVEN_ZIP_PLACES = ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")  # environment names of 7-Zip's usual folders
+
+
+class Fallback(Exception):
+    """The system unzip could not be used for this zip: unpack it with Python instead."""
+
+
+def zip_encryption(path):
+    """"aes", "zipcrypto" or "none", from the zip's headers (AES when any entry uses it). ZipRefused for a file that
+    is not a readable zip."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            infos = zf.infolist()
+    except Exception as e:
+        raise ZipRefused("The file is not a readable zip (%s)." % type(e).__name__)
+    if any(i.compress_type == AES_METHOD for i in infos):
+        return "aes"
+    if any(i.flag_bits & 1 for i in infos):
+        return "zipcrypto"
+    return "none"
+
+
+def zipcrypto_only(zip_path):
+    """True for a zip with ZipCrypto entries, no AES, only stored or deflated data and no backslash in a name: one
+    the system unzip can take."""
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            infos = zf.infolist()
+    except Exception:
+        return False
+    return (any(i.flag_bits & 1 for i in infos) and all(i.compress_type in (0, 8) for i in infos)
+            and not any("\\" in i.filename for i in infos))
+
+
+def encrypted_bytes(zip_path):
+    """The compressed bytes of the zip's encrypted entries: what Python has to decrypt."""
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            return sum(i.compress_size for i in zf.infolist() if i.flag_bits & 1)
+    except Exception:
+        return 0
+
+
+def slow_text(size):
+    """What to tell the user when Python has to decrypt `size` bytes of ZipCrypto."""
+    seconds = size / ZIPCRYPTO_RATE
+    if seconds >= 3600:
+        minutes = int(round(seconds / 600.0)) * 10
+        took = "%d h %d min" % (minutes // 60, minutes % 60) if minutes % 60 else "%d h" % (minutes // 60)
+    elif seconds >= 60:
+        took = "%d min" % int(round(seconds / 60.0))
+    else:
+        took = "under a minute"
+    return ("old ZipCrypto encryption, unpacking runs at about 1 MB/s (about %s for %.1f GB); AES-256 zips unpack "
+            "about 40x faster" % (took, size / 1e9))
+
+
+def folder_bytes(folder):
+    total = 0
+    for base, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def _remove(folder):
+    """shutil.rmtree that also takes read-only files (7-Zip and unzip give a file the zip's read-only flag)."""
+    def again(fn, path, _exc):
+        try:
+            os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+            fn(path)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=again)
+    else:
+        shutil.rmtree(folder, onerror=again)
+
+
+def _system_prepare(zip_path, stage):
+    """The planned rows and the bytes they hold; Fallback when the whole archive (which the system unzip writes,
+    __MACOSX and skipped entries too) does not fit on the disk: Python then writes the planned files only and gives
+    the disk verdict."""
+    with zipfile.ZipFile(zip_path) as zf:
+        infos = zf.infolist()
+    rows = plan_members(infos)
+    total = sum(i.file_size for i, _, d in rows if not d)
+    whole = sum(i.file_size for i in infos if not i.filename.endswith(("/", "\\")))
+    free = shutil.disk_usage(os.path.dirname(os.path.abspath(stage))).free
+    if whole + DISK_MARGIN + whole // 50 > free:
+        raise Fallback()
+    return rows, total
+
+
+def _system_place(rows, raw, stage, total, progress):
+    """Each planned file that the system unzip wrote into raw, checked (a regular file of its size) and moved to its
+    place in stage. Fallback when one is missing or not a regular file (it names its files differently)."""
+    files = 0
+    for info, parts, is_dir in rows:
+        target = os.path.join(stage, *parts)
+        if is_dir:
+            os.makedirs(target, exist_ok=True)
+            continue
+        src = os.path.join(raw, *member_parts(info.filename))
+        if os.path.islink(src) or not os.path.isfile(src):
+            raise Fallback()
+        if os.path.getsize(src) != info.file_size:
+            raise ZipRefused("The zip is damaged (a file came out of another size).")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.replace(src, target)
+        try:  # as Python's route leaves it: writable (a later unpack, delete or caption edit must not fail)
+            os.chmod(target, os.stat(target).st_mode | 0o200)
+        except OSError:
+            pass
+        files += 1
+    if progress is not None:
+        progress(total, total)
+    return {"files": files, "bytes": total}
+
+
+def system_unzip(zip_path, stage, password, progress=None, unzip="unzip", cancel=None):
+    """ZipCrypto through Info-ZIP's unzip (Linux). The password goes to unzip's own prompt through a pseudo-terminal:
+    never on a command line, in the environment or on disk. Same rules as extract_zip: every entry is checked first
+    (the central directory), then the disk; unzip unpacks into <stage>.raw; each planned file is then checked and moved
+    to its place in `stage`. Any failure removes both folders. Fallback (Python unpacks it then, slowly but with the
+    final word) when unzip cannot be run, ends with an error of its own, asks for the password again (a wrong one),
+    stalls, or names its files differently. cancel() -> True kills it: ZipRefused kind "cancelled"."""
+    rows, total = _system_prepare(zip_path, stage)
+    import pty
+    import select
+    raw = stage + ".raw"
+    os.mkdir(raw)
+    os.mkdir(stage)
+    secret = (password or "").encode("utf-8") + b"\n"
+    password = None
+    try:
+        try:
+            pid, fd = pty.fork()
+        except OSError:
+            raise Fallback()
+        if pid == 0:  # the child: unzip, quiet, nothing on its command line but the zip and the folder
+            try:
+                os.execvp(unzip, [unzip, "-q", "-o", zip_path, "-d", raw])
+            finally:
+                os._exit(127)
+        prompts, wrong, stalled, stopped, seen, last = 0, False, False, False, b"", 0.0
+        grown, size_seen = time.time(), -1
+        try:
+            while True:
+                if cancel is not None and cancel():
+                    stopped = True
+                    os.kill(pid, signal.SIGKILL)
+                    break
+                ready, _, _ = select.select([fd], [], [], 2.0)
+                if ready:
+                    try:
+                        data = os.read(fd, 4096)
+                    except OSError:  # EIO: unzip ended and closed the terminal
+                        data = b""
+                    if not data:
+                        break
+                    seen = (seen + data)[-512:]
+                    low = seen.lower()
+                    if low.rstrip().endswith(b"password:") or low.rstrip().endswith(b"reenter:"):
+                        prompts += 1
+                        seen = b""
+                        if prompts > 1:  # asked again: the password is wrong
+                            wrong = True
+                            os.kill(pid, signal.SIGKILL)
+                            break
+                        os.write(fd, secret)
+                    grown = time.time()
+                if time.time() - last > 10.0:
+                    last = time.time()
+                    now = folder_bytes(raw)
+                    if now != size_seen:
+                        size_seen, grown = now, time.time()
+                    elif time.time() - grown > STALL:  # waiting for something it was never given
+                        stalled = True
+                        os.kill(pid, signal.SIGKILL)
+                        break
+                    if progress is not None:
+                        progress(min(now, total), total)
+        finally:
+            secret = b""
+            _, status = os.waitpid(pid, 0)
+            os.close(fd)
+        if stopped:
+            raise ZipRefused("Cancelled.", "cancelled")
+        code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+        if wrong or stalled or code != 0:  # Python gives the verdict (a wrong password fails its check at once)
+            raise Fallback()
+        return _system_place(rows, raw, stage, total, progress)
+    except BaseException:
+        _remove(stage)
+        raise
+    finally:
+        _remove(raw)
+        password = None
+
+
+def seven_zip_unzip(zip_path, stage, password, progress=None, seven="7z", cancel=None):
+    """ZipCrypto through 7-Zip (Windows). The password goes to 7-Zip's own prompt on its standard input (a pipe that
+    is closed after one line: it cannot ask twice): never on a command line, in the environment or on disk. The same
+    discipline as system_unzip: checks first, 7-Zip unpacks into <stage>.raw, each planned file is checked and moved,
+    any failure removes both folders, and Fallback (Python gives the verdict) when 7-Zip ends with an error (a wrong
+    password: exit code 2), stalls or names its files differently. cancel() -> True kills it."""
+    rows, total = _system_prepare(zip_path, stage)
+    raw = stage + ".raw"
+    os.mkdir(raw)
+    os.mkdir(stage)
+    secret = (password or "").encode("ascii") + b"\n"
+    password = None
+    try:
+        try:
+            proc = subprocess.Popen([seven, "x", "-tzip", "-y", "-bso0", "-bse0", "-bsp0", "-o" + raw, "--", zip_path],
+                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, ValueError):
+            raise Fallback()
+        stopped = stalled = False
+        try:
+            try:
+                proc.stdin.write(secret)
+                proc.stdin.close()
+            except OSError:
+                pass
+            secret = b""
+            last, grown, size_seen = 0.0, time.time(), -1
+            while proc.poll() is None:
+                if cancel is not None and cancel():
+                    stopped = True
+                    break
+                time.sleep(0.5)
+                if time.time() - last > 10.0:
+                    last = time.time()
+                    now = folder_bytes(raw)
+                    if now != size_seen:
+                        size_seen, grown = now, time.time()
+                    elif time.time() - grown > STALL:
+                        stalled = True
+                        break
+                    if progress is not None:
+                        progress(min(now, total), total)
+        finally:
+            secret = b""
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        if stopped:
+            raise ZipRefused("Cancelled.", "cancelled")
+        if stalled or proc.returncode != 0:
+            raise Fallback()
+        return _system_place(rows, raw, stage, total, progress)
+    except BaseException:
+        _remove(stage)
+        raise
+    finally:
+        _remove(raw)
+        password = None
+
+
+def fast_unzipper(password):
+    """(function, program) of the system unzip this machine has for ZipCrypto, else None: Info-ZIP's unzip where
+    there is fork and a pseudo-terminal (Linux, macOS), 7-Zip on Windows for a password of plain ASCII characters
+    (the code page 7-Zip reads its standard input in is not known)."""
+    if hasattr(os, "fork"):
+        unzip = shutil.which("unzip")
+        return (system_unzip, unzip) if unzip else None
+    if os.name != "nt" or not password or not all(32 <= ord(c) < 127 for c in password):
+        return None
+    seven = None
+    for key in SEVEN_ZIP_PLACES:  # 7-Zip's own install first, then whatever PATH has
+        base = os.environ.get(key)
+        if base and os.path.isfile(os.path.join(base, "7-Zip", "7z.exe")):
+            seven = os.path.join(base, "7-Zip", "7z.exe")
+            break
+    seven = seven or shutil.which("7z")
+    return (seven_zip_unzip, seven) if seven else None
+
+
+def unpack(zip_path, stage, password=None, progress=None, cancel=None, slow=None):
+    """extract_zip's contract, faster for ZipCrypto: the system's own unzip where there is one (fast_unzipper), else
+    (or after its Fallback) Python. slow(text) is called once when Python is about to decrypt ZipCrypto (about 1 MB/s),
+    with the text to show."""
+    zip_path, stage = str(zip_path), str(stage)
+    if password and zipcrypto_only(zip_path):
+        tool = fast_unzipper(password)
+        if tool is not None:
+            try:
+                return tool[0](zip_path, stage, password, progress, tool[1], cancel=cancel)
+            except Fallback:
+                pass
+    if password and slow is not None:
+        try:
+            kind = zip_encryption(zip_path)
+        except ZipRefused:
+            kind = "none"  # extract_zip says what is wrong with it
+        if kind == "zipcrypto":
+            slow(slow_text(encrypted_bytes(zip_path)))
+    return extract_zip(zip_path, stage, password, progress=progress, cancel=cancel)
+
 # --- copy ends ---
 
 
@@ -836,6 +1154,34 @@ def _fetch(name: str, root: Path, progress, cancel, overwrite_changes: bool = Fa
             _busy.discard(key)
 
 
+PIP_TIMEOUT = 900
+
+
+def ensure_pyzipper(progress=None) -> None:
+    """AES zips need pyzipper (requirements.txt; install.bat, and the launcher's update, install it). An install that
+    predates it gets it once with this Python's pip, as the instance does; ValueError saying what to run when that
+    fails."""
+    try:
+        import pyzipper  # noqa: F401
+        return
+    except ImportError:
+        pass
+    _report(progress, "The zip uses AES encryption: installing pyzipper (once)...", 0.75)
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pyzipper"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=PIP_TIMEOUT,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    importlib.invalidate_caches()
+    sys.modules.pop("pyzipper", None)
+    try:
+        import pyzipper  # noqa: F401,F811
+    except ImportError:
+        raise ValueError("The zip uses AES encryption, which needs the pyzipper package, and it could not be installed "
+                         f"here. Run install.bat again, or run: \"{sys.executable}\" -m pip install pyzipper") from None
+
+
 def _fetch_zip(name: str, root: Path, entry: dict, remote: dict, part: Path, label: str, progress, cancel) -> Path:
     """_fetch's download and unpack, while it holds the guard of `part`."""
     folder, incoming = root / name, part.parent
@@ -859,16 +1205,27 @@ def _fetch_zip(name: str, root: Path, entry: dict, remote: dict, part: Path, lab
         except OSError:
             pass
         raise
+    try:
+        aes = needs_aes(part)
+    except Exception:  # noqa: BLE001  (not a readable zip: unpack says so)
+        aes = False
+    if aes:
+        ensure_pyzipper(progress)
     password = password_for(entry["repo_type"], entry["repo_id"], entry["path"])
     stage = incoming / f"{name}-{secrets.token_hex(4)}"
+    said = [""]  # an old ZipCrypto zip that Python decrypts: how slow that is, shown with the progress
 
     def unpacking(done, total):
-        _report(progress, f"Unpacking {name}: {done / 1e6:.0f} / {total / 1e6:.0f} MB",
-                0.75 + 0.25 * done / max(1, total))
+        _report(progress, f"Unpacking {name}: {done / 1e6:.0f} / {total / 1e6:.0f} MB"
+                + (f"; {said[0]}" if said[0] else ""), 0.75 + 0.25 * done / max(1, total))
+
+    def slow(text):
+        said[0] = text
+        _report(progress, f"{name}: {text}", 0.75)
 
     _report(progress, f"Unpacking {name}...", 0.75)
     try:
-        extract_zip(part, stage, password, progress=unpacking, cancel=lambda: _cancelled(cancel))
+        unpack(part, stage, password, progress=unpacking, cancel=lambda: _cancelled(cancel), slow=slow)
     except ZipRefused as e:
         if e.kind == "cancelled":
             try:

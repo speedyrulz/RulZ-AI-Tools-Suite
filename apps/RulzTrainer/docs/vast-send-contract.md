@@ -336,18 +336,45 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
   2. `rulz_files.unzip_on_instance`: the password is read from the password file at this moment only and given, with
      the mark, in the sent config of `dataset-unzip --zip <rel> --name <final>`; `unzip-state --name <final>` is
      polled. A wrong password fails the send (FilesError kind `password`); an interrupted unzip is started again.
+     When the instance's state carries a `note` (Python is decrypting an old ZipCrypto zip, see Agent), it reaches the
+     manager through `unzip_on_instance(note=...)` and the step text reads `<name>: <note>` while it unpacks.
 - **Agent** (`rulz_agent.py`, both commands short): `dataset-unzip` answers `done` when `datasets/<name>` already has
   the mark, refuses when it exists without it, otherwise (under a lock, once) starts `UNZIP_PROGRAM` detached and hands
   it the job, password included, through a pipe. The child unpacks into `datasets/.rulz_incoming/<name>-<8 hex>`
   (touched every minute, so the 6-hour sweep of `rulz_remote.send` leaves it), writes the mark there, renames it to
   `datasets/<name>`, deletes the zip and its record. Its state file is `output/_fetch/unzip-<key>.json` (pid, done,
-  size, error, kind), so the watchdog counts a running unzip as arriving. An AES zip without pyzipper there runs
+  size, error, kind, and `note` when Python decrypts ZipCrypto), so the watchdog counts a running unzip as arriving. An AES zip without pyzipper there runs
   `python -m pip install pyzipper` once. A ZipCrypto zip goes through the system `unzip` when there is one (Linux): the
   password is typed into unzip's own prompt through a pseudo-terminal (never on a command line, in the environment or
   on disk); a second prompt (a wrong password), anything else unusual (no unzip, its error, a stall, other file names)
-  falls back to Python, and so does a zip whose whole content (unzip writes `__MACOSX` too) would not fit the disk. The unpack rules are the same in `hfzip.extract_zip` and `UNZIP_PROGRAM` (a copied block,
-  compared by a test): absolute paths, drive letters, `..`, `:` in a name and symbolic links refused before anything
+  falls back to Python, and so does a zip whose whole content (unzip writes `__MACOSX` too) would not fit the disk.
+  When Python has to decrypt ZipCrypto, the state's `note` says so with an estimate ("old ZipCrypto encryption,
+  unpacking runs at about 1 MB/s (about 2 h 50 min for 10.0 GB); AES-256 zips unpack about 40x faster"). The unpack
+  rules, the system-unzip routes (`unpack`, `system_unzip`, `seven_zip_unzip`, `fast_unzipper`) and
+  `zip_encryption(path) -> "aes" | "zipcrypto" | "none"` are the same code in `hfzip` and `UNZIP_PROGRAM` (a copied
+  block, compared by a test): absolute paths, drive letters, `..`, `:` in a name and symbolic links refused before anything
   is written; backslashes are folder separators; `__MACOSX` skipped; a single top folder (dotfiles not counted)
   stripped; the uncompressed size checked against the free disk (+ 256 MB + 2%); any failure removes the stage folder.
+- **On this PC, ZipCrypto** (`hfzip.unpack`, which `fetch_here` uses): Linux and macOS take the system `unzip` route
+  above; Windows takes 7-Zip (`7z` on PATH, else `7-Zip/7z.exe` under Program Files) when the password is plain ASCII:
+  `7z x -tzip -y -o<stage>.raw -- <zip>` with no `-p`, the password written once to its standard input (a pipe closed
+  after that line, so it cannot ask twice; nothing on the command line, so it never shows in a process list), no
+  console window. Exit code 2 (a wrong password), any other error or a stall falls back to Python, which gives the
+  verdict; each planned file is checked and moved like the unzip route; cancel kills it. Without either tool, Python
+  unpacks it and the progress text says `<name>: old ZipCrypto encryption, ...` as above.
+- **pyzipper on this PC**: `requirements.txt` has it (install.bat installs it; the launcher's update of a source app
+  runs install.bat again, a hand `git pull` does not). `fetch_here` of an AES zip without it runs `<this Python> -m pip
+  install pyzipper` once, as the instance does, and fails with what to run when that does not work.
+- **Fleet** (`rulz_fleet.Fleet.plan`, every caller: the Fleet tab's queue, a split race, run again, continue, the CLI,
+  check runs; not a Send to vast.ai's own entry): the fleet sends datasets only as folders of this PC (push). A source's
+  folder that is sent, or named by its full path here, must be here as it was unpacked (same sha256, unchanged);
+  otherwise `Refused("<name> is a Hugging Face zip dataset: send this run with Send to vast.ai, or Download it here
+  first.")` (files changed here: "... whose files changed on this PC since it was unzipped: send this run with Send to
+  vast.ai"). A relative `datasets/<name>` not sent reads the instance's own folder (an earlier Send may have put it
+  there): the entry carries `hf_zip: [names]`, and `check_entries` refuses it with the same advice unless an
+  instance's dry run passed (the folder is not found there, also when another folder is being sent; no instance in
+  reach; ssh failed; the dry run stopped earlier). Continue (`continue_run`) does not call `check_entries`: it goes to
+  the instance the run was on, which has the folder. Files 7-Zip or unzip mark read-only come out writable.
 - **Speed** (2026-12-03, this PC, 300 MB of random data, stored): AES-256 through pyzipper 34 MB/s, plain zip 79 MB/s,
-  ZipCrypto in Python (pyzipper or the standard library) under 1 MB/s. The UI recommends AES.
+  ZipCrypto in Python (pyzipper or the standard library) under 1 MB/s; 7-Zip on ZipCrypto about 100 MB/s (200 MB of
+  random data). The UI recommends AES.

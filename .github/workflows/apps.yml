@@ -90,6 +90,31 @@ jobs:
           echo "apps=[$(IFS=,; echo "${picked[*]}")]" >> "$GITHUB_OUTPUT"
           echo "Building: ${picked[*]:-nothing}"
 
+  # RulZ AI Trainer's tests run on Windows in the build job, where the Hugging Face zip unpacking's Linux route (the
+  # system unzip through a pseudo-terminal, which a vast.ai instance takes) cannot run. This runs those tests on
+  # Linux with unzip; RULZ_REQUIRE_REAL_UNZIP makes them fail instead of skipping that route. Nothing needs this job,
+  # so a release does not wait for it.
+  trainer-unzip-linux:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/RulzTrainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the Hugging Face zip tests on Linux with unzip
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          RULZ_REQUIRE_REAL_UNZIP: '1'
+        run: |
+          command -v unzip || { sudo apt-get update && sudo apt-get install -y unzip; }
+          python -m pip install --quiet pytest pyzipper
+          python -m pytest -q -p no:cacheprovider tests/test_hfzip.py
+
   build:
     needs: plan
     if: needs.plan.outputs.apps != '[]'

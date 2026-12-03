@@ -256,3 +256,16 @@ def test_send_refreshes_zip_sources_and_warns(monkeypatch):
     assert vastui.hf_config_paths({"dataset_dir": "datasets/one"}) == ["datasets/one"]
     monkeypatch.setattr(vastui, "_hfzip", lambda: (_ for _ in ()).throw(ImportError("none")))
     assert vastui.refresh_hf_zips(config) == []
+
+
+def _req(host, headers=()):
+    return types.SimpleNamespace(client=types.SimpleNamespace(host=host), headers=dict.fromkeys(headers, "x"))
+
+
+def test_hf_page_is_remote_follows_the_local_viewer_check():
+    assert webui.hf_page_is_remote(_req("127.0.0.1")) is False
+    assert webui.hf_page_is_remote(_req("::1")) is False
+    assert webui.hf_page_is_remote(_req("127.0.0.1", ["x-forwarded-for"])) is True  # a portal or tunnel
+    assert webui.hf_page_is_remote(_req("192.168.1.5")) is True
+    assert webui.hf_page_is_remote(None) is False
+    assert "another machine" in webui.HF_REMOTE_PAGE_NOTE and "on its disk" in webui.HF_REMOTE_PAGE_NOTE
