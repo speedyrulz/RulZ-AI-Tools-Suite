@@ -319,8 +319,11 @@ class Attention(nn.Module):
             grid = getattr(self, "rz_grid", None)  # (first video row, token rows, token columns): each 2x2 token's
             if grid is not None:  # queries stand for its 4 latent cells, the grid the region maps are on
                 v0, hp, wp = grid
-                cells = q[:, :, v0:].unflatten(2, (hp, wp)).repeat_interleave(2, 2).repeat_interleave(2, 3)
-                tap(torch.cat([q[:, :, :v0], cells.flatten(2, 3)], dim=2), k)
+                # only a still of that layout: a clip forward (a clip sample or training clip after a tapped still
+                # step) leaves the grid stale, and the taps read stills alone
+                if q.shape[2] - v0 == hp * wp:
+                    cells = q[:, :, v0:].unflatten(2, (hp, wp)).repeat_interleave(2, 2).repeat_interleave(2, 3)
+                    tap(torch.cat([q[:, :, :v0], cells.flatten(2, 3)], dim=2), k)
             else:
                 tap(q, k)
         out = _int8.attend(q, k, v, key_mask) if self.int8_attn and not torch.is_grad_enabled() else None

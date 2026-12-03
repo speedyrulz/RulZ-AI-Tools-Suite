@@ -1,0 +1,253 @@
+"""Sweep for the fused int8 backward GEMM (_i8_grad_mm_kernel) and the fp4 backward's W^T requantization, on the
+Linear shapes of Krea 2's DiT blocks. Needs a CUDA GPU and triton; refuses otherwise. Changes nothing in the trainer.
+
+    venv\\Scripts\\python.exe scripts\\bench_i8_grad.py [--device cuda:0] [--tokens 1024,2048,3072,4096,4157]
+                                                       [--quick] [--skip-int8] [--skip-fp4] [--top 5]
+
+int8 part, per shape (M tokens x N out x K in, grad_x [M, K] = g8 [M, N] @ q [N, K]):
+  - today's autotuned pick (the configs in quant._int8_grad_configs, keyed on next_power_of_2(M), N, K) and its time;
+  - every config of a wider set (BM/BK/BN tiles incl. 64x256 and 256x64, 4/8 warps, 2-5 stages, GROUP_M 8; then
+    GROUP_M 4 and 16 for the best few), each checked bit for bit against today's output (a config that differs is
+    reported and never ranked);
+  - the best config, its gain, and the total ms over one training step's backward (every block's layers once).
+fp4 part, per Krea 2 weight (out x in): W^T requantized as the fp4 backward needs it, today's unfused path (dequantize,
+  transpose, quantize) against the fused kernel (with its scale pass, and with the scale kept), bit-equality checked,
+  plus a small tile sweep of the fused kernel; on a GPU with FP4 tensor cores also the whole fp4 grad_x, old vs new,
+  checked bit for bit with the same stochastic-rounding seeds.
+Split-N (several programs summing one output tile) is not in the sweep: it needs another kernel.
+"""
+from __future__ import annotations
+
+import argparse
+import itertools
+import sys
+from pathlib import Path
+
+# Krea 2 DiT block Linears (out N, in K) and how many of each one block has; 28 blocks (krea2/model.py defaults:
+# dim 128 x 48 = 6144, 12 kv heads -> 1536, intermediate 16384). Only transformer_blocks.* are quantized.
+KREA2_LAYERS = {(6144, 6144): 3,  # attn.to_q, attn.to_gate, attn.to_out.0
+                (1536, 6144): 2,  # attn.to_k, attn.to_v
+                (16384, 6144): 2,  # ff.gate, ff.up
+                (6144, 16384): 1}  # ff.down
+KREA2_BLOCKS = 28
+
+
+def _wide_configs(quick: bool):
+    tiles = [(64, 64), (64, 128), (64, 256), (128, 64), (128, 128), (128, 256), (256, 64), (256, 128)]
+    bns = [32, 64, 128]
+    warps = [4, 8]
+    stages = [3, 4] if quick else [2, 3, 4, 5]
+    for (bm, bk), bn, w, s in itertools.product(tiles, bns, warps, stages):
+        yield dict(BM=bm, BK=bk, BN=bn, GROUP_M=8, num_warps=w, num_stages=s)
+
+
+def _cfg_key(c: dict) -> str:
+    return (f"BM{c['BM']} BK{c['BK']} BN{c['BN']} G{c['GROUP_M']} w{c['num_warps']} s{c['num_stages']}")
+
+
+def _autotune_pick(kernel, key) -> dict | None:
+    """The config today's autotuner chose for `key` (triton keeps it in .cache); None when this triton hides it."""
+    cache = getattr(kernel, "cache", None)
+    cfg = None
+    if isinstance(cache, dict):  # newer triton appends the arguments' dtypes to the key
+        cfg = next((v for kk, v in cache.items() if tuple(kk[: len(key)]) == key), None)
+    if cfg is None:
+        cfg = getattr(kernel, "best_config", None)
+    if cfg is None:
+        return None
+    try:
+        return dict(cfg.kwargs, num_warps=cfg.num_warps, num_stages=cfg.num_stages)
+    except AttributeError:
+        return None
+
+
+def bench_int8(Q, torch, triton, device, tokens, quick: bool, top: int) -> None:
+    from triton.testing import do_bench
+
+    kernel = Q._i8_grad_mm_kernel
+    raw = getattr(kernel, "fn", None)  # the JIT function under the autotuner: launched with an explicit config
+    if raw is None:
+        print("This triton's autotuner has no .fn: cannot launch single configs; int8 sweep skipped.")
+        return
+    print("\n== int8 backward GEMM (_i8_grad_mm_kernel), bf16 grad ==")
+    totals_today, totals_best = {}, {}
+    winners: dict[tuple, dict] = {}
+    for m in tokens:
+        for (n, k), count in KREA2_LAYERS.items():
+            torch.manual_seed(0)
+            g = torch.randn(m, n, device=device, dtype=torch.bfloat16)
+            g_i8, g_scale = Q.quantize_act_int8(g)
+            q = torch.randint(-127, 128, (n, k), dtype=torch.int8, device=device)
+            ref = Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16)  # autotunes on first call
+            # through the wrapper (allocation and Python included); replaced below by the pick's raw launch time
+            t_today = do_bench(lambda: Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16))
+            pick = _autotune_pick(kernel, (triton.next_power_of_2(m), n, k)) or {}
+            gs = g_scale.reshape(-1).contiguous()
+            out = torch.empty((m, k), dtype=torch.bfloat16, device=device)
+
+            def run(c):
+                grid = (triton.cdiv(m, c["BM"]) * triton.cdiv(k, c["BK"]),)
+                raw[grid](g_i8, q, gs, out, m, n, k, triton.next_power_of_2(m), g_i8.stride(0), q.stride(0),
+                          out.stride(0), **c)
+
+            results, wrong, failed = [], [], 0
+
+            def trial(c):
+                nonlocal failed
+                try:
+                    out.zero_()
+                    run(c)
+                    torch.cuda.synchronize(device)
+                except Exception:  # noqa: BLE001  (out of shared memory / registers for this tile)
+                    failed += 1
+                    return
+                if not torch.equal(out, ref):
+                    wrong.append(_cfg_key(c))
+                    return
+                results.append((do_bench(lambda: run(c)), c))
+
+            todays = [dict(c.kwargs, num_warps=c.num_warps, num_stages=c.num_stages)
+                      for c in getattr(kernel, "configs", [])]
+            tried = set()
+            for c in todays + list(_wide_configs(quick)):  # today's set always in, --quick or not
+                if _cfg_key(c) not in tried:
+                    tried.add(_cfg_key(c))
+                    trial(c)
+            how = "wrapper"
+            if pick:  # today's pick timed the same way as the candidates (raw launch into the same output)
+                t_raw = next((t for t, c in results if _cfg_key(c) == _cfg_key(pick)), None)
+                if t_raw is not None:
+                    t_today, how = t_raw, "raw"
+            results.sort(key=lambda r: r[0])
+            for _, c in results[:top]:  # the tile's raster order: GROUP_M 4 and 16 for the best few
+                for gm in (4, 16):
+                    if _cfg_key(dict(c, GROUP_M=gm)) not in tried:
+                        tried.add(_cfg_key(dict(c, GROUP_M=gm)))
+                        trial(dict(c, GROUP_M=gm))
+            results.sort(key=lambda r: r[0])
+            best_t, best_c = results[0] if results else (float("nan"), {})
+            winners[(m, n, k)] = best_c
+            totals_today[m] = totals_today.get(m, 0.0) + t_today * count * KREA2_BLOCKS
+            totals_best[m] = totals_best.get(m, 0.0) + best_t * count * KREA2_BLOCKS
+            print(f"M={m:5d} N={n:5d} K={k:5d}: today {t_today:7.3f} ms {how} ({_cfg_key(pick) if pick else 'pick unknown'})"
+                  f" | best {best_t:7.3f} ms ({_cfg_key(best_c) if best_c else '-'}) {t_today / best_t:5.2f}x"
+                  f" | {len(results)} ok, {len(wrong)} NOT bit-identical, {failed} did not launch")
+            for w in wrong:
+                print(f"    differs from today's output: {w}")
+    print("\nOne step's int8 grad_x GEMMs (every Krea 2 block layer once):")
+    for m in tokens:
+        print(f"  M={m:5d}: today {totals_today[m]:8.1f} ms, best per shape {totals_best[m]:8.1f} ms "
+              f"(saves {totals_today[m] - totals_best[m]:.1f} ms)")
+    print("\nBest config per shape (for quant._int8_grad_configs):")
+    for (m, n, k), c in winners.items():
+        print(f"  M={m} N={n} K={k}: {_cfg_key(c) if c else '-'}")
+
+
+def _same_wt(torch, a, b) -> bool:
+    return (torch.equal(a[0], b[0]) and torch.equal(a[1].view(torch.uint8), b[1].view(torch.uint8))
+            and torch.equal(a[2], b[2]))
+
+
+def bench_fp4(Q, torch, device, tokens) -> None:
+    from triton.testing import do_bench
+
+    if not hasattr(Q, "_nvfp4_weight_t_triton"):
+        print("\nfp4 part skipped: quant has no fused W^T kernel (triton did not import there)")
+        return
+    print("\n== fp4 backward: W^T requantized (bf16 grad) ==")
+    all_ok = True
+    tot_old = tot_new = tot_kept_g = 0.0
+    for (n, k), count in KREA2_LAYERS.items():
+        torch.manual_seed(0)
+        qw = Q.quantize_weight((torch.randn(n, k, device=device) * 0.02).to(torch.bfloat16), "nvfp4")
+        old = Q._nvfp4_weight_t_unfused(qw, torch.bfloat16)
+        new = Q._nvfp4_weight_t_triton(qw, torch.bfloat16)
+        kept_g = Q._nvfp4_weight_t_triton(qw, torch.bfloat16, new[2])
+        ok = _same_wt(torch, old, new) and _same_wt(torch, old, kept_g)
+        all_ok &= ok
+        t_old = do_bench(lambda: Q._nvfp4_weight_t_unfused(qw, torch.bfloat16))
+        t_new = do_bench(lambda: Q._nvfp4_weight_t_triton(qw, torch.bfloat16))
+        t_kg = do_bench(lambda: Q._nvfp4_weight_t_triton(qw, torch.bfloat16, new[2]))
+        tot_old += t_old * count * KREA2_BLOCKS
+        tot_new += t_new * count * KREA2_BLOCKS
+        tot_kept_g += t_kg * count * KREA2_BLOCKS
+        sweep = []
+        for bk, groups, w in itertools.product((32, 64, 128), (4, 8, 16), (4, 8)):
+            try:
+                o = Q._nvfp4_weight_t_triton(qw, torch.bfloat16, new[2], block_k=bk, groups=groups, num_warps=w)
+                torch.cuda.synchronize(device)
+            except Exception:  # noqa: BLE001
+                continue
+            if not _same_wt(torch, old, o):
+                print(f"    NOT bit-identical: block_k={bk} groups={groups} warps={w}")
+                all_ok = False
+                continue
+            sweep.append((do_bench(lambda: Q._nvfp4_weight_t_triton(qw, torch.bfloat16, new[2], block_k=bk,
+                                                                    groups=groups, num_warps=w)), bk, groups, w))
+        sweep.sort()
+        best = (f"best tile {sweep[0][0]:.3f} ms (block_k={sweep[0][1]} groups={sweep[0][2]} warps={sweep[0][3]})"
+                if sweep else "no tile ran")
+        print(f"W {n:5d} x {k:5d}: unfused {t_old:7.3f} ms | fused {t_new:7.3f} ms | fused, scale kept {t_kg:7.3f} ms"
+              f" | {'bit-identical' if ok else 'DIFFERS'} | {best}")
+    print(f"One step (every Krea 2 block layer once): unfused {tot_old:.1f} ms, fused {tot_new:.1f} ms, fused with the "
+          f"kept scale (what training runs after the first step) {tot_kept_g:.1f} ms")
+
+    if not Q.fp4_tensor_cores(device):
+        print("No FP4 tensor cores on this GPU: the whole fp4 grad_x is not timed.")
+    else:
+        print("\n== fp4 grad_x (whole nvfp4_backward_fp4), old W^T path vs fused, bf16 ==")
+        for m in tokens:
+            for (n, k), count in KREA2_LAYERS.items():
+                torch.manual_seed(1)
+                qw = Q.quantize_weight((torch.randn(n, k, device=device) * 0.02).to(torch.bfloat16), "nvfp4")
+                g = torch.randn(m, n, device=device, dtype=torch.bfloat16)
+                outs, times = [], []
+                for fused in (False, True):
+                    Q.USE_TRITON_NVFP4_WT = fused
+                    Q._SR_CALLS = itertools.count(1)  # the same stochastic-rounding seeds for both
+                    outs.append(Q.nvfp4_backward_fp4(g, qw))
+                    times.append(do_bench(lambda: Q.nvfp4_backward_fp4(g, qw)))
+                Q.USE_TRITON_NVFP4_WT = True
+                ok = torch.equal(outs[0], outs[1])
+                all_ok &= ok
+                print(f"M={m:5d} W {n:5d} x {k:5d}: old {times[0]:7.3f} ms, fused {times[1]:7.3f} ms "
+                      f"({times[0] / times[1]:.2f}x) | {'bit-identical' if ok else 'DIFFERS'}")
+    print("\nfp4 W^T: " + ("every result bit-identical to today's path" if all_ok else "SOME RESULTS DIFFER (see above)"))
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--tokens", default="1024,2048,3072,4096,4157", help="M values (tokens per step), comma-separated")
+    ap.add_argument("--quick", action="store_true", help="fewer pipeline stages in the int8 sweep (3, 4)")
+    ap.add_argument("--top", type=int, default=5, help="best configs also tried with GROUP_M 4 and 16")
+    ap.add_argument("--skip-int8", action="store_true")
+    ap.add_argument("--skip-fp4", action="store_true")
+    args = ap.parse_args(argv)
+
+    import torch
+
+    if not torch.cuda.is_available():
+        print("bench_i8_grad: needs a CUDA GPU (none visible); nothing run.", file=sys.stderr)
+        return 2
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from rulztrainer import quant as Q
+
+    if not Q.HAS_TRITON:
+        print("bench_i8_grad: triton did not import; nothing to sweep.", file=sys.stderr)
+        return 2
+    import triton
+
+    device = torch.device(args.device)
+    torch.cuda.set_device(device)
+    tokens = [int(t) for t in args.tokens.split(",") if t.strip()]
+    print(f"{torch.cuda.get_device_name(device)}, torch {torch.__version__}, triton {triton.__version__}")
+    if not args.skip_int8:
+        bench_int8(Q, torch, triton, device, tokens, args.quick, args.top)
+    if not args.skip_fp4:
+        bench_fp4(Q, torch, device, tokens)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

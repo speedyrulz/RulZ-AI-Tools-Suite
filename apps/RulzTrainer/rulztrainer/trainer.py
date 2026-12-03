@@ -107,10 +107,19 @@ class RenderJob:
     person: str = ""  # per-person likeness: the person a probe render is of (its key)
     # an image-to-video family (Wan 2.2 I2V-A14B): the start picture (a picture or a video's first frame) it renders from
     start_image: str = ""
+    # a MiniMax H3 sample clip on its first / last frame (sample_start_images / sample_end_images; start_image holds
+    # the first): the picture it ends on, "" for none
+    end_image: str = ""
+    # a MiniMax H3 Ref2VA sample clip (sample_reference_images): its reference pictures; text_path then holds the
+    # prompt's features read with them (h3/reference.py) and their row tags
+    ref_images: tuple = ()
+    ref_sizes: tuple = ()  # (w, h) of each reference picture as the model sees it
 
     @property
     def shape_key(self):
         key = (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
+        if self.ref_images:  # (its own sequence length: each picture's grid)
+            key = key + (tuple(self.ref_sizes) or (len(self.ref_images),),)
         return key + (True,) if self.audio else key
 
 
@@ -1075,6 +1084,14 @@ class Trainer(RaceParallelMixin):
     pair = None
     lightning: dict | None = None
     start_images: list = []
+    # MiniMax H3 (FL2VA): the sample clips' first and last frame pictures (sample_start_images / sample_end_images,
+    # h3/keyframes.py); empty: text-only clips as before
+    keyframe_starts: list = []
+    keyframe_ends: list = []
+    # MiniMax H3 (Ref2VA): sample prompt index -> its reference pictures (sample_reference_images, h3/reference.py);
+    # empty: text-only clips as before
+    reference_jobs: dict = {}
+    _reference_snapshot: dict = {}
 
     def __init__(self, cfg: TrainConfig):
         self.cfg = cfg
@@ -1506,6 +1523,12 @@ class Trainer(RaceParallelMixin):
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
             for it in items) or any(
             not text_cache_path(cfg, p).exists() for p in prompts)
+        ref_jobs = self._setup_reference_images(cfg)  # (MiniMax H3 Ref2VA: sample prompts read with their pictures)
+        if ref_jobs and (cfg.recache or any(not path.exists() for _, _, path in ref_jobs)):
+            from .h3.reference import ensure_vision_weights
+
+            ensure_vision_weights(cfg, self.model_dir)  # (a file without the tower, a missing shard: now, not later)
+            need_text = True
         devices = self.side_devices()
         if need_latents:
             self.status.update(stage="caching latents")
@@ -1540,11 +1563,22 @@ class Trainer(RaceParallelMixin):
                        progress=lambda i, n: self.status.update(step=i, total=n),
                        encoders=encoders if len(encoders) > 1 else None, encode_batch_fn=self.arch.encode_prompts)
             log.info("Text caching took %.1fs", time.time() - t0)
-            for enc in encoders:
+            for enc in encoders[1:]:  # (the copies on other GPUs first: the vision tower may need their room)
                 unload_model(enc[0])
-            del te, tok, encoders
+            del encoders
+            free_cuda()
+            if ref_jobs:  # while the encoder is loaded: the vision tower joins it, then goes
+                from .h3 import reference
+
+                self.status.update(stage="encoding sample reference pictures")
+                reference.cache_reference_prompts(cfg, self.model_dir, te, tok, ref_jobs,
+                                                  progress=lambda i, n: self.status.update(step=i, total=n),
+                                                  devices=devices)
+            unload_model(te)
+            del te, tok
             free_cuda()
             log.info("Text encoder unloaded after caching")
+        self._reference_snapshot = {}  # (the pictures are in the cache files from here on)
 
     def _extra_text_encoders(self, te, tok, items, prompts, devices, load_seconds: float) -> list[tuple]:
         """[(te, tokenizer, device), ...]: the loaded encoder plus a copy on every other GPU when it pays off.
@@ -1846,7 +1880,7 @@ class Trainer(RaceParallelMixin):
         if hasattr(self.arch, "bind_model"):  # SDXL: what the loaded model predicts (sigma bounds, loss weight)
             self.arch.bind_model(cfg, model)
         n_quant = Q.configure_int8(model, cfg.int8_matmul, cfg.int8_backward)
-        n_fp4 = Q.configure_nvfp4(model, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        n_fp4 = Q.configure_nvfp4(model, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
         if n_quant - n_fp4:
             log.info("%d quantized Linear layers: int8 matmul %s (backward %s)", n_quant - n_fp4,
                      "on" if cfg.int8_matmul else "off", cfg.int8_backward)
@@ -1928,7 +1962,7 @@ class Trainer(RaceParallelMixin):
                 m = self.arch.get_transformer(cfg, self.model_dir, device=dev)
                 m.gradient_checkpointing = cfg.gradient_checkpointing
                 Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
-                Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+                Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
                 inj = lora_mod.inject_lora(m, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                            include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                            blocks=blocks, names=self._lora_names(m, blocks),
@@ -2084,6 +2118,7 @@ class Trainer(RaceParallelMixin):
                          "(%d steps without a new graph), then in parallel", DP_COMPILE_QUIET_STEPS)
         self.all_items = items
         self._setup_start_images(cfg, items)  # (an image-to-video family: what its samples start from)
+        self._setup_keyframe_images(cfg)  # (MiniMax H3: the pictures its sample clips start / end on, if any)
         self.copy_checker = self._make_copy_checker(items)
         self._check_near_duplicates(items)
         self.sides = cfg.training_sides()
@@ -2516,7 +2551,8 @@ class Trainer(RaceParallelMixin):
                     prof.stop(None)
                 if snap is not None:
                     snap.stop("_oom")
-                if not self._shrink_kept_blocks():
+                # the fp4 backward's kept W^T copies go first, then the blocks keeping their activations
+                if not (self._drop_nvfp4_backward_caches(f"at step {step + 1}") or self._shrink_kept_blocks()):
                     raise
                 retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
                 if id_loss_snapshot is not None:
@@ -3770,6 +3806,123 @@ class Trainer(RaceParallelMixin):
             log.info("%s start pictures for samples (%s; probes use the first): %s", self.arch.label, how,
                      ", ".join(Path(p).name for p in self.start_images))
 
+    def _setup_keyframe_images(self, cfg) -> None:
+        """MiniMax H3's sample clips on a first (and last) frame: sample_start_images / sample_end_images, one per
+        sample prompt by index (repeated when there are fewer). Nothing when sample_start_images is empty (text-only
+        clips, as before), for stills, probes, the Ref2VA base and every other family (config.validate_h3_keyframes
+        warns about pictures it leaves out)."""
+        self.keyframe_starts, self.keyframe_ends = [], []
+        if not getattr(self.arch, "keyframe_samples", False) or not cfg.h3_keyframes_on():
+            return  # (left-over pictures on stills or the Ref2VA base: config.validate warned, the run is as before)
+        starts = [str(p) for p in cfg.sample_start_images]
+        ends = [str(p) for p in (getattr(cfg, "sample_end_images", None) or [])]
+        missing = [p for p in starts + ends if not Path(p).is_file()]
+        if missing:
+            raise ValueError(f"sample_start_images / sample_end_images: {', '.join(missing[:3])} not found")
+        self.keyframe_starts, self.keyframe_ends = starts, ends
+        log.info("%s sample clips start on %s%s (first / last frame rows; the prompt is encoded as text only, without "
+                 "the pictures; probes stay text-only)", self.arch.label,
+                 ", ".join(Path(p).name for p in starts),
+                 f" and end on {', '.join(Path(p).name for p in ends)}" if ends else "")
+
+    def _keyframe_render_kwargs(self, slot, job) -> dict:
+        """A MiniMax H3 sample clip's keyframes for the sampler: [(pixel frame, latent)], the first frame at 0 and
+        the last at -1 (the clip's last frame), encoded at the render's size; {} for every other render."""
+        if not (getattr(self.arch, "keyframe_samples", False) and job.frames > 1 and job.start_image):
+            return {}
+        cache = self.__dict__.setdefault("_keyframe_latents", {})
+        out = []
+        for idx, path in ((0, job.start_image), (-1, job.end_image)):
+            if not path:
+                continue
+            key = (path, job.width, job.height, Path(path).stat().st_mtime_ns)
+            if key not in cache:
+                cache[key] = self.arch.encode_keyframe(slot.vae, path, job.width, job.height)
+            out.append((idx, cache[key]))
+        return {"keyframes": out}
+
+    def _setup_reference_images(self, cfg) -> list[tuple]:
+        """MiniMax H3's Ref2VA sample clips on reference pictures: sample_reference_images, one entry per sample prompt
+        by index (an empty or missing entry: that prompt renders text-only; entries are never repeated). The pictures
+        are read once, here, sized for the sample (h3/reference.snapshot): the text encoder's vision tower and, through
+        the cache file, the VAE at render time see these pixels, whatever happens to the files during the run. Sets
+        reference_jobs (prompt index -> {"refs", "keys", "sizes", "path"}) and returns [(the prompt as rendered,
+        [(path, file key, picture), ...], cache path), ...] for the text caching. Nothing when the setting is empty or
+        left out (stills, the FL2VA base, another family: config.validate warned), or when no samples render."""
+        from .h3 import reference
+
+        self.reference_jobs, self._reference_snapshot = {}, {}
+        if (not getattr(self.arch, "reference_samples", False) or not cfg.h3_references_on()
+                or not self._samples_on()):
+            return []
+        lists = cfg.h3_reference_lists()
+        picked = {i: lists[i] for i in range(min(len(lists), len(cfg.sample_prompts))) if lists[i]}
+        missing = sorted({p for refs in picked.values() for p in refs if not Path(p).is_file()})
+        if missing:
+            raise ValueError(f"sample_reference_images: {', '.join(missing[:3])} not found")
+        if any(lists[len(cfg.sample_prompts):]):
+            log.warning("sample_reference_images has %d entries for %d sample prompts: the extra entries are ignored",
+                        len(lists), len(cfg.sample_prompts))
+        snap = reference.snapshot([p for refs in picked.values() for p in refs], cfg.sample_width, cfg.sample_height)
+        out = []
+        for i, refs in picked.items():
+            prompt = render_prompt(self, cfg.sample_prompts[i], "sample")
+            keys = [snap[p][0] for p in refs]
+            path = reference.reference_cache_path(cfg, prompt, keys, cfg.sample_width, cfg.sample_height)
+            self.reference_jobs[i] = {"refs": list(refs), "keys": keys, "path": path,
+                                      "sizes": [tuple(snap[p][1].size) for p in refs]}
+            out.append((prompt, [(p, snap[p][0], snap[p][1]) for p in refs], path))
+        self._reference_snapshot = snap
+        log.info("%s Ref2VA sample clips on reference pictures: %s (each read by the text encoder's vision tower as "
+                 "<Picture 1> / <Picture 2> and packed as reference rows, as read now; probes stay text-only)",
+                 self.arch.label, "; ".join(f"prompt {i + 1}: {', '.join(Path(p).name for p in job['refs'])}"
+                                            for i, job in self.reference_jobs.items()))
+        return out
+
+    def _reference_job_fields(self, cfg, i: int, prompt: str, frames: int) -> dict:
+        """A sample RenderJob's Ref2VA fields: its pictures, their sizes and the cache file of the features read with
+        them, as frozen at start-up ({} otherwise)."""
+        job = (getattr(self, "reference_jobs", None) or {}).get(i)
+        if not job or frames <= 1:
+            return {}
+        return {"ref_images": tuple(job["refs"]), "ref_sizes": tuple(job["sizes"]), "text_path": job["path"]}
+
+    def _reference_render_kwargs(self, slot, job) -> dict:
+        """A Ref2VA sample clip's reference latents (the start-up pixels kept in its cache file, each encoded once) and
+        its text row tags, for the sampler; {} for every other render. A picture file changed since start-up is said
+        once in the log: these samples keep using the pictures as they were."""
+        if not (getattr(self.arch, "reference_samples", False) and job.frames > 1 and job.ref_images
+                and job.text_path is not None):
+            return {}
+        import json
+
+        from safetensors import safe_open
+        from safetensors.torch import load_file
+
+        from .h3 import reference
+
+        data = load_file(str(job.text_path))
+        with safe_open(str(job.text_path), "pt") as h:
+            keys = json.loads((h.metadata() or {}).get("file_keys", "[]"))
+        warned = self.__dict__.setdefault("_reference_changed", set())
+        for path, key in zip(job.ref_images, keys):
+            try:
+                now = reference.file_key(path)
+            except OSError:
+                now = None
+            if now != key and path not in warned:
+                warned.add(path)
+                log.info("Reference picture %s changed (or went) since the run started: the samples keep the picture "
+                         "as it was then (restart the run to use the new one)", path)
+        cache = self.__dict__.setdefault("_reference_latents", {})
+        refs = []
+        for j in range(len(job.ref_images)):
+            ck = (str(job.text_path), j)
+            if ck not in cache:
+                cache[ck] = self.arch.encode_reference(slot.vae, data[f"pixels_{j}"])
+            refs.append(cache[ck])
+        return {"refs": refs, "pos_tags": data["tags"]}
+
     def _start_condition(self, vae, path: str, frames: int, width: int, height: int) -> torch.Tensor:
         """I2V's [1, 20, T, h, w] condition of a start picture (a video: its first frame), fitted to the render's size
         as a training picture is ([1, 20, h, w] for a still)."""
@@ -3878,9 +4031,70 @@ class Trainer(RaceParallelMixin):
 
     # ------------------------------------------------------------ selective checkpointing
 
+    def _nvfp4_cache_on(self) -> bool:
+        """nvfp4_backward_cache, unless the model moves its weights off the GPU between uses (a Wan 2.2 expert pair
+        parks one expert in RAM; the kept copies would stay on the GPU). block_swap is refused in the config."""
+        cfg = self.cfg
+        if not cfg.nvfp4_backward_cache:
+            return False
+        rows = cfg.race_configs if cfg.race else []
+        if cfg.nvfp4_backward != "fp4" and not any(isinstance(r, dict) and str(r.get("nvfp4_backward")) == "fp4"
+                                                   for r in rows):
+            log.info("nvfp4_backward_cache is set but nothing trains with nvfp4_backward fp4: nothing kept")
+            return False
+        if getattr(self, "pair", None) is not None:
+            log.warning("nvfp4_backward_cache is off for this run: a Wan 2.2 expert pair moves its experts' weights "
+                        "between RAM and the GPU, and the kept copies would stay on the GPU")
+            return False
+        return True
+
+    def _build_nvfp4_backward_caches(self, blocks) -> None:
+        """nvfp4_backward_cache: every layer's requantized W^T, built now so the memory measured next (kept blocks,
+        verification) already holds it instead of the run growing by it in its first backward. Only layers in blocks a
+        backward runs through (blocks: the trained blocks, as _setup_checkpointing gets them). status.json's
+        nvfp4_backward_cache says whether copies were really kept, so the run's measured memory holds them (the memory
+        record reads it): False when the option is on but nothing was built."""
+        if self.cfg.nvfp4_backward_cache:
+            self.status.update(nvfp4_backward_cache=False)
+        if not any(getattr(m, "nvfp4_backward_cache", False) for r in self.replicas for m in r[0].modules()):
+            return
+        layers = total = 0
+        try:
+            for m, _, _ in self.replicas:
+                layers_of = getattr(m, "layers", None)
+                trained = ckpt.trained_block_indices(len(layers_of), blocks) if layers_of is not None else None
+                n, b = Q.build_nvfp4_backward_caches(m, trained)
+                layers, total = layers + n, total + b
+        except torch.OutOfMemoryError:
+            self._drop_nvfp4_backward_caches("building them")
+            return
+        if layers:
+            self.status.update(nvfp4_backward_cache=True)
+            log.info("nvfp4_backward_cache: kept W^T of %d nvfp4 layers for the fp4 backward (%.2f GB of GPU memory)",
+                     layers, total / 2 ** 30)
+        else:
+            for m, _, _ in self.replicas:
+                Q.drop_nvfp4_backward_caches(m)  # no lazy copies later either: they would not be in the measurement
+            log.info("nvfp4_backward_cache: no layer takes the fp4 backward here (it needs FP4 tensor cores and "
+                     "triton); nothing kept")
+
+    def _drop_nvfp4_backward_caches(self, when: str) -> bool:
+        """Out of GPU memory: let the kept W^T copies go (nvfp4_backward_cache off for the rest of the run). False when
+        none were kept."""
+        if not any(getattr(m, "nvfp4_backward_cache", False) for r in self.replicas for m in r[0].modules()):
+            return False
+        for m, _, _ in self.replicas:
+            Q.drop_nvfp4_backward_caches(m)
+        # (status.json's nvfp4_backward_cache stays as it was: the memory measured so far held the copies)
+        free_cuda()
+        log.warning("nvfp4_backward_cache: out of GPU memory %s; the kept W^T copies are let go and the run goes on "
+                    "without them (W^T is requantized every backward)", when)
+        return True
+
     def _setup_checkpointing(self, items, blocks) -> None:
         """Pick the blocks that keep their activations (see rulztrainer.checkpointing)."""
         cfg = self.cfg
+        self._build_nvfp4_backward_caches(blocks)  # first: the memory measured below must already hold them
         if getattr(self, "pair", None) is not None:  # an expert pair: every block checkpointed (no layers to measure)
             self.kept = {}
             return
@@ -3915,6 +4129,8 @@ class Trainer(RaceParallelMixin):
             for m, _, _ in self.replicas:
                 ckpt.set_kept_blocks(m, [])
             self.kept = {}
+            if isinstance(e, torch.OutOfMemoryError):  # the kept W^T copies go too: the step did not fit with them
+                self._drop_nvfp4_backward_caches("while measuring the kept blocks")
         finally:
             for _, inj, _ in self.replicas:
                 for p in lora_mod.lora_parameters(inj):
@@ -4863,6 +5079,8 @@ class Trainer(RaceParallelMixin):
                 edit = {**edit, **self._pair_render_kwargs(slot, job)}
                 if "sigmas" in edit:  # the Lightning pair: its 4 steps at CFG 1, whatever sample_steps / sample_cfg
                     steps, guidance = len(edit["sigmas"]) - 1, 1.0
+            edit = {**edit, **self._keyframe_render_kwargs(slot, job)}  # (MiniMax H3: a clip on its first frame)
+            edit = {**edit, **self._reference_render_kwargs(slot, job)}  # (MiniMax H3 Ref2VA: on its pictures)
             log.info("%s on %s (seed %d, %d steps, %dx%d): %s", job.label[:1].upper() + job.label[1:], slot.device,
                      job.seed, steps, job.width, job.height, (job.shown or job.prompt)[:80])
             board.set(slot.device, f"{job.label} | step 0/{steps}")
@@ -7918,6 +8136,14 @@ class Trainer(RaceParallelMixin):
             self._clear_remote_folder()  # (a resumed job must not leave a helper an old run to prepare for)
             return
         samples = bool(cfg.sample_prompts) and cfg.sample_every > 0
+        if samples and getattr(self, "keyframe_starts", None):
+            samples = False  # the first / last frame pictures are files on this machine, not the helper's
+            log.info("Remote render: MiniMax H3 sample clips on their first / last frame (sample_start_images) "
+                     "render here, never on a helper")
+        if samples and getattr(self, "reference_jobs", None):
+            samples = False  # (the reference pictures and their cached features are on this machine)
+            log.info("Remote render: MiniMax H3 sample clips on reference pictures (sample_reference_images) render "
+                     "here, never on a helper")
         probes = self.controller is not None and cfg.probe_every > 0
         if probes and getattr(self, "person_likeness", None) is not None:
             probes = False
@@ -8181,7 +8407,8 @@ class Trainer(RaceParallelMixin):
         if started is None:  # the second GPU's process failed: render here, as the log line says (no remote helper)
             return self.sample_images(model, step)
         rr = self.remote
-        if rr is None:
+        if rr is None or getattr(self, "keyframe_starts", None) or getattr(self, "reference_jobs", None):
+            # (H3 keyframe and reference clips: never on a helper)
             return self.sample_images(model, step)
         rr.poll()
         if not (rr.can_delegate("sample") and len(self.remote_samples) < RR.MAX_SAMPLE_ROUNDS):
@@ -8449,13 +8676,18 @@ class Trainer(RaceParallelMixin):
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
         starts = list(getattr(self, "start_images", None) or [])  # an I2V family: each prompt's start picture
+        ends = []
+        if frames > 1 and getattr(self, "keyframe_starts", None):  # MiniMax H3: each clip's first / last frame
+            starts, ends = list(self.keyframe_starts), list(self.keyframe_ends)
         jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
                           cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed + (i if cfg.sample_walk_seed else 0),
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
                           audio=frames > 1 and getattr(self.arch, "trains_audio", False),
-                          start_image=starts[i % len(starts)] if starts else "")
+                          start_image=starts[i % len(starts)] if starts else "",
+                          end_image=ends[i % len(ends)] if ends else "",
+                          **self._reference_job_fields(cfg, i, prompt, frames))
                 for i, prompt in enumerate(cfg.sample_prompts)]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture

@@ -22,6 +22,8 @@ rotation, two/three-pass elementwise). The choice is made once at import (RULZ_W
 The int8 backward ("int8" mode) additionally runs its GEMM + rescale as one fused triton kernel (int8 tensor-core
 dot against the stored weight, scaled and stored in the grad dtype; bit-identical to torch._int_mm + rescale);
 RULZ_INT8_GRAD_TRITON=0 turns off just that kernel.
+The nvfp4 fp4 backward requantizes W^T straight from the stored codes in one kernel (nvfp4_weight_t, bit-identical to
+dequantize -> transpose -> quantize); RULZ_NVFP4_WT_TRITON=0 turns off just that kernel.
 """
 from __future__ import annotations
 
@@ -30,6 +32,8 @@ import json
 import logging
 import math
 import os
+import threading
+import weakref
 from dataclasses import dataclass
 
 import torch
@@ -278,9 +282,10 @@ def set_nvfp4_default(native: bool, backward: str = "bf16") -> None:
     DEFAULT_NVFP4_BACKWARD = backward
 
 
-def configure_nvfp4(model: nn.Module, native: bool, backward: str = "bf16") -> int:
-    """Set native FP4 matmul and its backward on every nvfp4 QuantLinear in `model`. Returns the number of nvfp4
-    layers."""
+def configure_nvfp4(model: nn.Module, native: bool, backward: str = "bf16", cache: bool | None = None) -> int:
+    """Set native FP4 matmul and its backward on every nvfp4 QuantLinear in `model`; `cache` (nvfp4_backward_cache:
+    keep each layer's requantized W^T for the fp4 backward) only when given, so a race turn that sets the backward
+    leaves it as the run set it. Returns the number of nvfp4 layers."""
     if backward not in NVFP4_BACKWARDS:
         raise ValueError(f"nvfp4_backward must be one of {NVFP4_BACKWARDS}, got {backward!r}")
     n = 0
@@ -288,6 +293,8 @@ def configure_nvfp4(model: nn.Module, native: bool, backward: str = "bf16") -> i
         if isinstance(m, QuantLinear) and m.fmt == "nvfp4":
             m.nvfp4_matmul = bool(native)
             m.nvfp4_backward = backward
+            if cache is not None:
+                m.nvfp4_backward_cache = bool(cache)
             n += 1
     return n
 
@@ -481,6 +488,9 @@ if HAS_TRITON:
                                  (256, 128, 64, 8, 3), (64, 128, 64, 4, 4), (128, 64, 64, 4, 4),
                                  (64, 256, 32, 4, 4), (128, 128, 128, 8, 2)]:
             out.append(triton.Config({"BM": bm, "BK": bk, "BN": bn, "GROUP_M": 8}, num_warps=w, num_stages=s))
+        # K3 sweep (scripts/bench_i8_grad.py, RTX 5090, 2026-12-02): the best config per Krea 2 shape would cut one
+        # 1 MP step's grad_x GEMMs 216.7 -> 203.3 ms (~1% of a step), measured through raw launches, not through
+        # autotune; not added, since every extra config costs autotune time at the start of each run
         return out
 
     # Keyed on a power-of-two bucket of M (M_KEY), not on M: training sees many token counts and must not re-tune
@@ -738,7 +748,104 @@ if HAS_TRITON:
                 STOCHASTIC=stochastic, num_warps=4)
         return q, scales, g
 
+    @triton.jit
+    def _nvfp4_wt_kernel(q_ptr, s_ptr, g_ptr, lut_ptr, gt_ptr, qo_ptr, so_ptr, amax_ptr, N, K, n_col_blocks_w,
+                         n_col_blocks_t, stride_q, stride_qo, DT: tl.constexpr, AMAX: tl.constexpr,
+                         BLOCK_K: tl.constexpr, GROUPS: tl.constexpr):
+        """W^T of a stored NVFP4 weight W [N, K], requantized to NVFP4 with its 16-blocks along N, straight from W's
+        packed codes and block scales: the result of _quantize_act_nvfp4_triton(dequantize(W, dtype).t()) bit for bit,
+        with no dequantized or transposed copy in memory. A program decodes the W tile of rows n (GROUPS * 16) by
+        columns k (BLOCK_K) exactly as _nvfp4_dequant_kernel does (e2m1 * (block scale * per-tensor scale) in fp32,
+        rounded to the grad dtype DT: 0 bf16, 1 fp16, 2 fp32), transposes it in registers and rounds it as the
+        activation kernel does to nearest (ties to even) with W^T's per-tensor scale gt.
+        AMAX: only write the tile's largest |value| (amax_ptr[program]), from which W^T's per-tensor scale is made."""
+        n = (tl.program_id(1) * (GROUPS * 16) + tl.arange(0, GROUPS * 16)).to(tl.int64)  # rows of W = columns of W^T
+        byts = tl.program_id(0) * (BLOCK_K // 2) + tl.arange(0, BLOCK_K // 2)  # W's packed bytes (two k each)
+        mask = (n[:, None] < N) & (byts[None, :] < K // 2)
+        b = tl.load(q_ptr + n[:, None] * stride_q + byts[None, :], mask=mask, other=0).to(tl.int32)
+        hi = tl.load(lut_ptr + ((b >> 4) & 15))  # the first value of a pair sits in the high nibble
+        lo = tl.load(lut_ptr + (b & 15))
+        s_off = _swizzled_offset(n[:, None], (byts // 8)[None, :], n_col_blocks_w)  # 8 bytes = one 16-block
+        s = tl.load(s_ptr + s_off, mask=mask, other=0.0).to(tl.float32) * tl.load(g_ptr)
+        w = tl.interleave(hi * s, lo * s)  # [GROUPS * 16, BLOCK_K] = W[n, k], fp32 as the dequantize kernel has it
+        if DT == 0:  # ... and as it stores it: rounded to the grad dtype, which is what W^T was quantized from
+            w = w.to(tl.bfloat16).to(tl.float32)
+        elif DT == 1:
+            w = w.to(tl.float16).to(tl.float32)
+        if AMAX:
+            tl.store(amax_ptr + tl.program_id(0) * tl.num_programs(1) + tl.program_id(1),
+                     tl.max(tl.max(tl.abs(w), axis=1), axis=0))
+        else:
+            rows = (tl.program_id(0) * BLOCK_K + tl.arange(0, BLOCK_K)).to(tl.int64)  # rows of W^T = k
+            g = tl.load(gt_ptr)
+            x3 = tl.reshape(tl.trans(w), (BLOCK_K, GROUPS, 16))
+            # from here on as _nvfp4_quant_act_kernel (STOCHASTIC=False), line for line
+            amax = tl.max(tl.abs(x3), axis=2)
+            scaled = tl.minimum(_libdevice.div_rn(_libdevice.div_rn(amax, 6.0), g), 448.0)
+            s8 = _round_e4m3(scaled).to(tl.float8e4nv)
+            total = g * s8.to(tl.float32)
+            safe = tl.where(total == 0.0, 1.0, total)
+            v = _libdevice.div_rn(x3, safe[:, :, None])
+            v = tl.minimum(tl.maximum(v, -6.0), 6.0)
+            v = tl.where((total == 0.0)[:, :, None], 0.0, v)
+            a = tl.abs(v)
+            code = ((a > 0.25).to(tl.int32) + (a > 0.75).to(tl.int32) + (a > 1.25).to(tl.int32)
+                    + (a > 1.75).to(tl.int32) + (a > 2.5).to(tl.int32) + (a > 3.5).to(tl.int32)
+                    + (a > 5.0).to(tl.int32))
+            tie = (a == 0.25) | (a == 0.75) | (a == 1.25) | (a == 1.75) | (a == 2.5) | (a == 3.5) | (a == 5.0)
+            code = tl.where(tie & ((code % 2) == 1), code + 1, code)
+            code = tl.minimum(code, 7) | tl.where(v < 0.0, 8, 0)
+            c_hi, c_lo = tl.split(tl.reshape(code, (BLOCK_K, GROUPS * 8, 2)))
+            packed = ((c_hi << 4) | c_lo).to(tl.uint8)
+            obyts = tl.program_id(1) * (GROUPS * 8) + tl.arange(0, GROUPS * 8)
+            tl.store(qo_ptr + rows[:, None] * stride_qo + obyts[None, :], packed,
+                     mask=(rows[:, None] < K) & (obyts[None, :] < N // 2))
+            gcols = tl.program_id(1) * GROUPS + tl.arange(0, GROUPS)
+            tl.store(so_ptr + _swizzled_offset(rows[:, None], gcols[None, :], n_col_blocks_t), s8,
+                     mask=(rows[:, None] < K) & (gcols[None, :] < N // 16))
+
+    _WT_DTYPES = {torch.bfloat16: 0, torch.float16: 1, torch.float32: 2}
+
+    @torch.compiler.disable
+    def _nvfp4_weight_t_triton(qw: "QuantWeight", dtype, g: torch.Tensor | None = None, block_k: int = 32,
+                               groups: int = 4, num_warps: int = 4):
+        # block_k 32 / groups 4: the fastest tile on an RTX 5090 for every Krea 2 weight (scripts/bench_i8_grad.py,
+        # 2026-12-02: 6144 x 6144 0.307 -> 0.148 ms), half the time of 64 / 8
+        """W^T requantized (see _nvfp4_wt_kernel): (packed uint8 [K, N/2], swizzled e4m3 scales, fp32 per-tensor scale
+        [1]) as _quantize_act_nvfp4_triton(qw.dequantize(dtype).t().contiguous()) returns them. `g`: W^T's per-tensor
+        scale when already known (it depends on the weight and dtype only); else one extra pass over the codes."""
+        n, k = qw.orig_shape
+        packed, bs = qw.qdata, qw.scale
+        if not _wt_kernel_takes(qw, dtype):
+            raise ValueError(f"fused W^T requantization does not take this weight ({qw.orig_shape}, stored "
+                             f"{tuple(packed.shape)}, {dtype})")
+        dev = packed.device
+        lut = _E2M1_LUT_ON.get(dev)
+        if lut is None:
+            lut = _E2M1_LUT_ON[dev] = _E2M1_LUT.to(dev, torch.float32)
+        gw = qw.scale2.reshape(1).to(device=dev, dtype=torch.float32)
+        ncb_w = _ceil_div(packed.shape[1] * 2 // 16, 4)
+        ncb_t = _ceil_div(n // 16, 4)
+        q = torch.empty((k, n // 2), dtype=torch.uint8, device=dev)
+        scales = torch.zeros((_roundup(max(k, 1), 128), ncb_t * 4), dtype=torch.float8_e4m3fn, device=dev)
+        grid = (_ceil_div(k, block_k), _ceil_div(n, groups * 16))
+        with _on_device(dev):
+            if g is None:
+                part = torch.empty(grid[0] * grid[1], dtype=torch.float32, device=dev)
+                _nvfp4_wt_kernel[grid](packed, bs, gw, lut, gw, q, scales, part, n, k, ncb_w, ncb_t, packed.stride(0),
+                                       q.stride(0), DT=_WT_DTYPES[dtype], AMAX=True, BLOCK_K=block_k, GROUPS=groups,
+                                       num_warps=num_warps)
+                # the expression _quantize_act_nvfp4_triton uses on the dequantized tensor (amax of the same values)
+                g = (part.amax().clamp(min=1e-12) / (F8_E4M3_MAX * F4_E2M1_MAX)).reshape(1)
+            _nvfp4_wt_kernel[grid](packed, bs, gw, lut, g, q, scales, g, n, k, ncb_w, ncb_t, packed.stride(0),
+                                   q.stride(0), DT=_WT_DTYPES[dtype], AMAX=False, BLOCK_K=block_k, GROUPS=groups,
+                                   num_warps=num_warps)
+        return q, scales, g
+
 _E2M1_LUT_ON: dict = {}  # the e2m1 value table per CUDA device, for the dequantize kernel
+# The fused W^T requantization of the fp4 backward has its own switch: a failure there falls back to the unfused path
+# (dequantize, transpose, quantize) and leaves the other kernels on.
+USE_TRITON_NVFP4_WT = HAS_TRITON and os.environ.get("RULZ_NVFP4_WT_TRITON", "1") != "0"
 
 
 def _disable_triton(stage: str, exc: Exception) -> None:
@@ -974,13 +1081,222 @@ def nvfp4_forward(x2d: torch.Tensor, qw: "QuantWeight", bias: torch.Tensor | Non
 _SR_CALLS = itertools.count(1)  # seeds for the stochastic rounding of gradients (own stream: no global RNG use)
 
 
-def nvfp4_backward_fp4(g2d: torch.Tensor, qw: "QuantWeight") -> torch.Tensor:
+# ---- W^T of a stored NVFP4 weight, requantized for the fp4 backward
+#
+# The fp4 backward multiplies grad_out [M, N] by W [N, K] on the FP4 tensor cores, which take both operands with their
+# 16-blocks along N: W^T [K, N] quantized per row. Its definition (the unfused path, and what every faster path must
+# reproduce bit for bit): W dequantized to the grad dtype, transposed, quantized to nearest by the activation quantizer.
+# Its per-tensor scale is amax|W^T| / (448 * 6) of those dequantized values, a property of the weight alone, so it is
+# kept per weight (_WT_CACHE) instead of being re-reduced every call. nvfp4_backward_cache keeps the whole W^T.
+_WT_CACHE = None  # torch.utils.weak.WeakIdKeyDictionary: stored qdata tensor -> entry (made on first use)
+_WT_LOCK = threading.Lock()  # data-parallel replicas run their backward in threads
+
+
+def _wt_kernel_takes(qw: "QuantWeight", dtype) -> bool:
+    """Whether the fused W^T kernel takes this weight (else the unfused path runs; not a kernel failure)."""
+    n, k = qw.orig_shape
+    p = qw.qdata
+    return (qw.fmt == "nvfp4" and dtype in (torch.bfloat16, torch.float16, torch.float32) and n > 0 and k > 0
+            and k % 16 == 0 and n % 16 == 0 and p.dim() == 2 and p.shape[1] * 2 == k and p.shape[0] >= n
+            and p.stride(1) == 1 and qw.scale.is_contiguous() and qw.scale2 is not None)
+
+
+def _disable_nvfp4_wt_triton(exc: Exception) -> None:
+    global USE_TRITON_NVFP4_WT
+    if USE_TRITON_NVFP4_WT:
+        USE_TRITON_NVFP4_WT = False
+        log.warning("triton W^T requantization kernel failed (%s: %s); the fp4 backward dequantizes and transposes "
+                    "the weight instead", type(exc).__name__, exc)
+
+
+def _nvfp4_weight_t_unfused(qw: "QuantWeight", dtype):
+    """The definition: dequantize (dtype), transpose, quantize to nearest (fused activation kernel where triton runs,
+    else the eager quantizer)."""
+    wt = qw.dequantize(dtype).t().contiguous()
+    if USE_TRITON and wt.is_cuda:
+        return _quantize_act_nvfp4_triton(wt)
+    return quantize_act_nvfp4(wt)
+
+
+def _nvfp4_weight_t_eager(qw: "QuantWeight", dtype):
+    """The fused kernel's maths in PyTorch, written from the stored codes and scales (not through dequantize /
+    quantize_nvfp4), as the CPU check that the fused route equals the definition: every W value is
+    e2m1 * (block scale * per-tensor scale) in fp32 rounded to `dtype`; W^T's per-tensor scale is the amax of those
+    over 2688; each 16-block along N gets the e4m3 scale amax / 6 / g (to nearest, ties even, at most 448) and its
+    values round to the nearest e2m1 value (ties to the even code)."""
+    n, k = qw.orig_shape
+    packed = qw.qdata[:n]
+    packed = packed if packed.dtype == torch.uint8 else packed.view(torch.uint8)
+    codes = torch.stack([packed >> 4, packed & 0x0F], dim=-1).reshape(n, -1)[:, :k].long()
+    vals = _E2M1_LUT.to(packed.device, torch.float32)[codes]
+    bs = from_blocked(qw.scale, qw.qdata.shape[0], qw.qdata.shape[1] * 2 // 16)[:n, : k // 16].float()
+    s = bs * qw.scale2.float().reshape(())
+    w = (vals.reshape(n, k // 16, 16) * s.unsqueeze(-1)).reshape(n, k).to(dtype).float()
+    wt = w.t().reshape(k, n // 16, 16)  # W^T in 16-blocks along N
+    g = (wt.abs().amax().clamp(min=1e-12) / (F8_E4M3_MAX * F4_E2M1_MAX)).reshape(1)
+    # as the eager definition (quantize_act_nvfp4 -> quantize_nvfp4) rounds: its blocks use the per-tensor scale clamped
+    # to 1e-12 while the returned scale is not (they differ only for amax < 2.688e-9); the triton kernels use g as is
+    gb = g.clamp(min=1e-12)
+    s8 = (wt.abs().amax(-1) / F4_E2M1_MAX / gb).clamp(max=F8_E4M3_MAX).to(torch.float8_e4m3fn)
+    total = gb * s8.float()
+    v = torch.where(total.unsqueeze(-1) == 0, torch.zeros_like(wt),
+                    (wt / torch.where(total == 0, torch.ones_like(total), total).unsqueeze(-1)).clamp(-6.0, 6.0))
+    a = v.abs()
+    mids = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0], device=a.device)
+    code = (a.unsqueeze(-1) > mids).sum(-1)  # the number of midpoints below: the nearest code, ties to the lower
+    tie = (a.unsqueeze(-1) == mids).any(-1)
+    code = torch.where(tie & (code % 2 == 1), code + 1, code).clamp(max=7) | torch.where(v < 0, 8, 0)
+    code = code.reshape(k, n).to(torch.uint8)
+    q = (code[:, 0::2] << 4) | code[:, 1::2]
+    scales = torch.zeros((_roundup(max(k, 1), 128), _ceil_div(n // 16, 4) * 4), dtype=torch.float8_e4m3fn,
+                         device=q.device)
+    blocked = to_blocked(s8)
+    scales[: blocked.shape[0], : blocked.shape[1]] = blocked
+    return q, scales, g
+
+
+def _wt_fingerprint(qw: "QuantWeight"):
+    """What must be unchanged for a kept W^T (or its scale) to still be this weight's: the storage and in-place
+    version of the codes, the block scales and the per-tensor scale. None: do not keep anything (no version counter,
+    e.g. an inference tensor). The entry is keyed on the codes tensor object itself and also holds the identity of the
+    two scale tensors (_wt_valid): a freed scale tensor whose memory another one reuses has the same data_ptr and
+    version 0, but is another object.
+
+    In-place writes that do not bump the version (`t.data = ...`) are not seen. No code in RulZ writes a quantized
+    weight's buffers that way: block swap, the Wan 2.2 expert pair and Module.to put new tensors into `_buffers`, a
+    fine-tune builds new QuantLinear modules, the loaders use load_state_dict(assign=True) (new tensors) and `.data =`
+    appears only on parameters (adapters, norm weights, block swap's frozen parameters), never on these buffers."""
+    try:
+        return tuple((t.data_ptr(), t._version, t.device) for t in (qw.qdata, qw.scale, qw.scale2)) + (qw.orig_shape,)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wt_valid(e: dict | None, qw: "QuantWeight", fp) -> bool:
+    return (e is not None and e["key"] == fp and e["scale"]() is qw.scale and e["scale2"]() is qw.scale2)
+
+
+def _wt_entry(qw: "QuantWeight", fp) -> dict | None:
+    with _WT_LOCK:
+        e = _WT_CACHE.get(qw.qdata) if _WT_CACHE is not None else None
+        return e if _wt_valid(e, qw, fp) else None
+
+
+def _wt_lookup(qw: "QuantWeight", fp, dtype):
+    """(kept W^T for `dtype` or None, kept per-tensor scale for `dtype` or None), read together under the lock (a
+    drop from another thread cannot change them between the two reads)."""
+    with _WT_LOCK:
+        e = _WT_CACHE.get(qw.qdata) if _WT_CACHE is not None else None
+        if not _wt_valid(e, qw, fp):
+            return None, None
+        wt = e["wt"]
+        return (wt[1] if wt is not None and wt[0] == dtype else None), e["g"].get(dtype)
+
+
+def _wt_store(qw: "QuantWeight", fp, dtype, out, keep: bool) -> None:
+    global _WT_CACHE
+    with _WT_LOCK:
+        if _WT_CACHE is None:
+            from torch.utils.weak import WeakIdKeyDictionary
+            _WT_CACHE = WeakIdKeyDictionary()  # an entry goes when its weight's codes tensor does
+        e = _WT_CACHE.get(qw.qdata)
+        if not _wt_valid(e, qw, fp):
+            e = _WT_CACHE[qw.qdata] = {"key": fp, "scale": weakref.ref(qw.scale), "scale2": weakref.ref(qw.scale2),
+                                       "g": {}, "wt": None}
+        e["g"][dtype] = out[2]
+        if keep:  # one kept copy per weight, for the grad dtype the backward actually uses (the latest one asked)
+            e["wt"] = (dtype, out)
+
+
+@torch.compiler.disable
+def nvfp4_weight_t(qw: "QuantWeight", dtype, keep: bool = False):
+    """W^T [K, N] of an NVFP4 weight requantized along N for the fp4 backward: (packed uint8 [K, N/2], swizzled e4m3
+    block scales, fp32 per-tensor scale [1]), bit-identical to _nvfp4_weight_t_unfused. One fused kernel from the stored
+    codes where triton runs (no dequantized or transposed copy), with the per-tensor scale computed once per weight
+    and grad dtype. keep (nvfp4_backward_cache): also keep the result for the next calls (about half a byte per
+    weight), until the weight's tensors change or go."""
+    fp = _wt_fingerprint(qw)
+    kept, g = _wt_lookup(qw, fp, dtype) if fp is not None else (None, None)
+    if kept is not None:
+        return kept
+    out = None
+    if USE_TRITON and USE_TRITON_NVFP4_WT and qw.qdata.is_cuda and _wt_kernel_takes(qw, dtype):
+        try:
+            out = _nvfp4_weight_t_triton(qw, dtype, g)
+        except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+            raise
+        except Exception as ex:  # noqa: BLE001  (a kernel failure: compile, launch)
+            _disable_nvfp4_wt_triton(ex)
+    if out is None:
+        out = _nvfp4_weight_t_unfused(qw, dtype)
+    if fp is not None:
+        _wt_store(qw, fp, dtype, out, keep)
+    return out
+
+
+def nvfp4_backward_cache_bytes(qw: "QuantWeight") -> int:
+    """GPU bytes nvfp4_backward_cache keeps for one weight: W^T's codes and its padded block scales."""
+    n, k = qw.orig_shape
+    return k * n // 2 + _roundup(max(k, 1), 128) * _ceil_div(n // 16, 4) * 4
+
+
+def nvfp4_weight_t_fusable(qw: "QuantWeight") -> bool:
+    """Whether a layer with this weight takes the fp4 backward on its device: the native forward's own condition
+    (nvfp4_native_supported: CUDA, FP4 tensor cores, K % 32, codes [*, K / 2]) and the fp4 backward's
+    (nvfp4_backward_fp4_supported: triton, N % 32, K % 16)."""
+    n, k = qw.orig_shape
+    return (qw.fmt == "nvfp4" and qw.qdata.is_cuda and USE_TRITON and fp4_tensor_cores(qw.qdata.device)
+            and k % 32 == 0 and qw.qdata.shape[1] * 2 == k and n % 32 == 0)
+
+
+def build_nvfp4_backward_caches(model: nn.Module, trained_blocks=None, dtype=None) -> tuple[int, int]:
+    """nvfp4_backward_cache: build the kept W^T of every nvfp4 QuantLinear in `model` that has the option on and takes
+    the fp4 backward, now (before the memory is measured for the kept blocks, so the measurement counts it).
+    trained_blocks: indices of model.layers that run a backward (checkpointing.trained_block_indices); layers elsewhere
+    never run one here, so the option is turned off on them (no copy now, none built later). dtype: the gradients'
+    dtype (default: each layer's compute dtype); a layer whose backward sees another one replaces its copy then.
+    Returns (layers, bytes)."""
+    allowed = None
+    if trained_blocks is not None and isinstance(getattr(model, "layers", None), nn.ModuleList):
+        allowed = {id(m) for i in trained_blocks for m in model.layers[i].modules()}
+    n_layers = n_bytes = 0
+    for m in model.modules():
+        if not (isinstance(m, QuantLinear) and m.fmt == "nvfp4" and m.nvfp4_backward_cache):
+            continue
+        if allowed is not None and id(m) not in allowed:
+            m.nvfp4_backward_cache = False  # no backward through this layer: nothing to keep
+            continue
+        qw = m.qw
+        if not (m.nvfp4_matmul and nvfp4_weight_t_fusable(qw)):
+            continue  # (without the native matmul there is no fp4 backward to use it)
+        nvfp4_weight_t(qw, dtype or m.compute_dtype, keep=True)
+        n_layers += 1
+        n_bytes += nvfp4_backward_cache_bytes(qw)
+    return n_layers, n_bytes
+
+
+def drop_nvfp4_backward_caches(model: nn.Module) -> int:
+    """Turn nvfp4_backward_cache off on every layer of `model` and let its kept W^T copies go (after running out of
+    memory). Returns the number of kept copies let go."""
+    n = 0
+    for m in model.modules():
+        if isinstance(m, QuantLinear) and m.fmt == "nvfp4":
+            m.nvfp4_backward_cache = False
+            with _WT_LOCK:
+                e = _WT_CACHE.get(m.qdata) if _WT_CACHE is not None else None
+                if e is not None and e["wt"] is not None:
+                    e["wt"] = None
+                    n += 1
+    return n
+
+
+def nvfp4_backward_fp4(g2d: torch.Tensor, qw: "QuantWeight", keep_wt: bool = False) -> torch.Tensor:
     """grad_x [M, K] = grad_out [M, N] @ W [N, K] on the FP4 tensor cores. Both operands need their 16-blocks along N:
-    grad_out is quantized per row with stochastic rounding (unbiased), and W is requantized transposed (dequantized,
-    W^T [K, N] quantized per row, round to nearest), on the fly: a stored transposed copy would cost another half
-    byte per weight."""
+    grad_out is quantized per row with stochastic rounding (unbiased), and W is requantized transposed (W^T [K, N]
+    quantized per row, round to nearest; nvfp4_weight_t) on the fly, or kept per layer with keep_wt
+    (nvfp4_backward_cache: another half byte per weight)."""
     k = qw.orig_shape[1]
-    wt_q, wt_s, wt_g = _quantize_act_nvfp4_triton(qw.dequantize(g2d.dtype).t().contiguous())
+    wt_q, wt_s, wt_g = nvfp4_weight_t(qw, g2d.dtype, keep=keep_wt)
     seed = (next(_SR_CALLS) * 2654435761) % 2147483647
     g_q, g_s, g_g = _quantize_act_nvfp4_triton(g2d, stochastic=True, seed=seed)
     gx = torch._scaled_mm(g_q.view(torch.float4_e2m1fn_x2), wt_q.view(torch.float4_e2m1fn_x2).t(),
@@ -998,10 +1314,11 @@ class _NVFP4LinearFn(torch.autograd.Function):
     (nvfp4_backward_fp4), faster but approximate."""
 
     @staticmethod
-    def forward(ctx, x, bias, qw: QuantWeight, backward_mode: str = "bf16"):
+    def forward(ctx, x, bias, qw: QuantWeight, backward_mode: str = "bf16", keep_wt: bool = False):
         global _NVFP4_WARNED
         _save_qw(ctx, qw)
         ctx.backward_mode = backward_mode
+        ctx.keep_wt = keep_wt
         x2d = x.reshape(-1, x.shape[-1])
         try:
             y = nvfp4_forward(x2d, qw, bias)
@@ -1023,8 +1340,8 @@ class _NVFP4LinearFn(torch.autograd.Function):
             g2d = grad_out.reshape(-1, grad_out.shape[-1])
             if nvfp4_backward_fp4_supported(g2d, qw):
                 try:
-                    gx = nvfp4_backward_fp4(g2d, qw)
-                    return gx.reshape(*grad_out.shape[:-1], gx.shape[-1]), None, None, None
+                    gx = nvfp4_backward_fp4(g2d, qw, keep_wt=ctx.keep_wt)
+                    return gx.reshape(*grad_out.shape[:-1], gx.shape[-1]), None, None, None, None
                 except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
                     raise
                 except Exception as e:  # noqa: BLE001
@@ -1032,7 +1349,7 @@ class _NVFP4LinearFn(torch.autograd.Function):
                         _NVFP4_WARNED = True
                         log.warning("fp4 backward failed (%s: %s); exact bf16 backward instead for this call",
                                     type(e).__name__, e)
-        return grad_out @ qw.dequantize(grad_out.dtype), None, None, None
+        return grad_out @ qw.dequantize(grad_out.dtype), None, None, None, None
 
 
 class _QuantLinearFn(torch.autograd.Function):
@@ -1069,6 +1386,7 @@ class QuantLinear(nn.Module):
         self.int8_backward = DEFAULT_INT8_BACKWARD if int8_backward is None else int8_backward
         self.nvfp4_matmul = DEFAULT_NVFP4_MATMUL
         self.nvfp4_backward = DEFAULT_NVFP4_BACKWARD
+        self.nvfp4_backward_cache = False  # fp4 backward: keep W^T requantized (configure_nvfp4(cache=...))
         if self.int8_backward not in INT8_BACKWARDS:
             raise ValueError(f"int8_backward must be one of {INT8_BACKWARDS}, got {self.int8_backward!r}")
         self.register_buffer("qdata", qw.qdata)
@@ -1102,7 +1420,7 @@ class QuantLinear(nn.Module):
         if self.int8_matmul and w8a8_supported(x, qw):
             return _W8A8LinearFn.apply(x, self.bias, qw, self.int8_backward)
         if self.nvfp4_matmul and nvfp4_native_supported(x, qw):
-            return _NVFP4LinearFn.apply(x, self.bias, qw, self.nvfp4_backward)
+            return _NVFP4LinearFn.apply(x, self.bias, qw, self.nvfp4_backward, self.nvfp4_backward_cache)
         return _QuantLinearFn.apply(x, self.bias, qw)
 
     def extra_repr(self):

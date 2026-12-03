@@ -602,3 +602,329 @@ def test_int8_grad_kernel_out_of_memory_passes_through(monkeypatch):
     with pytest.raises(torch.OutOfMemoryError):
         Q.w8a8_backward_x(g, qw, "int8")
     assert Q.USE_TRITON_INT8_GRAD  # an OOM is not a kernel problem
+
+
+# ---------------------------------------------------------------- fp4 backward: W^T requantized from the stored codes
+
+def _handmade_nvfp4(n, k, rows=None, seed=0, scale2=0.37):
+    """An NVFP4 weight built from its parts: every e2m1 code (-0 included), block scales over the whole finite e4m3
+    range (subnormals, 0 and 448 included), a per-tensor scale whose products need rounding to bf16 / fp16, and
+    optionally storage rows beyond N (padding)."""
+    gen = torch.Generator().manual_seed(seed)
+    rows = rows or n
+    packed = torch.randint(0, 256, (rows, k // 2), generator=gen, dtype=torch.int32).to(torch.uint8)
+    e4m3 = torch.randint(0, 127, (rows, k // 16), generator=gen, dtype=torch.int32).to(torch.uint8)
+    e4m3[0, 0] = 0  # a zero block scale: the whole block dequantizes to 0
+    e4m3[1, :] = 126  # 448 everywhere in one row: the largest values
+    scales = Q.to_blocked(e4m3.view(torch.float8_e4m3fn))
+    return Q.QuantWeight("nvfp4", packed, scales, torch.tensor(scale2), (n, k))
+
+
+def _same_wt(a, b) -> bool:
+    return (torch.equal(a[0], b[0]) and torch.equal(a[1].view(torch.uint8), b[1].view(torch.uint8))
+            and torch.equal(a[2], b[2]))
+
+
+_WT_SHAPES = [(32, 16), (96, 48), (160, 208), (1024, 3072), (1536, 6144), (6144, 1536)]
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_nvfp4_weight_t_eager_maths_equals_the_definition(dtype):
+    """The fused route's maths (W^T built from the stored codes and scales, its per-tensor scale from the amax of the
+    dequantized values) gives exactly what the fp4 backward has used: dequantize to the grad dtype, transpose, quantize
+    to nearest. N % 16 != 0 per 64 (scale columns padded to 4), K not a multiple of 128, padded storage rows, zero
+    blocks, every code and e4m3 scale, quantized random weights and an all-zero weight."""
+    torch.manual_seed(5)
+    for i, (n, k) in enumerate(_WT_SHAPES):
+        weights = [Q.quantize_weight(torch.randn(n, k) * 0.02, "nvfp4"),
+                   _handmade_nvfp4(n, k, seed=i), _handmade_nvfp4(n, k, rows=n + 32, seed=i + 50, scale2=3.1e-4)]
+        if n * k <= 160 * 208:
+            weights.append(Q.quantize_weight(torch.zeros(n, k), "nvfp4"))
+        for qw in weights:
+            got = Q._nvfp4_weight_t_eager(qw, dtype)
+            want = Q._nvfp4_weight_t_unfused(qw, dtype)
+            assert got[0].shape == (k, n // 2) and got[1].shape == want[1].shape
+            assert _same_wt(got, want), (n, k, dtype)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_nvfp4_weight_t_eager_maths_on_a_tiny_weight(dtype):
+    """amax below 2.688e-9: the eager definition quantizes the blocks against the per-tensor scale clamped to 1e-12
+    (quantize_nvfp4) but returns the unclamped one; the eager maths do the same."""
+    torch.manual_seed(10)
+    for scale in (1e-11, 1e-13):
+        qw = Q.quantize_weight(torch.randn(96, 64) * scale, "nvfp4")
+        got, want = Q._nvfp4_weight_t_eager(qw, dtype), Q._nvfp4_weight_t_unfused(qw, dtype)
+        assert want[2].item() < 1e-12 and _same_wt(got, want), scale
+
+
+def test_build_nvfp4_backward_caches_only_where_a_backward_runs(monkeypatch):
+    """Layers in blocks before the first trained one never run a backward: no copy, and the option is turned off on
+    them (no copy later either); the others are built; layers off native matmul are skipped."""
+    blocks = torch.nn.ModuleList()
+    for i in range(4):
+        blk = torch.nn.Module()
+        blk.lin = Q.QuantLinear(_handmade_nvfp4(64, 64, seed=i), None, torch.bfloat16)
+        blocks.append(blk)
+    model = torch.nn.Module()
+    model.layers = blocks
+    Q.configure_nvfp4(model, True, "fp4", cache=True)
+    blocks[3].lin.nvfp4_matmul = False
+    monkeypatch.setattr(Q, "nvfp4_weight_t_fusable", lambda qw: True)
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    n, b = Q.build_nvfp4_backward_caches(model, [1, 2, 3])
+    assert (n, b) == (2, 2 * Q.nvfp4_backward_cache_bytes(blocks[1].lin.qw))
+    assert [blk.lin.nvfp4_backward_cache for blk in blocks] == [False, True, True, True]
+    for i, want in enumerate((False, True, True, False)):
+        qw = blocks[i].lin.qw
+        kept, _ = Q._wt_lookup(qw, Q._wt_fingerprint(qw), torch.bfloat16)
+        assert (kept is not None) == want, i
+    assert Q.drop_nvfp4_backward_caches(model) == 2
+    assert not any(blk.lin.nvfp4_backward_cache for blk in blocks)
+
+
+def test_trainer_drops_the_kept_wt_on_out_of_memory(monkeypatch):
+    """Trainer._drop_nvfp4_backward_caches (first answer to an out-of-memory step): copies go, the option goes off,
+    status.json keeps saying they were held (the run's measured memory had them); False once nothing is left."""
+    from types import SimpleNamespace
+
+    from rulztrainer.trainer import Trainer
+
+    ql = Q.QuantLinear(_handmade_nvfp4(64, 64), None, torch.bfloat16)
+    model = torch.nn.Sequential(ql)
+    Q.configure_nvfp4(model, True, "fp4", cache=True)
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    Q.nvfp4_weight_t(ql.qw, torch.bfloat16, keep=True)
+    status = {"nvfp4_backward_cache": True}
+    fake = SimpleNamespace(replicas=[(model, None, "cpu")], status=SimpleNamespace(update=status.update))
+    drop = Trainer._drop_nvfp4_backward_caches.__get__(fake)
+    assert drop("at step 3") is True
+    assert not ql.nvfp4_backward_cache and Q._wt_lookup(ql.qw, Q._wt_fingerprint(ql.qw), torch.bfloat16)[0] is None
+    assert status == {"nvfp4_backward_cache": True}
+    assert drop("at step 4") is False
+
+
+def test_nvfp4_weight_t_scale_kept_per_weight_and_dropped_when_it_changes(monkeypatch):
+    """W^T's per-tensor scale is reduced once per weight and grad dtype and handed to the fused kernel afterwards;
+    an in-place change of the codes, block scales or per-tensor scale, or another tensor, starts over. keep (the
+    nvfp4_backward_cache option) also keeps the whole W^T: the next call returns it without a kernel."""
+    qw = _handmade_nvfp4(96, 48, seed=3)
+    qw = Q.QuantWeight("nvfp4", qw.qdata.as_subclass(_FakeCudaTensor), qw.scale, qw.scale2, qw.orig_shape)
+    calls = []
+
+    def fake_kernel(q, dtype, g=None, **kw):
+        calls.append(None if g is None else g.clone())
+        plain = Q.QuantWeight("nvfp4", q.qdata.as_subclass(torch.Tensor), q.scale, q.scale2, q.orig_shape)
+        out = Q._nvfp4_weight_t_eager(plain, dtype)
+        if g is not None:
+            assert torch.equal(g, out[2])  # the kept scale is the one the kernel would reduce
+        return out
+
+    monkeypatch.setattr(Q, "_nvfp4_weight_t_triton", fake_kernel, raising=False)
+    monkeypatch.setattr(Q, "USE_TRITON", True)
+    monkeypatch.setattr(Q, "USE_TRITON_NVFP4_WT", True)
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    want = Q._nvfp4_weight_t_eager(Q.QuantWeight("nvfp4", qw.qdata.as_subclass(torch.Tensor), qw.scale, qw.scale2,
+                                                 qw.orig_shape), torch.bfloat16)
+    assert _same_wt(Q.nvfp4_weight_t(qw, torch.bfloat16), want) and calls == [None]
+    assert _same_wt(Q.nvfp4_weight_t(qw, torch.bfloat16), want) and calls[1] is not None  # scale reused
+    Q.nvfp4_weight_t(qw, torch.float16)
+    assert calls[2] is None  # another dtype: its own scale
+    for t in (qw.qdata, qw.scale, qw.scale2):  # any in-place change: reduced again
+        t.copy_(t.clone())
+        n = len(calls)
+        Q.nvfp4_weight_t(qw, torch.bfloat16)
+        assert calls[n] is None
+    qw2 = Q.QuantWeight("nvfp4", qw.qdata.clone(), qw.scale, qw.scale2, qw.orig_shape)  # another tensor
+    assert Q._wt_entry(qw2, Q._wt_fingerprint(qw2)) is None
+    # the same codes with another block-scale or per-tensor-scale object (equal values, or memory reused): a miss
+    assert Q._wt_entry(qw, Q._wt_fingerprint(qw)) is not None
+    for other in (Q.QuantWeight("nvfp4", qw.qdata, qw.scale.clone(), qw.scale2, qw.orig_shape),
+                  Q.QuantWeight("nvfp4", qw.qdata, qw.scale, qw.scale2.clone(), qw.orig_shape)):
+        assert Q._wt_entry(other, Q._wt_fingerprint(other)) is None
+    # keep: the whole W^T stays for the next calls (same objects), until the weight changes
+    kept = Q.nvfp4_weight_t(qw, torch.bfloat16, keep=True)
+    n = len(calls)
+    assert Q.nvfp4_weight_t(qw, torch.bfloat16) is kept and len(calls) == n
+    assert Q.nvfp4_weight_t(qw, torch.float16) is not kept and len(calls) == n + 1  # one kept copy: bf16's
+    assert Q.nvfp4_weight_t(qw, torch.bfloat16) is kept
+    kept16 = Q.nvfp4_weight_t(qw, torch.float16, keep=True)  # the backward's dtype differs: its copy replaces
+    assert Q.nvfp4_weight_t(qw, torch.float16) is kept16 and Q.nvfp4_weight_t(qw, torch.bfloat16) is not kept
+    kept = Q.nvfp4_weight_t(qw, torch.bfloat16, keep=True)
+    qw.qdata.copy_(qw.qdata.clone())
+    assert Q.nvfp4_weight_t(qw, torch.bfloat16) is not kept
+    # an entry goes with its weight's codes tensor
+    n_entries = len(Q._WT_CACHE)
+    del qw, qw2, kept, other
+    import gc
+    gc.collect()
+    assert len(Q._WT_CACHE) < n_entries
+
+
+def test_nvfp4_weight_t_kernel_failure_falls_back_to_the_definition(monkeypatch):
+    qw = _handmade_nvfp4(64, 32, seed=4)
+    fake = Q.QuantWeight("nvfp4", qw.qdata.as_subclass(_FakeCudaTensor), qw.scale, qw.scale2, qw.orig_shape)
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("simulated triton failure")
+
+    monkeypatch.setattr(Q, "_nvfp4_weight_t_triton", boom, raising=False)
+    monkeypatch.setattr(Q, "_nvfp4_weight_t_unfused", lambda q, dt: Q._nvfp4_weight_t_eager(qw, dt))
+    monkeypatch.setattr(Q, "USE_TRITON", True)
+    monkeypatch.setattr(Q, "USE_TRITON_NVFP4_WT", True)
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    out = Q.nvfp4_weight_t(fake, torch.bfloat16)
+    assert calls == [1] and Q.USE_TRITON_NVFP4_WT is False and Q.USE_TRITON is True
+    assert _same_wt(out, Q._nvfp4_weight_t_eager(qw, torch.bfloat16))
+    Q.nvfp4_weight_t(fake, torch.bfloat16)
+    assert calls == [1]  # switched off once, no retry
+    monkeypatch.setattr(Q, "USE_TRITON_NVFP4_WT", True)
+    monkeypatch.setattr(Q, "_nvfp4_weight_t_triton",
+                        lambda *a, **k: (_ for _ in ()).throw(torch.OutOfMemoryError("CUDA out of memory (test)")))
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    with pytest.raises(torch.OutOfMemoryError):
+        Q.nvfp4_weight_t(fake, torch.bfloat16)
+    assert Q.USE_TRITON_NVFP4_WT  # an OOM is not a kernel problem
+
+
+def test_nvfp4_cache_setting_and_autograd_arity():
+    """configure_nvfp4 sets nvfp4_backward_cache only when given (a race turn leaves it); the autograd function takes
+    the old four arguments and the new fifth, forward and backward (exact path off the GPU)."""
+    torch.manual_seed(6)
+    qw = Q.quantize_weight(torch.randn(64, 128) * 0.02, "nvfp4")
+    ql = Q.QuantLinear(qw, None, torch.float32)
+    model = torch.nn.Sequential(ql)
+    assert ql.nvfp4_backward_cache is False
+    Q.configure_nvfp4(model, True, "fp4", cache=True)
+    assert ql.nvfp4_backward_cache and ql.nvfp4_backward == "fp4"
+    Q.configure_nvfp4(model, True, "bf16")
+    assert ql.nvfp4_backward_cache and ql.nvfp4_backward == "bf16"
+    Q.configure_nvfp4(model, True, "fp4", cache=False)
+    assert not ql.nvfp4_backward_cache
+    assert Q.build_nvfp4_backward_caches(model) == (0, 0)  # off, and a CPU weight is never kept
+    ql.nvfp4_backward_cache = True
+    assert Q.build_nvfp4_backward_caches(model) == (0, 0)
+    want = qw.dequantize(torch.float32)
+    for args in (("fp4",), ("fp4", True)):
+        x = torch.randn(3, 128, requires_grad=True)
+        y = Q._NVFP4LinearFn.apply(x, None, qw, *args)
+        g = torch.randn_like(y)
+        y.backward(g)
+        assert torch.allclose(x.grad, g @ want, atol=1e-6)
+    assert Q.nvfp4_backward_cache_bytes(Q.QuantWeight("nvfp4", qw.qdata, qw.scale, qw.scale2, (16384, 6144))) == \
+        6144 * 16384 // 2 + 6144 * 1024
+    # dropping (the trainer, after running out of memory building them): the flag off and the kept copy gone
+    kept = Q.nvfp4_weight_t(ql.qw, torch.float32, keep=True)
+    assert Q.nvfp4_weight_t(ql.qw, torch.float32) is kept
+    Q.drop_nvfp4_backward_caches(model)
+    assert not ql.nvfp4_backward_cache and Q.nvfp4_weight_t(ql.qw, torch.float32) is not kept
+
+
+@pytest.mark.parametrize("route", ["plain", "checkpointed", "checkpointed_offload_hooks"])
+def test_nvfp4_kept_wt_is_found_in_the_backward(monkeypatch, route):
+    """The kept W^T (and the kept scale) are found again from the tensors autograd hands the backward: directly, through
+    the trainer's non-reentrant checkpoint (recomputed forward), and with activation_offload's saved-tensor hooks."""
+    from rulztrainer import checkpointing as ckpt
+    from rulztrainer.actoffload import ActivationOffload
+
+    torch.manual_seed(9)
+    qw = Q.quantize_weight(torch.randn(64, 128) * 0.02, "nvfp4")
+    ql = Q.QuantLinear(qw, None, torch.float32)
+    Q.configure_nvfp4(torch.nn.Sequential(ql), True, "fp4", cache=True)
+    monkeypatch.setattr(Q, "_WT_CACHE", None)
+    kept = Q.nvfp4_weight_t(ql.qw, torch.float32, keep=True)
+    seen = []
+    monkeypatch.setattr(Q, "nvfp4_native_supported", lambda x, w: True)
+    monkeypatch.setattr(Q, "nvfp4_forward", lambda x2d, w, b: x2d @ w.dequantize(x2d.dtype).t())
+    monkeypatch.setattr(Q, "nvfp4_backward_fp4_supported", lambda g, w: True)
+
+    def fake_backward(g2d, w, keep_wt=False):
+        seen.append((keep_wt, Q.nvfp4_weight_t(w, g2d.dtype, keep=keep_wt) is kept))
+        return g2d @ w.dequantize(g2d.dtype)
+
+    monkeypatch.setattr(Q, "nvfp4_backward_fp4", fake_backward)
+    x = torch.randn(3, 128, requires_grad=True)
+    owner = torch.nn.Module()
+    if route == "checkpointed_offload_hooks":
+        owner.activation_offload = ActivationOffload()
+        owner.activation_offload.enabled = True  # (CPU tensors pass its hooks unchanged, as frozen GPU weights do)
+    y = ql(x) if route == "plain" else ckpt.checkpointed(owner, ql, x)
+    y.sum().backward()
+    assert seen == [(True, True)]
+    assert torch.allclose(x.grad, torch.ones(3, 64) @ qw.dequantize(torch.float32), atol=1e-6)
+
+
+def test_bench_i8_grad_script_is_inert_without_cuda(monkeypatch, capsys):
+    """scripts/bench_i8_grad.py runs nothing when imported, and refuses to run without a CUDA GPU."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "bench_i8_grad.py"
+    spec = importlib.util.spec_from_file_location("bench_i8_grad_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert capsys.readouterr().out == ""
+    assert sum(mod.KREA2_LAYERS.values()) == 8 and len(list(mod._wide_configs(False))) == 192
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert mod.main([]) == 2
+    assert "needs a CUDA GPU" in capsys.readouterr().err
+
+
+def test_nvfp4_backward_cache_validation():
+    from rulztrainer.config import TrainConfig
+
+    assert TrainConfig().nvfp4_backward_cache is False
+    TrainConfig(nvfp4_backward="fp4", nvfp4_backward_cache=True).validate()
+    TrainConfig(nvfp4_backward_cache=True).validate()  # bf16 backward: it does nothing (a race's bf16 row, its winner)
+    # a race with an fp4 row and a bf16 row: every row validates (the cache applies to the fp4 row only)
+    TrainConfig(race=True, probe_every=10, face_refs=["ref.png"], steps=40, nvfp4_backward_cache=True,
+                race_configs=[{"name": "a"}, {"name": "b", "nvfp4_backward": "fp4"}]).validate()
+    for bad, msg in ((dict(nvfp4_backward="fp4", nvfp4_backward_cache=True, finetune=True, learning_rate=1e-5),
+                      "fine-tune"),
+                     (dict(nvfp4_backward="fp4", nvfp4_backward_cache=True, block_swap=4), "block_swap")):
+        with pytest.raises(ValueError, match=msg):
+            TrainConfig(**bad).validate()
+
+
+@fused_cuda
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_nvfp4_weight_t_kernel_matches_unfused(dtype):
+    """The fused triton W^T requantization equals dequantize -> transpose -> quantize bit for bit, with its own scale
+    pass or a kept scale, on handmade and quantized weights, Krea 2 shapes included."""
+    torch.manual_seed(7)
+    for i, (n, k) in enumerate(_WT_SHAPES + [(16384, 6144), (6144, 16384)]):
+        for qw in (Q.quantize_weight((torch.randn(n, k) * 0.02).cuda(), "nvfp4"),
+                   _handmade_nvfp4(n, k, seed=i), _handmade_nvfp4(n, k, rows=n + 32, seed=i + 50, scale2=3.1e-4)):
+            qw = Q.QuantWeight("nvfp4", qw.qdata.cuda(), qw.scale.cuda(), qw.scale2.cuda(), qw.orig_shape)
+            want = Q._nvfp4_weight_t_unfused(qw, dtype)
+            got = Q._nvfp4_weight_t_triton(qw, dtype)
+            assert _same_wt(got, want), (n, k, dtype)
+            assert _same_wt(Q._nvfp4_weight_t_triton(qw, dtype, got[2].clone()), want)
+            if n * k < 2 ** 22:
+                cpu = Q.QuantWeight("nvfp4", qw.qdata.cpu(), qw.scale.cpu(), qw.scale2.cpu(), qw.orig_shape)
+                # the eager reference is checked against the unfused path on the same device: CUDA and the CPU can
+                # round the per-tensor scale (amax / 2688) a float bit apart, which flips a few codes on both paths
+                # alike (seen on an RTX 5090: fused == unfused everywhere, CPU eager one bit off in the scale)
+                assert _same_wt(Q._nvfp4_weight_t_eager(cpu, dtype), Q._nvfp4_weight_t_unfused(cpu, dtype))
+
+
+@fp4_cuda
+def test_nvfp4_fp4_backward_unchanged_by_the_fused_wt(monkeypatch):
+    """The fp4 backward's grad_x with the fused W^T (and with it kept) is the one the unfused path gives, bit for bit
+    (same stochastic-rounding seeds)."""
+    import itertools
+
+    dev = _fp4_devices[0]
+    torch.manual_seed(8)
+    qw = Q.quantize_weight((torch.randn(1536, 6144) * 0.02).to(dev), "nvfp4")
+    g = torch.randn(300, 1536, device=dev, dtype=torch.bfloat16)
+    outs = []
+    for route in ("unfused", "fused", "kept", "kept"):
+        monkeypatch.setattr(Q, "_SR_CALLS", itertools.count(1))
+        if route == "unfused":
+            monkeypatch.setattr(Q, "USE_TRITON_NVFP4_WT", False)
+        else:
+            monkeypatch.setattr(Q, "USE_TRITON_NVFP4_WT", True)
+        outs.append(Q.nvfp4_backward_fp4(g, qw, keep_wt=route == "kept"))
+    assert all(torch.equal(o, outs[0]) for o in outs[1:])

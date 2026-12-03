@@ -953,7 +953,7 @@ W8A8 path with `RULZ_W8A8_TRITON=0`), forward / forward+backward ms:
 | layer (K -> N) | path | RTX 5060 Ti | RTX 4060 Ti |
 |---|---|---|---|
 | 3072 -> 8192 (ffn up) | bf16 weight | 4.1 / 8.3 | 4.8 / 8.9 |
-| | W8A8 fused, bf16 backward (default) | **1.9** / 6.7 | **2.3** / 7.2 |
+| | W8A8 fused, bf16 backward (the default before 4.33.0) | **1.9** / 6.7 | **2.3** / 7.2 |
 | | W8A8 fused, int8 backward | 1.9 / 4.7 | 2.3 / 5.6 |
 | | W8A8 fused, Hadamard as a separate matmul (previous) | 2.0 / 6.7 | 2.4 / 7.3 |
 | | W8A8 eager, bf16 backward | 2.9 / 7.5 | 3.5 / 8.3 |
@@ -989,8 +989,14 @@ and closer to the exact rotation (about 5% of the two-step values are 1 LSB off 
 
 | value | effect |
 |---|---|
-| `bf16` (default) | exact: the int8 weight is widened to bf16 once per backward and grad_x = grad_out @ W (no activation or gradient quantization; convrot applies the inverse Hadamard to grad_x) |
-| `int8` | the weight scale is folded into grad_out, grad_out is quantized per token to int8 and multiplied with the int8 weight; about 1% gradient error, saves the bf16 weight copy and is slightly faster |
+| `int8` (default since 4.33.0) | the weight scale is folded into grad_out, grad_out is quantized per token to int8 and multiplied with the int8 weight; about 1% gradient error, saves the bf16 weight copy; 13-18% less step time on an RTX 5090 (Krea 2, 1 MP) |
+| `bf16` | exact: the int8 weight is widened to bf16 once per backward and grad_x = grad_out @ W (no activation or gradient quantization; convrot applies the inverse Hadamard to grad_x) |
+
+Why `int8` became the default (4.33.0): a 9-run Krea 2 character race (rank 64 Keel, 1500 steps, two seeds per arm
+and a twin) scored the int8 backward above the bf16 one on both seeds (combined likeness 62.3 vs 51.1 averaged over
+the last five probes) and ran 13% faster. The seed-to-seed noise (11 points, mostly the body score) was larger than
+the gap that would matter, so this shows no loss, not a proven gain. Configs that set `int8_backward` keep it; set
+`bf16` for the exact backward.
 
 Fallbacks: CPU tensors and shapes the int8 kernel rejects (in/out features not multiples of 8) use the
 dequantize path silently; a kernel error at run time logs one warning and falls back for that call. Rows are
@@ -1002,9 +1008,9 @@ as it is (no transposed copy per call). Its output is bit-identical to the `torc
 RTX 5090 (Krea 2 layer shapes at 1 and 2 MP): 17.2 -> 13.8 ms for that part of the backward. In a Krea 2 Raw
 int8_convrot run at 1 MP with every block checkpointed, a step went from 1.42 to 1.34 s (-5.6%) and the peak memory
 from 16.61 to 16.38 GB, with the same loss. In that run the `int8` backward was already faster than `bf16` (1.59 s per
-step). Against the default (`bf16` backward, auto kept blocks), on another RTX 5090 with the same model, rank 32 and
-adamw8bit at 1 MP: 1.389 -> 1.141 s per step (-18%), the loss within run-to-run noise over 60 steps (not raced for
-likeness yet).
+step). Against the then default (`bf16` backward, auto kept blocks), on another RTX 5090 with the same model, rank 32
+and adamw8bit at 1 MP: 1.389 -> 1.141 s per step (-18%), the loss within run-to-run noise over 60 steps; the 2026-12-02
+likeness race (above) made `int8` the default in 4.33.0.
 The same kernel for the exact `bf16` backward was measured too and not used: it was 14% slower than cuBLAS, and
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
@@ -1076,6 +1082,33 @@ samples on your own data before using it for a final run, or race it: `int8_back
 keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its own `seed=` for the
 seed spread) shows whether FP4 keeps the likeness.
 
+**Requantized weight from the stored codes (fp4 backward).** The weight the fp4 backward multiplies with, W^T in
+16-blocks along the output axis, is made by one fused triton kernel straight from the stored FP4 codes and block
+scales: each tile is decoded, rounded to the gradient's dtype, transposed in registers and requantized to nearest.
+Before, every backward dequantized the whole weight to bf16, copied it transposed, reduced its largest value over the
+whole tensor and then quantized it (on an RTX 5090, Krea 2 at 1 MP: about 0.15-0.2 s of a 1.19 s step). W^T's
+per-tensor scale depends on the weight alone, so it is reduced once per layer and kept (a few bytes; made again when the
+layer's tensors change, as with block swap, which copies them in every step). The result is meant to be bit-identical to
+the previous path: the maths are checked against it on the CPU (tests/test_quant.py); the kernel itself has not yet run
+on a GPU. `RULZ_NVFP4_WT_TRITON=0` turns just this kernel off; a kernel failure falls back to the previous path by
+itself. `scripts/bench_i8_grad.py` times it against the previous path on a GPU and checks every result bit for bit (it
+also sweeps tile configurations for the int8 backward GEMM).
+
+Where the fp4 backward's grad_x error comes from (`scripts/fp4_backward_error.py`, CPU, synthetic Student-t weights
+quantized to NVFP4 and synthetic gradients, Krea 2 layer shapes, 4096 tokens): grad_out's stochastic FP4 rounding alone
+gives 14.9-15.5%, W^T's requantization alone 9.0%, both together 17.3-17.9%, close to the root of the summed squares
+(the two are independent). Exact W^T would leave about 15%.
+
+**Keep the requantized weights (`nvfp4_backward_cache`, opt-in, off by default).** With `nvfp4_backward: fp4`, keeps
+each nvfp4 layer's requantized W^T on the GPU instead of making it again in every backward: about another half byte per
+weight (Krea 2's 12.2 billion block weights: about 6.8 GB). The copies are built before the kept-block memory is measured
+(`checkpoint_keep_blocks: -1`), so the measurement counts them, and only for blocks a backward runs through (from the
+first trained block on). If they do not fit, or a later step runs out of GPU memory, they are let go first (before
+fewer blocks keep their activations; the WebUI's out-of-memory restart also turns the option off first) and the run
+goes on without them. With `nvfp4_backward: bf16` the setting does nothing (in a race it applies to the fp4 rows only). A
+fine-tune (it trains the base weights) and block swap (the copies would stay on the GPU) refuse the setting; for a Wan
+2.2 A14B expert pair it is switched off with a warning. Not measured on a GPU yet: what it saves per step is open.
+
 ### Attention kernel (`attention_backend`)
 
 The DiT blocks run PyTorch's scaled-dot-product attention. `torch` lets PyTorch pick the kernel (flash where it
@@ -1131,7 +1164,11 @@ it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it
 - It does nothing for a folder or any other model, and nothing for a file without that config (the log says so once).
 - The kernel is approximate (about 1.6% relative error per call): the picture differs a little from the setting-off
   render by design, as ComfyUI's does. The CPU tests check the switching and fallbacks with a pure-torch stand-in of the
-  maths (`rulztrainer/int8_attention.py`, `reference()`), not the real kernel, which needs a GPU: untested here.
+  maths (`rulztrainer/int8_attention.py`, `reference()`), not the real kernel. On a GPU only through
+  `scripts/check_int8_attention.py` (2026-12-02, RTX 5090, comfy-kitchen 0.2.42, the int8 H3 Image file): the file
+  asked for INT8 attention in 50 layers, the kernel ran without a fallback, both renders were clean and differ by
+  18 dB from each other (same subject, shifted framing). Not compared with ComfyUI's render, not run inside a training
+  run.
 
 ## Settings a model cannot use
 
@@ -5259,6 +5296,70 @@ What happens to a clip:
 layout (its audio rows denoised alongside and never decoded) and decoded by the VAE's own chunked decoder; the turbo
 LoRA was distilled on video, so 8-step clip samples are what it was made for. The released H3 makes 5-15 s clips
 (121-360 frames); shorter ones are what samples can afford.
+
+**MiniMax H3 clip samples on a first and last frame** (FL2VA, `sample_start_images` / `sample_end_images`; off by
+default). Give *Sample start pictures* (one path per line, by sample prompt, repeated when there are fewer) and each
+sample clip starts on that picture; *Sample end pictures* (optional, the same way) makes it end on one too. They need
+`sample_frames` above 1 and the FL2VA base (on stills or the Ref2VA base they are ignored, with a warning in the log,
+and the clips render text-only as before), and an end picture needs a start picture. The
+pictures (or a video's first frame) are centre-cropped to the sample's size, encoded by the H3 VAE and ride as
+condition rows, the way the FL2VA checkpoint was built for (diffusers' fl2va layout, ComfyUI's keyframes): their
+own rows right after the text on the clip's grid, at the clip's first and last frame on its rotary clock, a trace of
+noise blended in at 0.999 (seeded by the sample seed, as ComfyUI does), held at time 0.999 for every step with the
+video tag, and never denoised. The clip's own noise is the text-only sample's (the same seed gives the same starting
+noise). Samples only: likeness probes, prompt checks and training never see the pictures (Fizgig does not train with
+keyframes either: its training loss packs none, only its previews do), and such samples render on this machine, never
+on a remote render helper. Not the same as ComfyUI's *MiniMax H3 Image to Video* node: that node also shows the
+pictures to the text encoder ("<Picture 1>: " vision blocks of Qwen3-VL), which RulZ AI Trainer does not load; the
+text-only equivalent in ComfyUI is a plain text encode with *Add Guide for MiniMax H3* at frame 0 and -1 (Fizgig's
+previews do the same). Checked without weights against diffusers' `MiniMaxH3Transformer3DModel` on its fl2va layout
+and against Fizgig's H3 port (tests/test_h3_keyframes.py, tiny random models in fp32: at most 1.4e-6 on outputs up to
+4.6 against diffusers, 1.2e-7 against Fizgig). On the real weights only through the stand-alone script (2026-12-02,
+RTX 5090, int8 FL2VA file, 39 frames at 512 x 768, 30 steps): about 25 s and 28.5 GB, the first frame 28.6 dB and the
+last 35.6 dB from the start and end pictures. **Not yet run inside a training run** (sample rounds next to the
+training model) and not compared with ComfyUI's frames.
+`scripts/check_h3_keyframes.py` renders one such clip on a GPU and compares it with ComfyUI's frames; pass
+`--tokenizer-path` only with MiniMaxAI/MiniMax-H3's `tokenizer/` folder (left empty it is downloaded).
+
+**MiniMax H3 clip samples on reference pictures** (Ref2VA, `sample_reference_images`; off by default). Give *Sample
+reference pictures* one line per sample prompt (by index, never repeated: an empty or missing line leaves that
+prompt text-only), each with one or two picture paths separated by `;`, and name them in the prompt as `<Picture 1>` /
+`<Picture 2>`. They need `sample_frames` above 1 (ComfyUI's *MiniMax H3 Reference to Video* node makes clips only) and
+the Ref2VA base, judged on the model the samples render as for the first / last frames (on stills, the FL2VA base or
+another model they are ignored with a warning in the log, and the samples render as before); more than two pictures in
+one entry is refused. Each picture is scaled, keeping its aspect and never up, to the sample's pixel area with its
+sides rounded to multiples of 32 (the node's default `match`; diffusers' pipeline uses a 2048 px short edge instead)
+and conditions the clip twice, as the node and diffusers' ref2va blocks do: the text encoder reads the prompt as
+`<Picture 1>: ` + the picture's vision block (Qwen3-VL's vision tower, 27 blocks, with its DeepStack features and 3D
+rotary positions), then the prompt, and the vision rows carry the video tag in the transformer; and the picture's VAE
+latent rides as condition rows after the text on its own grid, one rotary step per picture ahead of the clip, at time
+0.999 with the video tag (a trace of noise blended in, seeded by the sample seed). Qwen's vision tokens typed into
+the prompt (`<|image_pad|>` and the like) are taken out of it, with a warning. With a CFG above 1 the unconditional
+pass is the negative prompt alone, without the pictures (ComfyUI puts them on the positive conditioning only; diffusers
+runs this checkpoint without one, it is guidance-distilled): use CFG 1.
+
+The vision tower is in the text encoder file already used: Comfy-Org's three `qwen3vl_32b_minimax_h3_*` files each hold
+it in bf16 (1.19 GB, no extra download); with the `MiniMaxAI/MiniMax-H3` repository it is in
+`text_encoder/model-00014-of-00014.safetensors`, which the trainer then downloads (3.3 GB, once). It is loaded only
+when reference pictures are set, at the start while the text encoder is loaded for caching, runs in fp32 (0.6B
+parameters, about 2.4 GB plus the picture's activations; on the text encoder's GPU or another of the run's GPUs
+with about 4 GB free, else on the CPU, always on the CPU with `text_encoder_device: cpu`), and is freed before the
+language model reads the prompts. A text encoder file whose vision tensors are quantized, or that has none, is refused
+at the start. The pictures are read once at the start: the prompts' features, row tags and the pictures' pixels (what
+the VAE encodes at render time) are cached in the text cache, named after the prompt, each picture file (path, size,
+time) and the sample size. A picture changed during the run is said once in the log and the samples keep the one read
+at the start; the next start encodes the new one. The
+transformer's sequence grows by about (w/32)(h/32) rows per picture in the text and as many again as reference rows
+(about 1,000 each for a 1 MP sample), on every step. Samples only: likeness probes, prompt checks and training never
+see the pictures, and these samples render on this machine, never on a remote render helper. Checked without weights
+(tests/test_h3_reference.py, tiny random models in fp32): the transformer against diffusers' ref2va layout with two
+pictures of other aspects (at most 1.7e-6 on outputs up to 4.7), the prompt encoding against diffusers'
+`get_qwen3vl_prompt_embeds` (identical numbers), the picture patches against transformers' image processor; the real
+vision tower was loaded from the nvfp4 file and run on the CPU. On the real weights only through the stand-alone script
+(2026-12-02, RTX 5090, int8 Ref2VA file, one reference, 39 frames at 512 x 768, 30 steps): the tower loaded from the
+int8 text-encoder file, about 25 s and 28.5 GB, the subject kept the reference's look. **Not yet run inside a training
+run** and not compared with ComfyUI's frames.
+`scripts/check_h3_reference.py` renders one such clip on a GPU and compares it with ComfyUI's frames.
 
 **Run on the real models** (one RTX 5090, 32 GB, November 2026). The test set was 16 short clips made from 16
 pictures of one fictional character (slow camera push-ins, pull-backs and tilts, 3 s at 24 fps, the picture's caption
