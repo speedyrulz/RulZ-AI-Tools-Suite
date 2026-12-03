@@ -162,8 +162,14 @@ def cmd_find_hf_cache(_args) -> int:
 
 
 def cmd_fileop(args) -> int:
-    """One file operation (fsops.run_op) given as one JSON argument. Only a copy prints progress (heartbeat): the
-    other operations are short, and a heartbeat could end the process half way (os._exit on a closed pipe)."""
+    """One file operation (fsops.run_op) given as one JSON argument.
+
+    Every operation prints a heartbeat (a progress line each 0.5 s), so the app can tell a slow step from a dead
+    helper. A closed pipe never ends the process half way (no os._exit here): it only sets the cancel event, which a
+    copy obeys before its commit (and cleans up its own partials); every other operation runs to its end. With
+    "cancel_on_eof": true the app keeps stdin open and closes it to cancel a copy cleanly. Lines
+    {"type": "partial-created" | "partial-removed" | "dir-created" | "dir-removed", "path"} report what a copy made
+    and took away, so the app cleans up only what this run made."""
     if len(args) != 1:
         sys.stderr.write('fileop needs exactly one JSON argument\n')
         return 2
@@ -176,34 +182,75 @@ def cmd_fileop(args) -> int:
         sys.stderr.write('fileop: the argument is not a JSON object\n')
         return 2
     req['side'] = 'wsl'
-    try:
-        if req.get('op') == 'copy' and not req.get('dry_run'):
-            state = {'done': 0, 'phase': 'copy'}
-            sizes = 0
+    cancel = threading.Event()
+    alive = {'out': True}
+
+    def safe_emit(obj) -> None:
+        if not alive['out']:
+            return
+        try:
+            emit(obj)
+        except (OSError, ValueError):  # nobody is listening any more: stop what can be stopped, finish the rest
+            alive['out'] = False
+            cancel.set()
+
+    if req.get('cancel_on_eof'):
+        def watch_stdin() -> None:
             try:
-                plan = fsops.run_op(dict(req, dry_run=True))
-                sizes = sum(int(f.get('size') or 0) for f in plan['files'])
-                side_sizes = sum(int(f.get('size') or 0) for f in plan['files'] if not f.get('model'))
-            except fsops.OpError:
-                side_sizes = 0
-            total = 2 * sizes + side_sizes
+                while sys.stdin.buffer.read(4096):
+                    pass
+            except (OSError, ValueError):
+                pass
+            cancel.set()
 
-            def progress(n, phase):
-                state['done'] += n
-                state['phase'] = phase
+        threading.Thread(target=watch_stdin, name='stdin-cancel', daemon=True).start()
 
-            with Heartbeat(lambda: {'type': 'progress', 'done': state['done'], 'total': total,
-                                    'phase': state['phase']}):
-                result = fsops.run_op(req, progress=progress)
-        else:
-            result = fsops.run_op(req)
-        emit(dict(result, type='result'))
+    state = {'done': 0, 'total': 0, 'phase': str(req.get('op') or '')}
+    if req.get('op') == 'copy' and not req.get('dry_run'):
+        try:
+            plan = fsops.run_op(dict(req, dry_run=True))
+            sizes = sum(int(f.get('size') or 0) for f in plan['files'])
+            side_sizes = sum(int(f.get('size') or 0) for f in plan['files'] if not f.get('model'))
+            state['total'] = 2 * sizes + side_sizes
+        except fsops.OpError:
+            pass
+
+    def progress(n, phase) -> None:
+        state['done'] += n
+        state['phase'] = phase
+
+    def notify(kind, path) -> None:
+        safe_emit({'type': kind, 'path': path})
+
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(PROGRESS_EVERY):
+            safe_emit({'type': 'progress', 'done': state['done'], 'total': state['total'], 'phase': state['phase']})
+
+    beater = threading.Thread(target=beat, name='heartbeat', daemon=True)
+    beater.start()
+    try:
+        result = fsops.run_op(req, progress=progress, cancel=cancel, notify=notify)
+        out = dict(result, type='result')
     except fsops.OpError as e:
-        emit({'type': 'error', 'path': '', 'message': e.message, 'code': e.code})
+        out = {'type': 'error', 'path': '', 'message': e.message, 'code': e.code}
     except OSError as e:
-        emit({'type': 'error', 'path': getattr(e, 'filename', '') or '', 'message': str(e), 'code': 'os'})
+        out = {'type': 'error', 'path': getattr(e, 'filename', '') or '', 'message': str(e), 'code': 'os'}
     except (TypeError, ValueError, AttributeError) as e:
-        emit({'type': 'error', 'path': '', 'message': 'bad request: %s' % e, 'code': 'invalid'})
+        out = {'type': 'error', 'path': '', 'message': 'bad request: %s' % e, 'code': 'invalid'}
+    finally:
+        stop.set()
+        beater.join(2)
+    safe_emit(out)
+    if req.get('cancel_on_eof'):
+        # all work is done and the last line is flushed: leave without waiting for the stdin reader thread, which
+        # is blocked in a read (an interpreter shutdown under it crashes on Windows)
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
+        os._exit(0)
     return 0
 
 

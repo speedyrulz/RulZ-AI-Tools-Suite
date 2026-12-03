@@ -315,11 +315,16 @@ def test_copy_refused_without_space_or_hash_or_with_a_clash(tree, monkeypatch):
 def test_copy_verify_never_uses_an_existing_partial(tree):
     partial = tree['other'] / 'face.safetensors.rulz-partial-0123456789ab'
     partial.write_bytes(b'someone else')
-    with pytest.raises(FileExistsError):
+    seen = []
+    with pytest.raises(OpError) as e:
         fsops.copy_verify(str(tree['model']), str(tree['other']), 'face.safetensors', str(partial),
                           sha(tree['model'].read_bytes()), os.stat(tree['model']).st_size,
-                          os.stat(tree['model']).st_mtime)
-    assert partial.read_bytes() == b'someone else'  # not ours: left alone
+                          os.stat(tree['model']).st_mtime, notify=lambda k, p: seen.append(k))
+    assert e.value.code == 'exists' and 'left alone' in e.value.message
+    assert partial.read_bytes() == b'someone else' and seen == []  # not ours: left alone, never reported as made
+    with pytest.raises(OpError) as e:  # the whole copy op refuses before it starts
+        fsops.run_op(copy_req(tree, dest_dir=str(tree['other']), op_id='0123456789ab'))
+    assert e.value.code == 'exists' and partial.read_bytes() == b'someone else'
 
 
 def test_cleanup_partial_only_removes_partials(tree):

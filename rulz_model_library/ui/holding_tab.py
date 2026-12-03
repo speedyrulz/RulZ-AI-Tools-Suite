@@ -138,6 +138,8 @@ class HoldingTab:
                             ui.label('Kept until you empty it').classes('text-xs rulz-muted')
                     if e.get('problem'):
                         ui.label(str(e['problem'])).classes('text-xs rz-warn')
+                    if e.get('note'):
+                        ui.label(str(e['note'])).classes('text-xs rulz-muted')
                 with ui.row().classes('items-center gap-1 no-wrap'):
                     restore = ui.button('Restore', icon='restore', on_click=lambda _=None, ent=e: self._restore(ent),
                                         color=None).props('outline dense no-caps size=sm')

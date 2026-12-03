@@ -12,6 +12,7 @@ import logging
 import ntpath
 import os
 import posixpath
+import re
 import subprocess
 import sys
 import threading
@@ -37,6 +38,7 @@ ACTIONS_LOG = 'actions.log'
 HASH_RELEASE_TIMEOUT = 120.0  # how long an action waits for the hash worker to let go of its file
 AUTO_EMPTY_WAIT = 900.0  # the auto-empty waits this long at most for a running scan or action to end
 DAY = 86400.0
+CLEANUP_DELAY = 2.0  # after a failed WSL copy, wait this long before removing what a killed helper left
 
 
 def _norm_path(side: str, path: str) -> str:
@@ -97,7 +99,9 @@ class Library:
         self._shutdown = threading.Event()  # close() was called: nothing waits, nothing new starts
         self._startup_cancel = threading.Event()  # stops the distro search (timeout or close)
         self._unanswered = False  # the distro search timed out: WSL did not answer
-        self._hash = HashQueue(self._index, self._wsl_distro, on_done=None, on_idle=self._after_hashing)
+        # the hash worker's wait for the startup ends when the queue is cancelled (cancel() + wait_idle())
+        self._hash = HashQueue(self._index, lambda: self._wsl_distro(self._hash._cancel), on_done=None,
+                               on_idle=self._after_hashing)
         self._scan_cancel = threading.Event()
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
@@ -105,6 +109,7 @@ class Library:
         self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0}
         self._closed = False
         self._init_thread: threading.Thread | None = None
+        self._scan_thread: threading.Thread | None = None
         # file actions: one at a time, on one worker thread
         self._act = {'running': False, 'op': '', 'name': '', 'phase': '', 'done': 0, 'total': 0, 'message': '',
                      'error': '', 'error_code': '', 'last': None}
@@ -163,10 +168,16 @@ class Library:
         """Add detected folders that are not listed and do not overlap a listed one. Returns how many were added."""
         with self._lock:
             roots = list(self._settings.roots)
+            used = {x.id for x in roots}
             added = 0
             for r in found:
                 if find_overlap(r.side, r.path, roots) is None:
-                    roots.append(r)
+                    rid, n = r.id, 2
+                    while rid in used:  # a second detected LLM folder must not reuse 'win-llm' (lost on reload)
+                        rid = '%s-%d' % (r.id, n)
+                        n += 1
+                    used.add(rid)
+                    roots.append(dataclasses.replace(r, id=rid))
                     added += 1
             if added:
                 new = dataclasses.replace(self._settings, roots=roots)
@@ -188,7 +199,11 @@ class Library:
         timer.daemon = True
         timer.start()
         try:
-            distro = self._started_with or self._auto_distro(self._boot_settings, self._startup_cancel)
+            try:
+                distro = self._started_with or self._auto_distro(self._boot_settings, self._startup_cancel)
+            except wsl.WslTimeout:
+                distro = ''
+                self._startup_cancel.set()  # reported like a search that ran out of time: WSL did not answer
             if self._shutdown.is_set():
                 return
             if not distro and self._startup_cancel.is_set():
@@ -214,18 +229,19 @@ class Library:
                 log.info('WSL distro is now %s (was %s): dropped %d WSL rows', distro, stored, removed)
             self._index.set_meta('wsl_distro', distro)
 
-    def _wait_startup(self) -> bool:
-        """Wait (bounded) for the startup thread. False on shutdown or when it takes too long."""
+    def _wait_startup(self, cancel: threading.Event | None = None) -> bool:
+        """Wait (bounded) for the startup thread. False on shutdown, when `cancel` is set or when it takes too
+        long."""
         end = time.monotonic() + STARTUP_WAIT_MAX
         while not self._ready.wait(0.2):
-            if self._shutdown.is_set() or time.monotonic() > end:
+            if self._shutdown.is_set() or time.monotonic() > end or (cancel is not None and cancel.is_set()):
                 return False
         return not self._shutdown.is_set()
 
-    def _wsl_distro(self) -> str:
+    def _wsl_distro(self, cancel: threading.Event | None = None) -> str:
         """The distro in use ('' = none, or the app is closing). Waits for the startup thread: every WSL job calls
         this first."""
-        return self._active if self._wait_startup() else ''
+        return self._active if self._wait_startup(cancel) else ''
 
     def active_distro(self) -> str:
         """The distro this process uses for WSL folders ('' when there is none, or it is not resolved yet)."""
@@ -243,9 +259,10 @@ class Library:
         kept: list[Root] = []
         distro = self._wsl_distro()  # waits for the startup thread: WSL detection must use the distro in use
         if distro:
-            found = sources.detect_roots(dataclasses.replace(self._settings, wsl_distro=distro))
+            found = sources.detect_roots(dataclasses.replace(self._settings, wsl_distro=distro),
+                                         cancel=self._shutdown)  # close() stops the discovery runs
         else:
-            found = sources.detect_roots(self._settings, wsl=False)  # no distro: Windows folders only
+            found = sources.detect_roots(self._settings, wsl=False, cancel=self._shutdown)  # Windows folders only
         for r in found:
 
             if find_overlap(r.side, r.path, list(self._settings.roots) + kept) is None:
@@ -317,15 +334,17 @@ class Library:
             root = Root(id='custom-%d' % n, label=label.strip() or ('%s (WSL)' % (base or path) if side == 'wsl'
                                                                    else (base or path)),
                         side=side, path=path, kind='custom', enabled=True, detected=False)
-            self._settings.roots.append(root)
-            config.save_settings(self._settings, self._dir)
+            new = dataclasses.replace(self._settings, roots=list(self._settings.roots) + [root])
+            config.save_settings(new, self._dir)  # written first, published only when that worked
+            self._settings = new
         return root
 
     def remove_root(self, root_id: str) -> None:
         """Forgets the root and its index rows. Nothing on disk is touched."""
         with self._lock:
-            self._settings.roots = [r for r in self._settings.roots if r.id != root_id]
-            config.save_settings(self._settings, self._dir)
+            new = dataclasses.replace(self._settings, roots=[r for r in self._settings.roots if r.id != root_id])
+            config.save_settings(new, self._dir)
+            self._settings = new
         self._index.delete_root(root_id)
 
     def _first_start(self) -> None:
@@ -334,16 +353,18 @@ class Library:
         except Exception:
             log.exception('first-start detection failed')
             return
-        if self._closed or not roots:
+        if self._closed or self._shutdown.is_set() or not roots:
             return
         with self._lock:
             if self._settings.roots:
                 return
-            self._settings.roots = roots
+            new = dataclasses.replace(self._settings, roots=roots)
             try:
-                config.save_settings(self._settings, self._dir)
+                config.save_settings(new, self._dir)
             except OSError:
                 log.exception('could not save the detected folders')
+                return
+            self._settings = new
         try:
             self.rescan()
         except ValueError:
@@ -367,7 +388,9 @@ class Library:
                 return
             self._scan.update(running=True, root='', files=0, errors=[])
             self._scan_cancel.clear()
-        threading.Thread(target=self._scan_worker, args=(root_ids,), name='ml-scan', daemon=True).start()
+        t = threading.Thread(target=self._scan_worker, args=(root_ids,), name='ml-scan', daemon=True)
+        self._scan_thread = t
+        t.start()
 
     def scan_status(self) -> dict:
         with self._lock:
@@ -390,6 +413,8 @@ class Library:
 
                 if root.side == 'wsl' and distro is None:
                     distro = self._wsl_distro()
+                    if self._scan_cancel.is_set() or self._shutdown.is_set():
+                        break  # close() woke the wait: the index may be closing
 
                 def emit(rec: dict, root=root) -> None:
                     self._index.upsert_file(rec, scan_id, commit=False)
@@ -745,14 +770,48 @@ class Library:
             return 'WSL is not available.'
         return ''
 
-    def _op(self, side: str, req: dict, cancel: threading.Event | None = None, track: bool = False) -> dict:
+    def _op(self, side: str, req: dict, cancel: threading.Event | None = None, track: bool = False,
+            notify=None) -> dict:
         """Run one fsops operation on a side (Windows in this process, WSL through the agent)."""
         if side == 'win':
-            return fileops.run_win(req, self._progress_add if track else None, cancel)
+            return fileops.run_win(req, self._progress_add if track else None, cancel, notify)
         distro = self._wsl_distro()
         if not distro:
             raise OpFailed('unsupported', 'WSL did not answer.' if self._unanswered else 'WSL is not available.')
-        return fileops.run_wsl(distro, req, self._progress_set if track else None, cancel)
+        return fileops.run_wsl(distro, req, self._progress_set if track else None, cancel, notify)
+
+    @staticmethod
+    def _mnt_to_win(path: str) -> str:
+        """/mnt/c/x/y -> C:\\x\\y ('' when the path is not under /mnt/<x>)."""
+        m = re.match(r'/mnt/([A-Za-z])(/.*)?\Z', path or '')
+        if not m:
+            return ''
+        return m.group(1).upper() + ':' + (m.group(2) or '/').replace('/', '\\')
+
+    def _win_holding_problem(self, wsl_holding: str, create: bool) -> str:
+        """WSL's /mnt/<x>/.rulz-model-trash is the Windows folder <X>:\\.rulz-model-trash: its privacy is made and
+        checked from the Windows side (ownership on drvfs means nothing). '' = fine, or not a /mnt holding."""
+        win = self._mnt_to_win(wsl_holding)
+        if not win or not fsops.IS_WINDOWS:
+            return ''
+        try:
+            if create:
+                return fsops.ensure_holding(win)
+            return fsops.holding_problem(win) if os.path.lexists(win) else fsops.holding_volume_problem(win)
+        except (OSError, fsops.OpError) as e:
+            return 'The holding folder %s could not be made: %s' % (win, e)
+
+    def _ready_holding(self, side: str, req: dict, planned: str | None) -> dict:
+        """Before a real hold: use the holding folder the plan found, and for WSL's /mnt/<x> make it private from
+        the Windows side first."""
+        req = dict(req)
+        if planned and not req.get('holding'):
+            req['holding'] = planned
+        if side == 'wsl' and req.get('holding'):
+            problem = self._win_holding_problem(req['holding'], create=True)
+            if problem:
+                raise OpFailed('unsafe', problem)
+        return req
 
     def _progress_add(self, n: int, phase: str) -> None:
         with self._lock:
@@ -851,7 +910,10 @@ class Library:
                            reason='delete', sha256=row['sha256'] if self._hash_ok(row) else None,
                            all_roots=self._all_roots(side))
                 plan = self._op(side, dict(req, dry_run=True))
-                info.update(kind='hold', req=req, target=plan['holding'],
+                problem = self._win_holding_problem(plan['holding'], create=False) if side == 'wsl' else ''
+                if problem:
+                    raise OpFailed('unsafe', problem)
+                info.update(kind='hold', req=req, target=plan['holding'], holding_planned=plan['holding'],
                             files=[{'path': f['orig_path'], 'size': f['size'], 'model': f['model']}
                                    for f in plan['files']])
             else:
@@ -866,6 +928,7 @@ class Library:
             return info
         if op == 'restore':
             e = self._parse_entry(entry)
+            self._entry_usable(e)
             req = {'op': 'restore', 'holding': e['holding'], 'id': e['id'], 'new_name': new_name or '',
                    'roots': self._action_roots(e['side'])}
             plan = self._op(e['side'], dict(req, dry_run=True))
@@ -881,6 +944,7 @@ class Library:
                               for i, f in enumerate(plan['files'])], 'warnings': warnings}
         if op == 'empty':
             e = self._parse_entry(entry)
+            self._entry_usable(e)
             return {'op': op, 'kind': 'empty', 'side': e['side'], 'entries': [e], 'cross': False,
                     'needs_hash': False, 'name': e['id'], 'target': e['holding'],
                     'files': [{'path': self._join(e['side'], e['holding'], e['id'], f['name']), 'size': f['size'],
@@ -936,9 +1000,18 @@ class Library:
         plan = self._op(runner, dict(req, dry_run=True))
         hold_req = dict(base, op='hold', holding=self._holding_override(side), root_id=row['root_id'],
                         reason='move-source', all_roots=self._all_roots(side))
-        self._op(side, dict(hold_req, dry_run=True))  # the original must have a holding folder before we copy
+        # the original goes to its holding folder after the copy: check that now, before copying anything
+        why = 'The original could not go to the holding folder afterwards, so it cannot be moved to another drive: '
+        try:
+            held_plan = self._op(side, dict(hold_req, dry_run=True))
+        except OpFailed as e:
+            raise OpFailed(e.code, why + e.message)
+        problem = self._win_holding_problem(held_plan['holding'], create=False) if side == 'wsl' else ''
+        if problem:
+            raise OpFailed('unsafe', why + problem)
         target = self._join(dest.side, dest_dir, row['name'])
         info.update(kind='copy', req=req, hold_req=hold_req, runner=runner, target=target, cross=True,
+                    holding_planned=held_plan['holding'],
                     needs_hash=not self._hash_ok(row), partials=plan['partials'], shared=plan.get('shared') or '',
                     files=[{'path': f['path'], 'size': f['size'], 'model': f['model']} for f in plan['files']])
 
@@ -1062,23 +1135,29 @@ class Library:
             with self._lock:
                 self._act.update(running=False, phase='', message=message if ok else '',
                                  error='' if ok else message, error_code=code,
-                                 last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time()})
+                                 last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time(),
+                                       'key': (result or {}).get('key') if ok else None,
+                                       'from_key': row['key'] if row is not None else None})
 
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
         res = self._op(info['side'], info['req'])
-        self._index.move_row(row['key'], self._row_fields(info['side'], res['path'], info['root'], row))
-        return {'path': res['path']}, 'Renamed to %s.' % posixpath.basename(res['path'].replace('\\', '/'))
+        fields = self._row_fields(info['side'], res['path'], info['root'], row)
+        self._index.move_row(row['key'], fields)
+        return {'path': res['path'], 'key': fields['key']}, \
+            'Renamed to %s.' % posixpath.basename(res['path'].replace('\\', '/'))
 
     def _do_move(self, info: dict) -> tuple:
         row = info['row']
         res = self._op(info['side'], info['req'])
-        self._index.move_row(row['key'], self._row_fields(info['side'], res['path'], info['dest'], row))
-        return {'path': res['path']}, 'Moved to %s.' % info['dest_dir']
+        fields = self._row_fields(info['side'], res['path'], info['dest'], row)
+        self._index.move_row(row['key'], fields)
+        return {'path': res['path'], 'key': fields['key']}, 'Moved to %s.' % info['dest_dir']
 
     def _do_hold(self, info: dict) -> tuple:
         row = info['row']
-        res = self._op(info['side'], info['req'])
+        req = self._ready_holding(info['side'], info['req'], info.get('holding_planned'))
+        res = self._op(info['side'], req)
         self._index.delete_key(row['key'])
         return {'id': res.get('id'), 'holding': res.get('holding')}, \
             'Moved to the holding folder (%s).' % res.get('holding')
@@ -1127,17 +1206,21 @@ class Library:
             base = int(row['size'] or 0) if info['needs_hash'] else 0
             self._act.update(phase='copy', done=base, total=base + 2 * total, _base=base)
         req = dict(info['req'], sha256=expected)
+        made = {'partial': [], 'dir': []}  # what this copy created and has not taken away again, in order
+
+        def notify(kind: str, path: str) -> None:
+            what, _, how = kind.partition('-')
+            if how == 'created':
+                made[what].append(path)
+            elif path in made[what]:
+                made[what].remove(path)
+
         try:
-            res = self._op(runner, req, cancel=self._act_cancel, track=True)
-        except OpFailed:
-            if runner == 'wsl':  # the agent may have been killed (cancel, timeout): remove what it left
-                for p in info.get('partials') or []:
-                    try:
-                        self._op('wsl', {'op': 'cleanup-partial', 'path': p, 'roots': req['roots'],
-                                         'dest_roots': req['dest_roots']})
-                    except OpFailed as e:
-                        log.warning('could not remove the partial copy %s: %s', p, e.message)
-            raise
+            res = self._op(runner, req, cancel=self._act_cancel, track=True, notify=notify)
+        except OpFailed as e:
+            if runner == 'wsl' and (made['partial'] or made['dir']):
+                e = OpFailed(e.code, e.message + self._cleanup_after_copy(req, made))
+            raise e
         dest = info['dest']
         target = info['target']  # the model's final path on the destination's own side
         if dest.side == 'win':
@@ -1146,21 +1229,56 @@ class Library:
         else:
             size, mtime = int(res['size']), float(res['mtime'])
         if size != int(row['size'] or 0):
-            raise OpFailed('mismatch', fsops.MISMATCH)
+            # the verified copy was renamed into place and then changed size: keep both, delete nothing
+            raise OpFailed('changed', 'The copy at %s changed size right after it was verified. The original is '
+                                      'kept, and so is that copy (it is not in the library: check it, then rescan).'
+                           % target)
         fields = self._row_fields(dest.side, target, dest, dict(row, is_link=False))
         fields.update(is_link=False, size=size, mtime=mtime, sha256=expected, hash_state='done', hash_error=None,
                       sha_size=size, sha_mtime=mtime)
         with self._lock:
             self._act['phase'] = 'holding the original'
+        # the hold takes exactly the files that were copied, unchanged (identity checked only on the side that
+        # read them: a /mnt path shows other inode numbers than Windows does)
+        verify = []
+        for s in res.get('sources') or []:
+            v = {'name': s['name'], 'size': s['size'], 'mtime_ns': s['mtime_ns']}
+            if runner == side:
+                v.update(ino=s.get('ino'), dev=s.get('dev'))
+            verify.append(v)
         try:
-            held = self._op(side, dict(info['hold_req'], sha256=expected))
+            hold_req = self._ready_holding(side, dict(info['hold_req'], sha256=expected, verify=verify),
+                                           info.get('holding_planned'))
+            held = self._op(side, hold_req)
         except OpFailed as e:
             self._index.move_row(row['key'], fields, keep_old=True)
             raise OpFailed(e.code, 'Copied and verified, but the original could not be moved to the holding folder '
                                    '(%s). Both copies are there now.' % e.message)
         self._index.move_row(row['key'], fields)
-        return {'path': target, 'sha256': expected, 'held': held.get('id')}, \
+        return {'path': target, 'key': fields['key'], 'sha256': expected, 'held': held.get('id')}, \
             'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
+
+    def _cleanup_after_copy(self, req: dict, made: dict) -> str:
+        """After a failed WSL copy: remove only the partials and folders this copy reported creating and not
+        removing (the agent normally removes them itself; this is for a helper that was killed). Waits a moment
+        first, so a helper that is still stopping is not raced. Returns a note for the error message."""
+        time.sleep(CLEANUP_DELAY)
+        roots = {'roots': req['roots'], 'dest_roots': req.get('dest_roots') or []}
+        left = []
+        for p in list(made['partial']):
+            try:
+                self._op('wsl', dict(roots, op='cleanup-partial', path=p))
+            except OpFailed as e:
+                left.append('%s (%s)' % (p, e.message))
+                log.warning('could not remove the partial copy %s: %s', p, e.message)
+        if made['dir']:
+            try:
+                res = self._op('wsl', dict(roots, op='cleanup-dirs', paths=list(made['dir'])))
+                left += ['%s (folder not empty)' % d for d in res.get('left') or []]
+            except OpFailed as e:
+                left.append('folders %s (%s)' % (', '.join(made['dir']), e.message))
+        self._log_action({'event': 'cleanup', 'partials': made['partial'], 'dirs': made['dir'], 'left': left})
+        return (' Left behind: %s.' % '; '.join(left)) if left else ''
 
     def _do_restore(self, info: dict) -> tuple:
         res = self._op(info['side'], info['req'])
@@ -1194,16 +1312,33 @@ class Library:
 
     # ---- the holding folders
 
-    def _empty_ids(self, side: str, holding: str, ids: list[str]) -> list[dict]:
+    def _entry_usable(self, e: dict) -> None:
+        """Refuse an entry that cannot be restored or emptied: a damaged journal, an entry folder without a
+        journal, or a holding folder that is not private."""
+        if e.get('state') in ('damaged', 'orphan'):
+            raise ValueError(e.get('problem') or 'That holding entry cannot be used.')
+        problem = self._win_holding_problem(e['holding'], create=False) if e['side'] == 'wsl' else ''
+        if problem:
+            raise ValueError(problem)
+
+    def _empty_ids(self, side: str, holding: str, ids: list[str], older_than: float | None = None) -> list[dict]:
         """Empty entries one agent run (or one call) each: a long list can neither outlast the agent's idle timeout
-        nor the Windows command-line length."""
+        nor the Windows command-line length. older_than (the auto-empty): the operation itself checks again, at
+        the moment of deleting, that each entry is still 'held', complete and older than that time."""
+        if side == 'wsl':
+            problem = self._win_holding_problem(holding, create=False)
+            if problem:
+                return [{'id': i, 'ok': False, 'error': problem} for i in ids]
         out = []
         for i in ids:
             if self._shutdown.is_set():
                 out.append({'id': i, 'ok': False, 'error': 'the app is closing'})
                 continue
             try:
-                out += self._op(side, {'op': 'empty', 'holding': holding, 'ids': [i]})['results']
+                req = {'op': 'empty', 'holding': holding, 'ids': [i]}
+                if older_than is not None:
+                    req['older_than'] = older_than
+                out += self._op(side, req)['results']
             except OpFailed as e:
                 out.append({'id': i, 'ok': False, 'error': e.message})
         return out
@@ -1216,7 +1351,15 @@ class Library:
             req = {'op': 'held-list', 'holdings': holdings}
         else:
             req = {'op': 'held-list', 'holding': override, 'roots': self._all_roots('wsl')}
-        return self._op(side, req)['entries']
+        entries = self._op(side, req)['entries']
+        if side == 'wsl':  # /mnt/<x> holding folders: privacy is checked from the Windows side
+            problems: dict[str, str] = {}
+            for e in entries:
+                if e['holding'] not in problems:
+                    problems[e['holding']] = self._win_holding_problem(e['holding'], create=False)
+                if problems[e['holding']]:
+                    e['problem'] = problems[e['holding']]
+        return entries
 
     def held(self) -> list[dict]:
         """Every holding entry on both sides. Blocks for WSL (one agent run): call it off the UI loop."""
@@ -1235,7 +1378,16 @@ class Library:
                 e = dict(e, entry=ent, side=side)
                 seen[ent] = e
                 held_at = e.get('held_at')
+                note = ''
+                rid = e.get('root_id') or ''
+                if rid and e.get('state') not in ('damaged', 'orphan'):
+                    root = self._root_by_id(rid)
+                    if root is None or not root.enabled or root.kind == 'hf_cache':
+                        # restore needs the root (S1); the entry still expires as usual
+                        note = "Restore needs the source '%s' to be listed and on." % (root.label if root else rid)
                 out.append({'entry': ent, 'side': side, 'id': e['id'], 'reason': e.get('reason') or '',
+                            'note': note,
+                            'state': e.get('state') or '',
                             'held_at': held_at, 'root_id': e.get('root_id') or '',
                             'expires_at': (held_at + days * DAY) if (held_at and days > 0) else None,
                             'size': sum(int(f.get('size') or 0) for f in e['files'] if f.get('present')),
@@ -1286,7 +1438,7 @@ class Library:
                     if t < cutoff:
                         groups.setdefault(e['holding'], []).append(e['id'])
                 for holding, ids in groups.items():
-                    for r in self._empty_ids(side, holding, ids):
+                    for r in self._empty_ids(side, holding, ids, older_than=cutoff):
                         self._log_action({'event': 'auto-empty', 'side': side, 'holding': holding, 'id': r.get('id'),
                                           'ok': r.get('ok'), 'freed': r.get('freed'), 'error': r.get('error') or '',
                                           'warning': r.get('warning') or ''})
@@ -1372,6 +1524,9 @@ class Library:
         if act is not None and act is not threading.current_thread():
             act.join(10)
         self._hash.close()
+        scan_t = self._scan_thread
+        if scan_t is not None and scan_t is not threading.current_thread():
+            scan_t.join(10)  # the scan thread writes to the index: let it end before the index closes
         if self._startup_thread is not threading.current_thread():
             self._startup_thread.join(5)
         self._index.close()

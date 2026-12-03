@@ -395,6 +395,10 @@ class ModelLibraryPage:
         elif last and last_time != self._seen_action_time and not act_running:
             self._seen_action_time = last_time
             self._show_result(last, str(act.get('error_code') or ''))
+            # a renamed or moved file has a new key: keep it selected under that key
+            if last.get('ok') and last.get('key') and self.library_tab is not None \
+                    and self.library_tab.selected_key and self.library_tab.selected_key == last.get('from_key'):
+                self.library_tab.selected_key = str(last['key'])
             self._refresh_all_data()
             if self.holding_tab is not None:
                 self.holding_tab.refresh()

@@ -267,7 +267,81 @@ class PosixFsops(unittest.TestCase):
         self.assertEqual(res['holding'], os.path.join(os.path.expanduser('~'), '.rulz-model-trash'))
         self.assertEqual(fsops.default_holding('/mnt/c/x/y.safetensors'), '/mnt/c/.rulz-model-trash')
 
-    @unittest.skipUnless(os.environ.get('RULZ_ML_DRVFS_DIR'),'set RULZ_ML_DRVFS_DIR to an empty /mnt/<x> test folder')
+    # ---- review fix round 1
+
+    def test_a2_dotdot_after_a_link_cannot_reach_outside(self):
+        """root/a/out -> <base>/elsewhere: root/a/out/../victim.rulz-partial-... is lexically inside the root but
+        the kernel resolves it to elsewhere/../victim... = <base>/victim... outside every root."""
+        os.mkdir(os.path.join(self.root, 'a'))
+        elsewhere = os.path.join(self.base, 'elsewhere')
+        os.mkdir(elsewhere)
+        os.symlink(elsewhere, os.path.join(self.root, 'a', 'out'))
+        victim = self.write(os.path.join(self.base, 'victim.rulz-partial-0123456789ab'), b'keep')
+        sneaky = os.path.join(self.root, 'a', 'out', '..', 'victim.rulz-partial-0123456789ab')
+        self.assertTrue(os.path.exists(sneaky))  # the kernel does reach the victim through it
+        res, _ = self.agent(dict(op='cleanup-partial', path=sneaky, roots=[self.root]))
+        self.assertEqual(res['type'], 'error')
+        self.assertTrue(os.path.exists(victim))
+
+    def test_codex_case_variant_sibling_model_keeps_its_side_files(self):
+        loras = os.path.join(self.root, 'loras')
+        self.write(os.path.join(loras, 'FACE.safetensors'), b'other model')
+        self.write(os.path.join(loras, 'FACE.json'), b'{"other": 1}')
+        sides, shared = fsops.side_files(self.model)
+        self.assertEqual((sides, shared), ([], 'FACE.safetensors'))
+        res, _ = self.agent(dict(op='hold', path=self.model, holding=self.holding, root_id='r', reason='delete',
+                                 roots=[self.root], **self.expect(self.model)))
+        self.assertEqual(res['type'], 'result', res)
+        self.assertTrue(os.path.exists(os.path.join(loras, 'FACE.json')))
+        self.assertTrue(os.path.exists(os.path.join(loras, 'face.json')))  # shared: stays too
+
+    def test_s2_holding_is_made_private_and_a_shared_one_is_refused(self):
+        res, _ = self.agent(dict(op='hold', path=self.model, holding=self.holding, root_id='r', reason='delete',
+                                 roots=[self.root], **self.expect(self.model)))
+        self.assertEqual(res['type'], 'result', res)
+        st = os.stat(self.holding)
+        self.assertEqual((st.st_mode & 0o777, st.st_uid), (0o700, os.getuid()))
+        shared = os.path.join(self.base, 'shared-holding')
+        os.mkdir(shared)
+        os.chmod(shared, 0o777)
+        x = self.write(os.path.join(self.root, 'loras', 'x.safetensors'), b'x')
+        res, _ = self.agent(dict(op='hold', path=x, holding=shared, root_id='r', reason='delete', roots=[self.root],
+                                 **self.expect(x)))
+        self.assertEqual(res.get('code'), 'unsafe')
+        self.assertTrue(os.path.exists(x))
+
+    def test_a7_default_holding_follows_a_linked_parent_to_mnt(self):
+        if not os.path.isdir('/mnt/c'):
+            self.skipTest('no /mnt/c')
+        link = os.path.join(self.base, 'tomnt')
+        os.symlink('/mnt/c', link)
+        self.assertEqual(fsops.default_holding(os.path.join(link, 'x.safetensors')), '/mnt/c/.rulz-model-trash')
+
+    def test_a4_closing_stdin_cancels_a_copy_cleanly(self):
+        import hashlib
+        data = os.urandom(fsops.CHUNK * 32)
+        big = self.write(os.path.join(self.root, 'big.safetensors'), data)
+        req = dict(op='copy', src=big, dest_dir=self.other, op_id='0123456789ab',
+                   sha256=hashlib.sha256(data).hexdigest(), roots=[self.root, self.other], cancel_on_eof=True,
+                   **self.expect(big))
+        proc = subprocess.Popen([sys.executable, '-B', AGENT, 'fileop', json.dumps(req)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        lines = []
+        for raw in proc.stdout:
+            line = json.loads(raw)
+            lines.append(line)
+            if line['type'] == 'partial-created':
+                proc.stdin.close()  # cancel
+        proc.wait(30)
+        err = proc.stderr.read()
+        proc.stderr.close()
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn('partial-removed', [x['type'] for x in lines])
+        self.assertEqual(lines[-1].get('code'), 'cancelled')
+        self.assertEqual(os.listdir(self.other), [])
+
+    @unittest.skipUnless(os.environ.get('RULZ_ML_DRVFS_DIR'),
+                         'set RULZ_ML_DRVFS_DIR to an empty /mnt/<x> test folder')
     def test_drvfs_rename_noreplace_and_hold(self):
         """On WSL's drvfs renameat2(RENAME_NOREPLACE) answers EINVAL for a new name (the link fallback runs) and
         EEXIST for an existing one (never a fallback)."""
