@@ -461,8 +461,10 @@ the file (checked with `st_dev`) and **not inside any root** (checked by real pa
   only when (fix round 2) its ACL is present (not NULL) and protected, **every allow entry that grants any right to
   change it** (add file or folder, write data/attributes/EA, delete child, DELETE, WRITE_DAC, WRITE_OWNER, generic
   write/all, maximum allowed) is for the user, SYSTEM or Administrators (deny entries are fine; read-only entries for
-  others are fine; any other entry type refuses), and its owner is the user, or Administrators when this process runs
-  elevated (the same rule `_win_mkdir_private` falls back to when Windows refuses the user as owner).
+  others are fine; any other entry type refuses), and its owner is the user, or Administrators when the user is a member of
+  that group, elevated or not (the token's groups are read; a non-elevated admin's deny-only entry counts). That is
+  the owner `_win_mkdir_private` falls back to when Windows refuses the user as owner in an elevated run, so a
+  folder made elevated stays usable when the same user later runs the app normally (fix round 3).
 - Linux: `mkdir` mode `0700`; an existing folder only when owned by the user with **no group/other bits at all**
   (`mode & 0o077 == 0`). Entry folders are made `0700`. Empty also checks the opened folders (`fstat` of the
   `O_NOFOLLOW` descriptors): the holding folder private, the entry folder the user's with no group/other write.
@@ -594,8 +596,18 @@ refuses with `PlanChanged` (a `ValueError`, `code = 'changed'`): "The files chan
 list and confirm again." The dialog then plans again, shows the new list and needs a new confirm. The operation
 itself is bound too: rename, move, the copy, the hold of Delete and restore get `verify` (the plan's files with their
 identity; the files found must be exactly those, unchanged, checked again right before each file moves), and Empty
-gets `expect` (the confirmed files present, name + identity; checked before the first unlink). Code `changed` when
-anything differs; nothing is changed. The UI always passes the fingerprint; `None` (tests, internal use) skips only
+gets `expect` (the confirmed files present, name + identity; checked before the first unlink). Restore's `verify`
+also carries each file's confirmed destination (`dest`): a journal that now sends a file elsewhere refuses the
+restore (fix round 3). Code `changed` when anything differs; nothing is changed.
+
+Empty re-checks **each file right before its own delete** (fix round 3): on Windows it opens the file itself
+(`FILE_FLAG_OPEN_REPARSE_POINT`, `DELETE` access), compares size, mtime_ns, inode and device through that handle
+with the confirmed identity, and deletes that very handle (`FileDispositionInfo`), so a file swapped in after the
+check is never deleted; on Linux it compares `fstatat(entry_fd, name, AT_SYMLINK_NOFOLLOW)` with the confirmed
+identity, then unlinks relative to the same descriptor. A mismatch stops the Empty there (`changed`; the journal
+stays, so the entry stays listed). Remaining race, accepted: on Linux a process running as the same user could swap
+the file in the microseconds between that `fstatat` and the `unlink`; the holding folder is private (0700), so no
+other user can, and the same user can delete the file anyway. The UI always passes the fingerprint; `None` (tests, internal use) skips only
 the Library's comparison. The auto-empty does not use fingerprints: it has its own `older_than` re-check.
 
 Rules:

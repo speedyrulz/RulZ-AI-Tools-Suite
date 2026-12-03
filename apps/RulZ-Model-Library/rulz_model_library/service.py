@@ -1389,6 +1389,10 @@ class Library:
         pm = posixpath if (info.get('runner') or info.get('side')) == 'wsl' else ntpath
         verify = [dict(f['ident'], name=pm.basename(f[key])) for f in info.get('files') or []
                   if f.get('ident') and f.get(key)]
+        if key == 'from':  # restore: each file also bound to the place it goes back to (the plan's 'path')
+            dest = {pm.basename(f['from']): f['path'] for f in info.get('files') or [] if f.get('from')}
+            for v in verify:
+                v['dest'] = dest.get(v['name'])
         return dict(info['req'], verify=verify)
 
     def _fresh_entry(self, e: dict) -> dict:

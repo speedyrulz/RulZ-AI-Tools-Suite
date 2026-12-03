@@ -605,6 +605,7 @@ def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_
     if free_bytes(dst_dir) < st0.st_size + FREE_MARGIN:
         raise OpError('nospace', 'Not enough free space on the destination (the file plus 1 GiB is needed).')
     created = False
+    ident = None  # no identity known: remove_partial leaves the file alone
     try:
         h1 = hashlib.sha256()
         buf = bytearray(CHUNK)
@@ -766,9 +767,35 @@ WRITE_BITS = (0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x
 
 
 def _win_is_admin() -> bool:
-    """The process token is an administrator's (elevated)."""
+    """The user is a member of the Administrators group (S-1-5-32-544), elevated or not: the token's groups are read, a deny-only
+    Administrators entry (a non-elevated admin's filtered token) counts too."""
     try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        k32, adv = _win_api()
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        adv.GetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+                                            ctypes.POINTER(ctypes.c_uint32)]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        token = ctypes.c_void_p()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            return False
+        try:
+            size = ctypes.c_uint32()
+            adv.GetTokenInformation(token, 2, None, 0, ctypes.byref(size))  # TokenGroups
+            buf = ctypes.create_string_buffer(size.value)
+            if not adv.GetTokenInformation(token, 2, buf, size, ctypes.byref(size)):
+                return False
+            count = ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint32))[0]
+            ptr = ctypes.sizeof(ctypes.c_void_p)  # TOKEN_GROUPS: DWORD GroupCount, then aligned SID_AND_ATTRIBUTES
+            base = ctypes.addressof(buf) + ptr
+            entry = 2 * ptr  # { PSID Sid; DWORD Attributes } padded to pointer size
+            for i in range(count):
+                psid = ctypes.c_void_p.from_address(base + i * entry).value
+                if psid and _win_sid_string(ctypes.c_void_p(psid)) == SID_ADMINS:
+                    return True
+            return False
+        finally:
+            k32.CloseHandle(token)
     except (AttributeError, OSError):
         return False
 
@@ -833,8 +860,9 @@ def _win_security(path: str) -> tuple:
 
 
 def _win_owner_ok(owner: str) -> bool:
-    """The user, or Administrators when this process runs elevated (an elevated process's new folders are owned by
-    Administrators when Windows refuses the user as owner; _win_mkdir_private falls back to exactly that)."""
+    """The user, or Administrators when the user is a member of that group (elevated or not). An elevated process's
+    new folders are owned by Administrators when Windows refuses the user as owner (_win_mkdir_private falls back to
+    exactly that), and the same user running normally later must still be able to use them."""
     return owner == win_user_sid() or (owner == SID_ADMINS and _win_is_admin())
 
 
@@ -1365,6 +1393,13 @@ def restore(holding: str, side: str, eid, new_name, roots, dry: bool = False, ve
     if dry:
         return plan
     check_one = _verifier([s for s, _ in pairs], verify)  # exactly the files the user confirmed
+    if verify is not None:  # ... each to exactly the place the user confirmed (the journal may have changed since)
+        dests = {v.get('name'): v.get('dest') for v in verify if isinstance(v, dict)}
+        for src, dst in pairs:
+            want = dests.get(os.path.basename(src))
+            if not isinstance(want, str) or _norm(want) != _norm(dst):
+                raise OpError('changed', 'Where %s goes back to changed since you looked: nothing was restored.'
+                              % os.path.basename(src))
     created = []
     try:
         for p in need:
@@ -1463,13 +1498,13 @@ def _empty_by_path(holding, eid, entry, j, older_than, expect=None) -> dict:
     targets = _check_entry_files(j, lstat_name)
     _check_expected(targets, expect)
     freed = 0
-    for name, size, _ in targets:
+    for name, size, checked in targets:
         p = _child(entry, name)
         lst = os.lstat(p)  # once more, right before: still not a folder, not a link that was not held as one
         if stat.S_ISDIR(lst.st_mode) or ((stat.S_ISLNK(lst.st_mode) or _is_reparse(lst))
                                          and not _journal_is_link(j, name)):
             raise OpError('invalid', '%s in the holding entry changed: left alone.' % name)
-        os.unlink(p)  # unlink never follows a link
+        _win_delete_if_same(p, _want(checked, expect, name))  # deletes that very file, through its own handle
         freed += size
     out = {'id': eid, 'freed': freed, 'removed': [t[0] for t in targets]}
     if os.path.lexists(entry):
@@ -1480,6 +1515,46 @@ def _empty_by_path(holding, eid, entry, j, older_than, expect=None) -> dict:
             return out  # the journal stays, so the entry stays listed
     os.unlink(os.path.join(holding, eid + '.json'))
     return out
+
+
+def _want(checked, expect, name: str) -> dict:
+    """The identity a file must still have when it is deleted: the confirmed one (expect), else the one checked."""
+    for v in expect or []:
+        if isinstance(v, dict) and v.get('name') == name:
+            return v
+    return {'size': checked.st_size, 'mtime_ns': checked.st_mtime_ns, 'ino': checked.st_ino, 'dev': checked.st_dev}
+
+
+def _win_delete_if_same(path: str, want: dict) -> None:
+    """Windows: open the file itself (a link as the link: FILE_FLAG_OPEN_REPARSE_POINT) with DELETE access, check
+    through that handle that it is the expected file (size, mtime_ns, inode, device as os.fstat reads them), then
+    mark that very handle for deletion (FileDispositionInfo). A file swapped in after the check is never deleted."""
+    import msvcrt
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+                                ctypes.c_uint32, ctypes.c_void_p]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    # DELETE | FILE_READ_ATTRIBUTES; share read/write/delete; OPEN_EXISTING;
+    # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS
+    h = k32.CreateFileW(path, 0x00010000 | 0x0080, 0x1 | 0x2 | 0x4, None, 3, 0x00200000 | 0x02000000, None)
+    if h in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(h, os.O_RDONLY)
+    except OSError:
+        k32.CloseHandle(h)
+        raise
+    try:
+        if not _same_file(os.fstat(fd), want):
+            raise OpError('changed', '%s in the holding entry changed: it and the rest were left alone.'
+                          % os.path.basename(path))
+        flag = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile = TRUE
+        if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 4, ctypes.byref(flag), 1):  # FileDispositionInfo
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        os.close(fd)  # closes the handle: the file goes now
 
 
 def _journal_is_link(j: dict, name: str) -> bool:
@@ -1518,7 +1593,13 @@ def _empty_by_fd(holding, eid, j, older_than, expect=None) -> dict:
             targets = _check_entry_files(j, lstat_name)
             _check_expected(targets, expect)
             freed = 0
-            for name, size, _ in targets:
+            for name, size, checked in targets:
+                # right before its own unlink: still the very file that was checked and confirmed (fstatat with
+                # AT_SYMLINK_NOFOLLOW, relative to the entry folder's descriptor)
+                now = os.stat(name, dir_fd=efd, follow_symlinks=False)
+                if not _same_file(now, _want(checked, expect, name)):
+                    raise OpError('changed', '%s in the holding entry changed: it and the rest were left alone.'
+                                  % name)
                 os.unlink(name, dir_fd=efd)
                 freed += size
         finally:
