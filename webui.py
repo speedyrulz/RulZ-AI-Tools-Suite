@@ -18816,7 +18816,7 @@ def build_page(local: bool = True):
                                              "extra forward error. nvfp4 layers have their own setting.")
                                 w["int8_backward"] = ui.select({"bf16": "bf16 (exact)",
                                                                 "int8": "int8 (faster, approximate)"},
-                                                               value="bf16", label="int8 backward").classes("w-56") \
+                                                               value="int8", label="int8 backward").classes("w-56") \
                                     .bind_visibility_from(w["int8_matmul"], "value", lambda x: bool(x)) \
                                     .tooltip("bf16: grad_x = grad_out @ W with the int8 weight widened to bf16 "
                                              "(exact). int8: grad_out is also quantized per token and multiplied with "
