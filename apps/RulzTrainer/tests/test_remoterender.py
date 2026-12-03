@@ -2,6 +2,7 @@
 (claim / done / failed / abandon races, deadlines, a stale heartbeat, the ready file), and the trainer acting on rounds
 (a late probe rendered from the retained weights, the sample queue, the shadow round). No GPU, no network, no ssh."""
 import contextlib
+import dataclasses
 import json
 import os
 import sys
@@ -69,7 +70,12 @@ def test_jobs_round_trip_with_relative_paths(tmp_path):
     d = RR.job_to_dict(job, job_dir)
     assert d["out_path"] == "probes/p.png" and json.loads(json.dumps(d)) == d
     back = RR.job_from_dict(d, tmp_path / "pc")
-    assert back == RenderJob(**{**d, "out_path": tmp_path / "pc" / "probes" / "p.png"})
+    assert back == dataclasses.replace(job, out_path=tmp_path / "pc" / "probes" / "p.png")
+    refs = dataclasses.replace(job, ref_images=("a.png", "b.png"), ref_sizes=((512, 768), (256, 384)))
+    d2 = json.loads(json.dumps(RR.job_to_dict(refs, job_dir)))  # reference pictures survive JSON as tuples again
+    back2 = RR.job_from_dict(d2, tmp_path / "pc")
+    assert back2.ref_images == ("a.png", "b.png") and back2.ref_sizes == ((512, 768), (256, 384))
+    assert back2.shape_key == refs.shape_key
     with pytest.raises(ValueError):
         RR.job_from_dict({**d, "out_path": "../escape.png"}, tmp_path)
     with pytest.raises(ValueError):
