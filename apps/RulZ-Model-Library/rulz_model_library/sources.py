@@ -1,0 +1,136 @@
+"""Finding the default folders to list: ComfyUI in WSL, RulZ AI Trainer output, LLM Suite models, HF caches."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+
+from . import wsl
+from .config import Root, Settings
+
+log = logging.getLogger(__name__)
+
+FORBIDDEN = ('c:\\ai\\comfyui',)  # an install nobody wants scanned or touched
+
+
+def _forbidden(path: str) -> bool:
+    norm = os.path.normpath(path).lower().rstrip('\\/')
+    return any(norm == f or norm.startswith(f + '\\') for f in FORBIDDEN)
+
+
+def _appdata() -> Path | None:
+    env = os.environ.get('APPDATA')
+    return Path(env) if env else None
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return None
+
+
+def agent_lines(distro: str, args: list[str]) -> list[dict]:
+    """All lines one agent command printed (errors included)."""
+    out: list[dict] = []
+    wsl.run_agent(distro, args, out.append)
+    return out
+
+
+def pick_distro(settings: Settings) -> str:
+    """settings.wsl_distro, else the distro that holds a ComfyUI folder, else the default one ('' = no WSL)."""
+    if settings.wsl_distro:
+        return settings.wsl_distro
+    names = wsl.distros()
+    for name in names:
+        try:
+            if any(line.get('type') == 'comfyui' for line in agent_lines(name, ['find-comfyui'])):
+                return name
+        except Exception:  # one broken distro must not hide the others
+            log.exception('looking for ComfyUI in %s failed', name)
+    return names[0] if names else ''
+
+
+def _wsl_roots(settings: Settings) -> list[Root]:
+    distro = pick_distro(settings)
+    if not distro:
+        return []
+    roots: list[Root] = []
+    comfy = [line['path'] for line in agent_lines(distro, ['find-comfyui']) if line.get('type') == 'comfyui']
+    for i, base in enumerate(comfy):
+        models = base.rstrip('/') + '/models'
+        roots.append(Root(id='wsl-comfyui' if i == 0 else 'wsl-comfyui-%d' % (i + 1),
+                          label='ComfyUI models (WSL)' if i == 0 else 'ComfyUI models %d (WSL)' % (i + 1),
+                          side='wsl', path=models, kind='comfyui'))
+    hf = [line['path'] for line in agent_lines(distro, ['find-hf-cache']) if line.get('type') == 'hf_cache']
+    for i, path in enumerate(hf):
+        roots.append(Root(id='wsl-hf-cache' if i == 0 else 'wsl-hf-cache-%d' % (i + 1),
+                          label='Hugging Face cache (WSL)' if i == 0 else 'Hugging Face cache %d (WSL)' % (i + 1),
+                          side='wsl', path=path, kind='hf_cache'))
+    return roots
+
+
+def _trainer_root() -> Root | None:
+    appdata = _appdata()
+    if not appdata:
+        return None
+    data = _read_json(appdata / 'RulZ AI Tools Suite' / 'installed.json')
+    entry = data.get('rulz-trainer') if isinstance(data, dict) else None
+    folder = entry.get('dir') if isinstance(entry, dict) else None
+    if not isinstance(folder, str) or not folder:
+        return None
+    out = Path(folder) / 'output'
+    if out.is_dir():
+        return Root(id='win-trainer', label='RulZ AI Trainer output', side='win', path=str(out), kind='trainer')
+    return None
+
+
+def _llm_root() -> Root | None:
+    appdata = _appdata()
+    models = 'C:\\LLM'
+    if appdata:
+        data = _read_json(appdata / 'RulZ LLM Suite' / 'settings.json')
+        if isinstance(data, dict) and isinstance(data.get('modelsDir'), str) and data['modelsDir'].strip():
+            models = data['modelsDir'].strip()
+    if os.path.isdir(models):
+        return Root(id='win-llm', label='LLM Suite models', side='win', path=models, kind='llm')
+    return None
+
+
+def _win_hf_roots() -> list[Root]:
+    candidates = []
+    for var in ('HF_HUB_CACHE', 'HUGGINGFACE_HUB_CACHE'):
+        if os.environ.get(var):
+            candidates.append(os.environ[var])
+    if os.environ.get('HF_HOME'):
+        candidates.append(os.path.join(os.environ['HF_HOME'], 'hub'))
+    candidates.append(str(Path.home() / '.cache' / 'huggingface' / 'hub'))
+    roots: list[Root] = []
+    seen = set()
+    for c in candidates:
+        if not os.path.isdir(c):
+            continue
+        real = os.path.normcase(os.path.realpath(c))
+        if real in seen:
+            continue
+        seen.add(real)
+        n = len(roots)
+        roots.append(Root(id='win-hf-cache' if n == 0 else 'win-hf-cache-%d' % (n + 1),
+                          label='Hugging Face cache (Windows)' if n == 0
+                          else 'Hugging Face cache %d (Windows)' % (n + 1),
+                          side='win', path=c, kind='hf_cache'))
+    return roots
+
+
+def detect_roots(settings: Settings) -> list[Root]:
+    """Every default folder that exists. One source failing does not stop the others."""
+    roots: list[Root] = []
+    for source in (lambda: _wsl_roots(settings), lambda: [_trainer_root()], lambda: [_llm_root()], _win_hf_roots):
+        try:
+            for r in source():
+                if r is not None and not (r.side == 'win' and _forbidden(r.path)):
+                    roots.append(r)
+        except Exception:
+            log.exception('a folder source failed')
+    return roots

@@ -1,0 +1,97 @@
+"""Duplicates tab: identical files grouped by SHA-256, biggest waste first."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from nicegui import ui
+
+from .common import copy_path, fmt_date, fmt_size, open_in_explorer
+
+
+class DuplicatesTab:
+    """Shows duplicate model file groups by SHA-256."""
+
+    def __init__(self, library: Any, on_inspect: Callable[[str], None] | None = None) -> None:
+        self.library = library
+        self.on_inspect = on_inspect
+        self._summary: Any = None
+        self._list_box: Any = None
+
+    def build(self) -> None:
+        with ui.column().classes('w-full gap-3'):
+            with ui.row().classes('w-full items-center gap-2 rz-banner info'):
+                ui.icon('info')
+                ui.label('This version changes nothing on disk: it only reads your files.').classes('text-sm')
+
+            self._summary = ui.label('').classes('text-xs rulz-muted')
+            self._list_box = ui.column().classes('w-full gap-3')
+
+        self.refresh()
+
+    def refresh(self) -> None:
+        if self._list_box is None:
+            return
+        groups = self.library.duplicates() or []
+        total_wasted = sum(int(g.get('wasted') or 0) for g in groups)
+        total_copies = sum(int(g.get('count') or len(g.get('files') or [])) for g in groups)
+
+        if self._summary is not None:
+            if groups:
+                self._summary.set_text(
+                    f'{len(groups):,} duplicate group{"" if len(groups) == 1 else "s"} ·{fmt_size(total_wasted)} extra across {total_copies:,} copies'
+                )
+            else:
+                self._summary.set_text('0 duplicate groups')
+
+        self._list_box.clear()
+        with self._list_box:
+            if not groups:
+                with ui.card().classes('w-full rulz-card p-6 items-center gap-2'):
+                    ui.icon('check_circle', size='lg').classes('rz-ok')
+                    ui.label('No duplicate files found.').classes('rz-title')
+                    ui.label('Run Hash all to compare files by SHA-256 across all folders.').classes('text-xs rulz-muted')
+                return
+
+            for group in groups:
+                files = group.get('files') or []
+                sha = group.get('sha256') or ''
+                size = group.get('size') or 0
+                wasted = group.get('wasted') or 0
+                count = group.get('count') or len(files)
+
+                with ui.card().classes('w-full rulz-card p-4 gap-2'):
+                    with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
+                        with ui.row().classes('items-center gap-2 flex-wrap'):
+                            ui.label(f'{count} copies').classes('rz-badge rz-accent')
+                            ui.label(f'{fmt_size(size)} each').classes('text-sm font-medium')
+                            ui.label(f'{fmt_size(wasted)} extra').classes('text-xs rz-warn')
+                        if sha:
+                            ui.label(f'SHA-256: {sha[:16]}...').classes('text-xs rulz-mono rulz-muted')
+
+                    ui.separator()
+
+                    for rec in files:
+                        key = rec['key']
+                        with ui.row().classes('w-full items-center justify-between gap-2 py-1 flex-wrap'):
+                            with ui.column().classes('gap-0 min-w-0 flex-1'):
+                                with ui.row().classes('items-center gap-2 flex-wrap'):
+                                    ui.label(rec.get('name', '')).classes('text-sm font-medium')
+                                    ui.label(rec.get('root_label', '')).classes('rz-badge rz-muted')
+                                    if rec.get('is_link'):
+                                        ui.label('Symlink').classes('rz-badge rz-muted')
+                                    if rec.get('mtime'):
+                                        ui.label(fmt_date(rec['mtime'])).classes('text-xs rulz-faint')
+                                ui.label(rec.get('path', '')).classes('text-xs rulz-mono rulz-muted break-all')
+
+                            with ui.row().classes('items-center gap-1 no-wrap'):
+                                if self.on_inspect is not None:
+                                    ui.button('Inspect', icon='visibility', on_click=lambda k=key: self.on_inspect(k)) \
+                                        .props('flat dense no-caps size=sm')
+                                ui.button('Open folder', icon='folder_open',
+                                          on_click=lambda k=key: open_in_explorer(self.library, k)) \
+                                    .props('flat dense no-caps size=sm')
+                                ui.button('Copy path', icon='content_copy',
+                                          on_click=lambda k=key: copy_path(self.library, k)) \
+                                    .props('flat dense no-caps size=sm')

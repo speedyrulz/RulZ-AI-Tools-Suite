@@ -276,6 +276,20 @@
       "wiki": { "pages": ["HF-Manager*.md"] }
     },
     {
+      "id": "model-library",
+      "name": "RulZ Model Library",
+      "paths": ["apps/RulZ-Model-Library/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/RulZ-Model-Library/rulz_model_library/__init__.py", "regex": "^__version__\\s*=\\s*'([^']+)'" },
+          { "path": "apps/RulZ-Model-Library/pyproject.toml", "regex": "^version\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["Model-Library*.md"] }
+    },
+    {
       "id": "trainer-optimizer",
       "name": "RulZ AI Trainer Optimizer",
       "paths": ["apps/RulZ-AI-Trainer-Optimizer/**"],

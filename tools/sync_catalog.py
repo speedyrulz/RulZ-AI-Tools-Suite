@@ -35,6 +35,7 @@ APPS = {
     "trainer-optimizer": ("RulZ-AI-Trainer-Optimizer", "assets/icon.png", "assets/icon.ico"),
     "comfyui-launcher": ("RulZ-ComfyUI-Launcher", "rulz_comfy_launcher/assets/icon.png", "rulz_comfy_launcher/assets/icon.ico"),
     "model-merger": ("rulz-model-merger", "build/icon.png", "build/icon.ico"),
+    "model-library": ("RulZ-Model-Library", "assets/icon.png", "assets/icon.ico"),
 }
 
 IMAGE_REFS = [

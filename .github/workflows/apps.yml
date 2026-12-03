@@ -27,6 +27,7 @@ on:
       - 'image-preparer-v*'
       - 'image-grid-v*'
       - 'hf-manager-v*'
+      - 'model-library-v*'
       - 'trainer-optimizer-v*'
       - 'comfyui-launcher-v*'
       - 'model-merger-v*'
@@ -62,6 +63,7 @@ jobs:
             [training-captioner]=Rulz-Training-Captioner [clip-extractor]=rulz-simple-video-clip-extractor
             [rulz-image-crawler]=rulz-image-crawler [image-preparer]=RulZ-Image-Preparer
             [image-grid]=RulZ-Image-Grid [hf-manager]=RulZ-Huggingface-Manager
+            [model-library]=RulZ-Model-Library
             [trainer-optimizer]=RulZ-AI-Trainer-Optimizer
             [comfyui-launcher]=RulZ-ComfyUI-Launcher
             [model-merger]=rulz-model-merger
@@ -123,6 +125,7 @@ jobs:
             'image-preparer'     = @{ dir = 'RulZ-Image-Preparer'; name = 'RulZ Image Preparer'; kind = 'source' }
             'image-grid'         = @{ dir = 'RulZ-Image-Grid'; name = 'RulZ Image Grid'; kind = 'dotnet' }
             'hf-manager'         = @{ dir = 'RulZ-Huggingface-Manager'; name = 'RulZ Huggingface Manager'; kind = 'source' }
+            'model-library'      = @{ dir = 'RulZ-Model-Library'; name = 'RulZ Model Library'; kind = 'source' }
             'trainer-optimizer'  = @{ dir = 'RulZ-AI-Trainer-Optimizer'; name = 'RulZ AI Trainer Optimizer'; kind = 'source' }
             'comfyui-launcher'   = @{ dir = 'RulZ-ComfyUI-Launcher'; name = 'RulZ ComfyUI Launcher'; kind = 'python' }
             'model-merger'       = @{ dir = 'rulz-model-merger'; name = 'RulZ Model Merger'; kind = 'electron' }
@@ -146,6 +149,7 @@ jobs:
             'image-preparer'   { (Select-String -Path "$env:DIR/rulz/config.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'rulz-image-crawler' { (Select-String -Path "$env:DIR/crawler_app/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'hf-manager'       { (Select-String -Path "$env:DIR/rulz_hf_manager/__init__.py" -Pattern "__version__\s*=\s*'([^']+)'").Matches[0].Groups[1].Value }
+            'model-library'    { (Select-String -Path "$env:DIR/rulz_model_library/__init__.py" -Pattern "__version__\s*=\s*'([^']+)'").Matches[0].Groups[1].Value }
             'trainer-optimizer' { (Select-String -Path "$env:DIR/rulz_optimizer/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'model-merger' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
@@ -261,6 +265,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - if: env.APP == 'hf-manager'
         name: Run the HF Manager tests
+        working-directory: ${{ env.DIR }}
+        run: |
+          python -m pip install --quiet -r requirements.txt pytest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Model Library's tests use fake model files in a temp folder; no WSL, network or GPU.
+      - if: env.APP == 'model-library'
+        name: Run the Model Library tests
         working-directory: ${{ env.DIR }}
         run: |
           python -m pip install --quiet -r requirements.txt pytest

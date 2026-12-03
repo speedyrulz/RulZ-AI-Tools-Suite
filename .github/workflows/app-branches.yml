@@ -17,6 +17,7 @@ on:
       - 'apps/RulZ-Image-Preparer/**'
       - 'apps/RulZ-Huggingface-Manager/**'
       - 'apps/RulZ-AI-Trainer-Optimizer/**'
+      - 'apps/RulZ-Model-Library/**'
       - '.github/workflows/app-branches.yml'
   workflow_dispatch:
 
@@ -37,7 +38,7 @@ jobs:
       - name: Split and push
         run: |
           set -e
-          for pair in RulzTrainer:rulz-trainer rulz-music-trainer:music-trainer RulZ-AI-Trainer-Optimizer:trainer-optimizer Rulz-Training-Captioner:training-captioner rulz-image-crawler:rulz-image-crawler RulZ-Image-Preparer:image-preparer RulZ-Huggingface-Manager:hf-manager; do
+          for pair in RulzTrainer:rulz-trainer rulz-music-trainer:music-trainer RulZ-AI-Trainer-Optimizer:trainer-optimizer Rulz-Training-Captioner:training-captioner rulz-image-crawler:rulz-image-crawler RulZ-Image-Preparer:image-preparer RulZ-Huggingface-Manager:hf-manager RulZ-Model-Library:model-library; do
             dir="${pair%%:*}"; id="${pair##*:}"
             sha=$(git subtree split --prefix="apps/$dir" HEAD)
             echo "app/$id -> $sha"

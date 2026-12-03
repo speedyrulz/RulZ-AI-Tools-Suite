@@ -1,0 +1,358 @@
+"""Model file headers: safetensors and GGUF readers, the folder walker and the classifier.
+
+Standard library only and Python 3.8 compatible: wsl_agent.py imports this file and runs inside WSL, where the
+distro's own python3 may be old. Nothing here writes to disk.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import struct
+
+MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024  # a header length past this is refused
+GGUF_BUDGET = 16 * 1024 * 1024  # bytes of key/value pairs read from a GGUF file
+GGUF_MAX_ARRAY = 64  # longer arrays are skipped
+META_VALUE_LIMIT = 500  # characters kept of a metadata value
+MAX_GGUF_STRING = 64 * 1024 * 1024  # a longer string length means a damaged file
+META_KEY_LIMIT = 400
+SMALL_FILE = 1024 * 1024  # .bin / .pt / .pth under this are configs and optimizer bits, not models
+
+FORMATS = {
+    '.safetensors': 'safetensors', '.sft': 'sft', '.gguf': 'gguf', '.ckpt': 'ckpt',
+    '.pt': 'pt', '.pth': 'pth', '.bin': 'bin', '.onnx': 'onnx',
+}
+SMALL_SKIPPED = ('bin', 'pt', 'pth')
+SKIP_DIRS = {'.git', '__pycache__', 'node_modules', '.rulz-model-trash'}
+
+FOLDER_KINDS = {
+    'loras': 'lora', 'lora': 'lora',
+    'checkpoints': 'checkpoint',
+    'diffusion_models': 'diffusion_model', 'unet': 'diffusion_model',
+    'vae': 'vae',
+    'text_encoders': 'text_encoder', 'clip': 'text_encoder',
+    'clip_vision': 'clip_vision',
+    'controlnet': 'controlnet',
+    'upscale_models': 'upscaler',
+    'embeddings': 'embedding',
+    'llm': 'llm',
+}
+LORA_MARKERS = ('lora_A', 'lora_B', 'lora_down', 'lora_up', 'lokr_', 'oft_', '.lora.', 'hada_w')
+BASE_KEYS = ('ss_base_model_version', 'ss_base_model', 'modelspec.architecture', 'general.name',
+             'general.architecture')
+
+
+class HeaderError(Exception):
+    """The header could not be read or does not make sense (the file may be damaged)."""
+
+
+def _trim(value, limit: int = META_VALUE_LIMIT):
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + '…'
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    try:
+        return _trim(json.dumps(value), limit)
+    except (TypeError, ValueError):
+        return _trim(str(value), limit)
+
+
+# ------------------------------------------------------------------ safetensors
+
+def read_safetensors(path) -> dict:
+    """{'metadata': {...}, 'tensors': {name: {'dtype', 'shape'}}}. Raises HeaderError.
+
+    Refuses a header length over 100 MB or past the end of the file, and a file shorter than its tensors say (a
+    cut-off download)."""
+    try:
+        with open(path, 'rb') as f:
+            size = os.fstat(f.fileno()).st_size
+            if size < 8:
+                raise HeaderError('file is too small to be a safetensors file')
+            (n,) = struct.unpack('<Q', f.read(8))
+            if n > MAX_SAFETENSORS_HEADER:
+                raise HeaderError('header length is %d bytes (over the 100 MB limit)' % n)
+            if 8 + n > size:
+                raise HeaderError('header length is past the end of the file (cut off?)')
+            raw = f.read(n)
+    except OSError as e:
+        raise HeaderError('cannot read the file: %s' % e)
+    if len(raw) != n:
+        raise HeaderError('header is cut off')
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise HeaderError('header is not valid JSON: %s' % e)
+    if not isinstance(data, dict):
+        raise HeaderError('header is not a JSON object')
+    metadata = {}
+    tensors = {}
+    end = 0
+    for name, info in data.items():
+        if name == '__metadata__':
+            if isinstance(info, dict):
+                for i, (k, v) in enumerate(info.items()):
+                    if i >= META_KEY_LIMIT:
+                        break
+                    metadata[str(k)] = _trim(v)
+            continue
+        if not isinstance(info, dict):
+            raise HeaderError('tensor %r has no description' % name)
+        tensors[name] = {'dtype': info.get('dtype'), 'shape': info.get('shape')}
+        offsets = info.get('data_offsets')
+        if isinstance(offsets, list) and len(offsets) == 2 and all(isinstance(o, int) for o in offsets):
+            end = max(end, offsets[1])
+    if 8 + n + end > size:
+        raise HeaderError('file is shorter than its header says (cut off?)')
+    return {'metadata': metadata, 'tensors': tensors}
+
+
+# ------------------------------------------------------------------ GGUF
+
+_GGUF_FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+_GGUF_FMT = {0: '<B', 1: '<b', 2: '<H', 3: '<h', 4: '<I', 5: '<i', 6: '<f', 7: '<?', 10: '<Q', 11: '<q', 12: '<d'}
+
+
+class _Budget(Exception):
+    pass
+
+
+class _GgufFile:
+    """A file for the GGUF reader that knows its size, so a skip past the end is an error (a plain seek past EOF
+    succeeds and would let a cut-off header pass)."""
+
+    def __init__(self, f, size: int) -> None:
+        self._f = f
+        self.size = size
+        self.read = f.read
+        self.tell = f.tell
+
+    def skip(self, n: int) -> None:
+        if self._f.tell() + n > self.size:
+            raise HeaderError('GGUF header is cut off')
+        self._f.seek(n, 1)
+
+
+def _gguf_read(f, n: int) -> bytes:
+    b = f.read(n)
+    if len(b) != n:
+        raise HeaderError('GGUF header is cut off')
+    return b
+
+
+def _gguf_string(f, limit: int = META_VALUE_LIMIT) -> str:
+    (n,) = struct.unpack('<Q', _gguf_read(f, 8))
+    if n > MAX_GGUF_STRING:
+        raise HeaderError('GGUF string length is not sane')
+    keep = min(n, limit)
+    s = _gguf_read(f, keep).decode('utf-8', errors='replace')
+    if n > keep:
+        f.skip(n - keep)
+        s += '…'
+    return s
+
+
+def _gguf_value(f, vtype: int, in_array: bool = False):
+    if vtype in _GGUF_FMT:
+        return struct.unpack(_GGUF_FMT[vtype], _gguf_read(f, _GGUF_FIXED[vtype]))[0]
+    if vtype == 8:
+        return _gguf_string(f)
+    if vtype == 9:
+        (etype,) = struct.unpack('<I', _gguf_read(f, 4))
+        (count,) = struct.unpack('<Q', _gguf_read(f, 8))
+        if count <= GGUF_MAX_ARRAY and not in_array:
+            return [_gguf_value(f, etype, True) for _ in range(count)]
+        _gguf_skip_array(f, etype, count)
+        return None
+    raise HeaderError('unknown GGUF value type %d' % vtype)
+
+
+def _gguf_skip_array(f, etype: int, count: int) -> None:
+    if etype in _GGUF_FIXED:
+        f.skip(count * _GGUF_FIXED[etype])
+        return
+    if etype == 8:
+        for _ in range(count):
+            (n,) = struct.unpack('<Q', _gguf_read(f, 8))
+            f.skip(n)
+            if f.tell() > GGUF_BUDGET:
+                raise _Budget()
+        return
+    raise HeaderError('unsupported GGUF array of type %d' % etype)
+
+
+def read_gguf(path) -> dict:
+    """{'metadata': {...}, 'tensor_count': n}. Reads key/value pairs up to a 16 MB budget (a cut-off read keeps what
+    it got), skips arrays over 64 items. Raises HeaderError."""
+    try:
+        with open(path, 'rb') as raw:
+            f = _GgufFile(raw, os.fstat(raw.fileno()).st_size)
+            if f.read(4) != b'GGUF':
+                raise HeaderError('not a GGUF file (wrong magic)')
+            (version,) = struct.unpack('<I', _gguf_read(f, 4))
+            if version not in (2, 3):
+                raise HeaderError('unsupported GGUF version %d' % version)
+            tensor_count, kv_count = struct.unpack('<QQ', _gguf_read(f, 16))
+            if kv_count > 1000000:
+                raise HeaderError('GGUF key count is not sane')
+            metadata = {}
+            try:
+                for _ in range(kv_count):
+                    if f.tell() > GGUF_BUDGET:
+                        break
+                    (klen,) = struct.unpack('<Q', _gguf_read(f, 8))
+                    if klen > 65536:
+                        raise HeaderError('GGUF key length is not sane')
+                    key = _gguf_read(f, klen).decode('utf-8', errors='replace')
+                    (vtype,) = struct.unpack('<I', _gguf_read(f, 4))
+                    value = _gguf_value(f, vtype)
+                    if value is not None and len(metadata) < META_KEY_LIMIT:
+                        metadata[key] = _trim(value) if not isinstance(value, list) else value
+            except _Budget:
+                pass
+            if f.tell() > f.size:
+                raise HeaderError('GGUF header is cut off')
+    except OSError as e:
+        raise HeaderError('cannot read the file: %s' % e)
+    except struct.error as e:
+        raise HeaderError('GGUF header is damaged: %s' % e)
+    return {'metadata': metadata, 'tensor_count': tensor_count}
+
+
+# ------------------------------------------------------------------ compact header (what the index keeps)
+
+def compact(header: dict, fmt: str) -> dict:
+    """A small form of a header for the agent's output and the index: metadata, tensor count, a few hints for
+    classify(), and a signature of the whole header (names, dtypes, shapes, metadata) for comparing copies."""
+    meta = dict(header.get('metadata') or {})
+    if fmt == 'gguf':
+        count = int(header.get('tensor_count') or 0)
+        sig = hashlib.sha1(json.dumps([meta, count], sort_keys=True, default=str).encode('utf-8')).hexdigest()
+        return {'metadata': meta, 'tensor_count': count, 'tensor_hints': {}, 'sig': sig}
+    tensors = header.get('tensors') or {}
+    names = list(tensors)
+    hints = {
+        'lora': any(m in n for n in names for m in LORA_MARKERS),
+        'encdec_only': bool(names) and all(n.startswith(('decoder.', 'encoder.', 'quant_conv', 'post_quant_conv'))
+                                           for n in names),
+        'diffusion': any(n.startswith('model.diffusion_model.') for n in names),
+    }
+    body = [[n, tensors[n].get('dtype'), tensors[n].get('shape')] for n in sorted(names)]
+    sig = hashlib.sha1(json.dumps([meta, body], default=str).encode('utf-8')).hexdigest()
+    return {'metadata': meta, 'tensor_count': len(names), 'tensor_hints': hints, 'sig': sig}
+
+
+def inspect_file(path, fmt: str, size: int = -1):
+    """(compact header or None, error text). An empty error means the file looks fine."""
+    try:
+        if size == 0:
+            return None, 'file is empty'
+        if fmt in ('safetensors', 'sft'):
+            return compact(read_safetensors(path), 'safetensors'), ''
+        if fmt == 'gguf':
+            return compact(read_gguf(path), 'gguf'), ''
+        if fmt in ('ckpt', 'pt', 'pth'):
+            with open(path, 'rb') as f:
+                head = f.read(4)
+            if not (head.startswith(b'PK') or head[:1] == b'\x80'):
+                return None, 'not a PyTorch file (unexpected first bytes)'
+        return None, ''
+    except HeaderError as e:
+        return None, str(e)
+    except OSError as e:
+        return None, 'cannot read the file: %s' % e
+
+
+# ------------------------------------------------------------------ classify
+
+def classify(rel_path: str, fmt: str, header):
+    """(kind, base_model). The ComfyUI model-type folder in rel_path decides first, then the tensor names, then GGUF
+    means llm."""
+    header = header or {}
+    meta = header.get('metadata') or {}
+    hints = header.get('tensor_hints')
+    if hints is None and header.get('tensors'):
+        hints = compact(header, 'safetensors')['tensor_hints']
+    hints = hints or {}
+
+    kind = ''
+    parts = [p.lower() for p in rel_path.replace('\\', '/').split('/')[:-1]]
+    for p in parts:
+        if p in FOLDER_KINDS:
+            kind = FOLDER_KINDS[p]
+            break
+    if not kind:
+        if hints.get('lora') or any(str(k).startswith('ss_') for k in meta):
+            kind = 'lora'
+        elif hints.get('encdec_only'):
+            kind = 'vae'
+        elif fmt == 'gguf':
+            kind = 'llm'
+        elif hints.get('diffusion'):
+            kind = 'checkpoint'
+        else:
+            kind = 'other'
+
+    base = ''
+    for key in BASE_KEYS:
+        v = meta.get(key)
+        if isinstance(v, str) and v.strip():
+            base = v.strip()
+            break
+    return kind, base
+
+
+# ------------------------------------------------------------------ walking folders
+
+BROKEN_LINK = 'the link points to a file that is missing (an unfinished download?)'
+
+
+def iter_model_files(root: str, kind: str = 'custom', on_error=None):
+    """Yield one dict per model file under root: path, size, mtime, fmt, is_link, real_path, error.
+
+    Never follows folder symlinks. Skips .git, __pycache__, node_modules, .venv*, .rulz-model-trash and (trainer
+    roots) _crops. Under an hf_cache root only snapshots/ entries are listed and blobs/ is not walked."""
+    def err(path, e):
+        if on_error:
+            on_error(path, str(e))
+
+    root = str(root)
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=lambda e: err(root, e)):
+        dirnames[:] = sorted(d for d in dirnames if not _skip_dir(d, kind))
+        if kind == 'hf_cache':
+            rel_parts = os.path.relpath(dirpath, root).replace('\\', '/').split('/')
+            if 'snapshots' not in rel_parts:
+                continue  # descend, but list nothing outside snapshots/
+        for name in sorted(filenames):
+            fmt = FORMATS.get(os.path.splitext(name)[1].lower())
+            if not fmt:
+                continue
+            path = os.path.join(dirpath, name)
+            is_link = os.path.islink(path)
+            error = ''
+            try:
+                st = os.stat(path)
+                size, mtime = st.st_size, st.st_mtime
+            except OSError as e:
+                if not is_link:
+                    err(path, e)
+                    continue
+                size, mtime, error = 0, 0.0, BROKEN_LINK
+            if fmt in SMALL_SKIPPED and size < SMALL_FILE and not error:
+                continue
+            try:
+                real = os.path.realpath(path) if is_link else path
+            except OSError:
+                real = path
+            yield {'path': path, 'size': size, 'mtime': mtime, 'fmt': fmt, 'is_link': is_link,
+                   'real_path': real, 'error': error}
+
+
+def _skip_dir(name: str, kind: str) -> bool:
+    if name in SKIP_DIRS or name.startswith('.venv'):
+        return True
+    if kind == 'trainer' and name == '_crops':
+        return True
+    if kind == 'hf_cache' and name == 'blobs':
+        return True
+    return False
