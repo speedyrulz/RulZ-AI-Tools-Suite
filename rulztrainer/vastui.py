@@ -471,6 +471,75 @@ def upload_seconds(nbytes, mbps=ASSUMED_UPLOAD_MBPS) -> float | None:
     return b * 8 / (m * 1e6)
 
 
+def _hfzip():
+    """The Hugging Face zip dataset module (rulztrainer.hfzip), looked up when used."""
+    return importlib.import_module("rulztrainer.hfzip")
+
+
+def hf_config_paths(config: dict) -> list[str]:
+    """The dataset-like folders a run's config names: its datasets (or dataset_dir) and the regularisation folder."""
+    config = config or {}
+    paths = []
+    for d in config.get("datasets") or []:
+        paths.append(str(d.get("path") if isinstance(d, dict) else d or "").strip())
+    if not config.get("datasets"):
+        paths.append(str(config.get("dataset_dir") or "").strip())
+    paths.append(str(config.get("reg_dir") or "").strip())
+    return [p for p in paths if p]
+
+
+def refresh_hf_zips(config: dict) -> list[str]:
+    """Ask Hugging Face again about every dataset of the run that is a saved zip source (so a zip replaced there is
+    sent as the new one). Blocking: call it in run.io_bound. Returns the warnings of the ones it could not check;
+    those go on with the last checked version."""
+    try:
+        hz = _hfzip()
+    except Exception:  # noqa: BLE001  (no module: every dataset goes the old way)
+        return []
+    notes, seen = [], set()
+    for path in hf_config_paths(config):
+        try:
+            src = hz.source_for_path(path)
+        except Exception:  # noqa: BLE001
+            continue
+        if not src or src.get("name") in seen:
+            continue
+        seen.add(src["name"])
+        try:
+            hz.refresh_source(src["name"])
+        except Exception as e:  # noqa: BLE001  (ValueError: Hugging Face could not be asked)
+            why = hz.scrub(e if isinstance(e, ValueError) else f"{type(e).__name__}: {e}")
+            notes.append(f"could not check {src['name']} on Hugging Face: {why}; the last checked version is sent")
+    return notes
+
+
+def is_hf_zip(d: dict) -> bool:
+    """A planned dataset the instance downloads itself from Hugging Face (nothing uploads from this PC)."""
+    return (d or {}).get("kind") == "hf_zip"
+
+
+def dataset_upload_bytes(datasets) -> int:
+    """Bytes of the planned datasets that go up from this PC: a Hugging Face zip dataset sends none."""
+    return sum(int(num(d.get("bytes")) or 0) for d in datasets or [] if not is_hf_zip(d))
+
+
+def dataset_disk_bytes(datasets) -> int:
+    """Disk the planned datasets need on the instance: an uploaded folder its bytes, a Hugging Face zip dataset twice
+    its size (the zip and the unpacked copy exist at once)."""
+    return sum(int(num(d.get("bytes")) or 0) * (2 if is_hf_zip(d) else 1) for d in datasets or [])
+
+
+def dataset_line(d: dict) -> str:
+    """One planned dataset's line in the send dialog."""
+    if is_hf_zip(d):
+        repo = (d.get("source") or {}).get("repo_id") or "?"
+        return (f"{d.get('name')} · from Hugging Face ({repo}) · {size_text(d.get('bytes'))} zip · "
+                "the instance downloads it, nothing uploads from this PC")
+    files = d.get("files")
+    count = len(files) if isinstance(files, list) else files
+    return f"{d.get('name')} · {count} file{'s' if count != 1 else ''} · {size_text(d.get('bytes'))}"
+
+
 def upload_text(nbytes, mbps=ASSUMED_UPLOAD_MBPS) -> str:
     s = upload_seconds(nbytes, mbps)
     if s is None:
@@ -2371,6 +2440,7 @@ class SendDialog:
             if self.warnings:
                 self.kit.hint("These do not stop the send; the run is not started on this PC's GPUs.")
             self.blocker_box = ui.column().classes("w-full gap-1")
+            self.hf_box = ui.column().classes("w-full gap-1")  # zip datasets Hugging Face could not be asked about
             # 1. where
             self.section("1. Where to run", "cloud")
             self.where_box = ui.column().classes("w-full gap-2")
@@ -2424,6 +2494,9 @@ class SendDialog:
         if manager is None or market is None:
             self.error.text = "Sending is not available in this install."
             self.error.visible = True
+            return
+        await self.check_zips()
+        if not self.live():
             return
         results = await asyncio.gather(
             run.io_bound(functools.partial(manager.preview, self.config, self.root, 1)),
@@ -2500,9 +2573,24 @@ class SendDialog:
         self.paint_after()
         self.refresh()
 
+    async def check_zips(self) -> None:
+        """Before a plan is built: a zip dataset replaced on Hugging Face is picked up (a warning for any it could
+        not ask about)."""
+        try:
+            notes = await run.io_bound(refresh_hf_zips, self.config)
+        except Exception:  # noqa: BLE001  (the last checked versions stand)
+            notes = []
+        if not self.live():
+            return
+        self.hf_box.clear()
+        with self.hf_box:
+            for note in notes:
+                ui.label(note).classes("rz-banner warning")
+
     async def replan(self, gpus: int) -> None:
         """The settings that change for the instance (the device names, multi-GPU) depend on its GPU count."""
         manager = await self.vast.manager()
+        await self.check_zips()
         try:
             plan = await run.io_bound(functools.partial(manager.preview, self.config, self.root, gpus))
         except Exception:  # noqa: BLE001  (the first plan stands)
@@ -2520,7 +2608,7 @@ class SendDialog:
         if not self.vast.guard_local():
             return
         uploads = sum(e["bytes"] for e in (self.plan.files if self.plan else [])) + \
-            sum(d["bytes"] for d in (self.plan.datasets if self.plan else []))
+            dataset_disk_bytes(self.plan.datasets if self.plan else [])
         chosen: dict = {}
         with ui.dialog().props("maximized persistent") as mdlg, ui.card().classes("w-full gap-3 rz-vast-max"):
             with ui.row().classes("w-full items-center gap-2 no-wrap"):
@@ -2566,10 +2654,7 @@ class SendDialog:
             if plan.datasets:
                 ui.label("Datasets").classes("rz-setting-title")
                 for d in plan.datasets:
-                    files = d.get("files")
-                    count = len(files) if isinstance(files, list) else files
-                    ui.label(f"{d.get('name')} · {count} file{'s' if count != 1 else ''} · "
-                             f"{size_text(d.get('bytes'))}").classes("rz-hint")
+                    ui.label(dataset_line(d)).classes("rz-hint")
             if plan.files:
                 ui.label("Model files that are only on this PC").classes("rz-setting-title")
                 self.kit.hint("Choose for each: upload it to the instance, send it through your own Hugging Face "
@@ -2824,7 +2909,7 @@ class SendDialog:
         if self.bucket_box.visible and not self.bucket_info["loaded"]:
             background_tasks.create(self.load_bucket_info(), name="vast bucket info")
         if self.plan is not None:
-            up = sum(d["bytes"] for d in self.plan.datasets) + sum(
+            up = dataset_upload_bytes(self.plan.datasets) + sum(
                 e["bytes"] for e in self.plan.files if self.picks.get(e["path"]) in ("upload", "bucket"))
             mbps = ASSUMED_UPLOAD_MBPS
             if self.target and self.target["kind"] == "rent":
