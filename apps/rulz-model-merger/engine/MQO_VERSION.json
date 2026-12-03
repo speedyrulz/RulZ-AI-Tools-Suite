@@ -1,6 +1,6 @@
 {
   "source": "Model Quantization Optimizer",
-  "commit": "c3f2f8d77c89f66f4b6fa398a9ba6ddb4f82e327",
+  "commit": "c0d78cd69d1ffc013ea3e929ba1a0f35fe7fc6c0",
   "version": "0.1.0",
   "files": {
     "mqo/__init__.py": "2ae3005a230c23c141f42a5cf6a7835d9a41c293cf6570ded098f589278e790b",

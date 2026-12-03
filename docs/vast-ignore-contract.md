@@ -118,8 +118,9 @@ follows it: manual search, Fleet, races, queues, automatic picks, re-finding an 
 
 ## Automatic picks
 
-Wherever an app picks an offer without the user choosing a row (Fleet, races, queues, Model Merger's engine,
-Captioner's automatic pick, any "cheapest offer" choice):
+Wherever an app picks an offer without the user choosing a row. Today only Model Merger's engine does; Fleet, races
+and queues work on instances you already rent. Every app keeps a tested helper for this rule so a future automatic
+pick uses it:
 
 1. Take the candidates exactly as the app does today (after its filters and fit checks, ignored machines removed),
    and find the one it would pick today (normally the cheapest by total $/hour). Call its price `base`.

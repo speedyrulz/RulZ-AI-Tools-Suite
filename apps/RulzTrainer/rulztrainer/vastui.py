@@ -192,8 +192,8 @@ def sentence(e: BaseException, fallback: str = "That did not work.") -> str:
 
 NOTE_LIMIT = 200
 MACHINES_SHARED = ("These lists are shared by all RulZ apps that rent on vast.ai: a machine marked here is marked in "
-                   "all of them. Favorites are listed first in a search, and an automatic pick takes a favorite up to "
-                   "15% dearer than its normal choice. Offers from an ignored machine are left out of every search. "
+                   "all of them. Favorites are listed first in a search (Model Merger, which picks a machine by itself, "
+                   "takes a favorite up to 15% dearer). Offers from an ignored machine are left out of every search. "
                    "An entry stays until you remove it; a machine is a favorite or ignored, never both.")
 APP_NAMES = {"rulz-trainer": "RulZ AI Trainer", "music-trainer": "RulZ Music Trainer",
              "training-captioner": "Training Captioner", "model-merger": "Model Merger", "llm-suite": "LLM Suite"}

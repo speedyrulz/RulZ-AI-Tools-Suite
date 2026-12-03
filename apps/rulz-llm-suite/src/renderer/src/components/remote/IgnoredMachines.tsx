@@ -75,7 +75,7 @@ function MarkDialog({
       title={fav ? 'Favorite this machine?' : 'Ignore this machine?'}
       description={
         fav
-          ? `Machine ${machineId}${gpu ? ` (${gpu})` : ''} is listed first in every RulZ app's vast.ai search, and automatic picks prefer it when it costs at most 15% more.`
+          ? `Machine ${machineId}${gpu ? ` (${gpu})` : ''} is listed first in every RulZ app's vast.ai search, and Model Merger, which picks a machine by itself, prefers it when it costs at most 15% more.`
           : `Machine ${machineId}${gpu ? ` (${gpu})` : ''} is hidden from every RulZ app's vast.ai search until you un-ignore it. A running instance on it is not stopped.`
       }
       footer={
