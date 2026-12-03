@@ -754,14 +754,17 @@ def fetch_from_repo(remote, source: dict, dest: str, *, token: str | None = None
 
 
 def unzip_on_instance(remote, zip_rel: str, name: str, mark: str, password: str | None, *, progress=None,
-                      cancel=None, sleep=time.sleep, poll: float = 5.0, restarts: int = 3) -> dict:
+                      cancel=None, sleep=time.sleep, poll: float = 5.0, restarts: int = 3, note=None) -> dict:
     """The instance unpacks models/sent/<..>/<zip> into datasets/<name> (`dataset-unzip`, detached, its password in
     the sent config on ssh stdin: never on a command line or on disk) and writes the mark there; `unzip-state` is
-    polled. An unzip that was interrupted (the instance restarted) is started again. progress(bytes, total). Returns
+    polled. An unzip that was interrupted (the instance restarted) is started again. progress(bytes, total).
+    note(text): the instance's own word on the unpacking while it runs (an old ZipCrypto zip that Python decrypts at
+    about 1 MB/s says so, with an estimate), called when it changes. Returns
     the final state. FilesError: kind "password" (wrong password: asking again will not help), "remote" (a bad zip, no
     disk, a refusal), "ssh", "cancelled". The password is dropped here once it was handed over."""
     check_dest(zip_rel)
     retry = _Retry(sleep, cancel)
+    told = ""
     for _ in range(restarts + 1):
         config = json.dumps({"password": password or "", "mark": mark}).encode("utf-8")
         _, state = retry.ask(remote, "dataset-unzip", "--zip", zip_rel, "--name", name, config=config)
@@ -780,6 +783,10 @@ def unzip_on_instance(remote, zip_rel: str, name: str, mark: str, password: str 
                 raise FilesError(scrub(state.get("error") or "Unpacking the zip on the instance failed."), kind)
             if st in ("interrupted", "none"):
                 break
+            said = scrub(state.get("note") or "")[:300] if isinstance(state.get("note"), str) else ""
+            if note and said != told:
+                told = said
+                note(said)
             if progress:
                 progress(int(state.get("done") or 0), int(state.get("size") or 0))
             sleep(poll)

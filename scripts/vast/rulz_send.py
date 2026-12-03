@@ -1545,15 +1545,21 @@ class SendManager:
             self._progress(sid, f"{name}: the instance downloads the zip from Hugging Face",
                            (base + min(d, size) * 0.5) / total)
 
+        said = [""]  # the instance's note: an old ZipCrypto zip that Python decrypts says how slow that is
+
         def unpacking(d, t):
-            self._progress(sid, f"{name}: unpacking on the instance", (base + size * 0.5 + size * 0.5 * (
-                min(d, t) / t if t else 0)) / total)
+            text = f"{name}: {said[0]}" if said[0] else f"{name}: unpacking on the instance"
+            self._progress(sid, text, (base + size * 0.5 + size * 0.5 * (min(d, t) / t if t else 0)) / total)
+
+        def noted(text):
+            said[0] = text
+            self._note(sid, f"{name}: {text}" if text else f"{name}: unpacking on the instance")
 
         self.files.fetch_from_repo(remote_, src, dest, progress=fetching, cancel=cancel, sleep=self.sleep)
         password = zip_password(src)
         try:
             self.files.unzip_on_instance(remote_, dest, final, mark, password, progress=unpacking, cancel=cancel,
-                                         sleep=self.sleep)
+                                         sleep=self.sleep, note=noted)
         finally:
             password = None
 

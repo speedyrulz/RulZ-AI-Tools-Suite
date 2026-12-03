@@ -1016,5 +1016,17 @@ def test_the_unzip_on_the_instance_gets_its_password_only_on_stdin_and_a_wrong_o
     assert e.value.kind == "remote"
 
 
+
+def test_the_instances_slow_note_reaches_the_pc_once_per_change():
+    slow = "old ZipCrypto encryption, unpacking runs at about 1 MB/s (about 17 min for 1.0 GB)"
+    remote = ScriptedRemote([{"state": "running", "done": 1, "size": 10},
+                             {"state": "running", "done": 2, "size": 10, "note": slow},
+                             {"state": "running", "done": 3, "size": 10, "note": slow},
+                             {"state": "done", "size": 10, "note": slow}])
+    notes = []
+    files.unzip_on_instance(remote, f"models/sent/{ZSHA[:12]}/a.zip", "anna", "hfzip:" + ZSHA, "pw",
+                            sleep=Sleeps(), note=notes.append)
+    assert notes == [slow]
+
 def test_the_new_agent_commands_are_known_to_remote_and_short():
     assert {"dataset-unzip", "unzip-state"} <= rr.AGENT_COMMANDS & rr.SHORT_COMMANDS

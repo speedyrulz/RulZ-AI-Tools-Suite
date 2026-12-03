@@ -67,8 +67,9 @@ def _zipcrypto(data: bytes, pwd: bytes, check: int) -> bytes:
     return bytes(out)
 
 
-def zipcrypto_zip(path, files, password, deflate=True):
-    """files: [(name, bytes)] -> a ZipCrypto zip written by hand."""
+def zipcrypto_zip(path, files, password, deflate=True, attr=0):
+    """files: [(name, bytes)] -> a ZipCrypto zip written by hand. attr: each entry's external attributes (1: the
+    MS-DOS read-only flag)."""
     pwd = password.encode()
     with open(path, "wb") as f:
         central = []
@@ -88,7 +89,7 @@ def zipcrypto_zip(path, files, password, deflate=True):
         cd = f.tell()
         for nb, method, crc, csize, usize, off in central:
             f.write(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 1, method, 0, 0x21, crc, csize, usize,
-                                len(nb), 0, 0, 0, 0, 0, off) + nb)
+                                len(nb), 0, 0, 0, 0, attr, off) + nb)
         end = f.tell()
         f.write(struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(central), len(central), end - cd, cd, 0))
     return Path(path)
@@ -525,8 +526,7 @@ def test_the_unzip_child_fails_cleanly_on_a_wrong_password_and_keeps_the_zip(tmp
     rel, mark = arrived(inst, zipcrypto_zip(tmp_path / "z.zip", IMAGES, "secret"))
     (inst / "output" / "_fetch").mkdir(parents=True, exist_ok=True)
     child = agent_unzip()
-    # child.shutil is the real shutil module: patch it for this test only
-    monkeypatch.setattr(child.shutil, "which", lambda name: None)  # the Python path (a real unzip is tested below where there is one)
+    monkeypatch.setattr(child, "fast_unzipper", lambda pw: None)  # the Python path (the system unzips are tested below)
     job = {"zip": rel, "record": str(agent.sent_record_path(rel)), "datasets": "datasets", "name": "anna",
            "password": "nope", "mark": mark, "state": str(inst / "output" / "_fetch" / "u.json")}
     assert child.run(job) == "failed"
@@ -544,19 +544,54 @@ def test_a_running_unzip_counts_as_arriving_for_the_watchdog(tmp_path, inst):
     assert watch.fetching(inst / "output" / "_fetch", time.time())
 
 
-@pytest.mark.skipif(not (hasattr(os, "fork") and __import__("shutil").which("unzip")), reason="needs Linux and unzip")
-def test_a_real_system_unzip_takes_the_password_through_the_terminal(tmp_path):
-    child = agent_unzip()
-    child.STALL = 20.0
-    z = zipcrypto_zip(tmp_path / "z.zip", IMAGES, "secret")
+HAS_UNZIP = hasattr(os, "fork") and bool(__import__("shutil").which("unzip"))
+HAS_7Z = os.name == "nt" and hfzip.fast_unzipper("secret") is not None
+if os.environ.get("RULZ_REQUIRE_REAL_UNZIP") and not HAS_UNZIP:  # the Linux CI job: this route must really run
+    raise RuntimeError("RULZ_REQUIRE_REAL_UNZIP is set but there is no fork + unzip here")
+
+
+def unzip_copies():
+    return [hfzip, agent_unzip()]
+
+
+def counting_python(monkeypatch, module):
     used = []
-    real = child.extract_zip
-    child.extract_zip = lambda *a, **k: (used.append(1), real(*a, **k))[1]
-    out = child.unpack(str(z), str(tmp_path / "out"), "secret")
-    assert out["files"] == 3 and used == [] and (tmp_path / "out" / "sub" / "2.png").is_file()
+    real = module.extract_zip
+    monkeypatch.setattr(module, "extract_zip", lambda *a, **k: (used.append(1), real(*a, **k))[1])
+    return used
+
+
+@pytest.mark.skipif(not (HAS_UNZIP or HAS_7Z), reason="needs Linux and unzip, or Windows and 7-Zip")
+@pytest.mark.parametrize("which", ["hfzip", "agent"])
+def test_a_real_system_unzip_takes_the_password_without_a_command_line(tmp_path, monkeypatch, which):
+    child = hfzip if which == "hfzip" else agent_unzip()
+    monkeypatch.setattr(child, "STALL", 20.0)
+    z = zipcrypto_zip(tmp_path / "z.zip.part", IMAGES, "secret")  # fetch_here's download keeps this name
+    used = counting_python(monkeypatch, child)
+    started = []
+    real_popen = child.subprocess.Popen
+    monkeypatch.setattr(child.subprocess, "Popen", lambda args, *a, **k: (started.append(list(args)),
+                                                                          real_popen(args, *a, **k))[1])
+    slow = []
+    out = child.unpack(str(z), str(tmp_path / "out"), "secret", slow=slow.append)
+    assert out["files"] == 3 and used == [] and slow == [] and (tmp_path / "out" / "sub" / "2.png").is_file()
+    assert (tmp_path / "out" / "1.png").read_bytes() == IMAGES[0][1]
+    assert not (tmp_path / "out.raw").exists()
+    assert all("secret" not in " ".join(a) for a in started)  # 7-Zip: the password went to its standard input
     with pytest.raises(ValueError) as e:
         child.unpack(str(z), str(tmp_path / "out2"), "nope")
     assert e.value.kind == "password" and not (tmp_path / "out2").exists() and not (tmp_path / "out2.raw").exists()
+
+
+@pytest.mark.skipif(not (HAS_UNZIP or HAS_7Z), reason="needs Linux and unzip, or Windows and 7-Zip")
+def test_a_cancel_stops_the_system_unzip_and_leaves_nothing(tmp_path):
+    for i, child in enumerate(unzip_copies()):
+        z = zipcrypto_zip(tmp_path / f"z{i}.zip", IMAGES, "secret")
+        tool = child.fast_unzipper("secret")
+        with pytest.raises(ValueError) as e:
+            tool[0](str(z), str(tmp_path / f"out{i}"), "secret", None, tool[1], cancel=lambda: True)
+        assert e.value.kind == "cancelled"
+        assert not (tmp_path / f"out{i}").exists() and not (tmp_path / f"out{i}.raw").exists()
 
 
 def test_a_redirect_on_the_cdn_is_followed_and_checked(tmp_path, home, monkeypatch):
@@ -670,3 +705,151 @@ def test_the_system_unzip_route_counts_what_unzip_writes_macosx_included(tmp_pat
         child.system_unzip(str(z), str(tmp_path / "out"), "secret")
     assert not (tmp_path / "out").exists() and not (tmp_path / "out.raw").exists()
     assert child.extract_zip(str(z), str(tmp_path / "out"))["files"] == 3
+
+
+# ---------------------------------------------------------------- ZipCrypto speed, AES and pyzipper
+
+@needs_pyzipper
+def test_zip_encryption_reads_the_headers(tmp_path):
+    assert hfzip.zip_encryption(zipcrypto_zip(tmp_path / "c.zip", IMAGES, "pw")) == "zipcrypto"
+    assert hfzip.zip_encryption(aes_zip(tmp_path / "a.zip", IMAGES, "pw")) == "aes"
+    assert hfzip.zip_encryption(plain_zip(tmp_path / "p.zip", IMAGES)) == "none"
+    (tmp_path / "bad.zip").write_bytes(b"not a zip")
+    with pytest.raises(ValueError):
+        hfzip.zip_encryption(tmp_path / "bad.zip")
+
+
+def test_the_slow_text_estimates_the_time():
+    text = hfzip.slow_text(10_000_000_000)
+    assert text.startswith("old ZipCrypto encryption, unpacking runs at about 1 MB/s (about 2 h 50 min for 10.0 GB)")
+    assert "AES-256 zips unpack about 40x faster" in text
+    assert "(about 17 min for 1.0 GB)" in hfzip.slow_text(1_000_000_000)
+    assert "under a minute" in hfzip.slow_text(1000)
+
+
+@needs_pyzipper
+def test_python_decrypting_zipcrypto_says_how_slow_and_only_then(tmp_path, monkeypatch):
+    for child in unzip_copies():
+        monkeypatch.setattr(child, "fast_unzipper", lambda pw: None)  # Windows without 7-Zip, or no unzip
+        for i, (make, want) in enumerate(((lambda p: zipcrypto_zip(p, IMAGES, "secret"), 1),
+                                          (lambda p: aes_zip(p, IMAGES, "secret"), 0))):
+            slow = []
+            out = tmp_path / f"{child.__name__}-{i}"
+            child.unpack(str(make(tmp_path / f"{child.__name__}-{i}.zip")), str(out), "secret", slow=slow.append)
+            assert len(slow) == want and (out / "1.png").is_file()
+            if want:
+                assert "old ZipCrypto encryption" in slow[0] and "about 1 MB/s" in slow[0]
+
+
+def test_a_failing_system_unzip_falls_back_to_python_with_the_slow_note(tmp_path, monkeypatch):
+    for child in unzip_copies():
+        def broken(*a, **k):
+            raise child.Fallback()
+        monkeypatch.setattr(child, "fast_unzipper", lambda pw, f=broken: (f, "x"))
+        slow = []
+        out = tmp_path / child.__name__
+        child.unpack(str(zipcrypto_zip(tmp_path / f"{child.__name__}.zip", IMAGES, "secret")), str(out), "secret",
+                     slow=slow.append)
+        assert len(slow) == 1 and (out / "sub" / "2.png").is_file()
+
+
+def test_7zip_is_used_on_windows_only_for_an_ascii_password(monkeypatch):
+    monkeypatch.setattr(hfzip, "SEVEN_ZIP_PLACES", ())  # (7-Zip's own folder comes first where it is installed)
+    monkeypatch.setattr(hfzip.os, "name", "nt")
+    monkeypatch.delattr(hfzip.os, "fork", raising=False)
+    monkeypatch.setattr(hfzip.shutil, "which", lambda n: r"C:\7z\7z.exe" if n == "7z" else None)
+    assert hfzip.fast_unzipper("secret") == (hfzip.seven_zip_unzip, r"C:\7z\7z.exe")
+    assert hfzip.fast_unzipper("geheim\u00e4") is None and hfzip.fast_unzipper("") is None
+
+
+def test_fetch_here_shows_the_slow_note_when_python_decrypts_zipcrypto(tmp_path, home, monkeypatch):
+    monkeypatch.setattr(hfzip, "OPENER", hub_with(tmp_path))
+    monkeypatch.setattr(hfzip, "fast_unzipper", lambda pw: None)
+    hfzip.add_source(LINK, "anna", "secret", root=home)
+    seen = []
+    hfzip.fetch_here("anna", root=home, progress=lambda t, f: seen.append(t))
+    assert any(t.startswith("anna: old ZipCrypto encryption, unpacking runs at about 1 MB/s") for t in seen)
+    assert all("secret" not in t for t in seen)
+
+
+class _NoPyzipper:
+    """A meta path finder that makes `import pyzipper` fail, as on an install that predates it."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "pyzipper" or name.startswith("pyzipper."):
+            raise ModuleNotFoundError("No module named 'pyzipper'")
+        return None
+
+
+def test_ensure_pyzipper_installs_it_once_with_this_python_or_says_what_to_run(monkeypatch):
+    blocker = _NoPyzipper()
+    monkeypatch.setattr(sys, "meta_path", [blocker] + sys.meta_path)
+    monkeypatch.delitem(sys.modules, "pyzipper", raising=False)
+    runs = []
+    monkeypatch.setattr(hfzip.subprocess, "run", lambda args, **k: runs.append(args))  # never a real pip here
+    with pytest.raises(ValueError) as e:
+        hfzip.ensure_pyzipper()
+    assert runs == [[sys.executable, "-m", "pip", "install", "-q", "pyzipper"]]
+    assert "pip install pyzipper" in str(e.value) and "install.bat" in str(e.value)
+    if pyzipper is not None:  # the install worked: the import goes through afterwards
+        def installs(args, **k):
+            runs.append(args)
+            sys.meta_path.remove(blocker)
+        monkeypatch.setattr(hfzip.subprocess, "run", installs)
+        seen = []
+        hfzip.ensure_pyzipper(lambda t, f: seen.append(t))
+        assert len(runs) == 2 and any("installing pyzipper" in t for t in seen)
+        hfzip.ensure_pyzipper()
+        assert len(runs) == 2  # there now: pip is not run again
+
+
+@needs_pyzipper
+def test_fetch_here_of_an_aes_zip_without_pyzipper_fails_clearly(tmp_path, home, monkeypatch):
+    z = aes_zip(tmp_path / "anna.zip", IMAGES, "secret")
+    monkeypatch.setattr(hfzip, "OPENER", FakeHub({"anna.zip": z.read_bytes()}))
+    hfzip.add_source(LINK, "anna", "secret", root=home)
+    monkeypatch.setattr(sys, "meta_path", [_NoPyzipper()] + sys.meta_path)
+    monkeypatch.delitem(sys.modules, "pyzipper", raising=False)
+    monkeypatch.setattr(hfzip.subprocess, "run", lambda args, **k: None)
+    with pytest.raises(ValueError, match="pyzipper"):
+        hfzip.fetch_here("anna", root=home)
+    assert not (home / "anna").exists()
+
+
+def test_the_instance_state_carries_the_slow_note(tmp_path, inst, monkeypatch):
+    rel, mark = arrived(inst, zipcrypto_zip(tmp_path / "z.zip", IMAGES, "secret"))
+    (inst / "output" / "_fetch").mkdir(parents=True, exist_ok=True)
+    child = agent_unzip()
+    monkeypatch.setattr(child, "fast_unzipper", lambda pw: None)
+    state_path, _ = agent.unzip_paths("anna")
+    job = {"zip": rel, "record": str(agent.sent_record_path(rel)), "datasets": "datasets", "name": "anna",
+           "password": "secret", "mark": mark, "state": str(state_path)}
+    assert child.run(job) == "done"
+    state = agent.unzip_status("anna")
+    assert state["state"] == "done" and "old ZipCrypto encryption" in state["note"]
+
+
+@pytest.mark.skipif(not (HAS_UNZIP or HAS_7Z), reason="needs Linux and unzip, or Windows and 7-Zip")
+def test_files_the_zip_marks_read_only_come_out_writable_and_a_failure_leaves_nothing(tmp_path, monkeypatch):
+    for i, child in enumerate(unzip_copies()):
+        z = zipcrypto_zip(tmp_path / f"z{i}.zip", IMAGES, "secret", attr=1)
+        used = counting_python(monkeypatch, child)
+        out = tmp_path / f"out{i}"
+        child.unpack(str(z), str(out), "secret")
+        assert used == [] and not (tmp_path / f"out{i}.raw").exists()
+        (out / "1.png").write_bytes(b"edited")  # writable, like Python's route leaves it
+        __import__("shutil").rmtree(out)
+        tool = child.fast_unzipper("secret")
+        seen = []
+
+        def refuse(rows, raw, *rest, seen=seen):  # a failure once the read-only files are in .raw: both folders go
+            seen.append(sorted(p.name for p in Path(raw).rglob("*.png")))
+            if os.name == "nt":  # 7-Zip gave them the zip's read-only flag
+                assert all(not (p.stat().st_mode & 0o200) for p in Path(raw).rglob("*.png"))
+            raise child.Fallback()
+
+        monkeypatch.setattr(child, "_system_place", refuse)
+        with pytest.raises(child.Fallback):
+            tool[0](str(z), str(tmp_path / f"bad{i}"), "secret", None, tool[1])
+        assert seen == [["1.png", "2.png"]]
+        assert not (tmp_path / f"bad{i}").exists() and not (tmp_path / f"bad{i}.raw").exists()
