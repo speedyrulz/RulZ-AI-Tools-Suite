@@ -19,6 +19,16 @@ def test_config_defaults_and_unknown_keys():
         config.from_dict({"output_dir": "x", "model": {"path": "m", "base_format": "fp8"}, "data": {"sources": ["a"]}})
 
 
+def test_run_name_is_a_plain_file_name():
+    from rulzllm import config
+
+    base = {"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a"]}}
+    assert config.from_dict({**base, "name": "re-qwen3_8b.v2"}).name == "re-qwen3_8b.v2"
+    for bad in ("../evil", "a/b", "a\\b", "C:x", "/abs", "a..b", "", ".hidden", "x" * 65):
+        with pytest.raises(config.ConfigError, match="name must be"):
+            config.from_dict({**base, "name": bad})
+
+
 def test_training_hash_ignores_output_settings():
     from rulzllm import config
 

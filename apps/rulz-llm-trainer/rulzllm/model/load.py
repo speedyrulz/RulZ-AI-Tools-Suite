@@ -175,11 +175,13 @@ def model_info(model: nn.Module, *, model_type: str, base_format: str, prepared_
 
 # ------------------------------------------------------------------------------------------------------- load
 def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.dtype = torch.bfloat16,
-         min_dim: int = MIN_DIM) -> Loaded:
+         min_dim: int = MIN_DIM, source: Source | None = None) -> Loaded:
     """The frozen base on `device` (eval mode), its tokenizer and ModelInfo (see the module docstring).
 
     `dtype` (bf16 for training; fp32 for exact CPU tests) and `min_dim` (the smallest Linear side that is quantized,
-    RulZ AI Trainer's 1024; tests lower it) are keyword-only extras beyond the contract."""
+    RulZ AI Trainer's 1024; tests lower it) are keyword-only extras beyond the contract. `source`: model.path already
+    resolved (resolve_source, by the trainer once per run): a hub repo's snapshot of one commit, whose metadata,
+    prepared base and weights (fetched by that commit) are the ones loaded; None resolves it here."""
     from transformers import AutoConfig, AutoTokenizer
 
     log = log or _log
@@ -187,7 +189,7 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
     base_format = cfg_model.base_format
     fmt = quant_format(base_format)
     revision = getattr(cfg_model, "revision", None)
-    src = resolve_source(cfg_model.path, weights=False, revision=revision)
+    src = source if source is not None else resolve_source(cfg_model.path, weights=False, revision=revision)
     if revision and not src.is_hub:
         log.warning("model.revision %s is ignored: %s is a local folder, not a Hugging Face repo", revision, src.path)
     elif src.is_hub:

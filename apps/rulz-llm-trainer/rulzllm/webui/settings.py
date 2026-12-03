@@ -48,7 +48,8 @@ class Settings:
         if self.llama_cpp_dir.strip():
             return str(Path(self.llama_cpp_dir).expanduser())
         local = app_dir() / "llama.cpp"
-        return str(local) if local.is_dir() else None
+        ok = all((local / name).is_file() for name in ("convert_lora_to_gguf.py", "convert_hf_to_gguf.py"))
+        return str(local) if ok else None  # a folder without the converter scripts (a failed clone) is not used
 
 
 _lock = threading.Lock()

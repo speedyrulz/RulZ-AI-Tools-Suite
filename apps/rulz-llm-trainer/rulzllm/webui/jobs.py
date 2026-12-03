@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Sequence
@@ -45,7 +46,6 @@ except ImportError:  # pragma: no cover
 
 JOB_FILE = ".webui_job.json"
 LOCK_FILE = ".webui_job.lock"  # one start lock for the three GPU jobs (training, fit check, export)
-LOCK_GRACE = 30.0  # seconds a lock file without a readable process id is trusted (its writer is between two calls)
 CONFIG_FILE = "config.yaml"
 LOG_FILE = "train.log"  # written by the trainer itself (its own file handler)
 CONSOLE_FILE = "console.log"  # the process's stdout and stderr, kept apart from train.log: two writers on one file garble it
@@ -121,10 +121,16 @@ def export_dir(job_dir: str | Path, step: int, stamp: str | None = None) -> Path
 
 def read_json(path: str | Path) -> dict | None:
     """A JSON object from a file, or None when it is missing, half-written or not an object."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return None
+    for attempt in range(8):
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            break
+        except PermissionError:  # on Windows the file is briefly locked while it is replaced: look again
+            if attempt == 7:
+                return None
+            time.sleep(0.01)
+        except (OSError, ValueError):
+            return None
     return data if isinstance(data, dict) else None
 
 
@@ -356,7 +362,9 @@ def export_command(run_dir: str | Path, step: int, out_dir: str | Path, check: b
 # ----------------------------------------------------------------------------------------------------------------
 
 def process_alive(pid: int, create_time: float | None = None) -> bool:
-    """Whether process `pid` exists and, when `create_time` is given, is the process created at that time."""
+    """Whether process `pid` exists and, when `create_time` is given, is the process created at that time. A process
+    whose create time cannot be read (access denied: a pid reused by an elevated or system process) is not ours: False.
+    A trainer this WebUI started runs as the same user, so it can always be read."""
     if not isinstance(pid, int) or pid <= 0:
         return False
     if psutil is not None:
@@ -367,10 +375,8 @@ def process_alive(pid: int, create_time: float | None = None) -> bool:
             if create_time is not None and abs(proc.create_time() - create_time) > 2.0:
                 return False
             return proc.is_running()
-        except psutil.NoSuchProcess:
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
             return False
-        except psutil.AccessDenied:
-            return True
     if sys.platform == "win32":  # pragma: no cover - psutil is a requirement
         import ctypes
 
@@ -411,10 +417,90 @@ def _popen(cmd: Sequence[str], cwd: Path, log, extra_env: dict | None = None) ->
 
 
 def _write_record(path: Path, rec: dict) -> None:
+    """Write a job record atomically: a temp file of its own (two writers never share one), then os.replace, retried
+    a few times because on Windows a reader (or a virus scanner) can briefly hold the target."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
+        for attempt in range(15):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 14:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a child and everything it started (best effort)."""
+    victims = []
+    if psutil is not None:
+        try:
+            victims = psutil.Process(proc.pid).children(recursive=True)
+        except psutil.Error:
+            victims = []
+    for v in victims:
+        try:
+            v.kill()
+        except psutil.Error:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class _OsLock:
+    """An exclusive lock the operating system holds for as long as this object's file handle is open: msvcrt.locking
+    on Windows, fcntl.flock elsewhere, on a lock file that is never deleted. A process that dies releases it, so there
+    is no stale lock to take over. `acquire` raises OSError at once when someone else holds it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.fd = path, None
+
+    def acquire(self) -> None:
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR)
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise
+        self.fd = fd
+
+    def release(self) -> None:
+        if self.fd is None:
+            return
+        fd, self.fd = self.fd, None
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)  # on POSIX, closing releases the flock
 
 
 class JobManager:
@@ -459,10 +545,14 @@ class JobManager:
             if self._proc is not None:
                 if self._proc.poll() is None:
                     return True
-                self._proc = None
-                return False
+                self._proc = None  # ours has ended; the record may name another WebUI's job: look at it
         rec = self.record()
-        return bool(rec) and "exit_code" not in rec and process_alive(rec.get("pid"), rec.get("create_time"))
+        if not rec or "exit_code" in rec:
+            return False
+        create_time = rec.get("create_time")
+        if not isinstance(create_time, (int, float)):  # a record with no create time cannot be told from a reused pid
+            return False
+        return process_alive(rec.get("pid"), create_time)
 
     def last_exit(self) -> dict | None:
         """`{"job_dir", "exit_code", "mode"}` of the last job when this WebUI saw it end with its process still known
@@ -474,42 +564,20 @@ class JobManager:
 
     @contextmanager
     def _start_lock(self):
-        """An exclusive lock file next to the job record, held while a job is checked for and started, so two WebUIs
-        cannot both start a job of this kind. It holds the process id; a lock whose process is gone is taken over."""
+        """An operating-system lock on a file next to the job record (never deleted), held while a job is checked for
+        and started, so two WebUIs (or two threads) cannot both start a job of this kind. The lock dies with its process:
+        nothing is ever taken over."""
         path = self.record_path.with_name(self.lock_name or f"{self.record_name}.lock")
         path.parent.mkdir(parents=True, exist_ok=True)
-        for attempt in range(2):
-            try:
-                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                if attempt == 0 and self._lock_is_stale(path):
-                    try:
-                        path.unlink()
-                    except FileNotFoundError:
-                        pass
-                    continue
-                raise JobError(f"Another WebUI is starting a {self.kind} job right now. Try again in a moment.")
-            break
+        lock = _OsLock(path)
         try:
-            os.write(fd, str(os.getpid()).encode("ascii"))
-            os.close(fd)
+            lock.acquire()
+        except OSError:
+            raise JobError(f"Another WebUI is starting a {self.kind} job right now. Try again in a moment.") from None
+        try:
             yield
         finally:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-
-    @staticmethod
-    def _lock_is_stale(path: Path) -> bool:
-        try:
-            pid = int(path.read_text(encoding="ascii").strip())
-        except (OSError, ValueError):
-            try:
-                return time.time() - path.stat().st_mtime > LOCK_GRACE
-            except OSError:
-                return True
-        return not process_alive(pid)
+            lock.release()
 
     def _refuse_if_busy(self) -> None:
         if self.is_running():
@@ -540,32 +608,47 @@ class JobManager:
                     (job_dir / STOP_FILE).unlink()  # a STOP left by the earlier stop must not end this run at once
                 except OSError:
                     pass
+            started = time.time()
+            # the record goes first (no pid yet): a record that cannot be written stops the start before anything runs
+            try:
+                _write_record(self.record_path, {"pid": None, "job_dir": str(job_dir), "started": started,
+                                                 "create_time": None, "mode": mode or "start", "starting": True})
+            except OSError as e:
+                raise JobError(f"The {self.kind} job could not be recorded ({e}); nothing was started.") from e
             with open(job_dir / self.log_name, "ab" if append_log else "wb") as log:
                 if append_log:
                     log.write(f"\n--- {mode or 'start'} {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode("utf-8"))
                     log.flush()
                 proc = _popen(self.command(config, job_dir, **(kwargs or {})), self.cwd, log, self.env)
-            rec = {"pid": proc.pid, "job_dir": str(job_dir), "started": time.time(),
-                   "create_time": _create_time(proc.pid), "mode": mode or "start"}
+            create_time = _create_time(proc.pid)
+            rec = {"pid": proc.pid, "job_dir": str(job_dir), "started": started, "create_time": create_time,
+                   "mode": mode or "start"}
+            try:
+                _write_record(self.record_path, rec)
+            except BaseException as e:  # never leave a process nobody tracks
+                _kill_tree(proc)
+                if isinstance(e, OSError):
+                    raise JobError(f"The {self.kind} job could not be recorded ({e}); it was stopped.") from e
+                raise
             with self._lock:
                 self._proc = proc
-            _write_record(self.record_path, rec)
-            threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+            threading.Thread(target=self._watch, args=(proc, rec), daemon=True).start()
             return rec
 
-    def _watch(self, proc: subprocess.Popen) -> None:
+    def _watch(self, proc: subprocess.Popen, rec: dict) -> None:
         """Note the exit code in the record when the process ends (the Monitor shows why a start or resume ended at
-        once, e.g. a refused resume, even when the trainer wrote no status)."""
+        once, e.g. a refused resume, even when the trainer wrote no status). Only a record that still describes this very
+        process (pid, create time and start time) is touched: a later job's record is left alone."""
         try:
             code = proc.wait()
         except Exception:  # noqa: BLE001
             return
         with self._lock:
-            rec = self.record()
-            if rec and rec.get("pid") == proc.pid:
-                rec.update(exit_code=int(code), ended=time.time())
+            cur = self.record()
+            if cur and all(cur.get(k) == rec.get(k) for k in ("pid", "create_time", "started")):
+                cur.update(exit_code=int(code), ended=time.time())
                 try:
-                    _write_record(self.record_path, rec)
+                    _write_record(self.record_path, cur)
                 except OSError:
                     pass
 

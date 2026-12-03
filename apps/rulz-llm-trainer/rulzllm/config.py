@@ -11,10 +11,12 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 BASE_FORMATS = ("bf16", "int8", "4bit")
 SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
 LONG_SESSIONS = ("cut", "drop", "middle")
@@ -154,6 +156,9 @@ def _check(cfg: RunConfig) -> None:
         if not ok:
             raise ConfigError(msg)
 
+    # name goes into file names (exports): a plain name only, never a path (no / \ : or ..)
+    need(isinstance(cfg.name, str) and bool(NAME_RE.fullmatch(cfg.name)) and ".." not in cfg.name,
+         "name must be 1-64 letters, digits, dot, dash or underscore, starting with a letter or digit")
     need(bool(cfg.output_dir), "output_dir is required")
     need(bool(cfg.model.path), "model.path is required")
     need(cfg.model.base_format in BASE_FORMATS, f"model.base_format must be one of {', '.join(BASE_FORMATS)}")
@@ -209,8 +214,9 @@ def to_dict(cfg: RunConfig) -> dict:
 # memory.block_swap / keep_blocks / activation_offload / tile_mlp / vram_limit_gb only change where tensors live and
 # what is recomputed, not what a step computes, so a resume may change them (the out-of-memory advice relies on it).
 # memory.loss (liger vs chunked) and ce_chunk stay in: they change the arithmetic of the loss.
-# model.revision is left out like model.path: the base identity records the commit it resolved to and a resume compares
-# that, so pinning the commit an unpinned run used (the M2 carry-over case) resumes, and another commit never does.
+# model.revision is left out like model.path: a run resolves the hub revision to one commit at its start and records
+# it in the base identity; a resume loads exactly that recorded commit (it does not look a branch up again), so a run
+# whose branch moved on still resumes on its own commit, and a model.revision naming another commit is refused.
 _NOT_TRAINING = {"name", "output_dir", "export", ("train", "eval_every"), ("train", "save_every"),
                  ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
                  ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
