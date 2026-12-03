@@ -80,6 +80,13 @@ request (4096), the hour cap, and what happens at the end. **Search offers** lis
 whole model on GPU, cheapest first (at the same price one GPU before several), with an estimated cost.
 **Rent and caption** shows the GPU, $/h, the hour cap and the estimate once more before anything is rented.
 
+**Favorite and ignored machines** (1.9.0): the star on an offer marks its machine as a favorite (listed first from
+then on), and **Ignore** hides the machine from every later search, each with an optional note such as "slow
+download". "N ignored · Show" brings hidden ones back with **Un-ignore**. While a run is open, **Favorite** and
+**Ignore this machine** (also in the Server menu) mark the machine you rented; they never stop the run. Settings,
+**vast.ai machines**, lists both. The lists mark the machine, not the offer, and are shared with every RulZ app that
+rents on vast.ai (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
+
 | Recommended for | Model (Hugging Face) | File | Size |
 | --- | --- | --- | --- |
 | 16 GB | llmfan46/Qwen3.5-9B-Ultra-Uncensored-Heretic-GGUF | Q8_0 + mmproj BF16 | 9.5 + 0.9 GB |

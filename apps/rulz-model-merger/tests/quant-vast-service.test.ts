@@ -75,6 +75,7 @@ interface Spawned extends Call {
 
 interface Fake {
   svc: QuantService
+  machineLists?: { ignored: number[]; favorites: number[]; error: string | null }
   runs: Call[]
   spawned: Spawned[]
   written: Array<{ path: string; text: string }>
@@ -219,6 +220,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
   }
   f.svc = new QuantService({
     wsl,
+    machineLists: () => f.machineLists ?? { ignored: [], favorites: [], error: null },
     settings: () => ({ ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
     appVersion: '9.9.9',
     engineDir: () => 'C:\\app\\engine',
@@ -1128,6 +1130,38 @@ describe('vastDryRun', () => {
     expect(dry.opts?.env?.VAST_API_KEY).toBe(VAST_KEY)
     expect(f.spawned).toHaveLength(0)
     expect(everything(f)).not.toContain(VAST_KEY)
+  })
+
+  it('puts the ignored and favorite ids from one read into job.json', async () => {
+    const f = setup()
+    f.machineLists = { ignored: [12, 13], favorites: [20], error: null }
+    const offer = await f.svc.vastDryRun(vreq())
+    expect(offer.machineListError).toBeUndefined()
+    const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
+    expect(job.ignore_machines).toEqual([12, 13])
+    expect(job.favorite_machines).toEqual([20])
+  })
+
+  it('a list that cannot be read still prices, with empty lists and the error in the result', async () => {
+    const f = setup()
+    f.machineLists = { ignored: [], favorites: [], error: 'The vast.ai machine list could not be read: the file is not valid JSON' }
+    const offer = await f.svc.vastDryRun(vreq())
+    expect(offer.machineListError).toMatch(/could not be read/)
+    const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
+    expect(job.ignore_machines).toEqual([])
+    expect(job.favorite_machines).toEqual([])
+  })
+
+  it('a list that cannot be read is also named when the price check finds no offer', async () => {
+    const f = setup()
+    f.machineLists = { ignored: [], favorites: [], error: 'The vast.ai machine list could not be read: the file is not valid JSON.' }
+    f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: No matching Vast offer\n' }
+    const err = await f.svc.vastDryRun(vreq()).catch((e: Error) => e)
+    expect((err as Error).message).toMatch(/No vast\.ai offer matches/)
+    expect((err as Error).message).toMatch(/machine list could not be read: the file is not valid JSON\. This check ignored/)
+    f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: something odd\n' }
+    const err2 = await f.svc.vastDryRun(vreq()).catch((e: Error) => e)
+    expect((err2 as Error).message).toMatch(/could not be read/)
   })
 
   it('says plainly when there is no offer, without the key', async () => {

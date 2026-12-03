@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { LoadConfig, SamplingParams } from '@shared/types'
 import { ThinkingFields, VarietyFields } from '../components/chat/InferencePanel'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
+import { IgnoredMachinesSection } from '../components/remote/IgnoredMachines'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
@@ -147,6 +148,10 @@ export function SettingsPage() {
 
         <Card title="Phone access" description="Write in the Writing mode from the RulZ Writer app on your Android phone. The computer does the work; the phone is the screen.">
           <PhoneAccessSection />
+        </Card>
+
+        <Card title="vast.ai machines" description="Favorites are listed first when you rent; ignored machines are never offered.">
+          <IgnoredMachinesSection />
         </Card>
 
         <Card title="Default load settings" description="Used for models without their own saved settings.">

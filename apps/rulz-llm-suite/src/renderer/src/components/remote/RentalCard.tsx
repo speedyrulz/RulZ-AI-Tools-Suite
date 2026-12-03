@@ -5,12 +5,14 @@ import {
   CircleHelp,
   CircleOff,
   CirclePause,
+  EyeOff,
   FileText,
   LoaderCircle,
   Play,
   Plug,
   Power,
   Settings2,
+  Star,
   Timer,
   Trash2
 } from 'lucide-react'
@@ -39,6 +41,7 @@ import { isBusy, loadRemoteModel, useRemote } from '../../stores/remote'
 import { useModels } from '../../stores/models'
 import { Badge, Button, DropdownMenu, ProgressBar, Tooltip } from '../ui'
 import { ConfirmDialog } from './ConfirmDialog'
+import { FavoriteDialog, IgnoreDialog } from './IgnoredMachines'
 import { AutoStopDialog, RentalLogDialog } from './RentalDialogs'
 import { useNow } from './useNow'
 
@@ -60,6 +63,8 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
   const [confirm, setConfirm] = useState<Confirm>(null)
   const [autoDialog, setAutoDialog] = useState(false)
   const [logDialog, setLogDialog] = useState(false)
+  const [ignoreDialog, setIgnoreDialog] = useState(false)
+  const [favoriteDialog, setFavoriteDialog] = useState(false)
   const busy = useRemote((s) => Object.keys(s.inflight).some((k) => k.includes(`:[${r.id}`)))
   const a = rentalActions(r)
   const st = statusWords(r)
@@ -256,6 +261,16 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
           <FileText size={13} /> Log
         </Button>
         <div className="flex-1" />
+        {!!r.machineId && r.machineId > 0 && (
+          <Button size="sm" variant="ghost" title="Only adds the machine to the favorites list. The instance keeps running." onClick={() => setFavoriteDialog(true)}>
+            <Star size={13} /> Favorite
+          </Button>
+        )}
+        {!!r.machineId && r.machineId > 0 && (
+          <Button size="sm" variant="ghost" title="Only adds the machine to the ignored list. The instance keeps running." onClick={() => setIgnoreDialog(true)}>
+            <EyeOff size={13} /> Ignore this machine
+          </Button>
+        )}
         {a.stopUsing && (
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm('stopUsing')}>
             <Plug size={13} /> Stop using
@@ -273,6 +288,18 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
         )}
       </footer>
 
+      {favoriteDialog && r.machineId ? (
+        <FavoriteDialog
+          machineId={r.machineId}
+          gpu={`${r.numGpus > 1 ? `${r.numGpus}x ` : ''}${r.gpuName}`}
+          dph={r.dollarsPerHour > 0 ? r.dollarsPerHour : null}
+          onClose={() => setFavoriteDialog(false)}
+          onDone={() => undefined}
+        />
+      ) : null}
+      {ignoreDialog && r.machineId ? (
+        <IgnoreDialog machineId={r.machineId} gpu={`${r.numGpus > 1 ? `${r.numGpus}x ` : ''}${r.gpuName}`} onClose={() => setIgnoreDialog(false)} onDone={() => undefined} />
+      ) : null}
       <ConfirmDialog
         open={confirm === 'start'}
         title="Start this instance?"

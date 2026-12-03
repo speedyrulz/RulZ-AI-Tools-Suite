@@ -464,6 +464,14 @@ your vast.ai account (the rent dialog can add it). Nothing of this shows on an i
   container size, reliability, duration, secure cloud, unverified / incompatible / unavailable offers, static IP, CUDA,
   driver and Ubuntu versions, every price, GPU and machine range) and its nine sort orders, kept for next time. Search
   and Enter only look.
+- **Favorite and ignored machines** (new in 4.34.0): the star on an offer marks its machine as a favorite, and
+  **Ignore** hides that machine from every later search (with an optional note, such as "slow download"). Favorites
+  that match the filters come first; ignored machines drop out, with "N ignored · Show" to see them again and
+  **Un-ignore**. **Your instances** has **Favorite** and **Ignore this machine** for a machine you already rent (the
+  instance keeps running). The **vast.ai machines** card lists both, with the date, the $/hour seen and the note. The
+  lists mark the machine (vast.ai's machine id), not the offer, and are shared with every RulZ app that rents on
+  vast.ai: they live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. A machine that becomes ignored after you
+  searched is refused at **Rent**.
 - **Rent** shows the price per hour and day, the disk, the template and how long the credit lasts with it, then rents on
   its red button. Right before that the offer is looked up again: one that is gone or costs more is refused. Templates
   are your own that set up RulZ AI Trainer, the newest first; without one the setup of `create_template.sh` is used.

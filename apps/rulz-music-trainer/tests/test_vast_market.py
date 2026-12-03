@@ -1526,3 +1526,19 @@ def test_rulz_trainer_s_own_instances_are_marked_is_rt():
     plain = mk.parse_instance(inst_row(5, label=""))
     assert rt_env["is_rt"] and rt_label["is_rt"] and rt_image["is_rt"]
     assert not ours["is_rt"] and ours["is_rulz"] and not plain["is_rt"] and not plain["is_rulz"]
+
+
+def test_rent_refuses_a_machine_ignored_since_the_results_were_shown(world, monkeypatch, tmp_path):
+    import rulz_machines
+
+    monkeypatch.setenv("RULZ_VAST_MACHINES_FILE", str(tmp_path / "vast-machines.json"))
+    world.vast.home = world.home
+    rulz_machines.ignore(5)  # offer_row's machine_id is 5
+    with pytest.raises(mk.MarketError) as e:
+        rent_it(world, disk=200)
+    assert e.value.kind == "ignored" and e.value.definite
+    assert str(e.value) == "Hidden: this machine is on your ignored list. Un-ignore it to rent it."
+    assert world.vast.of("PUT", "asks") == [] and world.intents() == [] and world.rentals() == []
+    rulz_machines.unignore(5)
+    world.vast.instances = {555: inst_row(555, label="x", dph_total=0.5)}
+    assert rent_it(world, disk=200)["id"] == 555

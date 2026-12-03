@@ -10,6 +10,7 @@ import {
   isRemoteModelId,
   type AutoStop,
   type OfferFilter,
+  type OfferSearch,
   type RemoteGpu,
   type RemoteModelDef,
   type RemoteOffer,
@@ -673,8 +674,9 @@ export class RentalManager implements RentalDirectory {
     // An answer without a price says nothing about it; a rental is never free.
     const price = d.dollarsPerHour > 0 ? d.dollarsPerHour : rec.inst.dollarsPerHour
     const { id, label, status, statusMessage, gpuName, numGpus, gpuRamMiB, storageDollarsPerHour, diskGb, startedAt, image } = d
+    const machineId = d.machineId && d.machineId > 0 ? d.machineId : rec.inst.machineId
     // The label the app made stays as recorded; destroy compares it with what vast.ai shows now.
-    rec.inst = { id, label: rec.origin === 'app' && rec.inst.label ? rec.inst.label : label, status, statusMessage, gpuName, numGpus, gpuRamMiB, dollarsPerHour: price, storageDollarsPerHour, diskGb, startedAt, image }
+    rec.inst = { id, label: rec.origin === 'app' && rec.inst.label ? rec.inst.label : label, status, statusMessage, gpuName, numGpus, gpuRamMiB, dollarsPerHour: price, storageDollarsPerHour, diskGb, startedAt, image, ...(machineId ? { machineId } : {}) }
     if ('routes' in d) rec.routes = d.routes
     const now = this.now()
     if (rec.stopRequestedAt !== null) {
@@ -851,7 +853,7 @@ export class RentalManager implements RentalDirectory {
     return list.map(({ intended: _i, routes: _r, ...inst }) => inst)
   }
 
-  async searchOffers(filter: OfferFilter): Promise<RemoteOffer[]> {
+  async searchOffers(filter: OfferFilter): Promise<OfferSearch> {
     return this.deps.api.searchOffers(cleanOfferFilter(filter))
   }
 

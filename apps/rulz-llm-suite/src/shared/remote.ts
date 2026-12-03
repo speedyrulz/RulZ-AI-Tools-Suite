@@ -100,6 +100,48 @@ export interface RemoteOffer {
   geolocation: string
   /** Longest the host rents it out, in days; null = not reported. */
   maxDays: number | null
+  /** The machine is on the favorites list (set by the search). */
+  favorite?: boolean
+}
+
+/** Result of an offer search: the offers to show, and the ones hidden because their machine is on the ignored list. */
+export interface OfferSearch {
+  offers: RemoteOffer[]
+  hidden: RemoteOffer[]
+  /** Set when the machine list could not be read (it then hides and pins nothing); shown once. */
+  ignoreError: string | null
+}
+
+/** One entry of the ignored-machines list shared by all RulZ apps (docs/vast-ignore-contract.md). */
+export interface IgnoredMachine {
+  machineId: number
+  /** ISO 8601 UTC. */
+  added: string
+  note: string
+  /** Catalog id of the app that added it; '' = unknown. */
+  app: string
+  gpu: string
+  hostId: number | null
+}
+
+/** A favorite; `dph` is the total $/hour seen when it was starred, null = not recorded. */
+export interface FavoriteMachine extends IgnoredMachine {
+  dph: number | null
+}
+
+export interface MachineLists {
+  ignored: IgnoredMachine[]
+  favorites: FavoriteMachine[]
+  error: string | null
+}
+
+export interface MarkMachineRequest {
+  machineId: number
+  note: string
+  gpu: string
+  hostId: number | null
+  /** Favorites only; null = not known. */
+  dph: number | null
 }
 
 // ---------- Rentals ----------
@@ -119,6 +161,8 @@ export const ATTACHED_AUTO_STOP: AutoStop = { enabled: false, idleMinutes: 30, c
 /** An instance of the account, as vast.ai lists it. */
 export interface VastInstance {
   id: number
+  /** vast.ai's machine_id (the physical computer); absent or 0 = not reported. */
+  machineId?: number
   label: string
   /** vast's actual_status: running, loading, exited, offline, ... */
   status: string
@@ -290,7 +334,13 @@ export interface RemoteIpcInvoke {
   /** Adds this PC's public ssh key to the vast.ai account. */
   'remote:addSshKey': () => RemoteState
 
-  'remote:searchOffers': (filter: OfferFilter) => RemoteOffer[]
+  'remote:searchOffers': (filter: OfferFilter) => OfferSearch
+  /** The ignored and favorite machines shared by all RulZ apps. None of these stops or destroys anything. */
+  'remote:machineLists': () => MachineLists
+  'remote:ignoreMachine': (req: MarkMachineRequest) => MachineLists
+  'remote:unignoreMachine': (machineId: number) => MachineLists
+  'remote:favoriteMachine': (req: MarkMachineRequest) => MachineLists
+  'remote:unfavoriteMachine': (machineId: number) => MachineLists
   /** Every instance of the account. */
   'remote:instances': () => VastInstance[]
 
