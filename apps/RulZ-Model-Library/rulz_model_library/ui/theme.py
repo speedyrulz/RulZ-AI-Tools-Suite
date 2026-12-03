@@ -249,9 +249,8 @@ class PageLook:
     def set_dark(self, dark: bool, save: bool = True) -> None:
         self.dark_mode.set_value(dark)
         if save:
-            s = self._library.settings()
-            s.dark = dark
-            self._library.save_settings(s)
+            # one field, applied under the library's lock to the current settings (never edit the live object)
+            self._library.update_settings(dark=dark)
             try:
                 app.config.dark = dark
             except Exception:

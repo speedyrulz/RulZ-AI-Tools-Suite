@@ -82,10 +82,14 @@ def agent_command(distro: str, args: list[str]) -> list[str]:
 
 
 def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
-              cancel: threading.Event | None = None, idle_timeout: float | None = None) -> int:
+              cancel: threading.Event | None = None, idle_timeout: float | None = None,
+              stall_timeout: float | None = None) -> int:
     """Run the agent, calling on_line for each JSON line it prints. Returns its exit code (-1: could not start,
-    killed because cancel was set, or killed because it printed nothing for idle_timeout seconds: then on_line gets
-    an error line first). No shell, no console window."""
+    killed because cancel was set, or killed with an error line sent to on_line first because
+    - it printed nothing for idle_timeout seconds (the helper or its pipe is gone), or
+    - its progress did not grow for stall_timeout seconds (stuck in a read, while its heartbeat goes on).
+    Progress is the 'done' (hash: bytes read) or 'files' (scan: files listed) of a progress line; any line that is
+    not a progress line (a file, an error) counts as progress. No shell, no console window."""
     cmd = agent_command(distro, args)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
@@ -97,7 +101,9 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
     stop = threading.Event()
     killed = threading.Event()
     timed_out = threading.Event()
+    stalled = threading.Event()
     last_output = [time.monotonic()]
+    progress = [-1.0, time.monotonic()]  # the largest value seen, and when it last grew
     err_tail: list[bytes] = []
 
     def drain_stderr() -> None:  # keep the last few KB, so a failure can say why
@@ -117,6 +123,10 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         while not stop.is_set():
             if cancel is not None and cancel.is_set():
                 killed.set()
+                _kill(proc)
+                return
+            if stall_timeout and time.monotonic() - progress[1] > stall_timeout:
+                stalled.set()
                 _kill(proc)
                 return
             if idle_timeout and time.monotonic() - last_output[0] > idle_timeout:
@@ -139,6 +149,12 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
             except ValueError:
                 continue
             if isinstance(obj, dict):
+                if obj.get('type') != 'progress':
+                    progress[1] = last_output[0]
+                else:
+                    value = obj.get('done', obj.get('files'))
+                    if isinstance(value, (int, float)) and value > progress[0]:
+                        progress[0], progress[1] = value, last_output[0]
                 on_line(obj)
         proc.wait()
     finally:
@@ -149,6 +165,11 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         if proc.stdout:
             proc.stdout.close()
         drainer.join(2)
+    if stalled.is_set() and not killed.is_set():
+        log.warning('WSL agent %s made no progress for %s s: killed', args[:1], stall_timeout)
+        on_line({'type': 'error', 'path': '',
+                 'message': 'the WSL helper stopped reading (no progress for %s)' % _span(stall_timeout or 0)})
+        return -1
     if timed_out.is_set() and not killed.is_set():
         log.warning('WSL agent %s printed nothing for %s s: killed', args[:1], idle_timeout)
         on_line({'type': 'error', 'path': '', 'message': 'the WSL helper stopped responding'})
@@ -158,6 +179,13 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         log.warning('WSL agent %s exited with %s: %s', args[:1], proc.returncode, ' | '.join(tail))
         on_line({'type': 'stderr', 'code': proc.returncode, 'message': ' '.join(tail)[-300:]})
     return -1 if killed.is_set() else proc.returncode
+
+
+def _span(seconds: float) -> str:
+    if seconds >= 60 and seconds % 60 == 0:
+        n = int(seconds // 60)
+        return '%d minute%s' % (n, '' if n == 1 else 's')
+    return '%g seconds' % seconds
 
 
 def _kill(proc: subprocess.Popen) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -64,6 +65,8 @@ class FakeLibrary:
             ),
         ]
         self._settings = FakeSettings(roots=list(self._roots))
+        self._active_distro = 'Ubuntu'
+        self._started_with = ''
         self._records: list[dict[str, Any]] = [
             {
                 'key': 'wsl:/home/user/ComfyUI/models/loras/style_v1.safetensors',
@@ -188,6 +191,21 @@ class FakeLibrary:
         self._roots = list(s.roots)
         self.calls.append(('save_settings', s))
 
+    def update_settings(self, **changes: Any) -> None:
+        self.save_settings(dataclasses.replace(self._settings, **changes))
+
+    def set_wsl_distro(self, name: str) -> None:
+        self.calls.append(('set_wsl_distro', name))
+        self.update_settings(wsl_distro=name)
+
+    def set_root_enabled(self, root_id: str, enabled: bool) -> None:
+        roots = [dataclasses.replace(r, enabled=enabled) if r.id == root_id else r for r in self._roots]
+        self.save_settings(dataclasses.replace(self._settings, roots=roots))
+
+    def add_detected_roots(self, found: list[FakeRoot]) -> int:
+        self.save_settings(dataclasses.replace(self._settings, roots=list(self._roots) + list(found)))
+        return len(found)
+
     def roots(self) -> list[FakeRoot]:
         return list(self._roots)
 
@@ -220,6 +238,12 @@ class FakeLibrary:
 
     def wsl_distros(self) -> list[str]:
         return ['Ubuntu', 'Ubuntu-24.04']
+
+    def active_distro(self) -> str:
+        return self._active_distro
+
+    def distro_restart_needed(self) -> bool:
+        return self._settings.wsl_distro != self._started_with
 
     def rescan(self, root_ids: list[str] | None = None) -> None:
         self._scan['running'] = True
@@ -466,5 +490,57 @@ def test_register_pages_smoke() -> None:
             await user.open('/')
             await user.should_see('Model Library')
             await user.should_see('Select a model file')
+
+    asyncio.run(_run())
+
+
+def test_settings_distro_dropdown_follows_the_background_list_saves_a_copy_and_shows_the_restart_note() -> None:
+    async def _run() -> None:
+        lib = FakeLibrary()
+        listed: list[str] = []
+        lib.wsl_distros = lambda: list(listed)  # type: ignore[method-assign]
+        async with user_simulation() as user:
+            theme.setup()
+            holder: dict[str, Any] = {}
+
+            @ui.page('/')
+            def _p() -> None:
+                holder['look'] = theme.PageLook(lib)
+                tab = settings_tab.SettingsTab(lib, holder['look'])
+                holder['tab'] = tab
+                holder['client'] = ui.context.client
+                tab.build()
+
+            await user.open('/')
+            tab = holder['tab']
+            holder['client'].__enter__()
+            assert list(tab._distro_select.options) == ['']  # the lookup has not finished
+            assert tab._distro_timer is not None
+            listed.extend(['Ubuntu', 'Debian'])  # the background lookup arrives
+            tab._poll_distros()
+            assert list(tab._distro_select.options) == ['', 'Ubuntu', 'Debian']
+            assert tab._distro_timer is None  # no more polling once the list is there
+            assert not any(c[0] == 'save_settings' for c in lib.calls)  # refreshing the options saved nothing
+            # a change the library cannot save: the dropdown goes back to what is saved
+            def refuse(name: str) -> None:
+                raise ValueError('disk full')
+
+            real_save = lib.set_wsl_distro
+            lib.set_wsl_distro = refuse  # type: ignore[method-assign]
+            tab._distro_select.value = 'Debian'  # the dropdown's own change handler runs
+            await asyncio.sleep(0.5)
+            assert (tab._distro_select.value or '') == '' and lib.settings().wsl_distro == ''
+            assert tab._distro_note.visible is False
+            # a saved change: the live settings object is not edited in place, and the restart note appears
+            live = lib.settings()
+            lib.set_wsl_distro = real_save  # type: ignore[method-assign]
+            await tab._save_wsl_distro('Debian')
+            assert live.wsl_distro == '' and lib.settings().wsl_distro == 'Debian' and lib.settings() is not live
+            assert tab._distro_note.visible is True
+            assert 'Restart RulZ Model Library to use this distro.' in tab._distro_note.text
+            # back to the distro in use: the note goes away
+            await tab._save_wsl_distro('')
+            assert tab._distro_note.visible is False
+            holder['client'].__exit__(None, None, None)
 
     asyncio.run(_run())

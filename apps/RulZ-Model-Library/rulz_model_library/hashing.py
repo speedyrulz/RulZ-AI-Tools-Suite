@@ -19,7 +19,8 @@ log = logging.getLogger(__name__)
 
 CHUNK = 8 * 1024 * 1024
 MAX_ERRORS = 30
-WSL_IDLE_TIMEOUT = 120.0  # the agent prints progress every 0.5 s
+WSL_IDLE_TIMEOUT = 120.0  # the agent prints a heartbeat every 0.5 s: silence this long means it is gone
+WSL_STALL_TIMEOUT = 300.0  # the heartbeat comes even when read() is stuck: the bytes read must keep growing
 
 
 class HashQueue:
@@ -88,6 +89,14 @@ class HashQueue:
         self._cancel.set()
         self._gate.set()
 
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait for the worker thread to end (after cancel()). False when it is still running after timeout."""
+        worker = self._worker
+        if worker is None or worker is threading.current_thread():
+            return True
+        worker.join(max(0.0, timeout))
+        return not worker.is_alive()
+
     def close(self) -> None:
         self._closed = True
         self.cancel()
@@ -133,8 +142,12 @@ class HashQueue:
                     self._current = key
                     self._current_done = 0
                     self._cancel.clear()
-                row = self.index.get(key)
+                row = None
                 try:
+                    if key.startswith('wsl:'):
+                        self._distro()  # wait for the startup (distro resolved, rows synced) before the row is read
+                    if not self._closed:
+                        row = self.index.get(key)  # None when the row is gone: skipped
                     if row is not None:
                         with self._lock:
                             self._current_real = (row['side'], row['real_path'])
@@ -165,16 +178,11 @@ class HashQueue:
         side, path, real = row['side'], row['path'], row['real_path']
         log.info('hashing %s', row['key'])
         started = time.monotonic()
-        distro = ''
         if side == 'win':
             result = self._hash_windows(path)
         else:
-            distro = self._distro()  # once per job: a settings change mid-hash must not mix distros
-            result = self._hash_wsl(path, distro)
+            result = self._hash_wsl(path, self._distro())  # the distro is fixed for the process
         if result is None:  # cancelled
-            return
-        if side == 'wsl' and self._distro() != distro:
-            log.info('the WSL distro changed while %s was hashed: result dropped', row['key'])
             return
         if 'error' in result:
             self._error('%s: %s' % (row['name'], result['error']))
@@ -237,7 +245,8 @@ class HashQueue:
                 elif t == 'stderr':
                     notes.append('exit %s: %s' % (line.get('code'), line.get('message') or ''))
 
-            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel, idle_timeout=WSL_IDLE_TIMEOUT)
+            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel, idle_timeout=WSL_IDLE_TIMEOUT,
+                               stall_timeout=WSL_STALL_TIMEOUT)
             if self._cancel.is_set():
                 return None
             if result:

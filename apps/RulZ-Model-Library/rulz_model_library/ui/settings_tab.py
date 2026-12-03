@@ -26,6 +26,10 @@ class SettingsTab:
         self._add_button: Any = None
         self._detect_button: Any = None
         self._distro_select: Any = None
+        self._distro_timer: Any = None
+        self._distro_ticks = 0
+        self._syncing_distro = False
+        self._distro_note: Any = None
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
         self._theme_toggle: Any = None
@@ -75,20 +79,24 @@ class SettingsTab:
                     ui.icon('terminal').classes('rz-sec-icon')
                     with ui.column().classes('gap-0'):
                         ui.label('WSL distro').classes('rz-title')
-                        ui.label('Distro used to scan and hash WSL folders. Auto-detect picks the distro holding ComfyUI, or the default distro.') \
+                        ui.label('Distro used to scan and hash WSL folders. Auto-detect picks the distro holding ComfyUI, or the default distro. It is read once at start.') \
                             .classes('text-xs rulz-muted')
-                distro_options = {'': 'Auto-detect'}
-                for d in distros:
-                    distro_options[d] = d
-                if settings.wsl_distro and settings.wsl_distro not in distro_options:
-                    distro_options[settings.wsl_distro] = settings.wsl_distro  # the list may not be loaded yet
-                current_distro = settings.wsl_distro if settings.wsl_distro in distro_options else ''
+                distro_options = self._distro_options(settings, distros)
                 self._distro_select = ui.select(
                     options=distro_options,
-                    value=current_distro,
+                    value=settings.wsl_distro if settings.wsl_distro in distro_options else '',
                     label='WSL distribution',
-                    on_change=lambda e: self._save_wsl_distro(e.value or ''),
+                    on_change=lambda e: self._on_distro_change(e.value or ''),
                 ).props('dense outlined options-dense').classes('w-72')
+                if not distros:
+                    # the distro list is read in the background (wsl.exe -l can take seconds): fill the options
+                    # in when it arrives
+                    self._distro_ticks = 0
+                    self._distro_timer = ui.timer(1.0, self._poll_distros)
+                self._distro_note = ui.label('Restart RulZ Model Library to use this distro.') \
+                    .classes('text-xs rz-accent')
+                self._distro_note.set_visibility(False)
+                self._show_distro_note()
 
             # Hashing & Civitai
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -130,7 +138,40 @@ class SettingsTab:
 
         self.refresh()
 
+    @staticmethod
+    def _distro_options(settings: Any, distros: list[str]) -> dict[str, str]:
+        options = {'': 'Auto-detect'}
+        for d in distros:
+            options[d] = d
+        if settings.wsl_distro and settings.wsl_distro not in options:
+            options[settings.wsl_distro] = settings.wsl_distro  # a saved choice that is not in the list (yet)
+        return options
+
+    def _refresh_distro_options(self) -> bool:
+        """Bring the dropdown's options up to date with the library's distro list. True when the list is not empty."""
+        if self._distro_select is None:
+            return False
+        settings = self.library.settings()
+        distros = self.library.wsl_distros() or []
+        options = self._distro_options(settings, distros)
+        if options != self._distro_select.options:
+            self._syncing_distro = True
+            try:
+                self._distro_select.set_options(
+                    options, value=settings.wsl_distro if settings.wsl_distro in options else '')
+            finally:
+                self._syncing_distro = False
+        return bool(distros)
+
+    def _poll_distros(self) -> None:
+        self._distro_ticks += 1
+        if self._refresh_distro_options() or self._distro_ticks >= 120:  # no WSL: give up after two minutes
+            if self._distro_timer is not None:
+                self._distro_timer.cancel()
+                self._distro_timer = None
+
     def refresh(self) -> None:
+        self._refresh_distro_options()
         if self._roots_box is None:
             return
         roots = self.library.roots() or []
@@ -166,14 +207,7 @@ class SettingsTab:
                         ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
 
     def _toggle_root(self, root_id: str, enabled: bool) -> None:
-        s = self.library.settings()
-        if not s.roots:
-            s.roots = list(self.library.roots())
-        for r in s.roots:
-            if r.id == root_id:
-                r.enabled = enabled
-                break
-        self.library.save_settings(s)
+        self.library.set_root_enabled(root_id, enabled)
         if self.on_roots_changed:
             self.on_roots_changed()
 
@@ -226,12 +260,11 @@ class SettingsTab:
             if not new_roots:
                 notify_ok('No new folders found.')
                 return
-            s = self.library.settings()
-            if not s.roots:
-                s.roots = list(existing)
-            s.roots.extend(new_roots)
-            self.library.save_settings(s)
-            notify_ok(f'Added {len(new_roots)} detected folder(s).')
+            added = await run.io_bound(self.library.add_detected_roots, new_roots)
+            if not added:
+                notify_ok('No new folders found.')
+                return
+            notify_ok(f'Added {added} detected folder(s).')
             self.refresh()
             if self.on_roots_changed:
                 self.on_roots_changed()
@@ -241,18 +274,46 @@ class SettingsTab:
             if self._detect_button is not None:
                 self._detect_button.enable()
 
-    def _save_wsl_distro(self, distro: str) -> None:
+    async def _on_distro_change(self, distro: str) -> None:
+        if self._syncing_distro:
+            return
+        await self._save_wsl_distro(distro)
+
+    async def _save_wsl_distro(self, distro: str) -> None:
         s = self.library.settings()
-        s.wsl_distro = distro
-        self.library.save_settings(s)
+        if distro == (s.wsl_distro or ''):
+            return
+        try:
+            # The distro in use never changes while the app runs: the choice is only saved, and takes effect on the
+            # next start. set_wsl_distro changes that one field on the current settings, under the library's lock.
+            await run.io_bound(self.library.set_wsl_distro, distro)
+        except Exception as exc:
+            notify_error(f'Could not save the WSL distro: {exc}')
+            self._show_saved_distro()
+            return
         notify_ok('WSL distro saved.')
-        if self.on_roots_changed:  # a different distro drops the WSL rows: the lists must reload
-            self.on_roots_changed()
+        self._show_distro_note()
+
+    def _show_distro_note(self) -> None:
+        """Show the restart note while the saved distro is not the one this process was started with."""
+        if self._distro_note is None:
+            return
+        needed = getattr(self.library, 'distro_restart_needed', None)
+        self._distro_note.set_visibility(bool(needed()) if callable(needed) else False)
+
+    def _show_saved_distro(self) -> None:
+        if self._distro_select is None:
+            return
+        saved = self.library.settings().wsl_distro or ''
+        if (self._distro_select.value or '') != saved:
+            self._syncing_distro = True
+            try:
+                self._distro_select.set_value(saved)
+            finally:
+                self._syncing_distro = False
 
     def _save_bool(self, field: str, value: bool) -> None:
-        s = self.library.settings()
-        setattr(s, field, value)
-        self.library.save_settings(s)
+        self.library.update_settings(**{field: value})
 
     def _civitai_lookup_all(self) -> None:
         try:
