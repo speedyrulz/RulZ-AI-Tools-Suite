@@ -201,3 +201,57 @@ def save_peft_folder(injected: dict[str, LoRALinear], folder: str | Path, varian
                                                 encoding="utf-8")
     (folder / ADAPTER_INFO_NAME).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return folder
+
+
+# ---------------------------------------------------------------- full fine-tune (M10): extracted LoRA factors
+class FactorModule:
+    """One extracted layer in the shape the exporters above read from a LoRALinear: plain LoRA (`kind` "lora", no
+    DoRA), `adapter_params()` with `lora_down` [r, in] and `lora_up` [out, r], `rank` and `alpha` (alpha = rank, so the
+    scale folded into lora_B is 1). The rank is the layer's own: a layer smaller than the requested rank is capped."""
+
+    kind = "lora"
+    dora = False
+    trainable = True
+
+    def __init__(self, down: torch.Tensor, up: torch.Tensor, rank: int, alpha: float):
+        self.rank, self.alpha = int(rank), float(alpha)
+        self.scale = self.alpha / self.rank
+        self._parts = {"lora_down": down, "lora_up": up}
+
+    def adapter_params(self) -> dict[str, torch.Tensor]:
+        return self._parts
+
+
+def factor_modules(factors: dict[tuple[str, str], Any], root: str = "decoder") -> dict[str, FactorModule]:
+    """{decoder module name: FactorModule} from one rank's `{(root, name): LoraFactors}`; any other root is refused."""
+    out: dict[str, FactorModule] = {}
+    for (r, name), f in factors.items():
+        if r != root:
+            raise ValueError(f"ACE-Step 1.5 exports the {root!r} root only, not {r!r}")
+        out[name] = FactorModule(f.down, f.up, f.rank, f.alpha)
+    return out
+
+
+def finetune_export(factors: dict[int, dict[tuple[str, str], Any]], out_dir: str | Path, name: str, *,
+                    variant: str, step: int, final: bool, partial: bool, meta: dict | None = None,
+                    dtype: torch.dtype | str = torch.float32) -> list[Path]:
+    """Write one LoRA per rank through the normal exporters: `<name>-ft-r<rank>.safetensors` (ComfyUI's single file)
+    and the PEFT folder `<name>-ft-r<rank>_peft`; a non-final save is `<name>-ft-step<step:06d>-r<rank>`. Keys,
+    folding and metadata are those of a trained LoRA; rank and alpha are per layer (see peft_adapter_config for the
+    folder's rank_pattern). `meta` entries (strings or JSON-able) are stored as `rulzmusic_<key>`, plus the fine-tune's
+    own `finetune`, `finetune_rank`, `finetune_step`, `finetune_final`, `finetune_partial`. Needs no model."""
+    out_dir = Path(out_dir)
+    extra = {k: v for k, v in (meta or {}).items() if k not in ("variant", "dtype")}
+    paths: list[Path] = []
+    for rank in sorted(factors):
+        modules = factor_modules(factors[rank])
+        if not modules:
+            raise ValueError(f"no layer has an extracted LoRA at rank {rank}")
+        stem = f"{name}-ft-r{rank}" if final else f"{name}-ft-step{int(step):06d}-r{rank}"
+        info = dict(extra, finetune="full fine-tune of the selected decoder Linear weights, extracted as LoRA",
+                    finetune_rank=str(rank), finetune_step=str(int(step)), finetune_final=str(bool(final)).lower(),
+                    finetune_partial=str(bool(partial)).lower())
+        single = save_ace_peft(modules, out_dir / f"{stem}.safetensors", variant, dtype, **info)
+        folder = save_peft_folder(modules, out_dir / f"{stem}_peft", variant, dtype, **info)
+        paths += [single, folder]
+    return paths

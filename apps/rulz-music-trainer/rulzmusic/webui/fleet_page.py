@@ -42,6 +42,7 @@ DOWNLOAD_KINDS = {
     "samples": "Samples",
     "exports": "Exported LoRA",
     "checkpoints": "Checkpoints",
+    "delta": "Fine-tune delta",
 }
 DOWNLOAD_MODES = {
     "off": "Never",
@@ -2290,7 +2291,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             ).props("outlined dense").classes("w-72").mark("fleet-dl-every")
         ui.label(
             "A run keeps many checkpoints: downloading checkpoints while it runs fills this computer's disk quickly. "
-            "Exported LoRA is the final adapter files."
+            "Exported LoRA is the final adapter files. A full fine-tune's delta is the whole weight change "
+            "(several GB): it is downloaded only when asked, or at the end when the instance is destroyed."
         ).classes("rz-hint")
 
     # ----------------------------------------------------------------------------------------------------

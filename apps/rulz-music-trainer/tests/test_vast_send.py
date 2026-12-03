@@ -604,7 +604,7 @@ def test_choosing_destroy_raises_every_download_kind_to_at_least_end():
     modes = {"logs": "during", "samples": "off", "exports": "end", "checkpoints": "off"}  # MT: MT's kinds
     assert send_module.kinds_for("stop", modes) == {}
     got = send_module.kinds_for("destroy", modes)
-    assert got == {"logs": "during", "samples": "end", "exports": "end", "checkpoints": "end"}
+    assert got == {"logs": "during", "samples": "end", "exports": "end", "checkpoints": "end", "delta": "end"}
 
 
 def test_only_pinned_sent_to_and_uncertain_entries_count_as_waiting_for_an_instance():
