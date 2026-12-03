@@ -95,6 +95,10 @@ def main(argv: list[str] | None = None) -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     library = Library()
+    if library.roots():
+        # Bring the index up to date on every start (only new or changed files are read again). On a first start
+        # with no folders yet, Library detects them and scans by itself.
+        library.rescan()
     closed = {'done': False}
 
     def close_library() -> None:

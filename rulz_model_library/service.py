@@ -236,9 +236,17 @@ class Library:
                 ('f', r['name'].lower(), r['size'], r['sig'])
             groups.setdefault(gk, []).append(r)
         differ_keys: set[str] = set()
+        def parent(m: dict) -> str:
+            return m['rel'].replace('\\', '/').rsplit('/', 1)[0].rsplit('/', 1)[-1].lower() if '/' in m['rel'] else ''
+
         for members in groups.values():
-            if len({m['sha256'] for m in members}) > 1:
-                differ_keys.update(m['key'] for m in members)
+            # Copies of one file: in different sources (a Trainer LoRA copied into ComfyUI) or in folders of the same
+            # name. Same-named files in different folders of one source are usually different files (the Trainer's
+            # state_000200/lora.safetensors and state_000805/lora.safetensors), not copies.
+            for i, a in enumerate(members):
+                for b in members[i + 1:]:
+                    if a['sha256'] != b['sha256'] and (a['root_id'] != b['root_id'] or parent(a) == parent(b)):
+                        differ_keys.update((a['key'], b['key']))
 
         records = []
         for r in rows:

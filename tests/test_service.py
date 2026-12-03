@@ -193,17 +193,35 @@ def test_stale_hash_after_the_file_changes(libs, models, tmp_path):
 
 
 def test_copies_that_differ_are_flagged(libs, tmp_path, make_st):
-    root = tmp_path / 'm'
+    one, two = tmp_path / 'm1', tmp_path / 'm2'
     tensors = {'w': ('F32', [64])}
-    make_st(root / 'a' / 'model.safetensors', tensors, {'k': 'v'}, payload=b'\x01' * 256)
-    make_st(root / 'b' / 'model.safetensors', tensors, {'k': 'v'}, payload=b'\x02' * 256)  # same size, other bytes
-    make_st(root / 'c' / 'other.safetensors', tensors, {'k': 'v'}, payload=b'\x03' * 256)  # other name: not compared
-    lib = libs([win_root(root)])
+    # the same file in two sources (a Trainer LoRA copied into ComfyUI), one copy damaged
+    make_st(one / 'job' / 'model.safetensors', tensors, {'k': 'v'}, payload=b'\x01' * 256)
+    make_st(two / 'loras' / 'model.safetensors', tensors, {'k': 'v'}, payload=b'\x02' * 256)
+    # one source, folders of the same name: copies too
+    make_st(one / 'x' / 'loras' / 'dup.safetensors', tensors, {'k': 'v'}, payload=b'\x04' * 256)
+    make_st(one / 'y' / 'loras' / 'dup.safetensors', tensors, {'k': 'v'}, payload=b'\x05' * 256)
+    make_st(one / 'c' / 'other.safetensors', tensors, {'k': 'v'}, payload=b'\x03' * 256)  # other name: not compared
+    lib = libs([win_root(one), win_root(two, 'win-2')])
     scan_and_wait(lib)
     hash_and_wait(lib)
     flagged = sorted(r['rel'] for r in lib.files(flag='copies differ'))
-    assert flagged == ['a/model.safetensors', 'b/model.safetensors']
-    assert len(lib.problems()) == 2
+    assert flagged == ['job/model.safetensors', 'loras/model.safetensors', 'x/loras/dup.safetensors',
+                       'y/loras/dup.safetensors']
+    assert len(lib.problems()) == 4
+
+
+def test_trainer_states_with_one_name_are_not_copies(libs, tmp_path, make_st):
+    # RulZ AI Trainer keeps state_000200/lora.safetensors and state_000805/lora.safetensors: same name, size and
+    # header, different steps. They are different files, not damaged copies.
+    root = tmp_path / 'out'
+    tensors = {'w': ('F32', [64])}
+    make_st(root / 'run' / 'state_000200' / 'lora.safetensors', tensors, {'k': 'v'}, payload=b'\x01' * 256)
+    make_st(root / 'run' / 'state_000805' / 'lora.safetensors', tensors, {'k': 'v'}, payload=b'\x02' * 256)
+    lib = libs([win_root(root)])
+    scan_and_wait(lib)
+    hash_and_wait(lib)
+    assert lib.files(flag='copies differ') == []
 
 
 def test_same_name_different_headers_are_not_copies(libs, tmp_path, make_st):
