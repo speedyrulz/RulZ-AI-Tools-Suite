@@ -8,7 +8,10 @@ needs a lot of RAM, so only one export runs at a time and none beside training o
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -18,8 +21,8 @@ from nicegui import run, ui
 from . import settings as settings_mod
 from . import state
 from .frame import frame, notify_error, notify_ok, open_folder
-from .jobs import (JobError, export_dir, export_entry, list_checkpoints, list_exports, list_runs, run_folder_target,
-                   tail_lines)
+from .jobs import (JobError, export_dir, export_entry, list_checkpoints, list_exports, list_runs, read_status,
+                   run_folder_target, tail_lines)
 from .theme import button
 from .widgets import card, folder_input, page_title
 
@@ -68,41 +71,108 @@ def unique_path(path: str | Path) -> Path:
         n += 1
 
 
+def _move_no_replace(tmp: Path, dest: Path) -> None:
+    """Give `tmp` the name `dest`, failing with FileExistsError when `dest` exists (never replacing it). A hard link
+    then an unlink does it atomically on NTFS and POSIX; where links are not supported, Windows' os.rename (which
+    refuses an existing target) does."""
+    try:
+        os.link(tmp, dest)
+    except FileExistsError:
+        raise
+    except (OSError, NotImplementedError, AttributeError):
+        if sys.platform != "win32":
+            raise
+        os.rename(tmp, dest)  # FileExistsError when dest exists
+        return
+    tmp.unlink()
+
+
+def _candidate_names(path: Path):
+    yield path
+    n = 2
+    while True:
+        yield path.with_name(f"{path.stem}-{n}{path.suffix}")
+        n += 1
+
+
 def copy_unique(src: str | Path, dst_dir: str | Path) -> Path:
     """Copy `src` into `dst_dir` (made when missing) under its own name, or `-2`, `-3` ... when that name is taken: an
-    existing file is never overwritten. Written as `<name>.part` first, then renamed. Returns the path written."""
+    existing file is never overwritten or truncated, whatever its name. The data goes into a uniquely named temporary
+    `.part` file made exclusively in `dst_dir`, which is then given its final name by an operation that fails when the
+    name exists (another process may create it meanwhile: the next name is tried). The temporary file is always
+    removed on failure. Returns the path written."""
     src, dst_dir = Path(src), Path(dst_dir)
     if not src.is_file():
         raise FileNotFoundError(f"{src} is not a file")
     dst_dir.mkdir(parents=True, exist_ok=True)
-    with _copy_lock:
-        dest = unique_path(dst_dir / src.name)
-        part = dest.with_name(dest.name + ".part")
-        try:
-            shutil.copyfile(src, part)
-            if dest.exists():  # taken since the name was chosen
-                raise FileExistsError(str(dest))
-            os.replace(part, dest)
-        except BaseException:
+    fd, tmp_name = tempfile.mkstemp(dir=dst_dir, prefix=f".{src.stem[:40]}-", suffix=".part")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            shutil.copyfileobj(inp, out, 1024 * 1024)
+        for dest in _candidate_names(dst_dir / src.name):
+            if dest.exists():
+                continue
             try:
-                part.unlink()
-            except OSError:
-                pass
-            raise
-    return dest
+                _move_no_replace(tmp, dest)
+            except FileExistsError:
+                continue
+            return dest
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def default_copy_folder(settings, appdata=None) -> str:
     return settings_mod.default_copy_folder(settings, appdata)
 
 
+_STEP_DIR = re.compile(r"(?:^|[\\/])step-(\d+)[\\/]*$")
+NOT_HERE = "not on this PC"
+
+
+def checkpoint_rows(status: dict | None, run_dir: str | Path) -> list[dict]:
+    """Every checkpoint of a run, oldest first: the complete folders on disk plus the ones status.json lists (a run
+    copied from another PC has the list but not the folders). Each is `{"step", "on_disk", "note"}`; `note` is
+    "not on this PC" for a folder that is missing, "incomplete" for one without its trainer_state.json, else ""."""
+    on_disk = set(list_checkpoints(run_dir))
+    listed = (status or {}).get("checkpoints")
+    steps = set(on_disk)
+    for rel in listed if isinstance(listed, list) else []:
+        m = _STEP_DIR.search(str(rel))
+        if m:
+            steps.add(int(m.group(1)))
+    rows = []
+    for s in sorted(steps):
+        if s in on_disk:
+            note = ""
+        else:
+            note = "incomplete" if (Path(run_dir) / "checkpoints" / f"step-{s}").is_dir() else NOT_HERE
+        rows.append({"step": s, "on_disk": s in on_disk, "note": note})
+    return rows
+
+
 def exportable_runs(output_root: str | Path) -> list[dict]:
-    """Runs that have at least one complete checkpoint, newest first."""
-    return [r for r in list_runs(output_root) if list_checkpoints(r["path"])]
+    """Runs that have at least one checkpoint (complete on disk, or listed in their status.json so the page can say
+    why it cannot be exported), newest first."""
+    return [r for r in list_runs(output_root) if checkpoint_rows(read_status(r["path"]), r["path"])]
 
 
 def run_checkpoint_options(run_dir: str | Path) -> dict[int, str]:
+    """The checkpoints that can be exported: the complete folders on disk."""
     return {s: f"step {s}" for s in reversed(list_checkpoints(run_dir))}
+
+
+def unavailable_checkpoints_text(run_dir: str | Path) -> str:
+    """"Cannot be exported: step 30 (not on this PC), step 60 (not on this PC)." for the checkpoints status.json lists
+    that are not complete on disk; empty when every listed checkpoint is there."""
+    rows = [r for r in checkpoint_rows(read_status(run_dir), run_dir) if not r["on_disk"]]
+    if not rows:
+        return ""
+    return "Cannot be exported: " + ", ".join(f"step {r['step']} ({r['note']})" for r in rows) + "."
 
 
 def gguf_options(run_dir: str | Path) -> dict[str, str]:
@@ -150,6 +220,7 @@ def build() -> None:
                     .classes("rz-hint")
             run_sel = ui.select(names, label="Run", value=form["run"] or None).props("outlined dense").classes("w-full")
             step_sel = ui.select({}, label="Checkpoint").props("outlined dense").classes("w-64")
+            missing_hint = ui.label("").classes("rz-hint")
             check_sw = ui.switch("Check the GGUF adapter against llama.cpp (needs a lot of RAM: about 32 GB for an "
                                  "8B model)", value=True)
             ui.label("The PEFT folder and the GGUF adapter are always written. The check proves the conversion, not "
@@ -179,6 +250,9 @@ def build() -> None:
             run_dir = run_sel.value
             opts = run_checkpoint_options(run_dir) if run_dir else {}
             step_sel.set_options(opts, value=next(iter(opts), None))
+            note = unavailable_checkpoints_text(run_dir) if run_dir else ""
+            missing_hint.set_text(note)
+            missing_hint.set_visibility(bool(note))
             if run_dir:
                 check_sw.set_value(run_wants_check(run_dir))
             fill_results()

@@ -121,7 +121,10 @@ def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool
                     "logits_check": None}
     if do_gguf:
         log(f"export: converting {peft_out} to a GGUF adapter")
-        gguf = to_gguf(peft_out, base, out_dir / f"{cfg.name}-{step_tag}-lora-f32.gguf",
+        gguf_name = f"{cfg.name}-{step_tag}-lora-f32.gguf"
+        if Path(gguf_name).name != gguf_name or ".." in gguf_name:  # rulzllm.config refuses such names; a hand-edited
+            raise ExportError(f"the run name {cfg.name!r} is not a plain file name")  # config.yaml must not escape
+        gguf = to_gguf(peft_out, base, out_dir / gguf_name,
                        llama_cpp_dir=cfg.export.llama_cpp_dir, appdata=appdata)
         result["gguf"] = str(gguf)
         log(f"export: wrote {gguf}")

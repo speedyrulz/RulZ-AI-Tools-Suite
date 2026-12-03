@@ -16,7 +16,7 @@ from typing import Any
 from nicegui import ui
 
 from . import state
-from .export_page import check_lines
+from .export_page import check_lines, checkpoint_rows
 from .frame import STATUS, StatusBadge, frame, notify_error, notify_ok, open_folder
 from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, list_checkpoints, list_exports, list_runs, read_status,
                    run_folder_target, safe_relative, tail_lines)
@@ -189,6 +189,15 @@ def notes(status: dict | None) -> list[str]:
     return out
 
 
+def checkpoint_text(status: dict | None, job_dir: str | Path) -> str:
+    """"Checkpoints: step 30 (not on this PC), step 60": what status.json lists plus what is on disk, with a note on
+    each one whose folder is not usable here. Empty when the run has no checkpoint at all."""
+    rows = checkpoint_rows(status, job_dir)
+    if not rows:
+        return ""
+    return "Checkpoints: " + ", ".join(f"step {r['step']}" + (f" ({r['note']})" if r["note"] else "") for r in rows)
+
+
 def can_resume(display: str, running: bool, job_dir: Path | None) -> bool:
     return bool(job_dir) and not running and display in RESUMABLE and bool(list_checkpoints(job_dir))
 
@@ -329,11 +338,11 @@ def build() -> None:
 
         def fill_files(job_dir: Path, status: dict | None) -> None:
             files_box.clear()
-            steps = list_checkpoints(job_dir)
+            line = checkpoint_text(status, job_dir)
             exports = list_exports(job_dir)
             with files_box:
-                if steps:
-                    ui.label("Checkpoints: " + ", ".join(f"step {s}" for s in steps)).classes("text-sm")
+                if line:
+                    ui.label(line).classes("text-sm")
                 else:
                     ui.label("No checkpoint yet.").classes("rz-hint")
             for e in exports[:4]:
@@ -458,7 +467,8 @@ def build() -> None:
                 for msg in notes(status):
                     ui.label(msg).classes("rz-hint")
             # files and log
-            files_key = (str(job_dir), tuple(st_.get("checkpoints") or []), repr(st_.get("exports")),
+            files_key = (str(job_dir), tuple(st_.get("checkpoints") or []), tuple(list_checkpoints(job_dir)),
+                         repr(st_.get("exports")),
                          repr(st_.get("logits_check")), shown)
             if view["files_key"] != files_key:
                 view["files_key"] = files_key

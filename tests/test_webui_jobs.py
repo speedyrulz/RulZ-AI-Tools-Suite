@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -144,24 +145,199 @@ def test_process_alive_handles_bad_ids():
     assert jobs.process_alive(os.getpid())
 
 
-def test_start_lock_is_exclusive_and_a_stale_one_is_taken_over(tmp_path):
+def test_start_lock_is_an_os_lock_held_by_another_thread_and_never_taken_over(tmp_path):
     m = manager(tmp_path, "quick")
     lock = tmp_path / jobs.LOCK_FILE
-    lock.write_text(str(os.getpid()), encoding="ascii")  # held by a live process (this one)
-    with pytest.raises(jobs.JobError, match="Another WebUI"):
-        m.start(tmp_path / "a", "x: 1")
-    # the lock is the GPU lock: a fit check and an export of another WebUI wait for it too, a CPU check does not
-    fit = jobs.FitCheckJob(folder=tmp_path, command=tool_cmd("fit"), cwd=tmp_path)
-    with pytest.raises(jobs.JobError, match="Another WebUI"):
-        fit.start(tmp_path / "_checks" / "fit-1", "x: 1")
-    prep = jobs.DataCheckJob(folder=tmp_path, command=tool_cmd("report"), cwd=tmp_path)
-    prep.start(tmp_path / "_checks" / "data-1", "x: 1")
-    assert wait_for(lambda: not prep.is_running())
-    assert lock.exists()  # still the other WebUI's
-    lock.write_text("99999999", encoding="ascii")  # its process is gone
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with m._start_lock():  # another WebUI in the middle of a start (a thread stands in for it)
+            held.set()
+            release.wait(30)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    try:
+        assert held.wait(10)
+        with pytest.raises(jobs.JobError, match="Another WebUI"):
+            m.start(tmp_path / "a", "x: 1")
+        # the lock is the GPU lock: a fit check and an export wait for it too, a CPU check does not
+        fit = jobs.FitCheckJob(folder=tmp_path, command=tool_cmd("fit"), cwd=tmp_path)
+        with pytest.raises(jobs.JobError, match="Another WebUI"):
+            fit.start(tmp_path / "_checks" / "fit-1", "x: 1")
+        prep = jobs.DataCheckJob(folder=tmp_path, command=tool_cmd("report"), cwd=tmp_path)
+        prep.start(tmp_path / "_checks" / "data-1", "x: 1")
+        assert wait_for(lambda: not prep.is_running())
+    finally:
+        release.set()
+        t.join(10)
+    m.start(tmp_path / "a", "x: 1")  # released: it starts
+    assert wait_for(lambda: not m.is_running())
+    assert lock.exists()  # never deleted
+
+
+def test_a_lock_file_with_old_content_is_no_lock(tmp_path):
+    """No stale-lock takeover exists any more: content (a dead or reused pid, anything) never blocks, and never counts."""
+    (tmp_path / jobs.LOCK_FILE).write_text(str(os.getpid()), encoding="ascii")  # this very pid, but nobody holds the lock
+    m = manager(tmp_path, "quick")
     m.start(tmp_path / "a", "x: 1")
     assert wait_for(lambda: not m.is_running())
-    assert not lock.exists()
+    assert (tmp_path / jobs.LOCK_FILE).exists()
+
+
+def test_start_lock_is_held_by_another_process(tmp_path):
+    import subprocess
+
+    code = ("import sys, time\nfrom pathlib import Path\nfrom rulzllm.webui import jobs\n"
+            "m = jobs.JobManager(folder=Path(sys.argv[1]))\n"
+            "with m._start_lock():\n    print('held', flush=True)\n    time.sleep(60)\n")
+    app = Path(__file__).resolve().parents[1]
+    proc = subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], cwd=str(app), stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "held"
+        with pytest.raises(jobs.JobError, match="Another WebUI"):
+            manager(tmp_path, "quick").start(tmp_path / "a", "x: 1")
+    finally:
+        proc.kill()
+        proc.wait(10)
+    # the process died: the operating system dropped its lock, nothing is taken over
+    end = time.time() + 15
+    while True:
+        try:
+            manager(tmp_path, "quick").start(tmp_path / "a", "x: 1")
+            break
+        except jobs.JobError:
+            assert time.time() < end, "the dead process's lock was never released"
+            time.sleep(0.2)
+
+
+def test_a_record_that_cannot_be_written_never_leaves_an_untracked_process(tmp_path, monkeypatch):
+    m = jobs.JobManager(folder=tmp_path, command=lambda c, j, **k: [sys.executable, "-c", "import time; time.sleep(60)"],
+                        cwd=tmp_path)
+    spawned = []
+    real_popen = jobs._popen
+    monkeypatch.setattr(jobs, "_popen", lambda *a, **k: spawned.append(real_popen(*a, **k)) or spawned[-1])
+    real_write = jobs._write_record
+    calls = []
+
+    def flaky(path, rec):
+        calls.append(rec.get("pid"))
+        if rec.get("pid"):  # the record with the pid fails (the "starting" one before it went through)
+            raise OSError("disk full")
+        real_write(path, rec)
+
+    monkeypatch.setattr(jobs, "_write_record", flaky)
+    with pytest.raises(jobs.JobError, match="could not be recorded"):
+        m.start(tmp_path / "a", "x: 1")
+    assert len(spawned) == 1 and wait_for(lambda: spawned[0].poll() is not None, 15)  # the child was stopped
+    assert not m.is_running()
+    # and when the first ("starting") record cannot be written, nothing is spawned at all
+    spawned.clear()
+    monkeypatch.setattr(jobs, "_write_record", lambda p, r: (_ for _ in ()).throw(OSError("read-only")))
+    with pytest.raises(jobs.JobError, match="nothing was started"):
+        m.start(tmp_path / "b", "x: 1")
+    assert spawned == []
+
+
+def test_process_alive_with_access_denied_or_a_changed_create_time_is_not_ours(monkeypatch):
+    class Denied:
+        def __init__(self, pid):
+            pass
+
+        def status(self):
+            raise jobs.psutil.AccessDenied(1)
+
+    monkeypatch.setattr(jobs.psutil, "Process", Denied)
+    assert jobs.process_alive(os.getpid(), 123.0) is False and jobs.process_alive(os.getpid()) is False
+    monkeypatch.undo()
+    ct = jobs._create_time(os.getpid())
+    assert jobs.process_alive(os.getpid(), ct) is True
+    assert jobs.process_alive(os.getpid(), ct - 500) is False  # a reused pid
+
+    class NoTime:
+        def __init__(self, pid):
+            pass
+
+        def status(self):
+            return "running"
+
+        def create_time(self):
+            raise jobs.psutil.AccessDenied(1)
+
+    monkeypatch.setattr(jobs.psutil, "Process", NoTime)
+    assert jobs.process_alive(os.getpid(), 1.0) is False
+
+
+def test_a_record_without_a_create_time_is_not_a_running_job(tmp_path):
+    m = manager(tmp_path, "quick")
+    (tmp_path / jobs.JOB_FILE).write_text(json.dumps({"pid": os.getpid(), "job_dir": str(tmp_path / "x"),
+                                                       "started": 1.0, "create_time": None}), encoding="utf-8")
+    assert not m.is_running()  # this pid is alive, but nothing proves it is the trainer
+    rec = {"pid": os.getpid(), "job_dir": str(tmp_path / "x"), "started": 1.0, "create_time": jobs._create_time(os.getpid())}
+    (tmp_path / jobs.JOB_FILE).write_text(json.dumps(rec), encoding="utf-8")
+    assert m.is_running()
+
+
+def test_an_exited_child_does_not_hide_another_webuis_running_job(tmp_path):
+    m = manager(tmp_path, "quick")
+    m.start(tmp_path / "a", "x: 1")
+    assert wait_for(lambda: m._proc is not None and m._proc.poll() is not None)
+    other = manager(tmp_path, "wait")  # another WebUI starts a job and writes the record over ours
+    # (a stand-in process: this test process itself, recorded with its real create time)
+    rec = {"pid": os.getpid(), "job_dir": str(tmp_path / "theirs"), "started": time.time() + 1,
+           "create_time": jobs._create_time(os.getpid()), "mode": "start"}
+    jobs._write_record(tmp_path / jobs.JOB_FILE, rec)
+    assert m._proc is not None and m._proc.poll() is not None  # ours has exited ...
+    assert m.is_running()  # ... but the record names a live job
+    assert other.is_running()
+
+
+def test_a_finished_jobs_watcher_leaves_a_newer_record_alone(tmp_path):
+    m = jobs.JobManager(folder=tmp_path, command=lambda c, j, **k: [sys.executable, "-c", "import time; time.sleep(2)"],
+                        cwd=tmp_path)
+    m.start(tmp_path / "a", "x: 1")
+    newer = {"pid": os.getpid(), "job_dir": str(tmp_path / "b"), "started": time.time() + 5,
+             "create_time": jobs._create_time(os.getpid()), "mode": "start"}
+    jobs._write_record(tmp_path / jobs.JOB_FILE, newer)  # a later job's record replaces ours
+    assert wait_for(lambda: m._proc is None or m._proc.poll() is not None)
+    time.sleep(1.0)  # the watcher thread has had its chance
+    assert json.loads((tmp_path / jobs.JOB_FILE).read_text()) == newer
+
+
+def test_record_writes_from_many_threads_are_atomic_and_leave_no_temp_files(tmp_path):
+    path = tmp_path / jobs.JOB_FILE
+    errors = []
+
+    def writer(n):
+        try:
+            for i in range(40):
+                jobs._write_record(path, {"pid": n, "job_dir": "x", "i": i, "pad": "y" * 500})
+                assert isinstance(jobs.read_json(path), dict) or not path.exists()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(8)]
+    [t.start() for t in threads]
+    [t.join(60) for t in threads]
+    assert not errors, errors[:2]
+    assert jobs.read_json(path)["job_dir"] == "x"
+    assert [p.name for p in tmp_path.iterdir()] == [jobs.JOB_FILE]  # no .tmp left behind
+
+
+def test_record_write_retries_a_busy_target(tmp_path, monkeypatch):
+    path = tmp_path / jobs.JOB_FILE
+    real = os.replace
+    n = {"calls": 0}
+
+    def busy(a, b):
+        n["calls"] += 1
+        if n["calls"] < 3:
+            raise PermissionError("WinError 5: held by a reader")
+        return real(a, b)
+
+    monkeypatch.setattr(jobs.os, "replace", busy)
+    jobs._write_record(path, {"pid": 1, "job_dir": "x"})
+    assert n["calls"] == 3 and jobs.read_json(path)["pid"] == 1
 
 
 def test_refuses_a_bad_name(tmp_path):

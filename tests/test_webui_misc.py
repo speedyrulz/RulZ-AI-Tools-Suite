@@ -25,9 +25,45 @@ def test_install_scripts_do_the_documented_steps():
         assert "cu130" in text and "venv" in text
         assert "--no-deps" in text and "liger-kernel==0.8.5" in text
         assert "d141011c25781519123be51019441cd710260cb2" in text and "https://github.com/ggml-org/llama.cpp" in text
-        assert "--depth 1" in text and "gguf-py" in text and "pip install gguf" in text or "install gguf" in text
+        assert "--depth 1" in text and "gguf-py" in text and "install gguf" in text
         assert "git" in text and "Settings page" in text  # no git: say GGUF export needs a llama.cpp folder
         assert "sparse-checkout" in text and "conversion" in text  # the converter imports the conversion package
+        assert "sparse-checkout set" not in text  # that command needs Git 2.37: the list is written by hand
+        assert "core.sparseCheckout" in text
+        assert "pip uninstall -y torch" in text  # an index URL really switches the CUDA build
+
+
+def test_install_bat_checks_every_step_the_robust_way():
+    text = (APP / "install.bat").read_text(encoding="ascii")
+    code = [ln for ln in text.splitlines() if not ln.startswith("rem ")]
+    assert not any("if errorlevel" in ln.lower() for ln in code), "use if %errorlevel% neq 0"
+    assert '--index-url "%TORCH_INDEX%"' in text
+    # every command that can fail is followed by its check
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if re.match(r'^(git -C|git init|"%PY%"|python |where )', ln):
+            assert lines[i + 1].startswith("if %errorlevel% neq 0") or lines[i + 1].startswith("if %errorlevel% neq 0"), (
+                ln, lines[i + 1])
+    assert "for %%F in" in text and "%%~zF==0" in text  # an empty requirements file fails
+    assert text.count("rmdir /s /q llama.cpp") >= 2  # a fresh start and the removal after a failure
+    assert "if %errorlevel% neq 0 goto :fail" in text
+    # the final torch import is checked
+    tail = text[text.index(":done"):]
+    assert "import torch" in tail and "if %errorlevel% neq 0 goto :fail" in tail
+
+
+def test_install_sh_guards_git_and_falls_back_to_pypi_gguf():
+    text = (APP / "install.sh").read_text(encoding="ascii")
+    body = text[text.index("fetch_llama() {"):text.index("llama_ok=0")]
+    git_lines = [ln for ln in body.splitlines() if re.match(r"\s+git (init|-C llama.cpp (remote|config|fetch|checkout))", ln)]
+    assert git_lines and all(ln.rstrip().endswith("|| return 1") for ln in git_lines), git_lines
+    assert "if fetch_llama; then" in text and "rm -rf llama.cpp" in text and "pip install gguf" in text
+    assert '--index-url "${1:-' in text and '|| fail "torch cannot be imported"' in text
+    import shutil
+    import subprocess
+
+    if shutil.which("bash"):
+        assert subprocess.run(["bash", "-n", str(APP / "install.sh")], capture_output=True).returncode == 0
 
 
 def test_requirements_keep_the_pins_and_add_the_webui():

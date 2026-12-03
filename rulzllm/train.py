@@ -20,7 +20,7 @@ back. Exit 0 when the check ran (fits true or false), 1 for an error (printed).
 
 A run, in order:
 
-1. preparing: the data (rulzllm.data.build_dataset) with the model's tokenizer (at model.revision), through the job's
+1. preparing: the data (rulzllm.data.build_dataset) with the model's tokenizer (the run's commit), through the job's
    data cache: a resume or a repeated run with the same sources, tokenizer, template and data settings loads the
    samples instead of building them (status.json `data.cache`: hit | miss | off). No training samples is refused, no
    held-out samples means no held-out loss (status says so).
@@ -57,15 +57,21 @@ ceil(fraction x its steps)), capped by max_steps (epochs 0 with max_steps: max_s
 optimizer step s (0-based): train.lr x (s + 1) / (warmup + 1) during the warmup, then cosine (0.5 (1 + cos(pi p))),
 linear (1 - p) or constant, p = (s - warmup) / (total - warmup).
 
+The model: a Hugging Face repo id is resolved ONCE per run, resume or fit check (resolve_model): model.revision (a
+branch, tag or commit; none = the main branch) becomes the commit it points at then, and the tokenizer, the prepared
+base, the weights (fetched by that commit), the recorded base identity and the export all use that one commit, even
+if the branch moves while the run goes on.
+
 Resume (`--resume`): the newest complete checkpoint. Refused before anything in the job dir changes when the training
 settings differ (training_hash; the changed keys are named), the base model's weights do (base_identity: config.json,
-the shards' sha256 or the hub commit the repo resolved to; the changed files are named), the device kind (cuda / cpu)
-or load dtype does, or the data does (fingerprint). `model.revision` is outside training_hash: pinning the commit an
-unpinned run trained on resumes it even after the repo moved on, another commit is refused by the base identity. The memory placement settings (memory.block_swap, keep_blocks,
-activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so a resume may change them (after an
-out-of-memory stop, for one); memory.loss and ce_chunk are not. It restores the LoRA, AdamW, the schedule, every
-random generator and the kept-layer count (see 3.), and continues at the next step of the same epoch's plan: on the
-CPU in fp32 a resumed run is bit-identical to an uninterrupted one. A fresh run in a job dir that already has
+the shards' sha256 or the hub commit; the changed files are named), the device kind (cuda / cpu) or load dtype does,
+or the data does (fingerprint). A hub repo resumes on exactly the commit the checkpoint recorded, wherever its branch
+points now (check_resume_base; refused for another repo, a model.revision naming another commit, or that commit not on
+disk and not fetchable). `model.revision` is outside training_hash. The memory placement settings (memory.block_swap,
+keep_blocks, activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so a resume may change them
+(after an out-of-memory stop, for one); memory.loss and ce_chunk are not. It restores the LoRA, AdamW, the schedule,
+every random generator and the kept-layer count (see 3.), and continues at the next step of the same epoch's plan: on
+the CPU in fp32 a resumed run is bit-identical to an uninterrupted one. A fresh run in a job dir that already has
 checkpoints is refused (the two runs' checkpoints would mix).
 """
 from __future__ import annotations
@@ -75,12 +81,14 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"  # before torch initialises CUDA: the same card numbers as nvidia-smi
 
 import argparse
+import dataclasses
 import gc
 import importlib.metadata
 import json
 import logging
 import math
 import random
+import re
 import signal
 import sys
 import threading
@@ -242,23 +250,46 @@ def config_changes(saved: dict, cfg) -> list[str]:
     return out
 
 
-def load_tokenizer(cfg_model):
+COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")  # a (short) commit hash in model.revision, not a branch or tag name
+
+
+def resolve_model(cfg_model, revision: str | None = None):
+    """model.path resolved ONCE for a run, a resume or a fit check: (the model config to use from here on, its
+    Source). A Hugging Face repo's `revision` (default model.revision: a branch, tag or commit; None its main branch)
+    becomes the commit it points at now, and the returned config pins that commit, so the tokenizer, the prepared base,
+    the weights and the recorded base identity are all of one commit even if the branch moves during the run. A local
+    folder is returned as it is."""
+    from rulzllm.model.load import resolve_source
+
+    asked = revision if revision is not None else getattr(cfg_model, "revision", None)
+    src = resolve_source(cfg_model.path, weights=False, revision=asked)
+    if not src.is_hub:
+        return cfg_model, src
+    if src.revision != asked:
+        log.info("%s: %s is commit %s; this run uses that commit throughout", src.repo_id, asked or "the main branch",
+                 src.revision)
+    return dataclasses.replace(cfg_model, revision=src.revision), src
+
+
+def load_tokenizer(cfg_model, src=None):
     """The tokenizer of model.path at model.revision (a hub repo: only its small metadata files, at the pinned
-    snapshot; never the weights)."""
+    snapshot; never the weights), or of an already resolved Source (resolve_model)."""
     from transformers import AutoTokenizer
 
     from rulzllm.model.load import resolve_source
 
-    src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
+    if src is None:
+        src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
     return AutoTokenizer.from_pretrained(src.path)
 
 
-def build_data(cfg, job: Path | None, *, write: bool = True):
-    """rulzllm.data.build_dataset at data.max_tokens with the model's tokenizer, through the data cache in
-    `<job>/data_cache` (`write` False only reads it; no job: no cache). The report says `cache`: hit | miss | off."""
+def build_data(cfg, job: Path | None, *, write: bool = True, src=None):
+    """rulzllm.data.build_dataset at data.max_tokens with the model's tokenizer (of `src` when the run resolved the
+    model already, resolve_model), through the data cache in `<job>/data_cache` (`write` False only reads it; no job:
+    no cache). The report says `cache`: hit | miss | off."""
     from rulzllm.data import build_dataset
 
-    return build_dataset(cfg.data, load_tokenizer(cfg.model), max_tokens=int(cfg.data.max_tokens),
+    return build_dataset(cfg.data, load_tokenizer(cfg.model, src), max_tokens=int(cfg.data.max_tokens),
                          cache_dir=(Path(job) / DATA_CACHE) if job is not None else None, cache_write=write)
 
 
@@ -298,18 +329,24 @@ def _prepared_shard_hashes(cfg_model, src) -> dict:
     return dict(source.get("shards") or {}) if source.get("kind") == "local" else {}
 
 
-def base_identity(cfg_model) -> dict:
+_UNSET = object()
+
+
+def base_identity(cfg_model, src=None, *, pinned=_UNSET) -> dict:
     """What the base model is, recorded in every checkpoint (trainer_state.json "base") and compared on resume: the
-    model path, base_format, config.json's sha256 and the weights: a Hugging Face repo's resolved revision (snapshot
-    commit, of model.revision when it is pinned; the pin itself is recorded as `pinned` and not compared), or a local
+    model path, base_format, config.json's sha256 and the weights: a Hugging Face repo's commit (the snapshot the run
+    resolved, `src`; the model.revision the user asked for is recorded as `pinned` and not compared), or a local
     folder's safetensors shards by name, size and sha256. A shard's sha256 is taken from the prepared base's manifest
     when its size and modification time still match the ones hashed there (the prepared base's own rule), else
-    computed now (once per run: an 8B's bf16 shards take a minute or so)."""
+    computed now (once per run: an 8B's bf16 shards take a minute or so). Without `src` model.path is resolved
+    here."""
     from rulzllm.model import prepared
     from rulzllm.model.load import resolve_source
 
-    pinned = getattr(cfg_model, "revision", None)
-    src = resolve_source(cfg_model.path, weights=False, revision=pinned)
+    if pinned is _UNSET:
+        pinned = getattr(cfg_model, "revision", None)
+    if src is None:
+        src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
     ident = prepared.source_identity(src, with_sha256=False)
     out = {"path": str(cfg_model.path), "base_format": cfg_model.base_format, "kind": ident["kind"],
            "config_sha256": ident.get("config_sha256")}
@@ -540,8 +577,12 @@ class Trainer:
     tests can reach them (train_step, evaluate, save)."""
 
     def __init__(self, cfg, job: Path, *, status: StatusWriter, device: torch.device, dtype: torch.dtype,
-                 min_dim: int | None = None, on_step: Callable | None = None, base: dict | None = None):
+                 min_dim: int | None = None, on_step: Callable | None = None, base: dict | None = None,
+                 model_cfg=None, source=None):
         self.cfg, self.job, self.status = cfg, Path(job), status
+        # model.path resolved once for the whole run (resolve_model): the config pinned to the commit, and its Source;
+        # None until resolve() (a resume and the fit check pass them in)
+        self.model_cfg, self.source = (model_cfg or cfg.model), source
         self.device, self.dtype, self.min_dim = device, dtype, min_dim
         self.on_step = on_step
         self.build = None
@@ -595,13 +636,20 @@ class Trainer:
         return round(e + (i + 1) / len(self.plan(e)), 4)
 
     # ---- setup
+    def resolve(self) -> None:
+        """model.path to one commit (resolve_model), once: the tokenizer, the weights and the base identity of this
+        run all come from that snapshot."""
+        if self.source is None:
+            self.model_cfg, self.source = resolve_model(self.cfg.model)
+
     def prepare_data(self, build=None) -> None:
         st = self.status
         st.set_state("preparing")
         if build is None:
+            self.resolve()
             log.info("Preparing the data (%d source%s, max %d tokens)", len(self.cfg.data.sources),
                      "" if len(self.cfg.data.sources) == 1 else "s", self.cfg.data.max_tokens)
-            build = build_data(self.cfg, self.job)
+            build = build_data(self.cfg, self.job, src=self.source)
         self.build = build
         summ = prepare.summary(build)
         if build.report.get("cache"):  # hit | miss | off (rulzllm.data.cache); absent for a build passed in
@@ -637,11 +685,12 @@ class Trainer:
         self.vram_limit = apply_vram_limit(self.device, cfg.memory.vram_limit_gb)  # before anything is on the card
         st.update(force=True, vram_limit=self.vram_limit)
         kw = {"min_dim": int(self.min_dim)} if self.min_dim else {}
-        loaded = load(cfg.model, cfg.memory, self.device, log=log, dtype=self.dtype, **kw)
+        self.resolve()
+        loaded = load(self.model_cfg, cfg.memory, self.device, log=log, dtype=self.dtype, source=self.source, **kw)
         self.model, self.info = loaded.model, loaded.info
         if self.base is None:  # (a resume brings the one it checked against the checkpoint)
             log.info("Recording the base model's identity (sha256 of its weight files, once per run)")
-            self.base = base_identity(cfg.model)
+            self.base = base_identity(self.model_cfg, self.source, pinned=cfg.model.revision)
         st.update(force=True, base={k: v for k, v in self.base.items() if k != "shards"},
                   base_shards=len(self.base.get("shards") or {}))
         seed_all(int(cfg.train.seed))
@@ -1294,21 +1343,52 @@ def check_resume_runtime(ckpt: Path, state: dict, device: torch.device, dtype: t
                             f"device, or start a new run in another job dir.")
 
 
-def check_resume_base(ckpt: Path, state: dict, cfg) -> dict:
-    """The base model's identity now (base_identity), refusing (ResumeRefused) when it differs from the one the
-    checkpoint recorded: the LoRA was trained against those weights. A checkpoint without a record (none is written
-    without one since the base identity was added) is let through with a warning."""
-    now = base_identity(cfg.model)
-    saved = state.get("base")
+def check_resume_base(ckpt: Path, state: dict, cfg):
+    """The base a resume trains on, resolved once: (the model config pinned to it, its Source, its base_identity).
+    Refused (ResumeRefused) when it differs from the one the checkpoint recorded: the LoRA was trained against those
+    weights.
+
+    A Hugging Face repo resumes on exactly the commit the checkpoint recorded, wherever its branch points now (an
+    unpinned run, or model.revision naming a branch or tag that moved, continues on the commit it trained on; the
+    log says so). Refused: another repo, a model.revision that names another commit (a hash), or that commit not on
+    disk and not fetchable. A local folder is compared file by file. A checkpoint without a record (none is written
+    without one since the base identity was added) is let through with a warning, resolved as configured."""
+    from rulzllm.model.load import resolve_source
+
+    saved = state.get("base") or {}
+    path, pin = str(cfg.model.path), getattr(cfg.model, "revision", None)
+    if saved.get("kind") == "hub" and saved.get("revision") and not Path(path).is_dir():
+        commit = str(saved["revision"])
+        if saved.get("repo") != path:
+            raise ResumeRefused(f"cannot resume from {ckpt.name}: it trained on {saved.get('repo')}, model.path is "
+                                f"now {path}. Put it back, or start a new run in another job dir.")
+        if pin and COMMIT_RE.fullmatch(pin) and not commit.startswith(pin):
+            raise ResumeRefused(f"cannot resume from {ckpt.name}: model.revision {pin} is another commit than the "
+                                f"{commit[:12]} this run trained on. Set model.revision to {commit} (or remove it), "
+                                f"or start a new run in another job dir.")
+        try:
+            src = resolve_source(path, weights=False, revision=commit)
+        except Exception as e:  # noqa: BLE001  (offline without the snapshot, the commit gone from the repo ...)
+            raise ResumeRefused(f"cannot resume from {ckpt.name}: commit {commit} of {path}, the one this run trained "
+                                f"on, is not on disk and cannot be fetched ({type(e).__name__}: {e}). Connect to the "
+                                f"internet or copy that snapshot into the Hugging Face cache, or start a new run in "
+                                f"another job dir.") from None
+        if src.revision != commit:
+            raise ResumeRefused(f"cannot resume from {ckpt.name}: asking {path} for commit {commit} gave "
+                                f"{src.revision}. Start a new run in another job dir.")
+    else:
+        src = resolve_source(path, weights=False, revision=pin)
+    model_cfg = dataclasses.replace(cfg.model, revision=src.revision) if src.is_hub else cfg.model
+    now = base_identity(model_cfg, src, pinned=pin)
     if not saved:
         log.warning("%s records no base model identity: the model's weights cannot be checked", ckpt.name)
-        return now
+        return model_cfg, src, now
     changes = base_changes(saved, now)
     if changes:
         raise ResumeRefused(f"cannot resume from {ckpt.name}: the model weights changed: {'; '.join(changes)} "
                             f"({cfg.model.path}). Put the original files back, or start a new run in another job "
                             f"dir.")
-    return now
+    return model_cfg, src, now
 
 
 def check_resume_data(ckpt: Path, state: dict, build) -> None:
@@ -1335,13 +1415,13 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
     dev = device if isinstance(device, torch.device) else resolve_device(device)
     dtype = dtype or (torch.bfloat16 if dev.type == "cuda" else torch.float32)
     # refusals first: a refused run leaves the job dir as it was
-    ckpt, state, build, base = None, None, None, None
+    ckpt, state, build, base, model_cfg, src = None, None, None, None, None, None
     if resume:
         ckpt, state = _resume_point(job, cfg)
         check_resume_runtime(ckpt, state, dev, dtype)
         log.info("Checking the base model and the data against %s", ckpt)
-        base = check_resume_base(ckpt, state, cfg)
-        build = build_data(cfg, job, write=False)  # the cache is only read until the checks passed
+        model_cfg, src, base = check_resume_base(ckpt, state, cfg)  # the recorded commit, resolved once
+        build = build_data(cfg, job, write=False, src=src)  # the cache is only read until the checks passed
         check_resume_data(ckpt, state, build)
     else:
         old = ckptio.list_steps(job, complete_only=False)
@@ -1359,8 +1439,12 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
         status = StatusWriter(job, cfg.name, 0)
         log.info("RulZ LLM Trainer %s: %s run %s in %s on %s", __version__, "resuming" if resume else "starting",
                  cfg.name, job, dev)
+        pin = getattr(cfg.model, "revision", None)
+        if resume and src is not None and src.is_hub and pin != src.revision:
+            log.info("Resuming on commit %s of %s, the one this run trained on (%s is not looked up again)",
+                     src.revision, src.repo_id, f"model.revision {pin}" if pin else "the main branch")
         trainer = Trainer(cfg, job, status=status, device=dev, dtype=dtype, min_dim=min_dim, on_step=on_step,
-                          base=base)
+                          base=base, model_cfg=model_cfg, source=src)  # (a fresh run resolves in prepare_data)
         try:
             return trainer.run(build=build, resume_ckpt=ckpt)
         except _known_errors() as e:  # the message says it all: no traceback
@@ -1458,7 +1542,8 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
     training sample (Trainer.fit_step). Returns {fits, card, device, free_gb, vram_limit_gb, capacity_gb, kept_blocks,
     peak_gb, peak_reserved_gb, seconds_per_step, tokens, sample_id, base_format, max_tokens, advice} plus: ok,
     oom ({phase, error} or None), kept_source, calibration, oom_retries, optimizer_state_gb, headroom_gb,
-    tokens_per_s, n_trained, loss_head, card_gb, data_cache, train_samples, model, revision, seconds, note.
+    tokens_per_s, n_trained, loss_head, card_gb, data_cache, train_samples, model, revision, commit (a hub repo's
+    commit the check resolved once and used for the tokenizer and the weights), seconds, note.
 
     fits: the pass ran without running out of GPU memory (the kept layers may have shrunk on the way, as a training
     step would). Out of memory anywhere (placing the model, the calibration, the pass) with nothing left to shrink:
@@ -1478,7 +1563,7 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
            "oom": None, "kept_source": None, "calibration": None, "oom_retries": 0, "optimizer_state_gb": None,
            "headroom_gb": None, "tokens_per_s": None, "n_trained": None, "loss_head": None, "card_gb": None,
            "data_cache": None, "train_samples": None, "model": cfg.model.path,
-           "revision": getattr(cfg.model, "revision", None), "seconds": None, "note": FIT_NOTE}
+           "revision": getattr(cfg.model, "revision", None), "commit": None, "seconds": None, "note": FIT_NOTE}
     if cuda:
         free, total = torch.cuda.mem_get_info(dev)
         out.update(card=torch.cuda.get_device_name(dev), free_gb=_gb(free), card_gb=_gb(total))
@@ -1487,10 +1572,14 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
     trainer = None
     phase = "preparing the data"
     try:
-        build = build_data(cfg, job, write=False)
+        model_cfg, src = resolve_model(cfg.model)  # once: the tokenizer and the weights are of one commit
+        if src.is_hub:
+            out["commit"] = src.revision
+        build = build_data(cfg, job, write=False, src=src)
         out["data_cache"] = build.report.get("cache")
         trainer = Trainer(cfg, job, status=_QuietStatus(), device=dev, dtype=dtype, min_dim=min_dim,
-                          base={"skipped": "fit check"})  # (no sha256 of the weights: nothing is saved)
+                          base={"skipped": "fit check"},  # (no sha256 of the weights: nothing is saved)
+                          model_cfg=model_cfg, source=src)
         trainer.prepare_data(build)
         out["train_samples"] = len(build.train)
         longest = max(build.train, key=lambda s: len(s.input_ids))

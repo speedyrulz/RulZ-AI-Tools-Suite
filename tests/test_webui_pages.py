@@ -288,3 +288,54 @@ async def test_settings_page_saves_and_shows_what_llama_cpp_has(env):
         await user.should_see("Settings saved.")
     assert (env["app"] / ".webui_settings.json").is_file()
 
+
+
+def copied_run(env, listed=("checkpoints/step-30", "checkpoints/step-60")):
+    """A finished run copied from another PC: status.json lists its checkpoints, the folders are not here."""
+    run = env["out"] / "copied-run"
+    run.mkdir(parents=True)
+    status = json.loads((env["old"] / "status.json").read_text())
+    status.update(checkpoints=list(listed), step=60, steps=60)
+    (run / "status.json").write_text(json.dumps(status), encoding="utf-8")
+    return run
+
+
+def test_checkpoint_rows_mark_folders_that_are_missing_or_incomplete(env):
+    from rulzllm.webui import export_page, monitor_page
+
+    run = copied_run(env)
+    (run / "checkpoints" / "step-60").mkdir(parents=True)  # a folder without trainer_state.json
+    status = jobs.read_status(run)
+    rows = export_page.checkpoint_rows(status, run)
+    assert [(r["step"], r["on_disk"], r["note"]) for r in rows] == [(30, False, "not on this PC"),
+                                                                    (60, False, "incomplete")]
+    assert monitor_page.checkpoint_text(status, run) == "Checkpoints: step 30 (not on this PC), step 60 (incomplete)"
+    (run / "checkpoints" / "step-60" / "trainer_state.json").write_text("{}", encoding="utf-8")
+    assert monitor_page.checkpoint_text(jobs.read_status(run), run) == \
+        "Checkpoints: step 30 (not on this PC), step 60"
+    assert monitor_page.checkpoint_text({"state": "done"}, env["tmp"] / "nowhere") == ""
+    assert export_page.unavailable_checkpoints_text(run) == "Cannot be exported: step 30 (not on this PC)."
+    assert export_page.run_checkpoint_options(run) == {60: "step 60"}
+
+
+async def test_monitor_lists_checkpoints_the_folders_of_which_are_not_here(env):
+    run = copied_run(env)
+    env["state"].monitor_job = str(run)
+    async with simulate() as user:
+        await user.open("/monitor")
+        await user.should_see("Checkpoints: step 30 (not on this PC), step 60 (not on this PC)")
+        with pytest.raises(AssertionError):
+            await user.should_see("No checkpoint yet")
+        with pytest.raises(AssertionError):  # nothing on disk to resume from
+            user.find(kind=ui.button, content="Resume")
+
+
+async def test_export_page_says_which_checkpoints_cannot_be_exported(env):
+    run = copied_run(env)
+    env["state"].monitor_job = str(run)
+    async with simulate() as user:
+        await user.open("/export")
+        await user.should_see("Cannot be exported: step 30 (not on this PC), step 60 (not on this PC).")
+        step_sel = [e for e in user.find(kind=ui.select).elements if "Checkpoint" in str(e.props.get("label", ""))][0]
+        assert not step_sel.options  # nothing complete here, so nothing to pick
+        assert not user.find(marker="export-button").elements.pop().enabled

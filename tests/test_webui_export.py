@@ -60,6 +60,10 @@ def test_settings_round_trip_and_bad_files(tmp_path, monkeypatch):
     # llama.cpp: the choice in Settings, else the clone next to the app, else nothing
     assert ws.Settings().effective_llama_cpp_dir() is None
     (tmp_path / "llama.cpp").mkdir()
+    assert ws.Settings().effective_llama_cpp_dir() is None  # a folder without the converters (a failed clone)
+    (tmp_path / "llama.cpp" / "convert_lora_to_gguf.py").write_text("", encoding="utf-8")
+    assert ws.Settings().effective_llama_cpp_dir() is None  # one converter is not enough
+    (tmp_path / "llama.cpp" / "convert_hf_to_gguf.py").write_text("", encoding="utf-8")
     assert ws.Settings().effective_llama_cpp_dir() == str(tmp_path / "llama.cpp")
     assert ws.Settings(llama_cpp_dir="D:/x").effective_llama_cpp_dir() == str(Path("D:/x"))
 
@@ -135,3 +139,51 @@ def test_fit_summary_and_plan_summary():
     assert flatten_pairs({"a_gb": 1.234, "n": 5, "x": None, "t": True, "l": [1, 2]}) == [
         ("A", "1.2 GiB"), ("N", "5"), ("T", "yes"), ("L", "1, 2")]
     assert advice_lines(None) == [] and advice_lines(["a", "", "b"]) == ["a", "b"]
+
+
+def test_copy_never_touches_an_existing_part_file(tmp_path):
+    src = tmp_path / "x.gguf"
+    src.write_bytes(b"new")
+    dst = tmp_path / "models"
+    dst.mkdir()
+    (dst / "x.gguf.part").write_bytes(b"someone else's")
+    out = export_page.copy_unique(src, dst)
+    assert out.name == "x.gguf" and out.read_bytes() == b"new"
+    assert (dst / "x.gguf.part").read_bytes() == b"someone else's"
+    assert sorted(p.name for p in dst.iterdir()) == ["x.gguf", "x.gguf.part"]
+
+
+def test_copy_does_not_overwrite_a_file_created_after_the_name_was_chosen(tmp_path, monkeypatch):
+    src = tmp_path / "x.gguf"
+    src.write_bytes(b"new")
+    dst = tmp_path / "models"
+    dst.mkdir()
+    real = export_page._move_no_replace
+    calls = []
+
+    def racing(tmp, dest):
+        if not calls:  # another process creates the destination just before the move
+            dest.write_bytes(b"theirs")
+        calls.append(dest.name)
+        real(tmp, dest)
+
+    monkeypatch.setattr(export_page, "_move_no_replace", racing)
+    out = export_page.copy_unique(src, dst)
+    assert calls == ["x.gguf", "x-2.gguf"] and out.name == "x-2.gguf" and out.read_bytes() == b"new"
+    assert (dst / "x.gguf").read_bytes() == b"theirs"
+    assert not list(dst.glob("*.part"))
+
+
+def test_copy_removes_its_temp_file_on_failure(tmp_path, monkeypatch):
+    src = tmp_path / "x.gguf"
+    src.write_bytes(b"new")
+    dst = tmp_path / "models"
+    monkeypatch.setattr(export_page, "_move_no_replace", lambda tmp, dest: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(OSError):
+        export_page.copy_unique(src, dst)
+    assert list(dst.iterdir()) == []
+    monkeypatch.undo()
+    monkeypatch.setattr(export_page.shutil, "copyfileobj", lambda *a, **k: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError):
+        export_page.copy_unique(src, dst)
+    assert list(dst.iterdir()) == []

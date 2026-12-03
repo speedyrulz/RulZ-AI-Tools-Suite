@@ -262,6 +262,15 @@ def test_model_revision_pins_every_hub_download(tmp_path, tiny_model_dir, monkey
                      torch.device("cpu"), dtype=torch.float32, min_dim=MIN_DIM)
     assert local.info.n_layers == 2 and any("is ignored" in r.getMessage() for r in caplog.records)
 
+    # a Source resolved earlier (the trainer resolves once per run): no metadata lookup here, the weights are fetched
+    # by that Source's commit even though the tag has moved since
+    src = resolve_source("someone/tiny", weights=False, revision="v1.0")
+    commits["v1.0"] = commits["d" * 40] = "d" * 40
+    calls.clear()
+    pinned = load(ModelConfig(path="someone/tiny", base_format="bf16", revision="v1.0"), memory_cfg(),
+                  torch.device("cpu"), log=LOG, dtype=torch.float32, min_dim=MIN_DIM, source=src)
+    assert calls == [("c" * 40, True)] and pinned.tokenizer.name_or_path.endswith("c" * 40)
+
 
 def test_gemma4_multimodal_checkpoint_loads_text_weights(tmp_path, tiny_tokenizer):
     """Gemma 4 repos ship ForConditionalGeneration checkpoints (model.language_model.*): load picks the text class and
