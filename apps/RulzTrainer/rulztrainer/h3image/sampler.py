@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import torch
 
+from .. import int8_attention
 from ..h3.model import H3_IMAGE_PDD_SIGMAS
 
 
@@ -49,16 +50,26 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)
     n = len(sigmas) - 1
-    for i in range(n):
-        sigma, sigma_next = float(sigmas[i]), float(sigmas[i + 1])
-        step = {"sigma_next": sigma_next} if heads else {}
-        t = sigma * 1000.0
-        x = latents.to(torch.bfloat16)
-        pred = model(x, t, pos_embeds, pos_mask, **step)
-        if cfg != 1.0 and neg_embeds is not None:
-            un = model(x, t, neg_embeds, neg_mask, **step)
-            pred = un + cfg * (pred - un)
-        latents = latents + (sigma_next - sigma) * pred.float()
-        if progress:
-            progress(i + 1, n)
-    return latents
+
+    def denoise(latents):
+        for i in range(n):
+            sigma, sigma_next = float(sigmas[i]), float(sigmas[i + 1])
+            step = {"sigma_next": sigma_next} if heads else {}
+            t = sigma * 1000.0
+            x = latents.to(torch.bfloat16)
+            pred = model(x, t, pos_embeds, pos_mask, **step)
+            if cfg != 1.0 and neg_embeds is not None:
+                un = model(x, t, neg_embeds, neg_mask, **step)
+                pred = un + cfg * (pred - un)
+            latents = latents + (sigma_next - sigma) * pred.float()
+            if progress:
+                progress(i + 1, n)
+        return latents
+
+    try:
+        with int8_attention.sample_scope(model, device):  # sample_int8_attention (off: nothing changes)
+            return denoise(latents)
+    except Exception as e:  # noqa: BLE001
+        if not int8_attention.drop_after_failure(e):  # a kernel failing inside a compiled block lands here
+            raise
+        return denoise(latents)  # the same start noise, normal attention

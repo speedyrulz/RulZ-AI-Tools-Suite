@@ -15,9 +15,9 @@ from typing import Any
 
 import yaml
 
-from ..core.config import SCHEDULERS, LoopConfig
+from ..core.config import FINETUNE_DEFAULT_LR, FINETUNE_OPTIMIZERS, SCHEDULERS, LoopConfig
 from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
-from ..train import FILE_KEYS, RunConfig, check_loop_for_family
+from ..train import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
 from .jobs import job_name_error
 
 FAMILIES = ("acestep15", "stableaudio3")
@@ -58,6 +58,13 @@ DEFAULT_NEUTRAL_CAPTION = "acoustic folk song with a solo singer and guitar"
 PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # A "24 GB" card reports 23.99 GiB (an RTX 4090: 24564 MiB), so the threshold sits a little below 24.
 SMALL_GPU_GB = 23.5
+DELTA_NAME = "finetune-delta.safetensors"  # rulzmusic.core.loop.DELTA_FILE
+FINETUNE_OPTIMIZER_LABELS = {"adafactor": "Adafactor (lowest memory)", "adamw": "AdamW (more memory)"}
+FINETUNE_EXPLAIN = ("Full fine-tune trains the model's own weights instead of a small LoRA. It needs far more GPU memory: "
+                    "the trainer works on a window of layers at a time and takes the window size from the memory that is "
+                    "free. It saves a delta file (the change from the base model, several GB) and extracts LoRA files "
+                    "from it. A LoRA extracted from a fine-tune is an approximation of it; it is not known to beat a "
+                    "LoRA trained directly.")
 
 
 def _load_sa3_stage() -> Any | None:
@@ -135,8 +142,70 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
         "probes_enabled": True, "probes_seeds": 4, "probes_neutral": DEFAULT_NEUTRAL_CAPTION,
         "probes_scores": list(PROBE_SCORES), "probes_device": "auto", "probes_held_out": None,
         "race_setting": "rank", "race_values": "",
+        "ft_enabled": False, "ft_window_gb": 0.0, "ft_reserve_gb": 0.0, "ft_window_steps": 100,
+        "ft_extract_ranks": "64", "ft_anchor": 0.01, "ft_save_delta": True, "ft_resume": "", "ft_optimizer": "adafactor",
     }
     return form
+
+
+def apply_finetune_switch(form: dict, enabled: bool) -> None:
+    """What turning "Full fine-tune" on or off does to the rest of the form: on sets the learning rate to the fine-tune's
+    1e-5 and the adapter to LoRA (the adapter options are ignored); off puts the LoRA learning rate back. Both stay
+    editable afterwards."""
+    form["ft_enabled"] = bool(enabled)
+    if enabled:
+        form["lr"] = FINETUNE_DEFAULT_LR
+        form["adapter"] = "lora"
+        form["dora"] = False
+        form.setdefault("ft_optimizer", "adafactor")
+    elif form.get("lr") == FINETUNE_DEFAULT_LR:
+        form["lr"] = 1e-4
+
+
+def ranks_of(form: dict) -> list[int]:
+    """`ft_extract_ranks` (text like "32, 64", a number or a list) as a list of whole numbers."""
+    raw = form["ft_extract_ranks"] if "ft_extract_ranks" in form else "64"
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        raw = [raw]
+    if isinstance(raw, str):
+        raw = [p for p in re.split(r"[,\s]+", raw.strip()) if p]
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise ValueError("extract ranks must be one or more whole numbers, like 64 or 32, 64")
+    ranks = []
+    for item in raw:
+        try:
+            number = float(item)
+        except (TypeError, ValueError):
+            raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64") from None
+        if isinstance(item, bool) or number != int(number):
+            raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64")
+        ranks.append(int(number))
+    return ranks
+
+
+def finetune_of(form: dict) -> dict[str, Any] | None:
+    """The config's `finetune` section from the form, or None while the switch is off."""
+    if not bool(form.get("ft_enabled")):
+        return None
+    return {"enabled": True, "window_gb": _float(form, "ft_window_gb"), "reserve_gb": _float(form, "ft_reserve_gb"),
+            "window_steps": _int(form, "ft_window_steps"), "extract_ranks": ranks_of(form),
+            "anchor": _float(form, "ft_anchor"), "save_delta": bool(form.get("ft_save_delta", True)),
+            "resume": str(form.get("ft_resume") or "").strip(),
+            "optimizer": str(form.get("ft_optimizer") or "adafactor")}
+
+
+def list_deltas(output_root: str | Path) -> dict[str, str]:
+    """{path: label} of the fine-tune delta files in the run folders of `output_root`, newest first."""
+    root = Path(str(output_root or ""))
+    found: list[tuple[float, Path]] = []
+    try:
+        for run in root.iterdir() if root.is_dir() else []:
+            p = run / DELTA_NAME
+            if p.is_file():
+                found.append((p.stat().st_mtime, p))
+    except OSError:
+        pass
+    return {str(p): f"{p.parent.name} ({p.stat().st_size / 2 ** 30:.2f} GB)" for _, p in sorted(found, reverse=True)}
 
 
 def recommend(gpu_gb: float | None, songs: int, variant: str = "base", family: str = "acestep15") -> dict[str, Any]:
@@ -329,6 +398,9 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         "family": family, "dataset": str(form.get("dataset") or ""), "output_dir": str(job_dir_of(form)),
         "name": str(form.get("name") or ""), "model": model, "train": train, "samples": samples,
     }
+    finetune = finetune_of(form)
+    if finetune is not None:
+        out["finetune"] = finetune
     if bool(form.get("probes_enabled", True)):
         neutral = str(form["probes_neutral"]).strip() if "probes_neutral" in form and form["probes_neutral"] is not None \
             else ("" if "probes_neutral" in form else DEFAULT_NEUTRAL_CAPTION)
@@ -544,10 +616,22 @@ def validate(form: dict, hf_cache_dir: str = "", check_folders: bool = True) -> 
     return errors, cfg
 
 
+def race_refusal(cfg: dict | None) -> str:
+    """The sentence that refuses a race for a config with the full fine-tune on, else ""."""
+    if not cfg or not isinstance(cfg.get("finetune"), dict) or not cfg["finetune"].get("enabled"):
+        return ""
+    try:
+        check_finetune_config(RunConfig(family="x", dataset="x", output_dir="x", finetune=cfg["finetune"]), race=True)
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
 __all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS", "BASE_PRECISION_LABELS",
            "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
            "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS", "SA3_TRAIN_VARIANTS",
            "SA3_VARIANTS", "SA3_VARIANT_LABELS", "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB",
-           "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "form_defaults", "job_dir_of", "prompts_of",
-           "recommend", "sa3_adapters", "sa3_max_seconds", "sa3_variants", "scores_of",
+           "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "DELTA_NAME", "FINETUNE_EXPLAIN",
+           "FINETUNE_OPTIMIZERS", "FINETUNE_OPTIMIZER_LABELS", "apply_finetune_switch", "finetune_of", "list_deltas",
+           "race_refusal", "ranks_of", "form_defaults", "job_dir_of", "prompts_of", "recommend", "sa3_adapters", "sa3_max_seconds", "sa3_variants", "scores_of",
            "seeds_of", "to_config", "to_yaml", "validate", "validate_config"]

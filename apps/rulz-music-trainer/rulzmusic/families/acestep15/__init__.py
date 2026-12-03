@@ -5,6 +5,17 @@ from .stage import AceStepAcousticStage, AceStepFiles, AceStepSettings
 __all__ = ["AceStep15Family", "AceStepCodec", "AceStepAcousticStage", "AceStepFiles", "AceStepSettings"]
 
 
+def build_offline(cfg):
+    """A stage that can only export a fine-tune's factors: settings from the model section, no file resolved and no
+    download."""
+    import dataclasses
+
+    known = {f.name for f in dataclasses.fields(AceStepSettings)}
+    settings = AceStepSettings(**{k: (tuple(v) if k == "targets" else v) for k, v in cfg.model.items() if k in known})
+    codec = AceStepCodec(None, settings.vae_dtype, settings.device)
+    return AceStep15Family(settings=settings), AceStepAcousticStage(settings, None, codec=codec)
+
+
 def build(cfg):
     """Build the family and its acoustic stage for a run."""
     import dataclasses

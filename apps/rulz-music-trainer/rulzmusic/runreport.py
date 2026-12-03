@@ -263,6 +263,20 @@ SUMMARY_COLUMNS = [("Step", .08, "left"), ("Style drift ± spread", .21, "left")
                    ("PQ ± spread", .16, "left"), ("Memorization", .14, "left")]
 
 
+def _finetune(status, config):
+    """The lines about a full fine-tune run (status.json's `finetune`, else the config's section), or []."""
+    from .status import finetune_lines
+
+    lines = finetune_lines(status.get("finetune"), status.get("step") or 0)
+    if not lines:
+        section = config.get("finetune") if isinstance(config, dict) else None
+        if isinstance(section, dict) and section.get("enabled"):
+            ranks = section.get("extract_ranks")
+            lines = ["Full fine-tune (no progress was recorded)"
+                     + (f"; LoRA ranks {', '.join(map(str, ranks))}" if isinstance(ranks, list) and ranks else "")]
+    return lines
+
+
 def _info(folder, status, config):
     """Everything the picture and the PDF show about one run."""
     model = config.get("model") if isinstance(config.get("model"), dict) else {}
@@ -282,6 +296,7 @@ def _info(folder, status, config):
             "summary": "   ·   ".join(p for p in parts if p),
             "different": different, "same": same, "other": other, "have_defaults": have_defaults,
             "table": _summary_rows(status), "exports": _exports(folder, status),
+            "finetune": _finetune(status, config),
             "rights": config.get("rights"), "remote": remote, "problems": None}
 
 
@@ -518,6 +533,8 @@ def _meta_lines(doc, info, other_note=True):
 
 
 def _footer_lines(doc, info):
+    if info["finetune"]:
+        doc.para(" | ".join(info["finetune"]), 9.5)
     if info["exports"]:
         doc.para("Exports: " + "; ".join(info["exports"]), 9.5)
     rights = info["rights"]
@@ -640,6 +657,10 @@ def _details(plt, pdf, info, sections):
     if info["summary"]:
         doc.para(info["summary"], 10)
 
+    if info["finetune"]:
+        doc.h2("Full fine-tune")
+        for line in info["finetune"]:
+            doc.para(line, 9.5)
     doc.h2("Settings")
     if not config:
         doc.para("No config.yaml or run_config.json was saved with this run.", 9.5, "muted")

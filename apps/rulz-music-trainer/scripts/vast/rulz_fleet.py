@@ -90,11 +90,11 @@ def config_bytes(config: dict) -> bytes:
 # train.log, checkpoints/probes_state.json; samples = samples/**; exports = <name>.safetensors, <name>_peft/**,
 # <name>_sa3.safetensors, <name>.NOTICE.txt, <name>.LICENSE.md; checkpoints = checkpoints/checkpoint-*/**
 DOWNLOAD_KINDS = {"logs": "Logs and settings", "samples": "Samples", "exports": "Exported LoRA",
-                  "checkpoints": "Checkpoints"}
+                  "checkpoints": "Checkpoints", "delta": "Fine-tune delta"}  # delta = finetune-delta.safetensors (M10)
 DOWNLOAD_MODES = {"off": "Never", "end": "When the run ends", "during": "While it runs"}
 DEFAULT_SETTINGS = {"poll_every": 20, "download_every": 300, "discover_every": 120, "auto_discover": True,
                     "download": {"logs": "during", "samples": "during", "exports": "end",
-                                 "checkpoints": "off"}}  # MT: MT's defaults
+                                 "checkpoints": "off", "delta": "off"}}  # MT: MT's defaults (destroy raises "off" to "end")
 # what a watch can be set on: a run's numbers (while it runs) and the machine  # MT: no likeness probes
 RUN_METRICS = ("loss", "avg_loss", "step", "steps", "eta_seconds", "peak_vram_gb")  # MT: MT's status_brief
 PROBE_METRICS = ("drift", "held_out", "wer_change", "pq", "flagged")  # MT: the last probe set's summary (probes.summarize)

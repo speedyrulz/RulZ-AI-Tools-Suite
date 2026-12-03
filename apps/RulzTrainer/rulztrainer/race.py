@@ -73,7 +73,9 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "timestep_sampling", "logit_mean", "logit_std", "sigmoid_scale", "timestep_shift", "resolution_shift", "clean_share",
         "logsnr_mean", "logsnr_std", "timestep_buckets",
         "loss_weighting", "loss_type",
-        "sigma_min", "sigma_max", "content_power", "region_weights", "face_loss_weight", "body_loss_weight",
+        "sigma_min", "sigma_max", "content_power", "element_boost", "element_boost_weight", "element_boost_areas",
+        "element_boost_cycle_on", "element_boost_cycle_off", "element_boost_until_epochs", "element_boost_until_steps",
+        "region_weights", "face_loss_weight", "body_loss_weight",
         "background_loss_weight", "face_margin", "region_feather_cells", "region_prior_weight", "id_loss_weight",
         "id_loss_sigma_max", "id_loss_every", "id_loss_margin_cells", "id_loss_min_face_cells", "id_loss_random_ref",
         "attn_localize", "attn_localize_weight", "id_align", "id_align_weight", "body_align", "body_align_weight",
@@ -254,6 +256,11 @@ def validate(cfg) -> None:
         if cfg.selftrain or any(_value(str(r.get("selftrain", ""))) is True for r in rows if isinstance(r, dict)):
             raise ValueError("race_parallel does not support self-training: turn selftrain off or race_parallel "
                              "off")
+        # (each row is validated with race off, so the check in validate_element_boost misses a row's own setting)
+        if cfg.element_boost or any(_value(str(r.get("element_boost", ""))) is True for r in rows
+                                    if isinstance(r, dict)):
+            raise ValueError("element_boost does not run in a race_parallel race: turn race_parallel off, or "
+                             "element_boost off in the base settings and the rows")
     names = []
     for i, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -913,7 +920,8 @@ def move_average(ema, to_cpu: bool) -> None:
 
 def region_key(cfg) -> tuple:
     """The settings baked into the cached region weight maps: configurations that differ here need their own maps."""
-    return tuple(getattr(cfg, k) for k in REGION_KEYS)
+    # (a configuration with Element boost needs maps with parts: it must not share a folder with one without)
+    return tuple(getattr(cfg, k) for k in REGION_KEYS) + (("element_boost",) if cfg.element_boost else ())
 
 
 def region_dir(cfg) -> str:

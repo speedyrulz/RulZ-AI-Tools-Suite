@@ -47,6 +47,7 @@ from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
+from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
@@ -2906,7 +2907,7 @@ class Form:
             checkpoint_keep_blocks=int(v("checkpoint_keep_blocks")),
             int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"),
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
-            attention_backend=v("attention_backend"),
+            attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
             **({"zimage_variant": v("zimage_variant") or "auto"}
                if "zimage_variant" in TrainConfig.__dataclass_fields__ and "zimage_variant" in self.w else {}),
@@ -3066,6 +3067,12 @@ class Form:
             loss_watch_exclude_after=int(v("loss_watch_exclude_after")),
             region_watch=bool(v("region_watch")),
             region_class_weights=str(v("region_class_weights") or "").strip(),
+            element_boost=bool(v("element_boost")), element_boost_weight=num("element_boost_weight", float),
+            element_boost_areas=str(v("element_boost_areas") or "face,hair"),
+            element_boost_cycle_on=num("element_boost_cycle_on", int),
+            element_boost_cycle_off=num("element_boost_cycle_off", int),
+            element_boost_until_epochs=num("element_boost_until_epochs", int),
+            element_boost_until_steps=num("element_boost_until_steps", int),
             region_steer=bool(v("region_steer")),
             region_steer_regions=str(v("region_steer_regions") or "background,clothes"),
             region_steer_cap=num("region_steer_cap", float), region_steer_ahead=num("region_steer_ahead", float),
@@ -7997,6 +8004,10 @@ RACE_LABELS = {
     "training_maps_trigger_off": "Training maps: trigger-off pass",
     "likeness_lr_control": "Likeness lr control", "loss_watch": "Per-image loss watch",
     "region_watch": "Region watch", "region_class_weights": "Region class weights",
+    "element_boost": "Element boost", "element_boost_weight": "Element boost: weight",
+    "element_boost_areas": "Element boost: areas", "element_boost_cycle_on": "Element boost: boosted stretches",
+    "element_boost_cycle_off": "Element boost: normal stretches", "element_boost_until_epochs": "Element boost: until epoch",
+    "element_boost_until_steps": "Element boost: until step",
     "region_steer": "Region steering", "region_steer_regions": "Region steering: regions",
     "region_steer_cap": "Region steering: cap", "region_steer_ahead": "Region steering: ahead",
     "region_steer_boost": "Region steering: boost", "region_steer_prior": "Region steering: background prior",
@@ -8611,6 +8622,9 @@ def epochs_reason(steps: int, per_epoch: float, aim: int, per_step: int = 1) -> 
 
 # Fizgig's Z-Image fine-tune rate: the wizard recommends it, so the start check does not warn about it
 ZIMAGE_FINETUNE_LR = 5e-5
+# after Fizgig: MiniMax-H3-Image's fine-tune preset (families/minimax_image.py ft_learning_rate=5e-5, Adafactor): its pod
+# test (53-photo person set, 0.25 MP) found 3e-5 kept quality but barely moved the face by epoch 6. Untested here.
+H3_IMAGE_FINETUNE_LR = 5e-5
 
 
 def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict], data: dict | None,
@@ -8642,6 +8656,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
     zi_note = " (Fizgig's measurement, not RulZ's)"
+    h3_image = cfg.arch_name() == "minimax_h3_image"
     moss = cfg.arch_name() == "moss_image"
     character = goal == "character"
     ideo_character = ideo and character and not cfg.finetune  # Ideogram 4's community character setup
@@ -8867,6 +8882,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["optimizer"] = ("adafactor", "Adafactor, as Fizgig fine-tunes Z-Image: a much smaller state than AdamW"
                               + (". Train Z-Image (Base) for a fine-tune: a fine-tuned Turbo loses its 8-step "
                                  "behaviour" if zi_turbo else ""))
+        if h3_image:  # after Fizgig's MiniMax H3 Image Fine-tune preset
+            r["learning_rate"] = (H3_IMAGE_FINETUNE_LR, "Fizgig's pod test of an H3 Image fine-tune: 3e-5 kept the "
+                                  "pictures clean but barely moved a face in 6 epochs; 5e-5 had the face by epoch 4 "
+                                  "(its preset, with Adafactor). Not tested in RulZ AI Trainer yet")
+            r["optimizer"] = ("adafactor", "Adafactor, as Fizgig's MiniMax H3 Image Fine-tune preset: a much smaller "
+                                           "state than AdamW")
     else:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory")
         if cfg.optimizer not in AUTOMAGIC:  # it sets its own rate per layer type
@@ -9453,11 +9474,18 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         if checked and not checked.get("stale") and checked.get("warnings"):
             of = f" of {Path(sp.path).name}" if len(specs) > 1 else ""
             out.append(f"Dataset check{of}: {checked['warnings'][0]} (see the Dataset page)")
+    for row_name, row_cfg, _ in rows:  # Element boost (a warning only: the boost still runs, as the person asked)
+        low = element_boost_too_small_mp(row_cfg) if row_cfg.element_boost else None
+        if low:
+            out.append((f"{row_name}: " if row_name else "") + ELEMENT_BOOST_TOO_SMALL.format(mp=low))
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
     if kind and cfg.optimizer not in AUTOMAGIC and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
         if cfg.finetune and cfg.arch_name() == "zimage" and abs(cfg.learning_rate - ZIMAGE_FINETUNE_LR) < 1e-12:
             pass  # the wizard's own Z-Image fine-tune rate (Fizgig's), not a mistake
+        elif (cfg.finetune and cfg.arch_name() == "minimax_h3_image"
+              and abs(cfg.learning_rate - H3_IMAGE_FINETUNE_LR) < 1e-12):
+            pass  # the wizard's own H3 Image fine-tune rate (Fizgig's preset), not a mistake
         elif not lo / 3 <= cfg.learning_rate <= hi * 3:
             usual = f"{lo:g}" if lo == hi else f"{lo:g} to {hi:g}"
             out.append(f"Learning rate {cfg.learning_rate:g} is well outside the usual {usual} for "
@@ -14257,7 +14285,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
 
     def refresh_again_buttons(count: int) -> None:
         for key, (button, _) in again_btns.items():
-            ok = (count == 1 if key == "open" else 2 <= count <= 4 if key == "compare" else
+            ok = (count == 1 if key in ("open", "card") else 2 <= count <= 4 if key == "compare" else
                   1 <= count <= 2 if key == "blind" else count >= 1)
             button.set_enabled(ok and (key != "open" or (f is not None and goto is not None)))
 
@@ -14580,6 +14608,58 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             history.delete_runs([r["id"] for r in picked])
             reload(True)
 
+    async def trim_run():
+        """Keep newest N of the one ticked run's step checkpoints (rulztrainer/trim.py): the older ones are moved into
+        the job folder's _trimmed_<time>/ folder after a confirmation that says how many files and GB."""
+        from rulztrainer import trim
+
+        picked = selected_runs()
+        if len(picked) != 1:
+            ui.notify("Tick one run to trim its checkpoints.", type="warning")
+            return
+        rec = picked[0]
+        job_dir = history_job_dir(rec, state["runs"])
+        name = history_label(rec)
+        if job_dir is None:
+            ui.notify(f"{name}: its job folder is gone or holds a later run, so there is nothing to trim.",
+                      type="warning")
+            return
+        with ui.dialog() as ask, ui.card().classes("w-96"):
+            ui.label(f"Keep newest N checkpoints of {name}").classes("text-base")
+            hint("The step checkpoints (job_000250.safetensors and the files beside it) older than the newest N are "
+                 "moved, not deleted. The final file, the best files and the training states stay.")
+            keep_n = ui.number("Keep newest", value=5, min=1, precision=0).props("dense outlined").classes("w-full")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: ask.submit(None)).props("flat")
+                ui.button("Next", on_click=lambda: ask.submit(keep_n.value)).props("unelevated")
+        n = await ask
+        ask.delete()
+        if n is None:
+            return
+        plan = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(), True)
+        if plan.refused:
+            ui.notify(f"{name}: {plan.refused}", type="warning", multi_line=True)
+            return
+        if not plan.move:
+            ui.notify(f"{name}: {plan.summary()}", type="info")
+            return
+        with ui.dialog() as sure, ui.card().classes("w-96"):
+            ui.label(f"Move {plan.count} file(s), {plan.gb:.2f} GB?").classes("text-base")
+            ui.label(f"They go into {job_dir / plan.target.name}. Nothing is deleted: delete that folder when you "
+                     f"want the space back, or move the files back to undo. The newest {int(n)} checkpoint(s) of "
+                     "each set stay.").classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: sure.submit(False)).props("flat")
+                ui.button("Move", on_click=lambda: sure.submit(True)).props("unelevated")
+        ok = await sure
+        sure.delete()
+        if not ok:
+            return
+        # asked again at the moment of the move: a run may have started while the dialog was open
+        done = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(), False)
+        ui.notify(f"{name}: {done.summary()}", type="negative" if done.refused else "positive", multi_line=True)
+        refresh_files()
+
     with card():
         with ui.row().classes("w-full items-center gap-4"):
             with ui.column().classes("gap-1 flex-1 min-w-[16rem]"):
@@ -14704,7 +14784,16 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                                    .tooltip("Compare the kept probe images of two ticked runs (or two steps of one) "
                                             "with the order shuffled and the names hidden, and vote for the better "
                                             "one. Your votes are tallied under Your votes."), 1)
+            again_btns["card"] = (ui.button("Model card", icon="badge", on_click=lambda: make_model_card())
+                                  .props("flat dense")
+                                  .tooltip("Writes a Hugging Face model card, Civitai text and a cleaned copy of one "
+                                           "of the ticked run's LoRAs, and can upload it to Hugging Face after you "
+                                           "confirm. Needs the run's job folder to still hold a LoRA."), 1)
             refresh_again_buttons(0)
+            ui.button("Keep newest N...", icon="content_cut", on_click=trim_run).props("flat dense") \
+                .tooltip("Moves the older step checkpoints of the one ticked run into a _trimmed_<time> folder in its "
+                         "job folder, after asking. Nothing is deleted; delete that folder to free the space. The "
+                         "final file, the best files and the training states stay. Not for a running or queued job.")
             ui.button("Remove from history", icon="delete", on_click=delete).props("flat dense color=negative")
             ui.button("Clear ticks", icon="deselect",
                       on_click=lambda: (setattr(table, "selected", []), table.update(), draw())).props("flat dense")
@@ -14914,6 +15003,15 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 ui.download(path)
             ui.notify(f"Report of {name} written to {next(iter(done.values())).parent}", type="positive")
         refresh_files()
+
+    async def make_model_card():
+        from rulztrainer import modelcard_ui
+
+        picked = selected_runs()
+        if len(picked) != 1:
+            ui.notify("Tick one run first.", type="warning")
+            return
+        await modelcard_ui.open_for_job(history_job_dir(picked[0], state["runs"]), history_label(picked[0]), image_url)
 
     exp = {"seq": 0, "loading": False, "shown": None, "name": None}
     with section("Experiments", "Several runs of each configuration, compared", "science"):
@@ -18692,6 +18790,15 @@ def build_page(local: bool = True):
                                              "and RTX 50 cards (and B200), where it measured 5-22% faster per step, "
                                              "and lets PyTorch pick elsewhere. The other kernels stay enabled behind "
                                              "the chosen one: a call it cannot take runs on the next.")
+                                w["sample_int8_attention"] = ui.switch("INT8 attention in samples (H3 Image)",
+                                                                       value=d.sample_int8_attention) \
+                                    .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
+                                             "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
+                                             "them (comfy-kitchen, pip install comfy-kitchen; NVIDIA GPU of compute "
+                                             "7.5 or newer), so a sample matches the same seed in ComfyUI more "
+                                             "closely. Training attention is unchanged. Without the package or on an "
+                                             "unsupported GPU the log says so and normal attention runs. Not yet "
+                                             "compared on a GPU here: compare before relying on it.")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):
@@ -20274,6 +20381,38 @@ def build_page(local: bool = True):
                                 "background. A region left out stays at 1, 0 masks it out, and the weights are "
                                 "rescaled to mean 1 per picture. Empty = off. Not with the region-weighted loss or "
                                 "Hull's region gains.")
+                        with fields():
+                            w["element_boost"] = ui.switch("Element boost (experimental)", value=d.element_boost)                                 .tooltip(
+                                "After Fizgig. Early in the run the chosen areas count several times as much in the "
+                                "loss, in boosted stretches with a normal one between, then it ends and the rest of "
+                                "the run trains as normal. Each picture is rescaled to mean 1; regularisation "
+                                "pictures and pictures with no face found are left alone. Needs MediaPipe (parts "
+                                "maps, built once) and only boosts pictures trained at 0.75 MP or more. Not with the region-"
+                                "weighted loss, region class weights, region steering, Hull's region gains or a "
+                                "parallel race. Untested on a real run.")
+                            w["element_boost_areas"] = ui.select(
+                                {"face,hair": "face and hair", "face": "face only", "hair": "hair only",
+                                 "face,hair,skin": "face, hair and body skin", "skin": "body skin only"},
+                                label="Boost", value=d.element_boost_areas if d.element_boost_areas in (
+                                    "face,hair", "face", "hair", "face,hair,skin", "skin") else "face,hair")                                 .classes("w-56").bind_visibility_from(w["element_boost"], "value")
+                            w["element_boost_weight"] = ui.number("Weight", value=d.element_boost_weight, min=0,
+                                                                  max=20, step=0.5).classes("w-32")                                 .bind_visibility_from(w["element_boost"], "value").tooltip(
+                                "The boosted areas' loss weight (Fizgig: 9). 0 trains them not at all.")
+                        with fields().bind_visibility_from(w["element_boost"], "value"):
+                            w["element_boost_cycle_on"] = ui.number("Boosted stretches", value=d.element_boost_cycle_on,
+                                                                    min=1, step=1).classes("w-40").tooltip(
+                                "Boosted stretches in a row, then the normal ones (Fizgig: 3 then 1). With a limit "
+                                "below, a stretch is the limit cut into 12 equal blocks of steps (an epoch at most); "
+                                "with no limit it is an epoch.")
+                            w["element_boost_cycle_off"] = ui.number("Normal stretches", value=d.element_boost_cycle_off,
+                                                                     min=0, step=1).classes("w-40").tooltip(
+                                "Normal stretches after each run of boosted ones. 0 = boosted throughout.")
+                            w["element_boost_until_epochs"] = ui.number(
+                                "Ends after epoch (0 = no limit)", value=d.element_boost_until_epochs, min=0, step=1)                                 .classes("w-56").tooltip(
+                                "The boost ends after this epoch or the step below, whichever comes first "
+                                "(Fizgig: 12 epochs or 600 steps). A resumed run carries on the same schedule.")
+                            w["element_boost_until_steps"] = ui.number(
+                                "Ends after step (0 = no limit)", value=d.element_boost_until_steps, min=0, step=50)                                 .classes("w-56")
                         with fields():
                             w["region_steer"] = ui.switch("Region steering (experimental)",
                                                           value=d.region_steer).tooltip(

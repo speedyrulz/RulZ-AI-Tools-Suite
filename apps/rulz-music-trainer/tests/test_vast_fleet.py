@@ -2124,9 +2124,9 @@ def test_start_args_carry_the_entry_id_only(world):  # MT: the agent's start --e
 def test_mt_download_kinds_and_portal_port():  # MT
     import music_identity
 
-    assert list(fleet_module.DOWNLOAD_KINDS) == ["logs", "samples", "exports", "checkpoints"]
+    assert list(fleet_module.DOWNLOAD_KINDS) == ["logs", "samples", "exports", "checkpoints", "delta"]
     assert fleet_module.DEFAULT_SETTINGS["download"] == {"logs": "during", "samples": "during", "exports": "end",
-                                                         "checkpoints": "off"}
+                                                         "checkpoints": "off", "delta": "off"}
     assert fleet_module.PORTAL_PORT == music_identity.PORT == 7880
 
 

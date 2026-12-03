@@ -30,6 +30,47 @@ REPLACE_TRIES = 6  # on Windows a reader can briefly lock the file
 log = logging.getLogger("rulzmusic")
 
 
+def finetune_lines(ft: Any, step: int = 0) -> list[str]:
+    """Plain-text lines about a full fine-tune from the status file's `finetune` section (the Monitor card and the run
+    report share them); [] for a run that is not one. `step` is the run's current step."""
+    if not isinstance(ft, dict) or not ft:
+        return []
+
+    def num(key: str, default: float = 0) -> float:
+        v = ft.get(key)
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
+
+    weights = num("weights")
+    size = f"{weights / 1e9:.2f}B" if weights >= 1e9 else f"{weights / 1e6:.1f}M"
+    windows = int(num("windows", 1))
+    resets = int(num("optimizer_resets"))
+    lines = [f"Full fine-tune: {size} weights in {int(num('layers'))} layers"]
+    if windows > 1:
+        started = int(num("window_started_step"))
+        per = int(num("window_steps"))
+        lines.append(f"Training window {int(num('active')) + 1} of {windows} ({max(0, int(step) - started)} of {per} "
+                     f"steps); {resets} optimizer reset{'' if resets == 1 else 's'} so far")
+    else:
+        lines.append("The weights fit in one window: nothing rotates and the optimizer is never reset")
+    budget = f"window budget {num('budget_gb'):.1f} GB"
+    if ft.get("free_gb") is not None:
+        budget += f" (free {num('free_gb'):.1f} GB less {num('reserve_gb'):.1f} GB reserve)"
+    else:
+        budget += f" (reserve {num('reserve_gb'):.1f} GB)"
+    lines.append(f"Memory: {budget}; optimizer {ft.get('optimizer', '?')}, anchor {ft.get('anchor', '?')}")
+    ranks = ft.get("extract_ranks")
+    if isinstance(ranks, list) and ranks:
+        lines.append("LoRA ranks " + ", ".join(str(r) for r in ranks) + " are extracted at each save")
+    if ft.get("partial"):
+        lines.append("Partial: the layers have trained unequal numbers of steps (the save came inside a cycle of "
+                     "windows)")
+    if ft.get("delta"):
+        lines.append(f"Delta file: {ft['delta']}")
+    if ft.get("continued_from"):
+        lines.append(f"Continued from {ft['continued_from']} (fresh optimizer and schedule, not an exact resume)")
+    return lines
+
+
 def stop_requested(job_dir: str | Path) -> bool:
     """True once the WebUI has put a `STOP` file into the run folder."""
     return (Path(job_dir) / STOP_NAME).exists()

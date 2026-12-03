@@ -10,6 +10,7 @@ from nicegui import background_tasks, run, ui
 
 from . import state, vastui
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder
+from ..status import finetune_lines  # noqa: F401  (also the Monitor card's text)
 from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
 from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_remote_races, list_runs,
                    read_remote_race, read_status, request_stop, run_folder_target, tail_lines)
@@ -22,13 +23,14 @@ REMOTE_FILE = "remote.json"
 RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
-EXPORT_KEYS = ("lora", "peft_folder", "sa3_lora", "notice", "license")
+EXPORT_KEYS = ("delta", "lora", "peft_folder", "sa3_lora", "notice", "license")
 EXPORT_LABELS = {
     "lora": "LoRA",
     "peft_folder": "PEFT folder",
     "sa3_lora": "Stable Audio 3 LoRA",
     "notice": "Notice",
     "license": "Licence",
+    "delta": "Fine-tune delta",
 }
 RACE_RUN_STATUS = {
     "pending": ("Pending", "schedule", "info"),
@@ -676,6 +678,12 @@ def build() -> None:
                             ui.label(label).classes("k")
                             metrics[key] = ui.label("-").classes("v")
 
+            ft_card = ui.column().classes("w-full").mark("finetune-card")
+            with ft_card:
+                with card("Full fine-tune", "tune", "The model's own weights are trained a window at a time."):
+                    ft_lines_box = ui.column().classes("w-full gap-1")
+            ft_card.set_visibility(False)
+
             with card("Loss", "show_chart"):
                 chart = ui.echart(chart_options([], look.palette)).classes("w-full").style("height: 260px")
                 look.on_change(lambda _: (chart.options.update(chart_options(chart.options["series"][0]["data"], look.palette)),
@@ -712,7 +720,8 @@ def build() -> None:
         # ------------------------------------------------------------------------------------------------------
         def reset_view(job_dir: Path | None) -> None:
             view.update(dir=job_dir, samples_built=set(), step_cards={}, chart_key=None, cp_key=None, log=None,
-                        scores_key=None, scores_list=[], probe_summary=[], score_step=None)
+                        scores_key=None, scores_list=[], probe_summary=[], score_step=None, ft_key=None)
+            ft_card.set_visibility(False)
             samples_box.clear()
             samples_hint.set_visibility(True)
             scores_card.set_visibility(False)
@@ -971,6 +980,18 @@ def build() -> None:
                     ui.link("Compare the runs", "/compare").classes("rz-link text-sm").mark("compare-runs-link")
             return info
 
+        def sync_finetune(status: dict) -> None:
+            lines = finetune_lines(status.get("finetune"), int(status.get("step") or 0))
+            key = tuple(lines)
+            ft_card.set_visibility(bool(lines))
+            if key == view.get("ft_key"):
+                return
+            view["ft_key"] = key
+            ft_lines_box.clear()
+            with ft_lines_box:
+                for line in lines:
+                    ui.label(line).classes("text-sm")
+
         def sync_files(job_dir: Path, status: dict) -> None:
             cps = [str(c) for c in (status.get("checkpoints") or []) if c]
             raw_exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
@@ -1223,6 +1244,7 @@ def build() -> None:
                 stop_btn.set_visibility(can_stop or (race_running and not st.monitor_job))
                 if status:
                     update_progress(status, name)
+                    sync_finetune(status)
                     sync_chart(status)
                     sync_scores(status)
                     if not view["samples_busy"] and len(view["samples_built"]) < len(status.get("samples") or []):
