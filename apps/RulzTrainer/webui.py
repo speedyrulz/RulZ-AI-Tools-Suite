@@ -2491,44 +2491,49 @@ class DatasetPicker:
         key = self.key(path)
         if key in self.rows:
             return self.rows[key]
+        # Two lines: the tick and the path, then the fields, which keep their width and wrap onto more lines in a
+        # narrow window (one line squeezed every field down to a few letters).
         with self.box:
-            with ui.row().classes("rz-tips w-full items-center gap-3 no-wrap") as row:
-                use = ui.checkbox(Path(path).name or path).classes("w-56 min-w-0").tooltip(path)
+            row = ui.column().classes("rz-tips w-full gap-1 py-1")
+        with row:
+            with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                use = ui.checkbox(Path(path).name or path).classes("shrink-0 max-w-[60%]").tooltip(path)
                 info = ui.label(path).classes("rz-hint flex-grow min-w-0 truncate")
+            with ui.row().classes("w-full items-start gap-3"):
                 res = ui.select(MP_OPTIONS, multiple=True, value=[], label="Own resolutions (none: the run's)") \
-                    .props("use-chips dense").classes("w-80 max-w-full") \
+                    .props("use-chips dense").classes("w-72 max-w-full shrink-0") \
                     .tooltip("This dataset's training resolutions. None picked: the Training resolutions below.")
-                rep = ui.number("Repeats", value=1, min=1, max=1000, precision=0).classes("w-24") \
+                rep = ui.number("Repeats", value=1, min=1, max=1000, precision=0).classes("w-28 shrink-0") \
                     .tooltip("How many times each image of this dataset comes up per epoch: 2 counts a dataset "
                              "twice as much as one at 1.")
-                wt = ui.number("Loss weight", value=1.0, min=0.01, step=0.1).classes("w-24") \
+                wt = ui.number("Loss weight", value=1.0, min=0.01, step=0.1).classes("w-28 shrink-0") \
                     .tooltip("Multiplies the training loss of every picture of this dataset: 0.5 trains it half as "
                              "firmly as a dataset at 1. Above 0.")
-                smp = ui.number("Per epoch", value=0, min=0, precision=0).classes("w-24") \
+                smp = ui.number("Per epoch", value=0, min=0, precision=0).classes("w-28 shrink-0") \
                     .tooltip("0: every image times its repeats comes up each epoch. A count N: at most N pictures of "
                              "this dataset per epoch, a different draw each epoch (after repeats).")
-                trig = ui.input("Trigger", placeholder="the run's").props("dense").classes("w-28") \
+                trig = ui.input("Trigger", placeholder="the run's").props("dense").classes("w-36 shrink-0") \
                     .tooltip("This dataset's own trigger word (empty: the Trigger word of the run). Several "
                              "subjects, each with its own trigger, train together (LoRA Isolation).")
-                cls = ui.input("Is a", placeholder="from captions").props("dense").classes("w-28") \
+                cls = ui.input("Is a", placeholder="from captions").props("dense").classes("w-36 shrink-0") \
                     .tooltip("LoRA Isolation: what the subject is (man, woman, dog...). Empty: read from the "
                              "captions' \"<trigger>, a man\".")
                 kind = ui.select({"auto": "auto", "person": "person", "thing": "animal / thing", "style": "style"},
-                                 value="auto", label="Kind").props("dense").classes("w-32") \
+                                 value="auto", label="Kind").props("dense").classes("w-40 shrink-0") \
                     .tooltip("LoRA Isolation: a person gets the fused trigger and the side-by-side pairs with "
                              "strangers, an animal or thing the fused trigger only, a style keeps its trigger as "
                              "written. auto: a person when the class is one.")
-                ctrl = ui.input("Control folder (edit pairs)", placeholder="control").props("dense").classes("w-44") \
+                ctrl = ui.input("Control folder (edit pairs)", placeholder="control").props("dense").classes("w-48 max-w-full shrink-0") \
                     .tooltip("For FIBO 2.0 edit training: a folder (usually `control`) holding the picture before "
                              "the edit, with the same name as each training picture. Empty for normal training.")
                 ctrl.visible = self._show_edit
                 pface = ui.input("Face probe prompt", placeholder="empty: the run's probe prompt, this person's trigger") \
-                    .props("dense").classes("w-80 max-w-full") \
+                    .props("dense").classes("w-80 max-w-full flex-grow") \
                     .tooltip("LoRA Isolation with two or more people: this person's own headshot probe prompt "
                              "(empty = the run's probe prompt with this person's trigger swapped in). Datasets of "
                              "one person share it.")
                 pbody = ui.input("Body probe prompt", placeholder="empty: the run's probe prompt, this person's trigger") \
-                    .props("dense").classes("w-80 max-w-full") \
+                    .props("dense").classes("w-80 max-w-full flex-grow") \
                     .tooltip("LoRA Isolation with two or more people: this person's own full-body probe prompt "
                              "(empty = the run's probe prompt with this person's trigger swapped in). Datasets of "
                              "one person share it.")
