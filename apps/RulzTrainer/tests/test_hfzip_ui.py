@@ -32,6 +32,18 @@ def fake(monkeypatch, tmp_path):
         return [dict(s) for s in mod.sources]
 
     mod.list_sources = list_sources
+    mod.busy = set()
+    mod.fetching = lambda r=None: set(mod.busy)
+
+    def source_containing(path, r=None):  # the interface of hfzip.source_containing (a stand-in)
+        p = Path(path).resolve()
+        for s in mod.sources:
+            folder = (root / s["name"]).resolve()
+            if p == folder or folder in p.parents:
+                return dict(s)
+        return None
+
+    mod.source_containing = source_containing
     mod.scrub = lambda text: str(text).replace("SECRET", "<token>")
     mod.parse_link = lambda link: {"path": link.rsplit("/", 1)[-1].split("?")[0]}
     monkeypatch.setattr(webui, "_hfzip", lambda: mod)
@@ -214,6 +226,70 @@ def test_hf_run_uses_the_running_jobs_datasets(fake, monkeypatch, tmp_path):
     assert webui.hf_run_uses("datasets/anything")  # unreadable config: treated as in use
 
 
+def test_run_block_sees_subfolders_and_reference_files(fake, monkeypatch):
+    mod, root = fake
+    mod.sources = [source("gone"), source("sub"), source("refs")]
+    cfg = TrainConfig(datasets=[{"path": "datasets/sub/part1"}], face_refs=["datasets/refs/a/face.png"])
+    paths = webui.hf_run_dataset_paths(cfg)
+    assert "datasets/sub/part1" in paths and "datasets/refs/a/face.png" in paths
+    msg = webui.hf_run_block(cfg)
+    assert "sub" in msg and "refs" in msg and "gone" not in msg
+    only_ref = TrainConfig(datasets=[], body_refs=["datasets/refs/b.png"], race=True,
+                           race_configs=[{"name": "a", "face_refs": ["datasets/gone/x.png"]}])
+    assert set(webui.hf_missing_sources(webui.hf_run_dataset_paths(only_ref)).values()) == {"refs", "gone"}
+    # without hfzip.source_containing the same match runs over the listing
+    monkeypatch.delattr(mod, "source_containing")
+    assert webui.hf_missing_sources(["datasets/sub/part1/x.jpg"]) == {"datasets/sub/part1/x.jpg": "sub"}
+    assert webui.hf_missing_sources(["datasets/subtle"]) == {}  # a folder next to it is not inside it
+
+
+def test_run_uses_sees_subfolders_and_reference_files(fake, monkeypatch, tmp_path):
+    job = tmp_path / "job"
+    job.mkdir()
+    TrainConfig(datasets=[{"path": "datasets/busy/part"}], face_refs=["datasets/refd/f.png"]).save(job / "config.yaml")
+    monkeypatch.setattr(webui, "reattach_job", lambda: True)
+    monkeypatch.setattr(webui, "_running", lambda: True)
+    monkeypatch.setattr(webui, "_job_dir", job)
+    assert webui.hf_run_uses("datasets/busy") and webui.hf_run_uses("datasets/refd")
+    assert not webui.hf_run_uses("datasets/other") and not webui.hf_run_uses("datasets/bus")
+
+
+def test_path_keys_match_the_send_plan():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "vast"))
+    from rulz_plan import PATH_KEYS
+
+    assert set(webui.HF_RUN_PATH_KEYS) == PATH_KEYS
+    assert set(vastui._PATH_SETTINGS) == PATH_KEYS - {"output_dir", "models_dir", "cache_dir"}
+
+
+def test_local_run_refused_while_its_source_is_downloading(fake):
+    mod, root = fake
+    (root / "dl").mkdir()
+    mod.sources = [source("dl", here=True), source("other", here=True)]
+    (root / "other").mkdir()
+    cfg = TrainConfig(datasets=[{"path": "datasets/other"}], face_refs=["datasets/dl/f.png"])
+    assert webui.hf_run_block(cfg) is None
+    mod.busy = {"DL"}  # names compare without case
+    msg = webui.hf_run_block(cfg)
+    assert msg == "Not started: dl is being downloaded; wait for it to finish."
+    assert webui.start_training(cfg) == msg
+    ok, queued = webui.queue_run(cfg)
+    assert not ok and queued == "Not queued: dl is being downloaded; wait for it to finish."
+    review = webui.review_issues(cfg, None, summary(**{"datasets/other": 3}), 1)
+    assert any(kind == "error" and "being downloaded" in text for kind, text in review)
+    remote = webui.review_issues(cfg, None, summary(**{"datasets/other": 3}), 1, remote=True)
+    assert not any("being downloaded" in text for kind, text in remote)
+    assert webui.hf_run_block(TrainConfig(datasets=[{"path": "datasets/other"}])) is None  # not this run's source
+
+
+def test_fetching_without_the_helper_is_nothing(fake):
+    mod, _ = fake
+    del mod.fetching
+    assert webui.hf_fetching() == set()
+    mod.fetching = lambda r=None: (_ for _ in ()).throw(RuntimeError("x"))
+    assert webui.hf_fetching() == set()
+
+
 def test_default_name_from_link(fake):
     assert webui.hf_default_name("https://huggingface.co/datasets/me/pics/resolve/main/Anna Set.zip?download=true") \
         == "Anna Set"
@@ -256,6 +332,23 @@ def test_send_refreshes_zip_sources_and_warns(monkeypatch):
     assert vastui.hf_config_paths({"dataset_dir": "datasets/one"}) == ["datasets/one"]
     monkeypatch.setattr(vastui, "_hfzip", lambda: (_ for _ in ()).throw(ImportError("none")))
     assert vastui.refresh_hf_zips(config) == []
+
+
+def test_send_refreshes_sources_used_by_subfolder_or_reference_file(monkeypatch):
+    refreshed = []
+
+    def containing(p):  # datasets/<name>[/anything] is that source's
+        parts = p.split("/")
+        return {"name": parts[1]} if parts[0] == "datasets" and len(parts) > 1 and parts[1] != "plain" else None
+
+    mod = types.SimpleNamespace(source_containing=containing, refresh_source=refreshed.append,
+                                source_for_path=lambda p: None, scrub=str)
+    monkeypatch.setattr(vastui, "_hfzip", lambda: mod)
+    config = {"datasets": [{"path": "datasets/a/part1"}, "datasets/a/part2"], "face_refs": ["datasets/b/f.png"],
+              "body_refs": ["datasets/plain/x.png", "datasets/c/y.png"], "dataset_dir": "datasets/d/sub",
+              "race_configs": [{"name": "r", "reg_dir": "datasets/e/regs"}]}
+    assert vastui.refresh_hf_zips(config) == []
+    assert sorted(refreshed) == ["a", "b", "c", "d", "e"]  # each source once, the plain folder skipped
 
 
 def _req(host, headers=()):

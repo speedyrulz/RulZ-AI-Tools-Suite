@@ -322,6 +322,9 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
   (the `.part` download file is per sha256) runs at once. `list_sources(digests=False)` skips the folder walk
   (`changed_here` is then False, `here` = the folder exists with an unpack record). `remove_source(name,
   delete_folder=True)` deletes the folder only when it has this source's unpack record and returns whether it did.
+  `source_containing(path)` is the source whose folder is the path or holds it (`holds(folder, path)`: links
+  resolved, case-insensitive on Windows only; the Send planner uses the same rule); `fetching()` names the sources
+  whose fetch_here runs in this process now.
 - **Disk** (`_check_disk`): an hf_zip dataset whose mark is not on the instance counts 2 x its size (the zip and the
   unpacked copy at once).
 - **Send** (`_w_datasets`): the instance folder's mark is `hfzip:<sha256>` (the same `.rulz_upload` file as a pushed
@@ -338,13 +341,19 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
      polled. A wrong password fails the send (FilesError kind `password`); an interrupted unzip is started again.
      When the instance's state carries a `note` (Python is decrypting an old ZipCrypto zip, see Agent), it reaches the
      manager through `unzip_on_instance(note=...)` and the step text reads `<name>: <note>` while it unpacks.
-- **Agent** (`rulz_agent.py`, both commands short): `dataset-unzip` answers `done` when `datasets/<name>` already has
+     Cancelling the send there calls `unzip-stop --name <final>` once (`rulz_files.stop_unzip`, best effort: its
+     failure never replaces the cancel), so the detached child does not publish the dataset after the cancel.
+- **Agent** (`rulz_agent.py`, all three commands short): `dataset-unzip` answers `done` when `datasets/<name>` already has
   the mark, refuses when it exists without it, otherwise (under a lock, once) starts `UNZIP_PROGRAM` detached and hands
   it the job, password included, through a pipe. The child unpacks into `datasets/.rulz_incoming/<name>-<8 hex>`
   (touched every minute, so the 6-hour sweep of `rulz_remote.send` leaves it), writes the mark there, renames it to
   `datasets/<name>`, deletes the zip and its record. Its state file is `output/_fetch/unzip-<key>.json` (pid, done,
   size, error, kind, and `note` when Python decrypts ZipCrypto), so the watchdog counts a running unzip as arriving. An AES zip without pyzipper there runs
-  `python -m pip install pyzipper` once. A ZipCrypto zip goes through the system `unzip` when there is one (Linux): the
+  `python -m pip install pyzipper` once. `unzip-stop --name <name>` (under the same lock; it waits up to 10 s for a
+  starting child's pid) kills the child and what it started (pid with its create time: a reused pid is not killed),
+  marks its state `failed` kind `cancelled`, and removes `datasets/.rulz_incoming/<name>-<8 hex>` (and `.raw`); the
+  zip and its record stay for a later Send, and `datasets/<name>` is never touched (a child that already renamed it
+  answers `done`). Its answer is unzip-state's plus `stopped`. A ZipCrypto zip goes through the system `unzip` when there is one (Linux): the
   password is typed into unzip's own prompt through a pseudo-terminal (never on a command line, in the environment or
   on disk); a second prompt (a wrong password), anything else unusual (no unzip, its error, a stall, other file names)
   falls back to Python, and so does a zip whose whole content (unzip writes `__MACOSX` too) would not fit the disk.
@@ -360,7 +369,9 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
   `7z x -tzip -y -o<stage>.raw -- <zip>` with no `-p`, the password written once to its standard input (a pipe closed
   after that line, so it cannot ask twice; nothing on the command line, so it never shows in a process list), no
   console window. Exit code 2 (a wrong password), any other error or a stall falls back to Python, which gives the
-  verdict; each planned file is checked and moved like the unzip route; cancel kills it. Without either tool, Python
+  verdict; each planned file is checked and moved like the unzip route; cancel kills it, and so does any exception
+  while it runs (a progress callback that raised): both routes kill the child (the unzip route its whole process
+  group) before waiting for it, so the busy guard and the folders are always let go. Without either tool, Python
   unpacks it and the progress text says `<name>: old ZipCrypto encryption, ...` as above.
 - **pyzipper on this PC**: `requirements.txt` has it (install.bat installs it; the launcher's update of a source app
   runs install.bat again, a hand `git pull` does not). `fetch_here` of an AES zip without it runs `<this Python> -m pip

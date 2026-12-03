@@ -476,16 +476,36 @@ def _hfzip():
     return importlib.import_module("rulztrainer.hfzip")
 
 
+# The settings of a run's config that name a file or folder it reads (PATH_KEYS in scripts/vast/rulz_plan.py): a
+# reference file or a subfolder may lie inside a Hugging Face zip dataset's folder.
+_PATH_SETTINGS = ("dataset_dir", "reg_dir", "model_path", "transformer_file", "text_encoder_file", "vae_file",
+                  "tokenizer_path", "sample_model_path", "turbo_lora", "sample_lora", "training_adapter",
+                  "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files",
+                  "noise_files", "face_refs", "body_refs")
+
+
+def _path_texts(value) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for v in value:
+            out += _path_texts(v.get("path") if isinstance(v, dict) else v)
+        return out
+    text = str(value).strip() if isinstance(value, str) else ""
+    return [text] if text else []
+
+
 def hf_config_paths(config: dict) -> list[str]:
-    """The dataset-like folders a run's config names: its datasets (or dataset_dir) and the regularisation folder."""
+    """Every path a run's config reads that may lie in a dataset folder: its datasets, the dataset and regularisation
+    folders, the reference files and the other path settings (a folder inside a dataset or a file in it counts), and
+    what the race configurations override."""
     config = config or {}
-    paths = []
-    for d in config.get("datasets") or []:
-        paths.append(str(d.get("path") if isinstance(d, dict) else d or "").strip())
-    if not config.get("datasets"):
-        paths.append(str(config.get("dataset_dir") or "").strip())
-    paths.append(str(config.get("reg_dir") or "").strip())
-    return [p for p in paths if p]
+    rows = [config] + [r for r in config.get("race_configs") or [] if isinstance(r, dict)]
+    paths: list[str] = []
+    for row in rows:
+        paths += _path_texts(row.get("datasets"))
+        for key in _PATH_SETTINGS:
+            paths += _path_texts(row.get(key))
+    return paths
 
 
 def refresh_hf_zips(config: dict) -> list[str]:
@@ -499,7 +519,8 @@ def refresh_hf_zips(config: dict) -> list[str]:
     notes, seen = [], set()
     for path in hf_config_paths(config):
         try:
-            src = hz.source_for_path(path)
+            find = getattr(hz, "source_containing", None) or hz.source_for_path  # a subfolder or file counts
+            src = find(path)
         except Exception:  # noqa: BLE001
             continue
         if not src or src.get("name") in seen:

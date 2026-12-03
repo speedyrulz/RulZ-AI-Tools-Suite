@@ -87,16 +87,26 @@ def _inventory(path):
 
 
 def _hf_sources(datasets_root):
-    """The Hugging Face zip datasets (rulztrainer.hfzip.list_sources) of this datasets folder: [(source, folder)].
-    Empty when the module or its file cannot be read (then every dataset goes the old way)."""
+    """find(path) -> (source, folder) | None over the Hugging Face zip datasets of this datasets folder: which source
+    holds the path is hfzip.source_containing's answer (the WebUI asks the same), the row is list_sources' (changed_here
+    included). Never finds anything when the module or its file cannot be read (then every dataset goes the old way)."""
     try:
         app = str(Path(__file__).resolve().parents[2])
         if app not in sys.path:
             sys.path.insert(0, app)
         from rulztrainer import hfzip
-        return [(src, (Path(datasets_root) / src["name"]).resolve()) for src in hfzip.list_sources(Path(datasets_root))]
+        root = Path(datasets_root)
+        rows = {src["name"]: (src, (root / src["name"]).resolve()) for src in hfzip.list_sources(root)}
     except Exception:  # noqa: BLE001
-        return []
+        return lambda p: None
+
+    def find(p):
+        try:
+            src = hfzip.source_containing(str(p), root) if rows else None
+        except Exception:  # noqa: BLE001
+            return None
+        return rows.get(src["name"]) if src else None
+    return find
 
 
 def _standard(config, key, path):
@@ -124,21 +134,22 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     root = Path(root).resolve()
     plan = SendPlan(config=copy.deepcopy(config))
     dataset_requests, references, model_requests, hf_requests, hf_refs = [], [], [], [], []
-    sources = _hf_sources(Path(datasets_root) if datasets_root is not None else root / "datasets")
+    find_hf = _hf_sources(Path(datasets_root) if datasets_root is not None else root / "datasets")
     noted = set()
 
     def hf_of(p):
         """The source whose folder holds p, when it goes as an hf_zip (not when its files changed here)."""
-        for src, folder in sources:
-            if _inside(p, folder):
-                if src["changed_here"]:
-                    if src["name"] not in noted:
-                        noted.add(src["name"])
-                        plan.notes.append(f"{src['name']}: its files changed on this PC since the zip was unpacked, "
-                                          "so the folder is uploaded instead of downloaded from Hugging Face.")
-                    return None
-                return src, folder
-        return None
+        found = find_hf(p)
+        if found is None:
+            return None
+        src, folder = found
+        if src["changed_here"]:
+            if src["name"] not in noted:
+                noted.add(src["name"])
+                plan.notes.append(f"{src['name']}: its files changed on this PC since the zip was unpacked, "
+                                  "so the folder is uploaded instead of downloaded from Hugging Face.")
+            return None
+        return src, folder
 
     def location(value):
         p = Path(value).expanduser()
@@ -246,8 +257,9 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
 
     def container(p):
         """(dataset entry, its folder here) that holds p: a zip dataset's folder, or a folder that goes up."""
+        found = find_hf(p) if hf_folders else None  # the same containment rule as hf_of
         for e, f in hf_folders:
-            if _inside(p, f):
+            if found is not None and e["name"] == found[0]["name"]:
                 return e, f
         for d in plan.datasets:
             if d.get("kind") == "folder" and d["path"] and _inside(p, Path(d["path"])):

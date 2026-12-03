@@ -853,3 +853,157 @@ def test_files_the_zip_marks_read_only_come_out_writable_and_a_failure_leaves_no
             tool[0](str(z), str(tmp_path / f"bad{i}"), "secret", None, tool[1])
         assert seen == [["1.png", "2.png"]]
         assert not (tmp_path / f"bad{i}").exists() and not (tmp_path / f"bad{i}.raw").exists()
+
+
+# ---------------------------------------------------------------- fix round 3: containment, fetching, kills, unzip-stop
+
+def test_source_containing_finds_the_folder_and_what_is_inside_it_only(home):
+    hfzip.add_source(LINK, "anna", "secret", root=home, check=False)
+    hfzip.add_source(LINK.replace("anna.zip", "anna2.zip"), "anna2", "secret", root=home, check=False)
+    find = lambda p: (hfzip.source_containing(p, root=home) or {}).get("name")  # noqa: E731
+    assert find("datasets/anna") == "anna" and find("datasets/anna/") == "anna"
+    assert find("datasets/anna/sub/face.png") == "anna"  # nothing of it has to exist
+    assert find(str(home / "anna" / "1.txt")) == "anna"
+    assert find("datasets/anna2/x.png") == "anna2" and find("datasets/annabel/x.png") is None
+    assert find("datasets") is None and find("") is None and find(str(home.parent / "anna")) is None
+    assert find("datasets/ANNA/x.png") == ("anna" if os.name == "nt" else None)
+    src = hfzip.source_containing("datasets/anna/x", root=home)
+    assert src["changed_here"] is False and "secret" not in json.dumps(src) and src["has_password"]
+    assert hfzip.source_for_path("datasets/anna/x", root=home) is None  # that one stays the exact folder
+
+
+def test_fetching_names_the_sources_whose_fetch_runs_now(tmp_path, home, monkeypatch):
+    monkeypatch.setattr(hfzip, "OPENER", hub_with(tmp_path))
+    hfzip.add_source(LINK, "anna", "secret", root=home)
+    seen = []
+    hfzip.fetch_here("anna", root=home, progress=lambda t, f: seen.append((hfzip.fetching(home),
+                                                                             hfzip.fetching(tmp_path / "other"))))
+    assert seen and all(here == {"anna"} and other == set() for here, other in seen)
+    assert hfzip.fetching(home) == set() and hfzip._busy == set()
+
+
+def _raise_boom(*_a):
+    raise RuntimeError("boom")
+
+
+def test_an_error_in_the_7zip_loop_kills_7zip_and_leaves_nothing(tmp_path, monkeypatch):
+    """A progress callback that raises must not leave 7-Zip running (a stand-in that would run for ten minutes)."""
+    started = []
+    real_popen = __import__("subprocess").Popen
+
+    def stand_in(args, *a, **k):
+        proc = real_popen([sys.executable, "-c", "import sys, time; sys.stdin.read(); time.sleep(600)"], *a, **k)
+        started.append(proc)
+        return proc
+
+    for i, child in enumerate(unzip_copies()):
+        monkeypatch.setattr(child.subprocess, "Popen", stand_in)
+        z = zipcrypto_zip(tmp_path / f"z{i}.zip", IMAGES, "secret")
+        t0 = time.time()
+        with pytest.raises(RuntimeError, match="boom"):
+            child.seven_zip_unzip(str(z), str(tmp_path / f"out{i}"), "secret", progress=_raise_boom, seven="7z")
+        assert time.time() - t0 < 60 and started[-1].poll() is not None
+        assert not (tmp_path / f"out{i}").exists() and not (tmp_path / f"out{i}.raw").exists()
+    assert len(started) == 2
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the pseudo-terminal route needs fork (Linux, macOS)")
+def test_an_error_in_the_unzip_loop_kills_unzip_and_its_group_and_leaves_nothing(tmp_path):
+    """The pty route: unzip waiting for something (a stand-in shell that starts a sleep) is killed with its process
+    group when the progress callback raises; before the fix the finally waited for it for ever."""
+    import threading
+
+    pids = tmp_path / "pids"
+    script = tmp_path / "unzip"
+    script.write_text(f"#!/bin/sh\necho $$ > {pids}.sh\nsleep 600 &\necho $! > {pids}.sleep\nwait\n")
+    script.chmod(0o755)
+    for i, child in enumerate(unzip_copies()):
+        z = zipcrypto_zip(tmp_path / f"z{i}.zip", IMAGES, "secret")
+        got = []
+
+        def go():
+            try:
+                child.system_unzip(str(z), str(tmp_path / f"out{i}"), "secret", progress=_raise_boom,
+                                   unzip=str(script))
+            except BaseException as e:  # noqa: BLE001
+                got.append(e)
+
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        t.join(60)
+        assert not t.is_alive(), "system_unzip still waits for its child"
+        assert got and isinstance(got[0], RuntimeError) and "boom" in str(got[0])
+        assert not (tmp_path / f"out{i}").exists() and not (tmp_path / f"out{i}.raw").exists()
+        for name in ("sh", "sleep"):
+            pid = int(Path(f"{pids}.{name}").read_text())
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"the {name} stand-in is still running")
+
+
+def _stand_in_child():
+    import subprocess
+    import psutil
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    return proc, psutil.Process(proc.pid).create_time()
+
+
+def _unzip_state(inst, name, **data):
+    state_path, _ = agent.unzip_paths(name)
+    agent.write_json(inst / state_path, dict({"name": name, "done": 1, "size": 10, "updated": time.time()}, **data))
+    return inst / state_path
+
+
+def test_unzip_stop_kills_the_child_removes_its_stage_and_keeps_the_zip(tmp_path, inst):
+    rel, mark = arrived(inst, plain_zip(tmp_path / "z.zip", IMAGES))
+    proc, created = _stand_in_child()
+    try:
+        _unzip_state(inst, "anna", state="running", pid=proc.pid, created=created, mark=mark)
+        incoming = inst / "datasets" / ".rulz_incoming"
+        for d in ("anna-0123abcd", "anna-0123abcd.raw", "annabel-0123abcd", "anna-keep"):
+            (incoming / d).mkdir(parents=True)
+            (incoming / d / "1.png").write_bytes(b"x")
+        code, answer, err = run_agent("unzip-stop", "--name", "anna")
+        assert code == 0, err
+        assert answer["stopped"] is True and answer["state"] == "failed" and answer["kind"] == "cancelled"
+        assert proc.wait(timeout=20) is not None
+        assert sorted(p.name for p in incoming.iterdir()) == ["anna-keep", "annabel-0123abcd"]
+        assert (inst / rel).is_file() and agent.sent_record(rel) and not (inst / "datasets" / "anna").exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    code, answer, err = run_agent("dataset-unzip", "--zip", rel, "--name", "anna", config={"password": "", "mark": mark})
+    assert code == 0, err
+    for _ in range(200):  # a later Send unpacks the zip that stayed
+        state = run_agent("unzip-state", "--name", "anna")[1]
+        if state["state"] not in ("starting", "running"):
+            break
+        time.sleep(0.1)
+    assert state["state"] == "done" and (inst / "datasets" / "anna" / "1.png").is_file()
+
+
+def test_unzip_stop_kills_no_reused_pid_and_leaves_a_finished_unzip_alone(tmp_path, inst):
+    proc, created = _stand_in_child()
+    try:
+        _unzip_state(inst, "anna", state="running", pid=proc.pid, created=created - 100, mark="hfzip:" + SHA)
+        code, answer, err = run_agent("unzip-stop", "--name", "anna")
+        assert code == 0, err
+        assert answer["stopped"] is False and proc.poll() is None  # another process got that pid: not killed
+        assert answer["state"] == "failed" and answer["kind"] == "cancelled"
+    finally:
+        proc.kill()
+    (inst / "datasets" / "bob").mkdir(parents=True)
+    (inst / "datasets" / "bob" / ".rulz_upload").write_text("hfzip:" + SHA)
+    _unzip_state(inst, "bob", state="done", pid=12345, created=1.0, mark="hfzip:" + SHA)
+    code, answer, err = run_agent("unzip-stop", "--name", "bob")
+    assert code == 0 and answer["state"] == "done" and answer["stopped"] is False
+    assert (inst / "datasets" / "bob" / ".rulz_upload").is_file()
+    code, answer, err = run_agent("unzip-stop", "--name", "nobody")  # nothing there: nothing to do
+    assert code == 0 and answer["state"] == "none" and answer["stopped"] is False
+    assert run_agent("unzip-stop", "--name", "../x")[0] == 1

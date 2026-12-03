@@ -6462,28 +6462,98 @@ def hf_save_password(name: str, text: str) -> str:
     return ""
 
 
+# The settings that name a file or folder the run reads (the same set as PATH_KEYS in scripts/vast/rulz_plan.py; a test
+# keeps them equal): any of them may point into a Hugging Face zip dataset's folder (face and body references most
+# often), so a download replacing that folder would pull the file from under the run.
+HF_RUN_PATH_KEYS = ("output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
+                    "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
+                    "turbo_lora", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
+                    "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs")
+
+
+def _hf_path_values(value) -> list[str]:
+    """The paths in one setting's value: a text, or a list of texts (or of {"path": text})."""
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for v in value:
+            out += _hf_path_values(v.get("path") if isinstance(v, dict) else v)
+        return out
+    text = str(value or "").strip() if isinstance(value, (str, os.PathLike)) else ""
+    return [text] if text else []
+
+
 def hf_run_dataset_paths(cfg) -> list[str]:
-    """Every dataset-like folder a run reads: its datasets, the regularisation folder, and what the race
-    configurations override (reg_dir, dataset_dir, datasets)."""
+    """Every path a run reads that may lie in a dataset folder: its datasets, and every path setting (the
+    regularisation folder, reference files, ...), plus what the race configurations override (those settings and
+    datasets). A path may be a folder inside a dataset or a file in it."""
     paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
-    if str(getattr(cfg, "reg_dir", "") or "").strip():
-        paths.append(str(cfg.reg_dir).strip())
+    for key in HF_RUN_PATH_KEYS:
+        paths += _hf_path_values(getattr(cfg, key, None))
     for row in getattr(cfg, "race_configs", None) or []:
         if not isinstance(row, dict):
             continue
-        for key in ("reg_dir", "dataset_dir"):
-            if str(row.get(key) or "").strip():
-                paths.append(str(row[key]).strip())
-        for d in row.get("datasets") or []:
-            p = str(d.get("path") if isinstance(d, dict) else d or "").strip()
-            if p:
-                paths.append(p)
+        for key in HF_RUN_PATH_KEYS:
+            paths += _hf_path_values(row.get(key))
+        paths += _hf_path_values(row.get("datasets"))
     return paths
 
 
+def hf_source_containing(path, root: Path | None = None) -> dict | None:
+    """The saved Hugging Face zip dataset whose folder is `path` or holds it (a subfolder, a file in it), else None.
+    Uses hfzip.source_containing; without it, the same match over the quick listing."""
+    root = None if root is None or _same_path(root, DATASETS_ROOT) else root
+    fn = getattr(_safe_hfzip(), "source_containing", None)
+    if callable(fn):
+        try:
+            return fn(str(path), root) if root is not None else fn(str(path))
+        except Exception:  # noqa: BLE001
+            return None
+    for src in hf_sources(root, digests=False):
+        folder = hf_source_path(src, root)
+        if _same_path(path, folder) or _inside(path, folder):
+            return src
+    return None
+
+
+def _safe_hfzip():
+    try:
+        return _hfzip()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def hf_fetching(root: Path | None = None) -> set[str]:
+    """Lower-cased names of the Hugging Face zip datasets being downloaded or unpacked in this process right now
+    (hfzip.fetching; none while the module does not have it)."""
+    fn = getattr(_safe_hfzip(), "fetching", None)
+    if not callable(fn):
+        return set()
+    try:
+        return {str(n).casefold() for n in (fn(root) if root is not None else fn()) or ()}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def hf_fetching_block(cfg, verb: str = "Not started") -> str | None:
+    """Why a local run may not start (or be queued): a Hugging Face zip dataset it reads is being downloaded, and the
+    unzip replaces its folder."""
+    busy = hf_fetching()
+    if not busy:
+        return None
+    names = []
+    for p in hf_run_dataset_paths(cfg):
+        src = hf_source_containing(p)
+        if src and str(src["name"]).casefold() in busy and src["name"] not in names:
+            names.append(src["name"])
+    if not names:
+        return None
+    return f"{verb}: {', '.join(names)} {'is' if len(names) == 1 else 'are'} being downloaded; wait for it to finish."
+
+
 def hf_run_uses(path: str) -> bool:
-    """True when the run going on this PC right now reads the dataset folder `path` (or cannot be told: its config
-    unreadable counts as using it, so a download never replaces a folder under a run)."""
+    """True when the run going on this PC right now reads the dataset folder `path`, a folder or file inside it, or a
+    folder holding it (or cannot be told: its config unreadable counts as using it, so a download never replaces a
+    folder under a run)."""
     reattach_job()
     if not _running() or _job_dir is None:
         return False
@@ -6491,7 +6561,7 @@ def hf_run_uses(path: str) -> bool:
         cfg = TrainConfig.load(_job_dir / "config.yaml")
     except Exception:  # noqa: BLE001
         return True
-    return any(_same_path(p, path) for p in hf_run_dataset_paths(cfg))
+    return any(_same_path(p, path) or _inside(p, path) or _inside(path, p) for p in hf_run_dataset_paths(cfg))
 
 
 def hf_source_path(src: dict, root: Path | None = None) -> str:
@@ -6519,13 +6589,10 @@ def hf_missing_sources(paths, root: Path | None = None) -> dict[str, str]:
     if not paths:
         return {}
     out = {}
-    for src in hf_sources(root, digests=False):  # only whether the folder is there: quick, safe on the page's thread
-        folder = hf_source_path(src, root)
-        if Path(folder).is_dir():
-            continue
-        for p in paths:
-            if _same_path(p, folder):
-                out[p] = str(src["name"])
+    for p in paths:  # a path in a zip's folder counts (a subfolder, a reference file): quick, safe on the page's thread
+        src = hf_source_containing(p, root)
+        if src and not Path(hf_source_path(src, root)).is_dir():
+            out[p] = str(src["name"])
     return out
 
 
@@ -6539,6 +6606,9 @@ def hf_missing_message(names, verb: str = "Not started") -> str:
 
 def hf_run_block(cfg, verb: str = "Not started") -> str | None:
     """Why a run on THIS machine may not start (or be queued) because of its Hugging Face zip datasets, or None."""
+    fetching = hf_fetching_block(cfg, verb)
+    if fetching:
+        return fetching
     gone = hf_missing_sources(hf_run_dataset_paths(cfg))
     return hf_missing_message(gone.values(), verb) if gone else None
 
@@ -7242,13 +7312,16 @@ def hf_zip_actions(on_changed=None, on_forgotten=None, on_replaced=None):
         busy["fetching"] = True
         try:
             path = hf_source_path({"name": name})
+            in_use = (f"{name} is being trained on by the run going on this PC; downloading it again would replace "
+                      "its files under the run. Wait for the run to end.")
             if await run.io_bound(hf_run_uses, path):
-                return (f"{name} is being trained on by the run going on this PC; downloading it again would replace "
-                        "its files under the run. Wait for the run to end.")
+                return in_use
             kind, text = await attempt(name, False)
             if kind == "changed":
                 if not alive() or not await confirm_replace(name, text):
                     return HF_KEPT
+                if await run.io_bound(hf_run_uses, path):  # a run started while the question was open
+                    return in_use
                 kind, text = await attempt(name, True)
             if kind != "ok":
                 return text
@@ -10157,6 +10230,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         out.append(("error", "No dataset picked: pick one or more (Photos page), or create one on the Dataset tab."))
     elif missing:
         out.append(("error", f"Dataset folder not found: {', '.join(missing)}"))
+    elif not remote and hf_fetching_block(cfg, "Cannot start here"):
+        out.append(("error", hf_fetching_block(cfg, "Cannot start here")))
     elif hf_all and not remote:
         out.append(("error", hf_missing_message(hf_all.values(), "Cannot start here")))
     elif data is not None:
