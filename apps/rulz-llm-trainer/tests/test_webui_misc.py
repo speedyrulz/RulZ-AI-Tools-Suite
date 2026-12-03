@@ -59,11 +59,34 @@ def test_install_sh_guards_git_and_falls_back_to_pypi_gguf():
     assert git_lines and all(ln.rstrip().endswith("|| return 1") for ln in git_lines), git_lines
     assert "if fetch_llama; then" in text and "rm -rf llama.cpp" in text and "pip install gguf" in text
     assert '--index-url "${1:-' in text and '|| fail "torch cannot be imported"' in text
-    import shutil
     import subprocess
 
-    if shutil.which("bash"):
-        assert subprocess.run(["bash", "-n", str(APP / "install.sh")], capture_output=True).returncode == 0
+    bash = _real_bash()
+    if bash:
+        done = subprocess.run([bash, "-n", str(APP / "install.sh")], capture_output=True)
+        assert done.returncode == 0, (done.stdout, done.stderr)
+
+
+def _real_bash():
+    """A real bash (Git Bash on Windows), never the WSL launcher (System32 or WindowsApps bash.exe): on a Windows CI
+    runner with no WSL distribution that launcher prints an install hint and exits 1 instead of checking the script."""
+    import os
+    import shutil
+
+    candidates = [shutil.which("bash")]
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"), r"C:\Program Files"):
+            if base:
+                candidates += [os.path.join(base, "Git", "bin", "bash.exe"), os.path.join(base, "Git", "usr", "bin", "bash.exe")]
+    for path in candidates:
+        if not path:
+            continue
+        low = path.lower()
+        if os.name == "nt" and ("\\system32\\" in low or "\\windowsapps\\" in low):
+            continue
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def test_requirements_keep_the_pins_and_add_the_webui():
