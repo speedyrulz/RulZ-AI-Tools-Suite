@@ -38,6 +38,7 @@ MIN_RELIABILITY = 0.95
 MIN_INET_DOWN = 500     # Mbps: tens of GB of model come down first
 MAX_GPUS = 4
 DISK_EXTRA_GB = 20
+MAX_OUTPUT = 8_000_000  # bytes this PC reads back from one ssh command (a poll asks for at most 4 MB of results)
 UPLOAD_MB_PER_IMAGE = 0.4  # a 1024 px JPEG at quality 92 (an estimate for the disk size before encoding)
 PORT = 18471  # llama-server on the instance, 127.0.0.1 only; vast.ai's base image keeps 8080 and others for itself
 EXCLUDED_COUNTRIES = ("CN",)  # Hugging Face is blocked there
@@ -591,14 +592,47 @@ class Remote:
         self.host, self.port, self.known_hosts = host, port, str(known_hosts)
 
     def _run(self, args, timeout, data=None):
+        """Run ssh/scp. The instance is someone else's machine, so this PC caps what it reads back: more than
+        MAX_OUTPUT bytes on stdout or stderr kills the command (code 125) instead of filling memory."""
         try:
-            p = subprocess.run(args, input=data, stdin=None if data is not None else subprocess.DEVNULL,
-                               capture_output=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
-            return p.returncode, p.stdout, p.stderr
-        except subprocess.TimeoutExpired:
-            return 124, b"", b"timed out"
+            p = subprocess.Popen(args, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
         except OSError as e:
             return 127, b"", str(e).encode()
+        bufs, over = [bytearray(), bytearray()], threading.Event()
+
+        def drain(stream, buf):
+            try:
+                while chunk := stream.read(65536):
+                    if len(buf) + len(chunk) > MAX_OUTPUT:
+                        over.set()
+                        p.kill()
+                        return
+                    buf.extend(chunk)
+            except (OSError, ValueError):
+                pass
+
+        readers = [threading.Thread(target=drain, args=(s, b), daemon=True) for s, b in zip((p.stdout, p.stderr), bufs)]
+        for t in readers:
+            t.start()
+        if data is not None:
+            try:
+                p.stdin.write(data)
+                p.stdin.close()
+            except OSError:
+                pass
+        try:
+            p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            return 124, b"", b"timed out"
+        finally:
+            for t in readers:
+                t.join(5)
+        if over.is_set():
+            return 125, b"", b"the instance sent more output than this app accepts"
+        return p.returncode, bytes(bufs[0]), bytes(bufs[1])
 
     def ssh(self, command, timeout=60):
         return self._run(["ssh"] + ssh_opts(self.known_hosts) + ["-p", str(self.port), "root@" + self.host, command],

@@ -52,6 +52,7 @@ class VastEngine(QObject):
     log = Signal(str)
 
     ACK_TIMEOUT_S = 120
+    MAX_RESULT_BYTES = 256_000  # per image: a result line is a caption of a few KB (retries append no more lines)
 
     def __init__(self, api_factory=vast.VastApi, remote_factory=vast.Remote, sleep=time.sleep, clock=time.time,
                  reaper_starter=vast_reaper.start):
@@ -636,6 +637,10 @@ class VastEngine(QObject):
         if fields is None:
             return None
         data = vast.complete_lines(chunk)
+        if data and offset + len(data) > max(1, len(run.get("manifest") or ())) * self.MAX_RESULT_BYTES:
+            # the instance is someone else's machine: a results file far bigger than any set of captions is
+            # not kept on this PC (the run ends with a stop and stays open)
+            raise RuntimeError("the instance sent far more results than there are images")
         if data:
             self._append(run, data)
             self._emit_lines(run, data)
