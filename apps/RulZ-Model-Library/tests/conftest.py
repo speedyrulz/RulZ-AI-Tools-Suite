@@ -22,7 +22,7 @@ def _ml_home(tmp_path, monkeypatch):
     from rulz_model_library.service import Library
     monkeypatch.setattr(Library, '_list_distros', staticmethod(lambda: []))
     # Same for the distro the Library resolves once at start: no WSL unless a test says so.
-    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda settings: ''))
+    monkeypatch.setattr(Library, '_auto_distro', staticmethod(lambda settings, cancel=None: ''))
 
 
 def _make_safetensors(path, tensors=None, metadata=None, payload=None, cut=0, header_len=None):

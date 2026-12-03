@@ -142,8 +142,12 @@ class HashQueue:
                     self._current = key
                     self._current_done = 0
                     self._cancel.clear()
-                row = self.index.get(key)
+                row = None
                 try:
+                    if key.startswith('wsl:'):
+                        self._distro()  # wait for the startup (distro resolved, rows synced) before the row is read
+                    if not self._closed:
+                        row = self.index.get(key)  # None when the row is gone: skipped
                     if row is not None:
                         with self._lock:
                             self._current_real = (row['side'], row['real_path'])

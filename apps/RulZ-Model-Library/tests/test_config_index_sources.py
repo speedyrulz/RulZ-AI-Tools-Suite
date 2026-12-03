@@ -184,7 +184,7 @@ def test_detect_roots_reads_launcher_and_llm_settings(tmp_path, monkeypatch):
 def test_detect_roots_wsl_picks_distro_with_comfyui(monkeypatch):
     monkeypatch.setattr(wsl, 'distros', lambda: ['Debian', 'Ubuntu-24.04'])
 
-    def fake_run(distro, args, on_line, cancel=None):
+    def fake_run(distro, args, on_line, cancel=None, **kw):
         if distro == 'Ubuntu-24.04':
             if args[0] == 'find-comfyui':
                 on_line({'type': 'comfyui', 'path': '/home/u/ComfyUI'})

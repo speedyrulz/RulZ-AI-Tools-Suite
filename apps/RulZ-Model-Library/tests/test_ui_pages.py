@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -189,6 +190,21 @@ class FakeLibrary:
         self._settings = s
         self._roots = list(s.roots)
         self.calls.append(('save_settings', s))
+
+    def update_settings(self, **changes: Any) -> None:
+        self.save_settings(dataclasses.replace(self._settings, **changes))
+
+    def set_wsl_distro(self, name: str) -> None:
+        self.calls.append(('set_wsl_distro', name))
+        self.update_settings(wsl_distro=name)
+
+    def set_root_enabled(self, root_id: str, enabled: bool) -> None:
+        roots = [dataclasses.replace(r, enabled=enabled) if r.id == root_id else r for r in self._roots]
+        self.save_settings(dataclasses.replace(self._settings, roots=roots))
+
+    def add_detected_roots(self, found: list[FakeRoot]) -> int:
+        self.save_settings(dataclasses.replace(self._settings, roots=list(self._roots) + list(found)))
+        return len(found)
 
     def roots(self) -> list[FakeRoot]:
         return list(self._roots)
@@ -506,18 +522,18 @@ def test_settings_distro_dropdown_follows_the_background_list_saves_a_copy_and_s
             assert tab._distro_timer is None  # no more polling once the list is there
             assert not any(c[0] == 'save_settings' for c in lib.calls)  # refreshing the options saved nothing
             # a change the library cannot save: the dropdown goes back to what is saved
-            def refuse(s: Any) -> None:
+            def refuse(name: str) -> None:
                 raise ValueError('disk full')
 
-            real_save = lib.save_settings
-            lib.save_settings = refuse  # type: ignore[method-assign]
+            real_save = lib.set_wsl_distro
+            lib.set_wsl_distro = refuse  # type: ignore[method-assign]
             tab._distro_select.value = 'Debian'  # the dropdown's own change handler runs
             await asyncio.sleep(0.5)
             assert (tab._distro_select.value or '') == '' and lib.settings().wsl_distro == ''
             assert tab._distro_note.visible is False
             # a saved change: the live settings object is not edited in place, and the restart note appears
             live = lib.settings()
-            lib.save_settings = real_save  # type: ignore[method-assign]
+            lib.set_wsl_distro = real_save  # type: ignore[method-assign]
             await tab._save_wsl_distro('Debian')
             assert live.wsl_distro == '' and lib.settings().wsl_distro == 'Debian' and lib.settings() is not live
             assert tab._distro_note.visible is True
