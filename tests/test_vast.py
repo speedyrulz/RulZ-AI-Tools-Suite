@@ -148,7 +148,7 @@ def test_search_lists_fitting_offers_cheapest_first_single_gpu_first():
     api = FakeApi([good_offer(id=1, num_gpus=2, dph_total=0.5), good_offer(id=2, dph_total=0.5),
                    good_offer(id=3, dph_total=0.3), good_offer(id=4, gpu_ram=12000, dph_total=0.1),
                    good_offer(id=5, geolocation="Shanghai, CN", dph_total=0.05)])
-    rows = vast.search_offers(api, M9, 4096, 4, 100)
+    rows = vast.search_offers(api, M9, 4096, 4, 100).rows
     assert [r["id"] for r in rows] == [3, 2, 1]
     assert rows[2]["n"] == 2 and rows[2]["total"] == pytest.approx(49.128)
     assert rows[0]["cost"] > 0 and rows[0]["hours"] > 0
