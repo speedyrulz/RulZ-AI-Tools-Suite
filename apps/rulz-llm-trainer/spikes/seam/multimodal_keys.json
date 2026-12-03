@@ -1,0 +1,206 @@
+{
+ "gemma4": {
+  "multimodal_class": "Gemma4ForConditionalGeneration",
+  "seam_on_multimodal_class": {
+   "layers_path": "model.language_model.layers",
+   "decoder": "Gemma4TextModel",
+   "tail": [
+    "norm",
+    "lm_head"
+   ]
+  },
+  "saved_key_example": "model.language_model.layers.0.input_layernorm.weight",
+  "plain": {
+   "missing_keys_count": 58,
+   "missing_keys_sample": [
+    "lm_head.weight",
+    "model.embed_tokens.weight",
+    "model.layers.0.input_layernorm.weight",
+    "model.layers.0.layer_scalar",
+    "model.layers.0.mlp.down_proj.weight"
+   ],
+   "unexpected_keys_count": 75,
+   "unexpected_keys_sample": [
+    "model.embed_vision.embedding_projection.weight",
+    "model.language_model.embed_tokens.weight",
+    "model.language_model.layers.0.input_layernorm.weight",
+    "model.language_model.layers.0.layer_scalar",
+    "model.language_model.layers.0.mlp.down_proj.weight"
+   ],
+   "text_weights_equal": false,
+   "mismatches_count": 29,
+   "tied_lm_head": true
+  },
+  "key_mapping": {
+   "missing_keys_count": 0,
+   "missing_keys_sample": [],
+   "unexpected_keys_count": 18,
+   "unexpected_keys_sample": [
+    "model.embed_vision.embedding_projection.weight",
+    "model.vision_tower.encoder.layers.0.input_layernorm.weight",
+    "model.vision_tower.encoder.layers.0.mlp.down_proj.linear.weight",
+    "model.vision_tower.encoder.layers.0.mlp.gate_proj.linear.weight",
+    "model.vision_tower.encoder.layers.0.mlp.up_proj.linear.weight"
+   ],
+   "text_weights_equal": true,
+   "mismatches_count": 0,
+   "tied_lm_head": true
+  }
+ },
+ "gemma4_26b_a4b": {
+  "multimodal_class": "Gemma4ForConditionalGeneration",
+  "seam_on_multimodal_class": {
+   "layers_path": "model.language_model.layers",
+   "decoder": "Gemma4TextModel",
+   "tail": [
+    "norm",
+    "lm_head"
+   ]
+  },
+  "saved_key_example": "model.language_model.layers.0.experts.down_proj",
+  "plain": {
+   "missing_keys_count": 90,
+   "missing_keys_sample": [
+    "lm_head.weight",
+    "model.embed_tokens.weight",
+    "model.layers.0.experts.down_proj",
+    "model.layers.0.experts.gate_up_proj",
+    "model.layers.0.input_layernorm.weight"
+   ],
+   "unexpected_keys_count": 107,
+   "unexpected_keys_sample": [
+    "model.embed_vision.embedding_projection.weight",
+    "model.language_model.embed_tokens.weight",
+    "model.language_model.layers.0.experts.down_proj",
+    "model.language_model.layers.0.experts.gate_up_proj",
+    "model.language_model.layers.0.input_layernorm.weight"
+   ],
+   "text_weights_equal": false,
+   "mismatches_count": 41,
+   "tied_lm_head": true
+  },
+  "key_mapping": {
+   "missing_keys_count": 0,
+   "missing_keys_sample": [],
+   "unexpected_keys_count": 18,
+   "unexpected_keys_sample": [
+    "model.embed_vision.embedding_projection.weight",
+    "model.vision_tower.encoder.layers.0.input_layernorm.weight",
+    "model.vision_tower.encoder.layers.0.mlp.down_proj.linear.weight",
+    "model.vision_tower.encoder.layers.0.mlp.gate_proj.linear.weight",
+    "model.vision_tower.encoder.layers.0.mlp.up_proj.linear.weight"
+   ],
+   "text_weights_equal": true,
+   "mismatches_count": 0,
+   "tied_lm_head": true
+  }
+ },
+ "gemma4_unified": {
+  "multimodal_class": "Gemma4UnifiedForConditionalGeneration",
+  "seam_on_multimodal_class": {
+   "layers_path": "model.language_model.layers",
+   "decoder": "Gemma4UnifiedTextModel",
+   "tail": [
+    "norm",
+    "lm_head"
+   ]
+  },
+  "saved_key_example": "model.language_model.layers.0.input_layernorm.weight",
+  "plain": {
+   "missing_keys_count": 58,
+   "missing_keys_sample": [
+    "lm_head.weight",
+    "model.embed_tokens.weight",
+    "model.layers.0.input_layernorm.weight",
+    "model.layers.0.layer_scalar",
+    "model.layers.0.mlp.down_proj.weight"
+   ],
+   "unexpected_keys_count": 67,
+   "unexpected_keys_sample": [
+    "model.embed_vision.embedding_projection.weight",
+    "model.language_model.embed_tokens.weight",
+    "model.language_model.layers.0.input_layernorm.weight",
+    "model.language_model.layers.0.layer_scalar",
+    "model.language_model.layers.0.mlp.down_proj.weight"
+   ],
+   "text_weights_equal": false,
+   "mismatches_count": 29,
+   "tied_lm_head": true
+  },
+  "key_mapping": {
+   "missing_keys_count": 0,
+   "missing_keys_sample": [],
+   "unexpected_keys_count": 10,
+   "unexpected_keys_sample": [
+    "model.embed_vision.embedding_projection.weight",
+    "model.vision_embedder.patch_dense.bias",
+    "model.vision_embedder.patch_dense.weight",
+    "model.vision_embedder.patch_ln1.bias",
+    "model.vision_embedder.patch_ln1.weight"
+   ],
+   "text_weights_equal": true,
+   "mismatches_count": 0,
+   "tied_lm_head": true
+  }
+ },
+ "qwen36_27b": {
+  "multimodal_class": "Qwen3_5ForConditionalGeneration",
+  "seam_on_multimodal_class": {
+   "layers_path": "model.language_model.layers",
+   "decoder": "Qwen3_5TextModel",
+   "tail": [
+    "norm",
+    "lm_head"
+   ]
+  },
+  "saved_key_example": "model.language_model.layers.0.input_layernorm.weight",
+  "plain": {
+   "missing_keys_count": 0,
+   "missing_keys_sample": [],
+   "unexpected_keys_count": 0,
+   "unexpected_keys_sample": [],
+   "text_weights_equal": true,
+   "mismatches_count": 0,
+   "tied_lm_head": false
+  },
+  "key_mapping": {
+   "missing_keys_count": 0,
+   "missing_keys_sample": [],
+   "unexpected_keys_count": 0,
+   "unexpected_keys_sample": [],
+   "text_weights_equal": true,
+   "mismatches_count": 0,
+   "tied_lm_head": false
+  }
+ },
+ "qwen36_35b_a3b": {
+  "multimodal_class": "Qwen3_5MoeForConditionalGeneration",
+  "seam_on_multimodal_class": {
+   "layers_path": "model.language_model.layers",
+   "decoder": "Qwen3_5MoeTextModel",
+   "tail": [
+    "norm",
+    "lm_head"
+   ]
+  },
+  "saved_key_example": "model.language_model.layers.0.input_layernorm.weight",
+  "plain": {
+   "missing_keys_count": 0,
+   "missing_keys_sample": [],
+   "unexpected_keys_count": 0,
+   "unexpected_keys_sample": [],
+   "text_weights_equal": true,
+   "mismatches_count": 0,
+   "tied_lm_head": false
+  },
+  "key_mapping": {
+   "missing_keys_count": 0,
+   "missing_keys_sample": [],
+   "unexpected_keys_count": 0,
+   "unexpected_keys_sample": [],
+   "text_weights_equal": true,
+   "mismatches_count": 0,
+   "tied_lm_head": false
+  }
+ }
+}

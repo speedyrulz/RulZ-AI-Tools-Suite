@@ -1,0 +1,124 @@
+{
+  "python": "3.12.10",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "CUDA_VISIBLE_DEVICES": "-1",
+  "USE_HUB_KERNELS": null,
+  "dists": {
+    "torch": "2.14.1+cu130",
+    "transformers": "5.25.1",
+    "peft": "0.22.0",
+    "accelerate": "1.16.0",
+    "safetensors": "0.8.0",
+    "triton-windows": "3.9.0.post30",
+    "triton": null,
+    "flash-linear-attention": "0.6.0",
+    "fla-core": "0.6.0",
+    "liger_kernel": "0.8.5",
+    "kernels": "0.19.1",
+    "huggingface_hub": "2.5.0",
+    "tokenizers": "0.23.3",
+    "gguf": "0.19.0",
+    "einops": "0.8.2",
+    "numpy": "2.5.5"
+  },
+  "imports": {
+    "torch": {
+      "ok": true,
+      "version": "2.14.1+cu130"
+    },
+    "transformers": {
+      "ok": true,
+      "version": "5.25.1"
+    },
+    "peft": {
+      "ok": true,
+      "version": "0.22.0"
+    },
+    "accelerate": {
+      "ok": true,
+      "version": "1.16.0"
+    },
+    "safetensors": {
+      "ok": true,
+      "version": "0.8.0"
+    },
+    "triton": {
+      "ok": true,
+      "version": "3.9.0"
+    },
+    "fla": {
+      "ok": true,
+      "version": "0.6.0"
+    },
+    "fla.ops.gated_delta_rule": {
+      "ok": true,
+      "version": null
+    },
+    "liger_kernel": {
+      "ok": true,
+      "version": null
+    },
+    "liger_kernel.transformers": {
+      "ok": true,
+      "version": null
+    },
+    "kernels": {
+      "ok": true,
+      "version": "0.19.1"
+    },
+    "gguf": {
+      "ok": true,
+      "version": null
+    }
+  },
+  "torch_cuda_build": "13.0",
+  "cuda_is_available": false,
+  "get_arch_list": [
+    "sm_75",
+    "sm_80",
+    "sm_86",
+    "sm_90",
+    "sm_100",
+    "sm_120"
+  ],
+  "compiled_arch_flags": [
+    "sm_75",
+    "sm_80",
+    "sm_86",
+    "sm_90",
+    "sm_100",
+    "sm_120"
+  ],
+  "has_sm_89": false,
+  "has_sm_120": true,
+  "liger_kernel_requires": [
+    "torch>=2.1.2",
+    "triton>=2.3.1",
+    "cuda-tile>=1.5.0; extra == \"cutile\"",
+    "cuda-tile[tileiras]>=1.5.0; extra == \"cutile-tileiras\"",
+    "nvidia-cutlass-dsl>=4.6.0; extra == \"cutedsl\"",
+    "apache-tvm-ffi>=0.1.0; extra == \"cutedsl\"",
+    "liger-cute-kernels==0.8.5; extra == \"lck\"",
+    "transformers>=5.0.0; extra == \"dev\"",
+    "matplotlib>=3.7.2; extra == \"dev\"",
+    "ruff<0.16.0,>=0.12.0; extra == \"dev\"",
+    "pytest>=7.1.2; extra == \"dev\"",
+    "pytest-xdist; extra == \"dev\"",
+    "pytest-cov; extra == \"dev\"",
+    "pytest-asyncio; extra == \"dev\"",
+    "pytest-rerunfailures; extra == \"dev\"",
+    "datasets>=2.19.2; extra == \"dev\"",
+    "seaborn; extra == \"dev\"",
+    "mkdocs-material; extra == \"dev\"",
+    "torchvision>=0.20; extra == \"dev\"",
+    "prek>=0.2.28; extra == \"dev\""
+  ],
+  "triton_import_path": "C:\\coding\\RulZ AI Tools\\RulZ AI Tools Suite\\.claude\\worktrees\\laughing-babbage-d19d0e\\apps\\rulz-llm-trainer\\.venv\\Lib\\site-packages\\triton",
+  "triton_dist_files_owner": [
+    "triton-windows"
+  ],
+  "transformers_sees": {
+    "kernels_available": true,
+    "flash_linear_attention_available": false
+  }
+}
