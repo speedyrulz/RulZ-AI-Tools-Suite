@@ -1,13 +1,15 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { Cloud, Eye, Globe, RotateCcw, Search, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Cloud, Eye, Filter, FilterX, Globe, RotateCcw, Search, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
+import { labelOf } from '@shared/modelLabels'
 import { APP_MODES, leftoverSampling, MODE_LABELS, modeDefaultsEmpty } from '@shared/modes'
 import type { LoadConfig, ModelEntry, SamplingParams } from '@shared/types'
 import { toast } from 'sonner'
 import { errorMessage, invoke } from '../../lib/api'
 import { priceShort } from '../../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
+import { activeFilterCount, FILTER_KEYS, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../../lib/modelFilters'
 import { modesFor, pickerScope, scopeFromValue, scopeLoad, scopeValue, startLoad, startScope, withModeLoad, withModeSaves, type PickerScope } from '../../lib/modes'
 import { loadPlan, rentalLabel } from '../../lib/remote'
 import { WBENCH_BUSY, wbenchRunning } from '../../lib/wbenchFlag'
@@ -19,6 +21,7 @@ import { Badge, Button, Field, Select, Switch, Tooltip } from '../ui'
 import { CloudPanel } from './CloudPanel'
 import { EstimateView, useEstimate } from './EstimateView'
 import { LoadSettingsForm } from './LoadSettingsForm'
+import { ColorDot, FilterSelect, TagBadges } from './ModelLabels'
 import { OwnSampling } from './OwnSampling'
 
 export function ModelPicker() {
@@ -39,23 +42,27 @@ export function ModelPicker() {
   )
 }
 
-function matches(m: ModelEntry, q: string): boolean {
-  if (!q) return true
-  const hay = `${m.id} ${m.name} ${m.info?.architecture ?? ''} ${m.info?.quantization ?? ''}`.toLowerCase()
-  return q
-    .toLowerCase()
-    .split(/\s+/)
-    .every((w) => hay.includes(w))
-}
-
 function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: () => void }) {
   const models = useModels((s) => s.models)
   const instances = useModels((s) => s.instances)
   const activeModelId = useModels((s) => s.activeModelId)
   const settings = useApp((s) => s.settings)
+  const labels = useModels((s) => s.labels)
+  // Opened for one model (its Load button): filters that would hide it go, or another model would be the one loaded.
+  useLayoutEffect(() => {
+    const want = preselect ? models.find((m) => m.id === preselect) : undefined
+    if (want && !passesFilters(want, useModelFilters.getState().picker, labels)) useModelFilters.getState().clear('picker')
+  }, [])
+  const filters = useModelFilters((s) => s.picker)
+  const clearFilters = useModelFilters((s) => s.clear)
+  const filterCount = activeFilterCount(filters)
+  // Open when a filter is set, so a hidden filter never hides models without showing why.
+  const [showFilters, setShowFilters] = useState(filterCount > 0)
+  // Only columns where models differ are worth a filter (one that is set always shows, to clear it).
+  const filterKeys = FILTER_KEYS.filter((k) => filters[k] || filterOptions(models, k, labels).length > (k === 'tag' ? 0 : 1))
   const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(preselect ?? activeModelId ?? null)
-  const filtered = useMemo(() => models.filter((m) => matches(m, query)), [models, query])
+  const filtered = useMemo(() => models.filter((m) => matchesSearch(m, query, labels) && passesFilters(m, filters, labels)), [models, query, labels, filters])
   // Only from the visible list: Enter must not load a model the search has hidden.
   const selected = filtered.find((m) => m.id === selectedId) ?? filtered[0] ?? null
   const searchRef = useRef<HTMLInputElement>(null)
@@ -96,7 +103,36 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
               }
             }}
           />
+          {filterKeys.length > 0 && (
+            <Tooltip content={showFilters ? 'Hide filters' : 'Filter by column'}>
+              <button
+                onClick={() => setShowFilters((v) => !v)}
+                aria-expanded={showFilters}
+                aria-label="Filters"
+                className={cn(
+                  'flex items-center gap-1 rounded-md px-1.5 py-1 text-xs',
+                  filterCount ? 'text-accent-text' : 'text-muted',
+                  showFilters ? 'bg-hover' : 'hover:bg-hover hover:text-text'
+                )}
+              >
+                <Filter size={14} />
+                {filterCount > 0 && <span className="tabular-nums">{filterCount}</span>}
+              </button>
+            </Tooltip>
+          )}
         </div>
+        {showFilters && filterKeys.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
+            {filterKeys.map((k) => (
+              <FilterSelect key={k} list="picker" filterKey={k} models={models} showName className="max-w-[48%]" />
+            ))}
+            {filterCount > 0 && (
+              <button className="flex items-center gap-1 text-[11px] text-muted hover:text-text" onClick={() => clearFilters('picker')}>
+                <FilterX size={12} /> Clear
+              </button>
+            )}
+          </div>
+        )}
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 && (
             <div className="p-6 text-center text-sm text-muted">
@@ -106,6 +142,13 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                   <br />
                   Change the models folder in Settings.
                 </>
+              ) : filterCount > 0 ? (
+                <>
+                  No models match your search and filters.{' '}
+                  <button className="text-accent-text hover:underline" onClick={() => clearFilters('picker')}>
+                    Clear filters
+                  </button>
+                </>
               ) : (
                 'No models match your search.'
               )}
@@ -114,6 +157,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
           {filtered.map((m) => {
             const inst = instances.find((i) => i.modelId === m.id)
             const hosts = instances.filter((i) => i.modelId === m.id && i.host)
+            const label = labelOf(labels, m.id)
             return (
               <button
                 id={`model-row-${m.id}`}
@@ -126,7 +170,11 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                 )}
               >
                 <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{m.name}</span>
+                  <ColorDot color={label?.color} />
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium" title={label?.name ? `${label.name} (${m.name})` : m.name}>
+                    {label?.name || m.name}
+                  </span>
+                  <TagBadges label={label} max={2} />
                   {m.remote && (
                     <Tooltip content="Runs on a rented vast.ai instance">
                       <span>
@@ -147,6 +195,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                   )}
                   {inst && <Badge tone={inst.status === 'ready' ? 'ok' : 'accent'}>{inst.status === 'ready' ? (m.cloud ? 'Connected' : 'Loaded') : m.cloud ? 'Connecting' : 'Loading'}</Badge>}
                 </div>
+                {label?.name && <div className="truncate text-[11px] text-faint">{m.name}</div>}
                 {hosts.length > 0 && (
                   <div className="truncate text-[11px] text-muted">
                     {hosts.map((i) => `${i.host!.label}${i.reconnecting ? ' (reconnecting)' : ''}`).join(' · ')}
@@ -185,7 +234,8 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3">
           <div className="min-w-0">
-            <div className="truncate text-[15px] font-semibold">{selected?.name ?? 'No model selected'}</div>
+            <div className="truncate text-[15px] font-semibold">{selected ? labelOf(labels, selected.id)?.name || selected.name : 'No model selected'}</div>
+            {selected && labelOf(labels, selected.id)?.name && <div className="truncate text-xs text-muted">{selected.name}</div>}
             <div className="truncate text-xs text-faint">{selected?.remote ? 'Runs on a rented vast.ai instance' : selected?.cloud ? selected.cloud.slug : selected?.folder || ' '}</div>
           </div>
           <DialogPrimitive.Close className="rounded-md p-1 text-muted hover:bg-hover hover:text-text" aria-label="Close">
