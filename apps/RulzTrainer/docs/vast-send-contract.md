@@ -347,7 +347,8 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
      failure never replaces the cancel), so the detached child does not publish the dataset after the cancel.
 - **Agent** (`rulz_agent.py`, all three commands short): `dataset-unzip` answers `done` when `datasets/<name>` already has
   the mark, refuses when it exists without it, otherwise (under a lock, once) starts `UNZIP_PROGRAM` detached and hands
-  it the job, password included, through a pipe. The child unpacks into `datasets/.rulz_incoming/<name>-<8 hex>`
+  it the job, password included, through a pipe (the program itself comes first on that pipe, read by the short
+  `UNZIP_BOOT`: it is too long for a Windows command line). The child unpacks into `datasets/.rulz_incoming/<name>-<8 hex>`
   (touched every minute, so the 6-hour sweep of `rulz_remote.send` leaves it), writes the mark there, renames it to
   `datasets/<name>`, deletes the zip and its record. Its state file is `output/_fetch/unzip-<key>.json` (pid, done,
   size, error, kind, and `note` when Python decrypts ZipCrypto), so the watchdog counts a running unzip as arriving. An AES zip without pyzipper there runs

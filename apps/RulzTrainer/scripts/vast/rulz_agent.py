@@ -2600,6 +2600,10 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
+# The child's program comes as the first line of its stdin (a JSON string), the job as the second: the program is too
+# long for a command line on Windows (32767 characters), and on stdin it never shows in a process list either.
+UNZIP_BOOT = "import json, sys; exec(compile(json.loads(sys.stdin.readline()), '<rulz_unzip>', 'exec'))"
+
 DATASETS_DIR = Path("datasets")
 INCOMING_DIR = DATASETS_DIR / ".rulz_incoming"
 UNZIP_MARK = re.compile(r"hfzip:[0-9a-f]{64}")
@@ -2686,9 +2690,9 @@ def cmd_dataset_unzip(args) -> int:
         password = ""
         flags = {"start_new_session": True} if sys.platform != "win32" else {
             "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
-        proc = subprocess.Popen([sys.executable, "-c", UNZIP_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen([sys.executable, "-c", UNZIP_BOOT], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, close_fds=True, **flags)
-        proc.stdin.write((json.dumps(child) + "\n").encode("utf-8"))
+        proc.stdin.write((json.dumps(UNZIP_PROGRAM) + "\n" + json.dumps(child) + "\n").encode("utf-8"))
         proc.stdin.close()
         child = None
     time.sleep(0.5)

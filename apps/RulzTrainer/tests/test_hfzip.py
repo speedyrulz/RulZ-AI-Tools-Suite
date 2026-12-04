@@ -144,6 +144,11 @@ def extract(request):
     return hfzip.extract_zip if request.param == "hfzip" else agent_unzip().extract_zip
 
 
+def test_the_unzip_child_gets_its_program_on_stdin_not_its_command_line():
+    assert len(agent.UNZIP_BOOT) < 200 and "UNZIP_BOOT]" in Path(agent.__file__).read_text(encoding="utf-8")
+    assert '"-c", UNZIP_PROGRAM' not in Path(agent.__file__).read_text(encoding="utf-8")
+
+
 def test_the_agent_carries_the_same_unzip_code():
     text = (REPO / "rulztrainer" / "hfzip.py").read_text(encoding="utf-8")
     block = text[text.index("# --- copy begins"):text.index("# --- copy ends ---")]
@@ -1074,7 +1079,7 @@ def test_a_wrong_or_missing_7z_password_leaves_nothing(tmp_path, unpack_any, hea
 
 @needs_py7zr
 def test_7z_entries_that_are_not_allowed_are_refused_before_anything_is_written(tmp_path, unpack_any):
-    for i, files in enumerate(([("C:/x.txt", b"x")], [("anna/a.txt", b"1"), ("anna/a.txt", b"2")])):
+    for i, files in enumerate(([("anna/bad\x01name.txt", b"x")], [("anna/a.txt", b"1"), ("anna/a.txt", b"2")])):
         z = seven_zip(tmp_path / f"bad{i}.7z", files)
         with pytest.raises(ValueError, match="nothing was unpacked"):
             unpack_any(z, tmp_path / f"out{i}")
