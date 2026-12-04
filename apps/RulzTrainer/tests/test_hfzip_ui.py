@@ -293,6 +293,7 @@ def test_fetching_without_the_helper_is_nothing(fake):
 def test_default_name_from_link(fake):
     assert webui.hf_default_name("https://huggingface.co/datasets/me/pics/resolve/main/Anna Set.zip?download=true") \
         == "Anna Set"
+    assert webui.hf_default_name("https://huggingface.co/datasets/me/pics/resolve/main/b/Bea.7z") == "Bea"
     assert webui.hf_default_name("garbage") == "garbage"  # the stand-in parser takes any text; the real one raises
     mod, _ = fake
     mod.parse_link = lambda link: (_ for _ in ()).throw(ValueError("no"))

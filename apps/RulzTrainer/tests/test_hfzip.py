@@ -144,6 +144,11 @@ def extract(request):
     return hfzip.extract_zip if request.param == "hfzip" else agent_unzip().extract_zip
 
 
+def test_the_unzip_child_gets_its_program_on_stdin_not_its_command_line():
+    assert len(agent.UNZIP_BOOT) < 200 and "UNZIP_BOOT]" in Path(agent.__file__).read_text(encoding="utf-8")
+    assert '"-c", UNZIP_PROGRAM' not in Path(agent.__file__).read_text(encoding="utf-8")
+
+
 def test_the_agent_carries_the_same_unzip_code():
     text = (REPO / "rulztrainer" / "hfzip.py").read_text(encoding="utf-8")
     block = text[text.index("# --- copy begins"):text.index("# --- copy ends ---")]
@@ -1007,3 +1012,204 @@ def test_unzip_stop_kills_no_reused_pid_and_leaves_a_finished_unzip_alone(tmp_pa
     code, answer, err = run_agent("unzip-stop", "--name", "nobody")  # nothing there: nothing to do
     assert code == 0 and answer["state"] == "none" and answer["stopped"] is False
     assert run_agent("unzip-stop", "--name", "../x")[0] == 1
+
+
+# ---------------------------------------------------------------- 7z archives (py7zr)
+
+try:
+    import py7zr
+except ImportError:  # requirements.txt has it; the 7z tests need it
+    py7zr = None
+needs_py7zr = pytest.mark.skipif(py7zr is None, reason="py7zr is not installed")
+
+
+def seven_zip(path, files, password=None, header_encryption=False, symlinks=()):
+    """files: [(name, bytes)] -> a 7z archive (AES-256 with a password; names encrypted too with header_encryption)."""
+    with py7zr.SevenZipFile(path, "w", password=password, header_encryption=header_encryption) as z:
+        for name, data in files:
+            z.writestr(data, name)
+    if symlinks:  # py7zr stores a link it finds on disk as a link
+        src = Path(str(path) + ".src")
+        (src / "anna").mkdir(parents=True)
+        for name, data in files:
+            (src / name).parent.mkdir(parents=True, exist_ok=True)
+            (src / name).write_bytes(data)
+        for name, target in symlinks:
+            os.symlink(target, src / name)
+        with py7zr.SevenZipFile(path, "w", password=password) as z:
+            z.writeall(src / "anna", "anna")
+    return Path(path)
+
+
+@pytest.fixture(params=["hfzip", "agent"])
+def unpack_any(request):
+    return hfzip.unpack if request.param == "hfzip" else agent_unzip().unpack
+
+
+@needs_py7zr
+@pytest.mark.parametrize("password,header", [(None, False), ("secret", False), ("secret", True)])
+def test_a_7z_archive_unpacks_like_a_zip(tmp_path, unpack_any, password, header):
+    z = seven_zip(tmp_path / "anna.7z", IMAGES + [("anna/empty.txt", b"")], password, header)
+    assert hfzip.is_7z(z) and not hfzip.is_7z(plain_zip(tmp_path / "p.zip", IMAGES))
+    seen = []
+    got = unpack_any(z, tmp_path / "out", password, progress=lambda d, t: seen.append((d, t)))
+    out = tmp_path / "out"
+    assert got == {"files": 4, "bytes": sum(len(d) for _, d in IMAGES)}
+    assert (out / "1.png").read_bytes() == IMAGES[0][1] and (out / "sub" / "2.png").read_bytes() == IMAGES[2][1]
+    assert (out / "empty.txt").read_bytes() == b"" and not (out / "anna").exists()
+    assert seen and seen[-1] == (got["bytes"], got["bytes"])
+
+
+@needs_py7zr
+def test_a_7z_named_zip_is_still_read_as_7z(tmp_path):
+    z = seven_zip(tmp_path / "dl-0123.zip.part", IMAGES, "secret")
+    assert hfzip.unpack(z, tmp_path / "out", "secret")["files"] == 3
+
+
+@needs_py7zr
+@pytest.mark.parametrize("header", [False, True])
+def test_a_wrong_or_missing_7z_password_leaves_nothing(tmp_path, unpack_any, header):
+    z = seven_zip(tmp_path / "anna.7z", IMAGES, "secret", header)
+    for password in ("badpw-9", None):
+        with pytest.raises(ValueError) as e:
+            unpack_any(z, tmp_path / "out", password)
+        assert e.value.kind == "password" and "password" in str(e.value) and "badpw-9" not in str(e.value)
+        assert not (tmp_path / "out").exists()
+
+
+@needs_py7zr
+def test_7z_entries_that_are_not_allowed_are_refused_before_anything_is_written(tmp_path, unpack_any):
+    for i, files in enumerate(([("anna/bad\x01name.txt", b"x")], [("anna/a.txt", b"1"), ("anna/a.txt", b"2")])):
+        z = seven_zip(tmp_path / f"bad{i}.7z", files)
+        with pytest.raises(ValueError, match="nothing was unpacked"):
+            unpack_any(z, tmp_path / f"out{i}")
+        assert not (tmp_path / f"out{i}").exists()
+    z = seven_zip(tmp_path / "w.7z", [("anna/con.txt", b"x")])
+    with pytest.raises(ValueError, match="Windows"):
+        hfzip.extract_7z(z, tmp_path / "w", windows=True)
+    assert hfzip.extract_7z(z, tmp_path / "w", windows=False)["files"] == 1
+
+
+@needs_py7zr
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need rights on Windows")
+def test_a_symbolic_link_in_a_7z_is_refused(tmp_path, unpack_any):
+    z = seven_zip(tmp_path / "l.7z", IMAGES, symlinks=[("anna/link", "/etc/passwd")])
+    with pytest.raises(ValueError, match="symbolic link"):
+        unpack_any(z, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+@needs_py7zr
+def test_a_cancelled_7z_unpack_leaves_nothing(tmp_path, unpack_any):
+    z = seven_zip(tmp_path / "anna.7z", IMAGES, "secret")
+    with pytest.raises(ValueError) as e:
+        unpack_any(z, tmp_path / "out", "secret", cancel=lambda: True)
+    assert e.value.kind == "cancelled" and not (tmp_path / "out").exists()
+
+
+@needs_py7zr
+def test_a_damaged_7z_is_refused_and_leaves_nothing(tmp_path, unpack_any):
+    body = bytearray(seven_zip(tmp_path / "anna.7z", [("anna/big.bin", os.urandom(200000))]).read_bytes())
+    body[100] ^= 0xFF
+    (tmp_path / "bad.7z").write_bytes(bytes(body))
+    with pytest.raises(ValueError, match="damaged"):
+        unpack_any(tmp_path / "bad.7z", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    (tmp_path / "cut.7z").write_bytes(bytes(body[:40]))
+    with pytest.raises(ValueError):
+        unpack_any(tmp_path / "cut.7z", tmp_path / "out2")
+    assert not (tmp_path / "out2").exists()
+
+
+@needs_py7zr
+def test_too_little_disk_for_a_7z_is_refused_before_anything_is_written(tmp_path, monkeypatch):
+    z = seven_zip(tmp_path / "anna.7z", IMAGES, "secret")
+    monkeypatch.setattr(hfzip.shutil, "disk_usage", lambda p: type("U", (), {"free": 1000})())
+    with pytest.raises(ValueError) as e:
+        hfzip.unpack(z, tmp_path / "out", "secret")
+    assert e.value.kind == "disk" and not (tmp_path / "out").exists()
+
+
+def test_7z_links_are_accepted_and_other_archives_are_not():
+    assert hfzip.parse_link("https://huggingface.co/datasets/me/sets/resolve/main/Anna.7Z")["path"] == "Anna.7Z"
+    for link in ("hf://datasets/me/sets/a.7z.001", "hf://datasets/me/sets/a.rar", "hf://datasets/me/sets/a.tar.gz"):
+        with pytest.raises(ValueError, match=r"\.7z"):
+            hfzip.parse_link(link)
+
+
+@needs_py7zr
+def test_fetch_here_downloads_and_unpacks_a_7z(tmp_path, home, monkeypatch):
+    z = seven_zip(tmp_path / "anna.7z", IMAGES, "secret", header_encryption=True)
+    hub = FakeHub({"anna.7z": z.read_bytes()})
+    monkeypatch.setattr(hfzip, "OPENER", hub)
+    hfzip.add_source("https://huggingface.co/datasets/me/sets/resolve/main/anna.7z", "anna", "secret", root=home)
+    folder = hfzip.fetch_here("anna", root=home)
+    assert (folder / "1.png").read_bytes() == IMAGES[0][1]
+    assert (folder / ".rulz_upload").read_text() == "hfzip:" + hashlib.sha256(hub.files["anna.7z"]).hexdigest()
+    assert not list((home / ".rulz_incoming").iterdir())
+    hfzip.set_password("anna", "nope", root=home)
+    (folder / "1.png").unlink()  # changed here: a fetch would replace it
+    with pytest.raises(ValueError, match="password"):
+        hfzip.fetch_here("anna", root=home, overwrite_changes=True)
+    assert (folder / "1.txt").is_file() and not [p for p in (home / ".rulz_incoming").iterdir() if p.is_dir()]
+
+
+class _NoPy7zr:
+    def find_spec(self, name, path=None, target=None):
+        if name == "py7zr" or name.startswith("py7zr."):
+            raise ModuleNotFoundError("No module named 'py7zr'")
+        return None
+
+
+@needs_py7zr
+def test_a_7z_without_py7zr_is_installed_once_or_fails_clearly(tmp_path, home, monkeypatch):
+    z = seven_zip(tmp_path / "anna.7z", IMAGES, "secret")
+    monkeypatch.setattr(hfzip, "OPENER", FakeHub({"anna.7z": z.read_bytes()}))
+    hfzip.add_source("hf://datasets/me/sets/anna.7z", "anna", "secret", root=home)
+    blocker = _NoPy7zr()
+    monkeypatch.setattr(sys, "meta_path", [blocker] + sys.meta_path)
+    for loaded in [m for m in sys.modules if m == "py7zr" or m.startswith("py7zr.")]:
+        monkeypatch.delitem(sys.modules, loaded)
+    assert hfzip.needs_py7zr(z) and not hfzip.needs_py7zr(plain_zip(tmp_path / "p.zip", IMAGES))
+    runs = []
+    monkeypatch.setattr(hfzip.subprocess, "run", lambda args, **k: runs.append(args))  # never a real pip here
+    with pytest.raises(ValueError, match="pip install py7zr") as e:
+        hfzip.fetch_here("anna", root=home)
+    assert "install.bat" in str(e.value) and runs == [[sys.executable, "-m", "pip", "install", "-q", "py7zr"]]
+    assert not (home / "anna").exists()
+
+    def installs(args, **k):
+        runs.append(args)
+        sys.meta_path.remove(blocker)
+    monkeypatch.setattr(hfzip.subprocess, "run", installs)
+    seen = []
+    assert (hfzip.fetch_here("anna", root=home, progress=lambda t, f: seen.append(t)) / "1.png").is_file()
+    assert len(runs) == 2 and any("installing py7zr" in t for t in seen)
+
+
+@needs_py7zr
+def test_the_instance_unpacks_a_7z_detached(tmp_path, inst):
+    rel, mark = arrived(inst, seven_zip(tmp_path / "z.7z", IMAGES, "secret"), name="anna.7z")
+    code, _, err = run_agent("dataset-unzip", "--zip", rel, "--name", "anna",
+                             config={"password": "secret", "mark": mark})
+    assert code == 0, err
+    for _ in range(200):
+        state = run_agent("unzip-state", "--name", "anna")[1]
+        if state["state"] not in ("starting", "running"):
+            break
+        time.sleep(0.1)
+    assert state["state"] == "done", state
+    assert (inst / "datasets" / "anna" / "sub" / "2.png").read_bytes() == IMAGES[2][1]
+    assert (inst / "datasets" / "anna" / ".rulz_upload").read_text() == mark and not (inst / rel).exists()
+
+
+@needs_py7zr
+def test_the_instance_child_fails_cleanly_on_a_wrong_7z_password(tmp_path, inst):
+    rel, mark = arrived(inst, seven_zip(tmp_path / "z.7z", IMAGES, "secret"), name="anna.7z")
+    (inst / "output" / "_fetch").mkdir(parents=True, exist_ok=True)
+    job = {"zip": rel, "record": str(agent.sent_record_path(rel)), "datasets": "datasets", "name": "anna",
+           "password": "nope", "mark": mark, "state": str(inst / "output" / "_fetch" / "u.json")}
+    assert agent_unzip().run(job) == "failed"
+    state = json.loads((inst / "output" / "_fetch" / "u.json").read_text())
+    assert state["kind"] == "password" and "nope" not in json.dumps(state)
+    assert not (inst / "datasets" / "anna").exists() and (inst / rel).exists()
