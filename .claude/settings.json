@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__claude-code-remote__add_repo",
+      "Bash(gh api -X POST repos/speedyrulz/RulZ-AI-Tools-Suite/git/refs:*)"
+    ]
+  }
+}
