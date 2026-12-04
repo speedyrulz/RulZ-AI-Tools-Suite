@@ -7110,13 +7110,17 @@ def write_caption(cap: Path, is_json: bool, text: str) -> tuple[str, bool]:
 
 
 def hf_default_name(link: str) -> str:
-    """The dataset name a Hugging Face zip link suggests: the zip's file name without .zip ("" when it is no link)."""
+    """The dataset name a Hugging Face zip link suggests: the archive's file name without .zip or .7z ("" when it is no
+    link)."""
     try:
         path = str(_hfzip().parse_link(link)["path"])
     except Exception:  # noqa: BLE001  (not a link yet: no suggestion)
         return ""
     stem = Path(path.replace("\\", "/")).name
-    return stem[:-4] if stem.lower().endswith(".zip") else stem
+    for ending in (".zip", ".7z"):
+        if stem.lower().endswith(ending):
+            return stem[:-len(ending)]
+    return stem
 
 
 HF_KEPT = "Not downloaded: the files you changed here were kept."
@@ -7164,8 +7168,8 @@ def hf_zip_actions(on_changed=None, on_forgotten=None, on_replaced=None):
 
     with ui.dialog().props("persistent") as dlg, ui.card().classes("w-[44rem] max-w-full"):
         ui.label("Add from Hugging Face zip").classes("rz-setting-title")
-        hint("One dataset per zip: paste the link of a .zip in a Hugging Face repo (its page's Copy download link, or "
-             "an hf:// address), name the dataset, and give the zip's password.")
+        hint("One dataset per archive: paste the link of a .zip or .7z in a Hugging Face repo (its page's Copy download "
+             "link, or an hf:// address), name the dataset, and give the archive's password.")
         rows_box = ui.column().classes("w-full gap-3")
         with ui.row().classes("w-full items-center gap-2"):
             add_more = ui.button("Add another zip", icon="add", on_click=lambda: add_row()).props("flat")
@@ -7173,8 +7177,8 @@ def hf_zip_actions(on_changed=None, on_forgotten=None, on_replaced=None):
         hint("Leave off when you only train on vast.ai: the instance downloads it itself.")
         hint("The password is saved only on this PC (never in configs or reports). A private repo uses your Hugging "
              "Face sign-in token (huggingface-cli login or HF_TOKEN), which never goes to a rented instance. "
-             "Zip with AES-256 (7-Zip: Encryption method AES-256). The older ZipCrypto method (7-Zip's default for "
-             ".zip) unpacks very slowly on Windows, about 1 MB/s.")
+             "Use a .7z, or a .zip with AES-256 (7-Zip: Encryption method AES-256). The older ZipCrypto method "
+             "(7-Zip's default for .zip) unpacks very slowly on Windows, about 1 MB/s.")
         if hf_page_is_remote(getattr(client, "request", None)):
             hint(HF_REMOTE_PAGE_NOTE, warn=True)
         with ui.row().classes("w-full justify-end gap-2"):
@@ -7552,7 +7556,7 @@ def build_dataset_tab(f: Form):
             add_btn = ui.button("Add a folder", icon="create_new_folder").props("flat") \
                 .tooltip("A dataset folder you already have on the machine running RulZ AI Trainer: it joins the list")
             ui.button("Add from Hugging Face zip", icon="cloud_download", on_click=hf.open).props("flat no-caps") \
-                .tooltip("A password-protected .zip dataset in a Hugging Face repo: a rented vast.ai instance "
+                .tooltip("A password-protected .zip or .7z dataset in a Hugging Face repo: a rented vast.ai instance "
                          "downloads it itself, so nothing uploads from this PC")
             ui.button(icon="refresh", on_click=lambda: refresh_cards()).props("flat round dense").tooltip("Refresh")
         hint(f"New datasets go in {root_label}/ on the machine running RulZ AI Trainer. Click a dataset to add images and "
@@ -19611,7 +19615,7 @@ def build_page(local: bool = True):
                                 .props("flat").tooltip("A dataset folder you already have, here or elsewhere on "
                                                        "this machine: it joins the list")
                             ui.button("Add from Hugging Face zip", icon="cloud_download", on_click=hf.open) \
-                                .props("flat no-caps").tooltip("A password-protected .zip dataset in a Hugging Face "
+                                .props("flat no-caps").tooltip("A password-protected .zip or .7z dataset in a Hugging Face "
                                                                "repo: a rented vast.ai instance downloads it itself")
                         ui.timer(0.2, refresh_datasets, once=True)
                         with fields():

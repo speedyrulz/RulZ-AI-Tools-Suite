@@ -301,8 +301,10 @@ their code and docstrings for the exact shapes. `rulz_send.py` offers (the UI us
 
 ## 11. Hugging Face zip datasets (kind `hf_zip`)
 
-A dataset can come from a password-protected .zip in a (usually private) Hugging Face repo, one dataset per zip
-(`rulztrainer/hfzip.py`). The source (repo type, repo id, file path, revision, and the checked size, sha256 and commit)
+A dataset can come from a password-protected .zip or .7z in a (usually private) Hugging Face repo, one dataset per
+archive (`rulztrainer/hfzip.py`). A link must end in `.zip` or `.7z`; the archive's kind is then read from its first
+bytes (`is_7z`: the 7z signature), so everything below that says "zip" holds for a .7z too, with the 7z notes at the
+end. The source (repo type, repo id, file path, revision, and the checked size, sha256 and commit)
 is kept in `datasets/.rulz_hf_zips.json`, with the unpack record (sha256 unpacked, `dataset_digest` of the folder right
 after); the password only in `~/.rulztrainer/zip_passwords.json` (owner-only), keyed by `"{repo_type}:{repo_id}:{path}"`.
 Passwords never go into a run config, Fleet queue entry, send, note, event, log or error text.
@@ -386,6 +388,18 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
   instance's dry run passed (the folder is not found there, also when another folder is being sent; no instance in
   reach; ssh failed; the dry run stopped earlier). Continue (`continue_run`) does not call `check_entries`: it goes to
   the instance the run was on, which has the folder. Files 7-Zip or unzip mark read-only come out writable.
+- **7z archives** (`extract_7z`, part of the copied block; `unpack` sends any archive with the 7z signature there):
+  py7zr (requirements.txt, `py7zr>=1.0`) reads it, plain, AES-256, or AES-256 with encrypted names. py7zr writes
+  nothing itself: it is given a writer factory, and each file's bytes go through our writer to the file's checked
+  place in the stage folder (1 MB blocks, progress, cancel, never more bytes than the entry says). Before anything is
+  written the same rules hold as for a zip (absolute paths, drive letters, `..`, `:`, Windows names on Windows,
+  symbolic links, junctions and special files refused; the same file name twice refused; `__MACOSX` skipped; a single
+  top folder stripped; the disk checked); afterwards every planned file must be there at its size. A wrong password
+  (a decode or CRC error of an encrypted archive) is kind `password`; a missing one too. py7zr is opened on a file
+  object, so it unpacks in the calling thread and our cancel reaches it. Without py7zr, `fetch_here` runs `<this
+  Python> -m pip install py7zr` once (`ensure_py7zr`), and so does the instance's child (`ensure_py7zr` in
+  `UNZIP_PROGRAM`; ZipRefused kind `7z` when that fails). Speed (2026-12-04, Linux container, 200 MB of random data,
+  AES-256, LZMA2): about 340 MB/s.
 - **Speed** (2026-12-03, this PC, 300 MB of random data, stored): AES-256 through pyzipper 34 MB/s, plain zip 79 MB/s,
   ZipCrypto in Python (pyzipper or the standard library) under 1 MB/s; 7-Zip on ZipCrypto about 100 MB/s (200 MB of
   random data). The UI recommends AES.

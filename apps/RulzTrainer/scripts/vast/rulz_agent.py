@@ -1782,7 +1782,7 @@ PIP_TIMEOUT = 900
 # --- copy begins (keep the copy in scripts/vast/rulz_agent.py the same) ---
 
 class ZipRefused(ValueError):
-    """A zip that cannot be unpacked; the message is safe to show. kind: zip, password, disk, cancelled, aes."""
+    """A zip that cannot be unpacked; the message is safe to show. kind: zip, password, disk, cancelled, aes, 7z."""
 
     def __init__(self, message, kind="zip"):
         super().__init__(message)
@@ -1856,6 +1856,8 @@ def needs_aes(path):
         return False
     except ImportError:
         pass
+    if is_7z(path):
+        return False
     with zipfile.ZipFile(path) as zf:
         return any(i.compress_type == AES_METHOD for i in zf.infolist())
 
@@ -1939,6 +1941,211 @@ def extract_zip(zip_path, stage, password=None, progress=None, cancel=None, wind
             raise ZipRefused("A file could not be written (%s)." % (e.strerror or type(e).__name__), kind)
         raise ZipRefused("The zip could not be unpacked (%s)." % type(e).__name__)
 
+
+# 7z archives (py7zr): the same rules as extract_zip. py7zr writes nothing to disk itself: each file's bytes come to a
+# writer of ours (its `factory`), which writes them to the file's checked place in the stage folder.
+
+SEVEN_MAGIC = b"7z\xbc\xaf\x27\x1c"
+
+
+def is_7z(path):
+    """True for a 7z archive (by its first bytes, whatever the file's name)."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(SEVEN_MAGIC)) == SEVEN_MAGIC
+    except OSError:
+        return False
+
+
+def needs_py7zr(path):
+    """True when path is a 7z archive and py7zr is not installed."""
+    if not is_7z(path):
+        return False
+    try:
+        import py7zr  # noqa: F401
+        return False
+    except ImportError:
+        return True
+
+
+class _Member(object):
+    """A 7z entry in the shape plan_members reads (filename, external_attr) plus its size and py7zr's own name."""
+
+    def __init__(self, entry, key):
+        self.filename = entry.filename
+        self.file_size = 0 if entry.is_directory else int(entry.uncompressed or 0)
+        mode = 0o040000 if entry.is_directory else 0o100000
+        if entry.is_symlink or getattr(entry, "is_junction", False):
+            mode = 0o120000
+        self.external_attr = mode << 16
+        self.key = key
+
+
+def _seven_key(name):
+    """The name py7zr hands its writer factory for an entry (extracting with no path): its own sanitized form."""
+    from py7zr.helpers import get_sanitized_output_path
+    return get_sanitized_output_path(name, None).as_posix()
+
+
+def extract_7z(path, stage, password=None, progress=None, cancel=None, windows=None):
+    """extract_zip's contract for a 7z archive (py7zr): every entry is checked before anything is written (the same
+    names refused, symbolic links refused, a single top folder stripped, __MACOSX skipped), then the disk; each file is
+    written to its checked place in 1 MB blocks with progress and cancel; afterwards every planned file must be there at
+    its size. On any failure `stage` is removed and ZipRefused is raised (a wrong password: kind "password")."""
+    stage = str(stage)
+    try:
+        import py7zr
+        from py7zr.io import Py7zIO, WriterFactory
+    except ImportError:
+        raise ZipRefused("The archive is a 7z file, which needs the py7zr package (pip install py7zr).", "7z")
+    pwd = password or None
+    made = encrypted = False
+    fh, opened = None, []  # the archive, and the files being written
+    try:
+        fh = open(path, "rb")  # a file object: py7zr then unpacks in this thread, so our exceptions reach us
+        try:
+            zf = py7zr.SevenZipFile(fh, password=pwd)
+        except py7zr.exceptions.PasswordRequired:
+            raise ZipRefused("The 7z archive is password-protected: enter its password.", "password")
+        except Exception as e:
+            if pwd:  # names encrypted too: a wrong password shows here
+                raise ZipRefused("The password is wrong, or the 7z archive is damaged (%s)." % type(e).__name__,
+                                 "password")
+            raise ZipRefused("The file is not a readable 7z archive (%s)." % type(e).__name__)
+        with zf:
+            encrypted = bool(getattr(zf, "password_protected", False))
+            members, keys = [], set()
+            for entry in zf.files:
+                if getattr(entry, "is_socket", False):
+                    raise ZipRefused("The archive holds a special file (%r): nothing was unpacked."
+                                     % entry.filename[:80])
+                member_parts(entry.filename, windows)  # its own message first, before py7zr's check of the name
+                try:
+                    key = _seven_key(entry.filename)
+                except Exception:
+                    raise ZipRefused("The archive holds a path that is not allowed (%r): nothing was unpacked."
+                                     % entry.filename[:80])
+                if key in keys and not entry.is_directory:
+                    raise ZipRefused("The archive holds the same file name twice (%r): nothing was unpacked."
+                                     % entry.filename[:80])
+                keys.add(key)
+                members.append(_Member(entry, key))
+            rows = plan_members(members, windows)
+            files = [(i, p) for i, p, d in rows if not d]
+            places = dict((i.key, (os.path.join(stage, *p), i.file_size)) for i, p in files)
+            total = sum(i.file_size for i, _ in files)
+            if encrypted and not pwd:
+                raise ZipRefused("The 7z archive is password-protected: enter its password.", "password")
+            parent = os.path.dirname(os.path.abspath(stage))
+            free = shutil.disk_usage(parent).free
+            if total + DISK_MARGIN + total // 50 > free:
+                raise ZipRefused("There is not enough disk to unpack it: %.1f GB unpacked, %.1f GB free."
+                                 % (total / 1e9, free / 1e9), "disk")
+            os.mkdir(stage)
+            made = True
+            for info, parts, is_dir in rows:
+                if is_dir:
+                    os.makedirs(os.path.join(stage, *parts), exist_ok=True)
+            count = {"done": 0, "touched": time.time()}
+
+            class Writer(Py7zIO):
+                """One file's bytes: to its place (None: an entry that is skipped, its bytes dropped)."""
+
+                def __init__(self, place):
+                    self.place, self.written, self.out = place, 0, None
+                    if place is not None:
+                        os.makedirs(os.path.dirname(place[0]), exist_ok=True)
+                        self.out = open(place[0], "wb")
+                        opened.append(self.out)
+
+                def write(self, data):
+                    n = len(data)
+                    self.written += n
+                    if self.out is not None:
+                        if self.written > self.place[1]:
+                            raise ZipRefused("The archive is damaged (a file came out larger than it says).")
+                        self.out.write(data)
+                        count["done"] += n
+                        if progress is not None:
+                            progress(count["done"], total)
+                    if cancel is not None and cancel():
+                        raise ZipRefused("Cancelled.", "cancelled")
+                    if time.time() - count["touched"] > 60:  # a stage folder untouched for hours counts as left over
+                        count["touched"] = time.time()
+                        os.utime(stage)
+                    return n
+
+                def read(self, size=None):
+                    return b""
+
+                def seek(self, offset, whence=0):
+                    return 0
+
+                def flush(self):
+                    pass
+
+                def size(self):
+                    return self.written
+
+                def close(self):
+                    if self.out is not None and not self.out.closed:
+                        self.out.close()
+
+            class Factory(WriterFactory):
+                def create(self, filename):
+                    for f in opened:  # py7zr writes the files one after another: the earlier ones are done
+                        if not f.closed:
+                            f.close()
+                    return Writer(places.get(filename))
+
+            zf.extractall(factory=Factory())
+            for f in opened:
+                f.close()
+            for target, size in places.values():
+                if not os.path.isfile(target):
+                    if size:
+                        raise ZipRefused("The archive is damaged (a file did not come out of it).")
+                    open(target, "wb").close()  # an empty file: py7zr may have nothing to write for it
+                elif os.path.getsize(target) != size:
+                    raise ZipRefused("The archive is damaged (a file came out of another size).")
+            if progress is not None:
+                progress(total, total)
+            return {"files": len(files), "bytes": count["done"]}
+    except ZipRefused:
+        _close_all(fh, opened)
+        if made:
+            _remove(stage)
+        raise
+    except BaseException as e:
+        _close_all(fh, opened)
+        if made:
+            _remove(stage)
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        name = type(e).__name__
+        if name == "PasswordRequired":
+            raise ZipRefused("The 7z archive is password-protected: enter its password.", "password")
+        if name == "UnsupportedCompressionMethodError":
+            raise ZipRefused("The 7z archive uses a compression or filter this program cannot read (7-Zip's LZMA2, "
+                             "LZMA, Deflate, BZip2 and AES-256 work).")
+        if isinstance(e, OSError):
+            kind = "disk" if getattr(e, "errno", None) == errno.ENOSPC else "zip"
+            raise ZipRefused("A file could not be written (%s)." % (e.strerror or name), kind)
+        if encrypted:
+            raise ZipRefused("The password is wrong, or the 7z archive is damaged (%s)." % name, "password")
+        raise ZipRefused("The 7z archive is damaged (%s)." % name)
+    finally:
+        if fh is not None:
+            fh.close()
+
+
+def _close_all(fh, opened):
+    for f in list(opened or ()) + [fh]:
+        try:
+            if f is not None:
+                f.close()
+        except Exception:
+            pass
 
 
 # The system's own unzip for ZipCrypto (Python decrypts it at about 1 MB/s; Info-ZIP's unzip and 7-Zip at disk speed).
@@ -2245,6 +2452,8 @@ def unpack(zip_path, stage, password=None, progress=None, cancel=None, slow=None
     (or after its Fallback) Python. slow(text) is called once when Python is about to decrypt ZipCrypto (about 1 MB/s),
     with the text to show."""
     zip_path, stage = str(zip_path), str(stage)
+    if is_7z(zip_path):
+        return extract_7z(zip_path, stage, password, progress=progress, cancel=cancel)
     if password and zipcrypto_only(zip_path):
         tool = fast_unzipper(password)
         if tool is not None:
@@ -2305,6 +2514,22 @@ def ensure_pyzipper(zip_path):
         raise ZipRefused("The zip uses AES encryption and pyzipper could not be installed on the instance.", "aes")
 
 
+def ensure_py7zr(zip_path):
+    """A 7z archive needs py7zr: installed once with this Python's pip when it is missing."""
+    if not needs_py7zr(zip_path):
+        return
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "py7zr"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=PIP_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    importlib.invalidate_caches()
+    for loaded in [m for m in sys.modules if m == "py7zr" or m.startswith("py7zr.")]:
+        sys.modules.pop(loaded, None)
+    if needs_py7zr(zip_path):
+        raise ZipRefused("The archive is a 7z file and py7zr could not be installed on the instance.", "7z")
+
+
 def run(job):
     """Unpack job["zip"] into datasets/<name>; returns the final state name. The state file says how it went."""
     state = State(job)
@@ -2317,6 +2542,7 @@ def run(job):
         state.write("running", force=True)
         os.makedirs(os.path.dirname(stage), exist_ok=True)
         ensure_pyzipper(job["zip"])
+        ensure_py7zr(job["zip"])
 
         def progress(done, total):
             state.done, state.size = done, total
