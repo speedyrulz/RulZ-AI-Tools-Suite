@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
+import type { AllModelLabels, ModelLabel } from '@shared/modelLabels'
 import type { AllModeDefaults, AppMode, ModelModeDefaults } from '@shared/modes'
 import type { AdapterEntry, HardwareSnapshot, LoadConfig, LoadedInstance, ModelEntry } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -16,6 +17,8 @@ interface ModelsState {
   instances: LoadedInstance[]
   /** Every model's settings per mode. */
   modeDefaults: AllModeDefaults
+  /** Names, tags and colours the user gave models. */
+  labels: AllModelLabels
   hardware: HardwareSnapshot | null
   /** Model that new chat messages go to. */
   activeModelId: string | null
@@ -26,6 +29,8 @@ interface ModelsState {
   ensure: (modelId: string, mode?: AppMode) => Promise<LoadedInstance | null>
   /** Reads the mode settings again (after a save); an event that arrives meanwhile is newer and wins. */
   refreshModeDefaults: () => Promise<void>
+  /** Saves one model's label; null forgets it. False (after a toast) when it could not be saved. */
+  setLabel: (modelId: string, label: ModelLabel | null) => Promise<boolean>
   unload: (instanceId: string) => Promise<void>
   unloadAll: () => Promise<void>
   setActive: (modelId: string) => void
@@ -33,6 +38,8 @@ interface ModelsState {
 
 /** Counts mode-settings events, so an older answer never replaces a newer event. */
 let modeSeq = 0
+/** The same for label events. */
+let labelSeq = 0
 
 /** The model the newest load from this window is starting (see pickActive). */
 let loadingModelId: string | null = null
@@ -71,6 +78,7 @@ export const useModels = create<ModelsState>((set, get) => {
     adapters: [],
     instances: [],
     modeDefaults: {},
+    labels: {},
     hardware: null,
     activeModelId: null,
 
@@ -80,6 +88,10 @@ export const useModels = create<ModelsState>((set, get) => {
       on('models:modeDefaults', (modeDefaults) => {
         modeSeq++
         set({ modeDefaults })
+      })
+      on('models:labels', (labels) => {
+        labelSeq++
+        set({ labels })
       })
       on('instances:changed', (instances) => set({ instances, activeModelId: pickActive(instances, get().activeModelId, loadingModelId) }))
       on('instances:error', (e) => {
@@ -99,6 +111,12 @@ export const useModels = create<ModelsState>((set, get) => {
       )
       // A models:modeDefaults event that arrived first is newer than this answer; a failure leaves every mode on its fallback.
       void get().refreshModeDefaults()
+      // Labels only change how models are shown: without them every model shows its own name.
+      const seq = labelSeq
+      void invoke('models:labels').then(
+        (labels) => seq === labelSeq && set({ labels }),
+        () => undefined
+      )
       // An empty (or missing) folder scans so fast that its result can arrive before the listener
       // above, leaving "Scanning models…" up for good. Ask for the scan's result directly.
       if (!get().scanned) void get().rescan()
@@ -125,6 +143,16 @@ export const useModels = create<ModelsState>((set, get) => {
         if (seq === modeSeq) set({ modeDefaults: all })
       } catch {
         // The settings stay as they were.
+      }
+    },
+
+    setLabel: async (modelId, label) => {
+      try {
+        await invoke('models:setLabel', modelId, label)
+        return true
+      } catch (e) {
+        toast.error(`Could not save the label: ${errorMessage(e)}`)
+        return false
       }
     },
 

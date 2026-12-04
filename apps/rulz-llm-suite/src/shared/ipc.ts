@@ -1,4 +1,5 @@
 // Single source of truth for IPC channels between the renderer and the main process.
+import type { AllModelLabels, ModelLabel } from './modelLabels'
 import type { AllModeDefaults, AppMode, ModeDefaults } from './modes'
 import type { AdventureDesktopInvoke, AdventureIpcEvents, AdventureIpcInvoke } from './adventure'
 import type { BatchOptions, BatchRun, BatchSplit } from './batch'
@@ -97,6 +98,10 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   /** Saves one model's settings for one mode; null (or an entry that sets nothing) forgets them. */
   'models:setModeDefaults': (modelId: string, mode: AppMode, defaults: ModeDefaults | null) => void
   'models:estimate': (modelId: string, config: LoadConfig) => MemoryEstimate
+  /** Every model's label (changes arrive as models:labels events). */
+  'models:labels': () => AllModelLabels
+  /** Saves one model's label; null (or a label that sets nothing) forgets it. */
+  'models:setLabel': (modelId: string, label: ModelLabel | null) => void
 
   /** LoRA adapter GGUFs in the models folder (filled by the same scan as models:list). */
   'adapters:list': () => AdapterEntry[]
@@ -217,6 +222,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
 export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
+  'models:labels': AllModelLabels
   'adapters:changed': AdapterEntry[]
   /** One output line of the running adapter conversion. */
   'adapters:convertLog': string

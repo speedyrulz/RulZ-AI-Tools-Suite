@@ -1,18 +1,21 @@
-import { Cloud, Ellipsis, Eye, FolderOpen, FolderSearch, Gauge, Globe, Play, RefreshCw, Repeat, Search, Trash2 } from 'lucide-react'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Play, RefreshCw, Repeat, Search, Tag, Trash2 } from 'lucide-react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { adapterChoices } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
+import { displayName, labelOf } from '@shared/modelLabels'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { AdapterConvertDialog } from '../components/models/AdapterConvertDialog'
 import { BenchmarkView } from '../components/models/BenchmarkView'
 import { EstimateView, useEstimate } from '../components/models/EstimateView'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
+import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/models/ModelLabels'
 import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDefaultsEditor'
-import { Badge, Button, Dialog, DropdownMenu, IconButton, Input } from '../components/ui'
+import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../lib/format'
+import { activeFilterCount, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../lib/modelFilters'
 import { useApp } from '../stores/app'
 import { useModels } from '../stores/models'
 
@@ -24,6 +27,10 @@ export function ModelsPage() {
   const instances = useModels((s) => s.instances)
   const adapters = useModels((s) => s.adapters)
   const rescan = useModels((s) => s.rescan)
+  const labels = useModels((s) => s.labels)
+  const filters = useModelFilters((s) => s.page)
+  const clearFilters = useModelFilters((s) => s.clear)
+  const filterCount = activeFilterCount(filters)
   const settings = useApp((s) => s.settings)
   const updateSettings = useApp((s) => s.updateSettings)
   const openPicker = useApp((s) => s.openPicker)
@@ -35,14 +42,18 @@ export function ModelsPage() {
   const [adapterTrash, setAdapterTrash] = useState<AdapterEntry | null>(null)
   const [convertOpen, setConvertOpen] = useState(false)
   const [benchId, setBenchId] = useState<string | null>(null)
+  // Set by "Edit label…": the details panel opens with the label's name field focused.
+  const [labelFocus, setLabelFocus] = useState(0)
 
   const list = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const filtered = q ? models.filter((m) => `${m.id} ${m.name} ${m.info?.architecture ?? ''}`.toLowerCase().includes(q)) : models
+    const filtered = models.filter((m) => matchesSearch(m, query, labels) && passesFilters(m, filters, labels))
+    // By name: the label's name where there is one, so labelled models sort by what is shown.
+    const byName = (a: (typeof models)[number], b: (typeof models)[number]): number =>
+      displayName(a, labels).localeCompare(displayName(b, labels), undefined, { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id)
     return [...filtered].sort((a, b) =>
-      sort === 'size' ? b.sizeBytes - a.sizeBytes : sort === 'modified' ? b.modifiedAt - a.modifiedAt : a.id.localeCompare(b.id)
+      sort === 'size' ? b.sizeBytes - a.sizeBytes : sort === 'modified' ? b.modifiedAt - a.modifiedAt : byName(a, b)
     )
-  }, [models, query, sort])
+  }, [models, query, sort, labels, filters])
   const selected = models.find((m) => m.id === selectedId) ?? null
   // Remote models are definitions, not files on this PC: they are listed but not counted in the folder's size.
   const localModels = models.filter((m) => !m.remote && !m.cloud)
@@ -93,7 +104,7 @@ export function ModelsPage() {
         <div className="flex items-center gap-3 px-6 py-3">
           <div className="relative w-72">
             <Search size={13} className="absolute top-1/2 left-2.5 -translate-y-1/2 text-faint" />
-            <Input className="h-8 pl-7.5" placeholder="Filter models" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <Input className="h-8 pl-7.5" placeholder="Search names, labels and tags" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
           <div className="flex items-center gap-1 text-xs text-muted">
             Sort:
@@ -107,15 +118,24 @@ export function ModelsPage() {
               </button>
             ))}
           </div>
+          <div className="flex-1" />
+          {filterCount > 0 && (
+            <span className="text-xs text-muted tabular-nums">
+              {list.length} of {models.length} shown
+            </span>
+          )}
+          {filterCount > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => clearFilters('page')}>
+              <FilterX size={13} /> Clear {filterCount === 1 ? 'filter' : `${filterCount} filters`}
+            </Button>
+          )}
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
           {!scanned ? (
             <div className="py-16 text-center text-sm text-muted">Scanning models…</div>
-          ) : list.length === 0 ? (
-            <div className="py-16 text-center text-sm text-muted">
-              {models.length ? 'No models match your filter.' : 'No .gguf models found in this folder.'}
-            </div>
+          ) : models.length === 0 ? (
+            <div className="py-16 text-center text-sm text-muted">No .gguf models found in this folder.</div>
           ) : (
             <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
               <thead className="sticky top-0 z-10 bg-bg text-left text-[11px] text-faint uppercase">
@@ -128,12 +148,59 @@ export function ModelsPage() {
                   <th className="w-20 border-b border-border py-2 text-right font-medium">Size</th>
                   <th className="w-28 border-b border-border py-2" />
                 </tr>
+                <tr className="normal-case">
+                  <th className="border-b border-border py-1.5 pr-3 pl-3 font-normal">
+                    <div className="flex gap-1">
+                      {/* Only where the models differ (a filter that is set always shows, to clear it). */}
+                      {(['source', 'tag', 'vision'] as const)
+                        .filter((k) => filters[k] || filterOptions(models, k, labels).length > (k === 'tag' ? 0 : 1))
+                        .map((k) => (
+                          <FilterSelect key={k} list="page" filterKey={k} models={models} showName className="w-0 max-w-48 flex-1" />
+                        ))}
+                    </div>
+                  </th>
+                  <th className="border-b border-border py-1.5 pr-1.5 font-normal">
+                    <FilterSelect list="page" filterKey="arch" models={models} className="w-full" />
+                  </th>
+                  <th className="border-b border-border py-1.5 pr-1.5 font-normal">
+                    <FilterSelect list="page" filterKey="params" models={models} className="w-full" />
+                  </th>
+                  <th className="border-b border-border py-1.5 pr-1.5 font-normal">
+                    <FilterSelect list="page" filterKey="quant" models={models} className="w-full" />
+                  </th>
+                  <th className="border-b border-border py-1.5 pr-1.5 font-normal">
+                    <FilterSelect list="page" filterKey="context" models={models} className="w-full" />
+                  </th>
+                  <th className="border-b border-border py-1.5 pr-1.5 font-normal">
+                    <FilterSelect list="page" filterKey="size" models={models} className="w-full" />
+                  </th>
+                  <th className="border-b border-border py-1.5 pr-2 text-right font-normal">
+                    {filterCount > 0 && (
+                      <IconButton size="sm" label="Clear filters" onClick={() => clearFilters('page')}>
+                        <FilterX size={14} />
+                      </IconButton>
+                    )}
+                  </th>
+                </tr>
               </thead>
               <tbody>
+                {list.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-sm text-muted">
+                      No models match your search and filters.{' '}
+                      {filterCount > 0 && (
+                        <button className="text-accent-text hover:underline" onClick={() => clearFilters('page')}>
+                          Clear filters
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                )}
                 {ordered.map((m, idx) => {
                   const inst = instances.find((i) => i.modelId === m.id)
                   const fits = m.cloud ? [] : adapterChoices(m, adapters)
                   const firstCloud = !!m.cloud && ordered.findIndex((x) => x.cloud) === idx
+                  const label = labelOf(labels, m.id)
                   return (
                     <Fragment key={m.id}>
                     {firstCloud && (
@@ -149,7 +216,11 @@ export function ModelsPage() {
                     >
                       <td className="border-b border-border py-2 pr-3 pl-3">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate font-medium">{m.name}</span>
+                          <ColorDot color={label?.color} />
+                          <span className="truncate font-medium" title={label?.name ? `${label.name} (${m.name})` : m.name}>
+                            {label?.name || m.name}
+                          </span>
+                          <TagBadges label={label} max={3} />
                           {(m.mmproj || m.cloud?.info.vision) && <Eye size={12} className="shrink-0 text-accent" aria-label="Vision" />}
                           {m.cloud && (
                             <Badge>
@@ -164,6 +235,7 @@ export function ModelsPage() {
                           {inst && <Badge tone={inst.status === 'ready' ? 'ok' : 'accent'}>{inst.status === 'ready' ? (m.cloud ? 'Connected' : 'Loaded') : m.cloud ? 'Connecting' : 'Loading'}</Badge>}
                           {m.error && <Badge tone="danger">Unreadable</Badge>}
                         </div>
+                        {label?.name && <div className="truncate text-[11px] text-muted">{m.name}</div>}
                         <div className="truncate text-[11px] text-faint">{m.remote ? 'Runs on a rented instance. Edit it on the vast.ai page.' : m.cloud ? `Runs at OpenRouter. Edit it on the OpenRouter page. ${priceLine(m.cloud.info)}` : m.folder || '/'}</div>
                         {fits.length > 0 && (
                           <div className="truncate text-[11px] text-faint" title={fits.map((a) => a.name).join(', ')}>
@@ -183,7 +255,6 @@ export function ModelsPage() {
                           <Button size="sm" variant="ghost" onClick={() => openPicker(m.id)}>
                             <Play size={12} /> {m.cloud ? 'Use' : 'Load'}
                           </Button>
-                          {!m.remote && !m.cloud && (
                           <DropdownMenu
                             trigger={
                               <button className="rounded p-1.5 text-faint hover:bg-hover hover:text-text" aria-label="Model options">
@@ -191,13 +262,24 @@ export function ModelsPage() {
                               </button>
                             }
                             items={[
-                              { label: 'Benchmark load settings…', icon: <Gauge size={13} />, onSelect: () => setBenchId(m.id), disabled: !!m.error },
-                              { label: 'Show in Explorer', icon: <FolderOpen size={13} />, onSelect: () => void invoke('shell:showItem', m.path) },
-                              'sep',
-                              { label: 'Move to Recycle Bin…', icon: <Trash2 size={13} />, onSelect: () => setTrashTarget(m), danger: true }
+                              {
+                                label: label ? 'Edit label…' : 'Add a label…',
+                                icon: <Tag size={13} />,
+                                onSelect: () => {
+                                  setSelectedId(m.id)
+                                  setLabelFocus((n) => n + 1)
+                                }
+                              },
+                              ...(!m.remote && !m.cloud
+                                ? ([
+                                    { label: 'Benchmark load settings…', icon: <Gauge size={13} />, onSelect: () => setBenchId(m.id), disabled: !!m.error },
+                                    { label: 'Show in Explorer', icon: <FolderOpen size={13} />, onSelect: () => void invoke('shell:showItem', m.path) },
+                                    'sep',
+                                    { label: 'Move to Recycle Bin…', icon: <Trash2 size={13} />, onSelect: () => setTrashTarget(m), danger: true }
+                                  ] satisfies (MenuItem | 'sep')[])
+                                : [])
                             ]}
                           />
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -211,7 +293,9 @@ export function ModelsPage() {
         </div>
       </div>
 
-      {selected && <ModelDetails key={selected.id} model={selected} onClose={() => setSelectedId(null)} onBenchmark={() => setBenchId(selected.id)} />}
+      {selected && (
+        <ModelDetails key={selected.id} model={selected} focusLabel={labelFocus} onClose={() => setSelectedId(null)} onBenchmark={() => setBenchId(selected.id)} />
+      )}
 
       <Dialog
         open={!!trashTarget}
@@ -338,8 +422,15 @@ function AdaptersSection({ adapters, models, onTrash }: { adapters: AdapterEntry
   )
 }
 
-function ModelDetails({ model, onClose, onBenchmark }: { model: ModelEntry; onClose: () => void; onBenchmark: () => void }) {
+function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: ModelEntry; focusLabel: number; onClose: () => void; onBenchmark: () => void }) {
   const settings = useApp((s) => s.settings)
+  const label = useModels((s) => labelOf(s.labels, model.id))
+  const labelRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!focusLabel) return
+    labelRef.current?.scrollIntoView({ block: 'nearest' })
+    labelRef.current?.focus()
+  }, [focusLabel])
   const [config, setConfig] = useState<LoadConfig | null>(null)
   const [custom, setCustom] = useState(false)
   const [scope, setScope] = useState<ModeScope>('all')
@@ -395,7 +486,11 @@ function ModelDetails({ model, onClose, onBenchmark }: { model: ModelEntry; onCl
     <aside className="flex w-[400px] shrink-0 flex-col border-l border-border bg-panel">
       <div className="flex items-start justify-between gap-2 border-b border-border px-5 py-4">
         <div className="min-w-0">
-          <div className="text-sm font-semibold break-words">{model.name}</div>
+          <div className="flex items-center gap-1.5 text-sm font-semibold break-words">
+            <ColorDot color={label?.color} />
+            <span className="min-w-0">{label?.name || model.name}</span>
+          </div>
+          {label?.name && <div className="mt-0.5 text-[11px] break-words text-muted">{model.name}</div>}
           {model.remote ? (
             <div className="mt-0.5 truncate text-[11px] text-faint">Runs on a rented vast.ai instance</div>
           ) : cloud ? (
@@ -412,6 +507,7 @@ function ModelDetails({ model, onClose, onBenchmark }: { model: ModelEntry; onCl
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
         {model.error && <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">{model.error}</div>}
+        <LabelEditor ref={labelRef} model={model} />
         <dl className="grid grid-cols-[120px_1fr] gap-x-3 gap-y-1.5 text-xs">
           {rows
             .filter(([, v]) => v)

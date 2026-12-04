@@ -218,12 +218,14 @@ async function main(): Promise<void> {
   const getDefaults = (id: string, mode?: AppMode): LoadConfig => settings.loadFor(id, mode)
   const isMode = (m: unknown): m is AppMode => typeof m === 'string' && (APP_MODES as string[]).includes(m)
   const sendModeDefaults = (): void => broadcast('models:modeDefaults', settings.allModeDefaults())
+  const sendLabels = (): void => broadcast('models:labels', settings.allLabels())
   // A deleted model takes its default load settings and all its modes with it; the pages hear about the modes.
   const forgetModel = async (modelId: string): Promise<void> => {
     try {
       await settings.forgetModel(modelId)
     } finally {
       sendModeDefaults()
+      sendLabels()
     }
   }
   // Models on rented vast.ai instances (docs/vast-design.md).
@@ -549,6 +551,14 @@ async function main(): Promise<void> {
   handle('models:getDefaults', (modelId) => settings.getModelDefaults(modelId))
   handle('models:setDefaults', (modelId, config) => settings.setModelDefaults(modelId, config))
   handle('models:modeDefaults', () => settings.allModeDefaults())
+  handle('models:labels', () => settings.allLabels())
+  handle('models:setLabel', async (modelId, label) => {
+    try {
+      await settings.setLabel(modelId, label ?? null)
+    } finally {
+      sendLabels()
+    }
+  })
   handle('models:setModeDefaults', async (modelId, mode, defaults) => {
     if (typeof modelId !== 'string' || !modelId) throw new Error('Model not found')
     if (!isMode(mode)) throw new Error('Unknown mode')

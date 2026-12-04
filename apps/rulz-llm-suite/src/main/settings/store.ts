@@ -1,5 +1,6 @@
 import { promises as fsp } from 'node:fs'
 import { basename, join } from 'node:path'
+import { labelEmpty, parseLabel, parseLabels, type AllModelLabels, type ModelLabel } from '@shared/modelLabels'
 import { APP_MODES, modeDefaultsEmpty, modeLoad, type AllModeDefaults, type AppMode, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
 import type { AppSettings, LoadConfig, Preset } from '@shared/types'
 import { corruptName, readJson, writeJsonAtomic } from '../util/jsonFile'
@@ -12,12 +13,16 @@ export class SettingsStore {
   /** Per model and mode; its own file so older versions keep reading model-defaults.json. A Map, so ids like '__proto__' are plain keys. */
   private modeMap = new Map<string, ModelModeDefaults>()
   private modeChain: Promise<unknown> = Promise.resolve()
+  /** Names, tags and colours the user gave models; a Map for the same reason as modeMap. */
+  private labelMap = new Map<string, ModelLabel>()
+  private labelChain: Promise<unknown> = Promise.resolve()
   private updateChain: Promise<unknown> = Promise.resolve()
   private presets: Preset[] = []
   private readonly settingsPath: string
   private readonly modelDefaultsPath: string
   private readonly presetsPath: string
   private readonly modeDefaultsPath: string
+  private readonly labelsPath: string
   /** Files that exist but couldn't be read at startup. Writing them would replace the user's data with defaults. */
   private readonly unreadable = new Set<string>()
 
@@ -26,6 +31,7 @@ export class SettingsStore {
     this.modelDefaultsPath = join(dir, 'model-defaults.json')
     this.presetsPath = join(dir, 'presets.json')
     this.modeDefaultsPath = join(dir, 'model-mode-defaults.json')
+    this.labelsPath = join(dir, 'model-labels.json')
   }
 
   async init(): Promise<void> {
@@ -34,6 +40,7 @@ export class SettingsStore {
     for (const [id, cfg] of Object.entries(rawDefaults)) this.modelDefaults[id] = parseLoadConfig(cfg)
     this.presets = parsePresets(await this.load(this.presetsPath, [], 'array'))
     this.modeMap = new Map(Object.entries(parseModeDefaults(await this.load(this.modeDefaultsPath, {}, 'object'))))
+    this.labelMap = new Map(Object.entries(parseLabels(await this.load(this.labelsPath, {}, 'object'))))
   }
 
   /** The app still starts on defaults when a file is locked; that file is then left alone. */
@@ -149,12 +156,41 @@ export class SettingsStore {
     return run
   }
 
+  /** Every model's label (a copy). */
+  allLabels(): AllModelLabels {
+    return parseLabels(Object.fromEntries(this.labelMap))
+  }
+
+  /** Saves one model's label; null, or a label that sets nothing, forgets it. Memory only changes when the file was written. */
+  async setLabel(modelId: string, label: ModelLabel | null): Promise<void> {
+    if (typeof modelId !== 'string' || !modelId) throw new Error('Model not found')
+    const parsed = label ? parseLabel(label) : null
+    await this.changeLabels((all) => {
+      if (parsed && !labelEmpty(parsed)) all.set(modelId, parsed)
+      else all.delete(modelId)
+    })
+  }
+
+  /** Changes to the labels file go one after another, so none is lost. */
+  private changeLabels(change: (all: Map<string, ModelLabel>) => void): Promise<void> {
+    const run = this.labelChain.then(async () => {
+      const all = new Map(this.labelMap)
+      change(all)
+      await this.save(this.labelsPath, Object.fromEntries(all))
+      this.labelMap = all
+    })
+    this.labelChain = run.catch(() => undefined)
+    return run
+  }
+
   /** A deleted or forgotten model: its default load settings and all its modes go; only the files that change are written. */
   async forgetModel(modelId: string): Promise<void> {
     if (Object.prototype.hasOwnProperty.call(this.modelDefaults, modelId)) await this.setModelDefaults(modelId, null)
     // After a save still under way, which may be this model's first.
     await this.modeChain
     if (this.modeMap.has(modelId)) await this.changeModes((all) => all.delete(modelId))
+    await this.labelChain
+    if (this.labelMap.has(modelId)) await this.changeLabels((all) => all.delete(modelId))
   }
 
   /** The load settings a model gets in a mode (its default ones without a mode, or when the mode sets none). */
