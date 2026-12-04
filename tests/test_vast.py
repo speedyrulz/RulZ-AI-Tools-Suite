@@ -88,7 +88,7 @@ def good_offer(**kw):
     ("gpu_ram", 12000), ("gpu_ram", float("nan")), ("num_gpus", 5), ("num_gpus", 0), ("inet_down_cost", 0.5),
     ("inet_up_cost", 0.5), ("inet_down", 100), ("disk_space", 10), ("cuda_max_good", 12.4), ("reliability2", 0.8),
     ("verified", False), ("rentable", False), ("rented", True), ("is_bid", True), ("geolocation", "Beijing, CN"),
-    ("geolocation", ""), ("dph_total", 0), ("dph_total", float("nan")), ("dph_total", "x")])
+    ("geolocation", ""), ("cpu_arch", "arm64"), ("dph_total", 0), ("dph_total", float("nan")), ("dph_total", "x")])
 def test_offer_recheck_rejects_each_wrong_field(field, value):
     assert vast.offer_ok(good_offer(), M9, 4096, 4, 100)
     assert not vast.offer_ok(good_offer(**{field: value}), M9, 4096, 4, 100)
@@ -154,6 +154,7 @@ def test_search_lists_fitting_offers_cheapest_first_single_gpu_first():
     assert rows[0]["cost"] > 0 and rows[0]["hours"] > 0
     q = api.queries[0]
     assert q["cuda_max_good"] == {"gte": 12.8} and q["geolocation"] == {"notin": ["CN"]}
+    assert q["cpu_arch"] == {"eq": "amd64"}
     assert q["allocated_storage"] == vast.disk_gb(M9, 100) and q["num_gpus"] == {"lte": 4}
 
 
