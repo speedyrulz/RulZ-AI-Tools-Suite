@@ -4,7 +4,7 @@ import type { AdapterEntry, GgufInfo, ModelEntry, SidecarFile } from '@shared/ty
 import { draftKind } from '@shared/draft'
 export { draftKind }
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
-import { QUANT_TAGS, readGgufHeaderAsync, toGgufInfo } from './gguf'
+import { mergeTensorSizes, QUANT_TAGS, readGgufHeaderAsync, toGgufInfo, type TensorSizes } from './gguf'
 
 export interface ScannedFile {
   path: string
@@ -181,7 +181,7 @@ async function walk(dir: string, depth: number, out: { path: string; size: numbe
 }
 
 /** Bump when GgufInfo gains fields or its derivation changes, so cached metadata is re-read. */
-const CACHE_VERSION = 6
+const CACHE_VERSION = 7
 
 interface CacheEntry {
   v?: number
@@ -216,13 +216,12 @@ const SHARD_FIRST_READ = 1 << 20
 
 async function ggufInfo(path: string, shards: string[]): Promise<GgufInfo> {
   const header = await readGgufHeaderAsync(path)
+  if (!shards.length) return toGgufInfo(header.kv, basename(path), header.hasNextn, header.expertBytes, header.tensorSizes)
+  // Split models keep their MTP (nextn) layers at the end, in the last shard, spread their experts over every shard,
+  // and can hold a big table alone in a shard (Qwen4's per-layer token embeddings), so every tensor list is read.
   let hasNextn = header.hasNextn
-  const meta = toGgufInfo(header.kv, basename(path), true)
-  // Split models keep their MTP (nextn) layers at the end, in the last shard, and spread their
-  // experts over every shard. The other tensor lists are only read when the metadata says the
-  // model has such layers or experts.
-  if (!shards.length || (!meta.mtpLayers && !meta.expertCount)) return toGgufInfo(header.kv, basename(path), hasNextn, header.expertBytes)
   const experts = [...(header.expertBytes ?? [])]
+  let sizes: TensorSizes | undefined = header.tensorSizes ? mergeTensorSizes({}, header.tensorSizes) : undefined
   let complete = true
   for (const s of shards) {
     const h = await readGgufHeaderAsync(s, SHARD_FIRST_READ).catch(() => null) // a shard still downloading
@@ -232,9 +231,11 @@ async function ggufInfo(path: string, shards: string[]): Promise<GgufInfo> {
     }
     hasNextn ||= h.hasNextn
     h.expertBytes?.forEach((b, i) => (experts[i] = (experts[i] ?? 0) + b))
+    if (sizes && h.tensorSizes) mergeTensorSizes(sizes, h.tensorSizes)
+    else sizes = undefined
   }
   const expertBytes = complete && experts.length ? Array.from(experts, (b) => b ?? 0) : undefined
-  return toGgufInfo(header.kv, basename(path), hasNextn, expertBytes)
+  return toGgufInfo(header.kv, basename(path), hasNextn, expertBytes, complete ? sizes : undefined)
 }
 
 /** Files that downloaders and editors write before or while saving the real one. */

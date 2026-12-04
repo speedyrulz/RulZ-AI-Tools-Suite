@@ -120,6 +120,37 @@ describe('KV cache and vision projector arguments', () => {
     expect(parseLoadConfig({ cpuMoe: 4 }).cpuMoe).toBe(4)
   })
 
+  it('takes tensors that the override rules keep on the CPU off the GPU estimate', () => {
+    // A Qwen4-style split: experts per layer, plus a big per-layer token embedding table in its own shard.
+    const sizes = {
+      'token_embd.weight': 1e9,
+      'per_layer_token_embd.weight': 10e9,
+      'blk.#.ffn_up_exps.weight': [0, 2e9, 2e9, 2e9],
+      'blk.#.attn_q.weight': [1e8, 1e8, 1e8, 1e8]
+    }
+    const m: ModelEntry = { ...model, mmproj: undefined, sizeBytes: 18e9, info: { ...model.info!, expertCount: 8, expertBytesByLayer: [0, 2e9, 2e9, 2e9], tensorSizes: sizes } }
+    const cfg = { ...DEFAULT_LOAD_CONFIG, contextLength: 8192 }
+    const free = { vramBytes: 30e9, ramBytes: 60e9 }
+    const base = estimateMemory(m, cfg, free)
+    expect(base.cpuOverrideBytes).toBe(0)
+    const ple = estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CPU' }, free)
+    expect(ple.cpuOverrideBytes).toBe(10e9)
+    expect(base.gpuBytes - ple.gpuBytes).toBeCloseTo(10e9)
+    expect(ple.totalBytes).toBe(base.totalBytes)
+    // Rules to a GPU buffer, or patterns that match nothing or don't parse, move nothing.
+    expect(estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CUDA0\nnope=CPU\n([=CPU' }, free).cpuOverrideBytes).toBe(0)
+    // The first matching rule decides, as in llama.cpp.
+    expect(estimateMemory(m, { ...cfg, overrideTensors: 'per_layer=CUDA0\ntoken_embd=CPU' }, free).cpuOverrideBytes).toBe(1e9)
+    // Layer patterns match per layer; experts --cpu-moe already moved are not counted twice.
+    expect(estimateMemory(m, { ...cfg, overrideTensors: 'blk\\.(2|3)\\.ffn_.*_exps=CPU' }, free).cpuOverrideBytes).toBe(4e9)
+    const both = estimateMemory(m, { ...cfg, cpuMoe: 'all', overrideTensors: 'exps=CPU,per_layer_token_embd=CPU' }, free)
+    expect(both.cpuExpertBytes).toBe(6e9)
+    expect(both.cpuOverrideBytes).toBe(10e9)
+    expect(estimateMemory(m, { ...cfg, cpuMoe: 2, overrideTensors: 'exps=CPU' }, free).cpuOverrideBytes).toBe(4e9)
+    // What the rules keep in RAM has to fit there.
+    expect(estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CPU' }, { vramBytes: 30e9, ramBytes: 8e9 }).verdict).toBe('tight')
+  })
+
   it('takes CPU-held experts off the GPU estimate', () => {
     const moe: ModelEntry = { ...model, mmproj: undefined, info: { ...model.info!, expertCount: 8, expertBytesByLayer: [0, 2e9, 2e9, 2e9] } }
     const cfg = { ...DEFAULT_LOAD_CONFIG, contextLength: 8192 }

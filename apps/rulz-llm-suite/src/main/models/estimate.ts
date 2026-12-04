@@ -1,6 +1,8 @@
 import { effectiveKvTypes } from '@shared/kv'
 import { layerPhys, loopShape, placeLoop, placePositions, planLoopSplit } from '@shared/loopSplit'
 import { parseTensorSplit } from '@shared/split'
+import { overrideTensorRules } from '../engine/args'
+import { EXPERT_TENSOR, forEachTensor } from './gguf'
 import type { GgufInfo, KvCacheType, LoadConfig, MemoryEstimate, ModelEntry, ScratchEstimate } from '@shared/types'
 
 const MiB = 1024 * 1024
@@ -79,6 +81,49 @@ export function cpuExpertBytes(model: ModelEntry, cfg: LoadConfig): number {
   return layers.slice(0, upTo).reduce((sum, b) => sum + b, 0)
 }
 
+/** Layers whose experts --cpu-moe / --n-cpu-moe keep on the CPU (all of them with 'all'). */
+function cpuMoeLayers(cfg: LoadConfig): number {
+  if (cfg.cpuMoe === 'off') return 0
+  return cfg.cpuMoe === 'all' ? Infinity : cfg.cpuMoe
+}
+
+/** Buffer types in system RAM: "CPU", "CPU_REPACK" and the like, and pinned host memory ("CUDA_Host"). */
+const RAM_BUFFER = /^cpu|_host$/i
+
+/**
+ * Weights that the --override-tensor rules keep in system RAM, beyond the experts that the MoE offload already
+ * moves there. As llama.cpp does, the first rule whose pattern is found in a tensor's name decides its buffer, and
+ * the --cpu-moe rules come before the custom ones. `byLayer` holds layer tensors, `other` the rest.
+ */
+export function overrideCpuBytes(model: ModelEntry, cfg: LoadConfig): { total: number; byLayer: number[]; other: number } {
+  const out = { total: 0, byLayer: [] as number[], other: 0 }
+  const sizes = model.info?.tensorSizes
+  if (!sizes || !cfg.overrideTensors?.trim()) return out
+  const rules: { re: RegExp; ram: boolean }[] = []
+  for (const rule of overrideTensorRules(cfg.overrideTensors)) {
+    const at = rule.indexOf('=')
+    try {
+      rules.push({ re: new RegExp(rule.slice(0, at)), ram: RAM_BUFFER.test(rule.slice(at + 1).trim()) })
+    } catch {
+      // llama.cpp would refuse the pattern; it moves nothing here.
+    }
+  }
+  if (!rules.some((r) => r.ram)) return out
+  const moeUpTo = cpuMoeLayers(cfg)
+  forEachTensor(sizes, (name, bytes, layer) => {
+    const expert = EXPERT_TENSOR.exec(name)
+    if (expert && Number(expert[1]) < moeUpTo) return
+    if (!rules.find((r) => r.re.test(name))?.ram) return
+    out.total += bytes
+    if (layer === null) out.other += bytes
+    else {
+      while (out.byLayer.length <= layer) out.byLayer.push(0)
+      out.byLayer[layer] += bytes
+    }
+  })
+  return out
+}
+
 /**
  * Inkling adds a relative-position bias to the attention scores: an n_head x n_kv x n_tokens f32 matrix, twice (the bias
  * and the sum), per micro-batch (src/models/inkling2.cpp). Full-attention layers have n_kv = the context. The logits
@@ -108,13 +153,16 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   const kvBytes = ctx ? kvCacheBytes(model, cfg, ctx) : null
   const scaledOverhead = model.sizeBytes * 0.03
   const expertCpuBytes = Math.min(cpuExpertBytes(model, cfg), model.sizeBytes)
+  const override = overrideCpuBytes(model, cfg)
+  const overrideCpu = Math.min(override.total, model.sizeBytes - expertCpuBytes)
+  const ramHeldBytes = expertCpuBytes + overrideCpu
 
   const layers = model.info?.blockCount
   const fraction =
     typeof cfg.gpuLayers === 'number' ? (layers ? Math.min(1, cfg.gpuLayers / (layers + 1)) : 1) : 1
   // The part that is divided between GPUs; the vision projector stays whole on the first one.
-  // Experts kept on the CPU leave the GPU share; the rest of each layer still follows gpuLayers.
-  const splitBytes = (model.sizeBytes - expertCpuBytes + adapterBytes + (kvBytes ?? 0)) * fraction + scaledOverhead + (cfg.draftGpu === 'cpu' ? 0 : draftBytes)
+  // Experts and override tensors kept on the CPU leave the GPU share; the rest of each layer still follows gpuLayers.
+  const splitBytes = (model.sizeBytes - ramHeldBytes + adapterBytes + (kvBytes ?? 0)) * fraction + scaledOverhead + (cfg.draftGpu === 'cpu' ? 0 : draftBytes)
 
   const gpus = free.gpus ?? []
   const shares = gpuShares(cfg, gpus)
@@ -155,9 +203,9 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     const expertLayers = info.expertBytesByLayer
     const upTo = !expertLayers || cfg.cpuMoe === 'off' ? 0 : cfg.cpuMoe === 'all' ? expertLayers.length : Math.min(cfg.cpuMoe, expertLayers.length)
     place.physGpu.forEach((g, p) => {
-      if (g !== null) w[g] += Math.max(0, unit - (p < upTo ? (expertLayers?.[p] ?? 0) : 0))
+      if (g !== null) w[g] += Math.max(0, unit - (p < upTo ? (expertLayers?.[p] ?? 0) : 0) - (override.byLayer[p] ?? 0))
     })
-    if (place.outputGpu !== null) w[place.outputGpu] += unit
+    if (place.outputGpu !== null) w[place.outputGpu] += Math.max(0, unit - override.other)
     if (ctx && info.headCountKv && info.keyLength && info.valueLength) {
       const k = effectiveKvTypes(cfg)
       const perToken = info.headCountKv * (info.keyLength * KV_BYTES[k.k] + info.valueLength * KV_BYTES[k.v])
@@ -209,8 +257,8 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (freeVramBytes !== null) {
     const fits = perGpu.length ? perGpu.every((g) => g.bytes <= g.freeBytes * 0.95) : gpuBytes <= freeVramBytes * 0.95
-    // CPU-held experts must fit in RAM too (mmap can page them from disk, but slowly).
-    const ramOk = expertCpuBytes <= free.ramBytes * 0.8
+    // CPU-held experts and override tensors must fit in RAM too (mmap can page them from disk, but slowly).
+    const ramOk = ramHeldBytes <= free.ramBytes * 0.8
     if (!ramOk) verdict = 'tight'
     else if (fits) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= freeVramBytes + free.ramBytes * 0.8) verdict = 'partial'
@@ -245,6 +293,7 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     verdict,
     perGpu,
     cpuExpertBytes: expertCpuBytes,
+    cpuOverrideBytes: overrideCpu,
     adapterBytes,
     ...(scratch ? { scratch } : {}),
     ...(plan ? { loopSplit: { passed: plan.split, percents: plan.percents } } : {})

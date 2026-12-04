@@ -122,10 +122,61 @@ export interface GgufHeader {
   /** Bytes of routed-expert weights in this file per layer index (0 where a layer has none);
    *  undefined when the file has no expert tensors or its tensor list could not be read. */
   expertBytes?: number[]
+  /** Bytes of every tensor in this file (see TensorSizes); undefined when its tensor list could not be read. */
+  tensorSizes?: TensorSizes
+}
+
+/**
+ * Tensor sizes in a compact form: a layer's tensor is filed under its name with the layer number replaced by "#"
+ * ("blk.#.attn_q.weight") and holds one size per layer; any other tensor holds its size under its own name.
+ */
+export type TensorSizes = Record<string, number | number[]>
+
+const BLOCK_TENSOR = /^blk\.(\d+)\.(.+)$/
+
+/** Each tensor runs up to the next one's offset in the data section; the last one to the end of the file. */
+function tensorSizes(tensors: { name: string; offset: number }[], dataBytes: number): TensorSizes {
+  const sorted = [...tensors].sort((a, b) => a.offset - b.offset)
+  const out: TensorSizes = {}
+  sorted.forEach((t, i) => {
+    const bytes = Math.max(0, (i + 1 < sorted.length ? sorted[i + 1].offset : dataBytes) - t.offset)
+    const m = BLOCK_TENSOR.exec(t.name)
+    if (!m) {
+      out[t.name] = ((out[t.name] as number | undefined) ?? 0) + bytes
+      return
+    }
+    const key = `blk.#.${m[2]}`
+    const layers = Array.isArray(out[key]) ? (out[key] as number[]) : (out[key] = [])
+    const layer = Number(m[1])
+    while (layers.length <= layer) layers.push(0)
+    layers[layer] += bytes
+  })
+  return out
+}
+
+/** Adds the sizes of `more` (another shard of the same model) into `into`. */
+export function mergeTensorSizes(into: TensorSizes, more: TensorSizes): TensorSizes {
+  for (const [key, v] of Object.entries(more)) {
+    const have = into[key]
+    if (Array.isArray(v)) {
+      const layers = Array.isArray(have) ? have : []
+      v.forEach((b, i) => (layers[i] = (layers[i] ?? 0) + b))
+      into[key] = Array.from(layers, (b) => b ?? 0)
+    } else into[key] = (typeof have === 'number' ? have : 0) + v
+  }
+  return into
+}
+
+/** Calls `fn` with the name and size of every tensor in `sizes` (layer tensors one per layer, empty layers skipped). */
+export function forEachTensor(sizes: TensorSizes, fn: (name: string, bytes: number, layer: number | null) => void): void {
+  for (const [key, v] of Object.entries(sizes)) {
+    if (!Array.isArray(v)) fn(key, v, null)
+    else v.forEach((b, i) => b > 0 && fn(`blk.${i}.${key.slice('blk.#.'.length)}`, b, i))
+  }
 }
 
 /** The tensors llama.cpp's --cpu-moe / --n-cpu-moe move to the CPU (LLM_FFN_EXPS_REGEX). */
-const EXPERT_TENSOR = /^blk\.(\d+)\.ffn_(?:up|down|gate|gate_up)_(?:ch)?exps\b/
+export const EXPERT_TENSOR = /^blk\.(\d+)\.ffn_(?:up|down|gate|gate_up)_(?:ch)?exps\b/
 
 /** Adds up expert tensor sizes per layer; each tensor runs up to the next one's offset in the data section. */
 function expertBytesByLayer(tensors: { name: string; offset: number }[], dataBytes: number): number[] | undefined {
@@ -158,6 +209,7 @@ function parseHeader(r: Reader): GgufHeader {
   // Tensor infos follow the metadata: name, dims, type, offset (relative to the aligned data section).
   let hasNextn = false
   let expertBytes: number[] | undefined
+  let sizes: TensorSizes | undefined
   try {
     const tensors: { name: string; offset: number }[] = []
     for (let i = 0; i < tensorCount; i++) {
@@ -169,11 +221,12 @@ function parseHeader(r: Reader): GgufHeader {
     const align = typeof kv['general.alignment'] === 'number' && kv['general.alignment'] > 0 ? (kv['general.alignment'] as number) : 32
     const dataStart = Math.ceil(r.pos / align) * align
     expertBytes = expertBytesByLayer(tensors, r.size - dataStart)
+    sizes = tensorSizes(tensors, r.size - dataStart)
   } catch (err) {
     if (err instanceof NeedMoreBytes) throw err
     // A truncated tensor table only costs the MTP check and the expert sizes.
   }
-  return { version, tensorCount, kv, hasNextn, expertBytes }
+  return { version, tensorCount, kv, hasNextn, expertBytes, tensorSizes: sizes }
 }
 
 /** Synchronous header read (tests and tools); the app uses readGgufHeaderAsync. */
@@ -330,7 +383,7 @@ function loopInfo(a: (k: string) => unknown): GgufInfo['loop'] {
   return { start, end, count, varying: a('loop.varying') === true }
 }
 
-export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNextn = false, expertBytes?: number[]): GgufInfo {
+export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNextn = false, expertBytes?: number[], sizes?: TensorSizes): GgufInfo {
   const arch = typeof kv['general.architecture'] === 'string' ? (kv['general.architecture'] as string) : 'unknown'
   const a = (k: string): unknown => kv[`${arch}.${k}`]
   const fileType = num(kv['general.file_type'])
@@ -360,6 +413,7 @@ export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNex
     expertCount: num(a('expert_count')),
     expertUsedCount: num(a('expert_used_count')),
     expertBytesByLayer: expertBytes?.length ? expertBytes : undefined,
+    tensorSizes: sizes && Object.keys(sizes).length ? sizes : undefined,
     slidingWindow: swaWindow(arch, num(a('attention.sliding_window')), blockCount),
     slidingWindowFraction,
     slidingWindowPattern: Array.isArray(pattern) && pattern.length ? pattern.map(Boolean) : undefined,

@@ -325,6 +325,25 @@ describe('MoE expert sizes', () => {
     expect(models[0].info?.expertBytesByLayer).toEqual([500, 700])
   })
 
+  it('records every tensor size, over every shard of a split model', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rulz-ple-split-'))
+    const split = (n: number): Record<string, Val> => ({ 'split.no': { t: 'u32', v: n } })
+    writeFileSync(
+      join(dir, 'q-00001-of-00002.gguf'),
+      buildGguf(moeKv, [['token_embd.weight', 0], ['blk.0.attn_q.weight', 100], ['blk.1.attn_q.weight', 150], ['blk.1.ffn_up_exps.weight', 200]], 500)
+    )
+    writeFileSync(join(dir, 'q-00002-of-00002.gguf'), buildGguf(split(1), [['per_layer_token_embd.weight', 0]], 900))
+    const lib = new ModelLibrary(join(dir, 'cache.json'), () => dir, () => undefined)
+    const models = await lib.scan()
+    lib.dispose()
+    expect(models[0].info?.tensorSizes).toEqual({
+      'token_embd.weight': 100,
+      'blk.#.attn_q.weight': [50, 50],
+      'blk.#.ffn_up_exps.weight': [0, 300],
+      'per_layer_token_embd.weight': 900
+    })
+  })
+
   it('leaves dense models without expert sizes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rulz-dense-'))
     const path = join(dir, 'dense.gguf')
