@@ -351,6 +351,7 @@ def offer_query(model, ctx, slots, n_images, max_dph=None, max_side=1024):
          "inet_down_cost": {"lte": MAX_INET_PER_GB}, "inet_up_cost": {"lte": MAX_INET_PER_GB},
          "inet_down": {"gte": MIN_INET_DOWN}, "disk_space": {"gte": disk}, "allocated_storage": disk,
          "cuda_max_good": {"gte": float(LLAMA_CUDA)}, "reliability": {"gte": MIN_RELIABILITY},
+         "cpu_arch": {"eq": "amd64"},  # the llama.cpp packages are x64 builds: arm64 hosts (GH200) can't run them
          "verified": {"eq": True}, "rentable": {"eq": True}, "rented": {"eq": False},
          "geolocation": {"notin": list(EXCLUDED_COUNTRIES)}}
     if max_dph is not None:
@@ -380,6 +381,7 @@ def offer_ok(o, model, ctx, slots, n_images, max_dph=None, max_side=1024):
                 and float(o["inet_down"]) >= MIN_INET_DOWN
                 and float(o["disk_space"]) >= disk_gb(model, n_images, max_side)
                 and float(o["cuda_max_good"]) >= float(LLAMA_CUDA)
+                and str(o.get("cpu_arch") or "amd64").lower() == "amd64"
                 and float(rel) >= MIN_RELIABILITY
                 and (o.get("verified") is True or o.get("verification") == "verified")
                 and o["rentable"] is True
@@ -488,6 +490,7 @@ st(){ grep -qx done status 2>/dev/null&&return;echo "${2:-}">message;echo "$1">s
 fail(){ st failed "$1";exit 1; }
 ev(){ local v=${!1:-};[ -n "$v" ]||v=$(sed -n "s/^\(export \)\{0,1\}$1=//p" /etc/environment 2>/dev/null|head -1|tr -d "\"'");[ -n "$v" ]||v=$(tr '\0' '\n' </proc/1/environ 2>/dev/null|sed -n "s/^$1=//p"|head -1);printf %s "$v"; }
 PY=$(command -v python3)||fail "The image has no python3."
+case "$(uname -m)" in x86_64|amd64) ;; *) fail "This machine has a $(uname -m) CPU; llama.cpp is installed as an x64 build.";;esac
 TAG=@TAG@
 st downloading "Installing llama.cpp $TAG"
 need=;command -v curl>/dev/null||need="curl ca-certificates";ldconfig -p 2>/dev/null|grep -q 'libgomp\.so\.1'||need="$need libgomp1"
