@@ -38,6 +38,16 @@ export function useEstimate(modelId: string | null, config: LoadConfig, rentalId
   return estimate
 }
 
+/** What the MoE offload and the tensor overrides keep in system RAM, if anything. */
+function ramNote(e: MemoryEstimate): string | undefined {
+  const experts = e.cpuExpertBytes
+  const other = e.cpuOverrideBytes ?? 0
+  if (experts > 0 && other > 0) return `${formatBytes(experts + other)} in RAM (experts + overrides)`
+  if (experts > 0) return `${formatBytes(experts)} experts in RAM`
+  if (other > 0) return `${formatBytes(other)} overrides in RAM`
+  return undefined
+}
+
 export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) {
   if (!estimate) return null
   const v = VERDICT[estimate.verdict]
@@ -52,7 +62,7 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
         <Stat
           label="Weights"
           value={formatBytes(estimate.weightsBytes)}
-          sub={estimate.cpuExpertBytes > 0 ? `${formatBytes(estimate.cpuExpertBytes)} experts in RAM` : undefined}
+          sub={ramNote(estimate)}
         />
         <Stat
           label="KV cache"

@@ -423,7 +423,14 @@ export function LoadSettingsForm({
                 </div>
               </Field>
             )}
-            <Field label="Tensor overrides" hint="--override-tensor; one pattern=buffer rule per line, e.g. blk\.(3[0-9])\.ffn_.*_exps=CPU">
+            <Field
+              label="Tensor overrides"
+              hint={
+                estimate?.cpuOverrideBytes
+                  ? `${formatBytes(estimate.cpuOverrideBytes)} kept in RAM by these rules`
+                  : '--override-tensor; one pattern=buffer rule per line, e.g. blk\\.(3[0-9])\\.ffn_.*_exps=CPU'
+              }
+            >
               <Textarea
                 className="font-mono text-xs"
                 rows={2}

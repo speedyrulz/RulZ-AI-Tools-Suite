@@ -112,7 +112,7 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
   const totalBytes = Math.max(0, raw.totalBytes + gpuBytes - raw.gpuBytes)
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (raw.freeVramBytes !== null) {
-    if (raw.cpuExpertBytes > raw.freeRamBytes * 0.8) verdict = 'tight'
+    if (raw.cpuExpertBytes + (raw.cpuOverrideBytes ?? 0) > raw.freeRamBytes * 0.8) verdict = 'tight'
     else if (perGpu.every((g) => g.bytes <= g.freeBytes * 0.95)) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= raw.freeVramBytes + raw.freeRamBytes * 0.8) verdict = 'partial'
     else verdict = 'tight'

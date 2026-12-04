@@ -581,6 +581,11 @@ export interface GgufInfo {
   expertUsedCount?: number
   /** Bytes of routed-expert weights per layer (all shards), for the MoE offload estimate. */
   expertBytesByLayer?: number[]
+  /**
+   * Bytes of every tensor (all shards), for tensor overrides: layer tensors under "blk.#.<rest>" with one size per
+   * layer, others under their own name with one size.
+   */
+  tensorSizes?: Record<string, number | number[]>
   slidingWindow?: number
   /** Share of layers using sliding-window attention (their KV cache is capped at the window). */
   slidingWindowFraction?: number
@@ -700,6 +705,8 @@ export interface MemoryEstimate {
   perGpu: GpuEstimate[]
   /** Expert weights the MoE offload setting keeps in system RAM (0 when off or unknown). */
   cpuExpertBytes: number
+  /** Other weights that the tensor override rules keep in system RAM (0 when none or unknown). */
+  cpuOverrideBytes?: number
   /** LoRA adapter weights included in the totals (0 when none). */
   adapterBytes: number
   /** Inkling models: the prompt scratch buffer (relative-position bias) that is part of the GPU numbers. */
