@@ -73,6 +73,36 @@ def report_numbers(report: dict | None) -> dict[str, Any]:
     }
 
 
+def step_shape_of(report: dict | None) -> dict | None:
+    """The report's `step_shape` ({steps, samples_per_step_mean, one_sample_steps, warning}), wherever the data check
+    put it (top level or under `total`); None for a report from 0.1.0 or one made without a step plan."""
+    for holder in (report or {}, (report or {}).get("total") or {}):
+        shape = holder.get("step_shape") if isinstance(holder, dict) else None
+        if isinstance(shape, dict) and shape:
+            return shape
+    return None
+
+
+def step_shape_lines(shape: dict | None, *, from_check: bool = False) -> list[str]:
+    """The step shape as plain lines: how many steps, how many samples a step holds on average, how many steps hold
+    one sample (the second card of Two copies waits then). Fields that are missing are left out."""
+    if not shape:
+        return []
+    bits = []
+    try:
+        if shape.get("steps") is not None:
+            bits.append(f"{int(shape['steps']):,} steps")
+        if shape.get("samples_per_step_mean") is not None:
+            bits.append(f"{float(shape['samples_per_step_mean']):.1f} samples a step on average")
+        if shape.get("one_sample_steps") is not None:
+            bits.append(f"{int(shape['one_sample_steps']):,} steps hold a single sample")
+    except (TypeError, ValueError):
+        return []
+    if not bits:
+        return []
+    return [("From the last data check: " if from_check else "") + ", ".join(bits) + "."]
+
+
 def histogram_options(report: dict | None, palette: dict[str, str]) -> dict:
     """A bar chart of the whole-row lengths (before any cut) with a dashed line at the max_tokens limit."""
     hist = ((report or {}).get("total") or {}).get("histogram") or {}
@@ -149,6 +179,19 @@ def render_report(box: ui.element, report: dict | None, palette: dict[str, str],
             ui.label("Sample lengths (tokens): min {}, median {}, 90th percentile {}, max {}; {} row(s) over the limit "
                      "of {}".format(*(fmt_int(lengths.get(k)) for k in ("min", "median", "p90", "max")),
                                     fmt_int(n["over_limit"]), fmt_int(n["limit"]))).classes("text-sm rz-num")
+        shape = step_shape_of(report)
+        if shape:
+            ui.label("Steps").classes("rz-card-title")
+            with ui.row().classes("w-full gap-3"):
+                metric("Steps", fmt_int(shape.get("steps")))
+                mean = shape.get("samples_per_step_mean")
+                metric("Samples per step", "-" if mean is None else f"{float(mean):.1f}", "on average")
+                metric("One-sample steps", fmt_int(shape.get("one_sample_steps")),
+                       "a second card has nothing to do in these")
+            if shape.get("warning"):
+                with ui.row().classes("items-start gap-2 no-wrap"):
+                    ui.icon("warning").classes("text-base rz-warn")
+                    ui.label(str(shape["warning"])).classes("text-sm")
         chart_holder["chart"] = ui.echart(histogram_options(report, palette)).classes("w-full").style("height: 260px")
         sources = (report or {}).get("sources") or []
         if len(sources) > 1:

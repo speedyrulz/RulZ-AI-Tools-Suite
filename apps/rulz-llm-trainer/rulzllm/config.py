@@ -22,6 +22,8 @@ SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
 LONG_SESSIONS = ("cut", "drop", "middle")
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")
+GPU_MODES = ("one", "two_copies", "split")
+GPU_BALANCE = ("auto", "even")
 
 
 class ConfigError(ValueError):
@@ -102,6 +104,20 @@ class ExportConfig:
 
 
 @dataclass
+class GpusConfig:
+    """Which cards train and how (M3 contract section 1). `devices` are nvidia-smi indices (the trainer sets
+    CUDA_DEVICE_ORDER=PCI_BUS_ID, so they are torch's too); devices[0] is the primary card. one: one card, one model
+    copy. two_copies: a whole model copy on each of two cards, each training its share of every step's samples (by
+    measured tokens/s with balance auto, equal shares with even). split: one model whose decoder layers are divided
+    over two cards (split_plan "cuda:0=0-17;cuda:1=18-39", or by free memory when empty). Outside training_hash: every
+    mode trains the same samples with the same N per step."""
+    mode: str = "one"
+    devices: list[int] = field(default_factory=lambda: [0])
+    balance: str = "auto"
+    split_plan: str = ""
+
+
+@dataclass
 class RunConfig:
     name: str = "run"
     output_dir: str = ""
@@ -111,6 +127,7 @@ class RunConfig:
     train: TrainConfig = field(default_factory=TrainConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
+    gpus: GpusConfig = field(default_factory=GpusConfig)
 
 
 def _build(cls, raw: Any, where: str):
@@ -143,7 +160,7 @@ def _build(cls, raw: Any, where: str):
 _NESTED = {
     (RunConfig, "model"): ModelConfig, (RunConfig, "data"): DataConfig, (RunConfig, "lora"): LoraConfig,
     (RunConfig, "train"): TrainConfig, (RunConfig, "memory"): MemoryConfig, (RunConfig, "export"): ExportConfig,
-    (DataConfig, "held_out"): HeldOutConfig,
+    (RunConfig, "gpus"): GpusConfig, (DataConfig, "held_out"): HeldOutConfig,
 }
 
 
@@ -191,6 +208,31 @@ def _check(cfg: RunConfig) -> None:
     need(int(cfg.memory.ce_chunk) >= 1, "memory.ce_chunk must be at least 1")
     need(cfg.memory.vram_limit_gb is None or float(cfg.memory.vram_limit_gb) >= 2,
          "memory.vram_limit_gb must be empty or at least 2")
+    g = cfg.gpus
+    need(g.mode in GPU_MODES, f"gpus.mode must be one of {', '.join(GPU_MODES)}")
+    need(isinstance(g.devices, list) and all(isinstance(d, int) and not isinstance(d, bool) and d >= 0
+                                             for d in g.devices),
+         "gpus.devices must be a list of card numbers (0, 1, ...) as nvidia-smi shows them")
+    need(len(set(g.devices)) == len(g.devices), "gpus.devices lists a card twice")
+    want = 1 if g.mode == "one" else 2
+    need(len(g.devices) == want, f"gpus.mode {g.mode} needs {'one card' if want == 1 else 'two cards'} in "
+                                 f"gpus.devices, got {len(g.devices)}")
+    need(g.balance in GPU_BALANCE, f"gpus.balance must be one of {', '.join(GPU_BALANCE)}")
+    need(isinstance(g.split_plan, str), "gpus.split_plan must be text (\"cuda:0=0-17;cuda:1=18-39\") or empty")
+    need(not g.split_plan.strip() or g.mode == "split", "gpus.split_plan is only used with gpus.mode split")
+    need(not (g.mode == "split" and int(cfg.memory.block_swap) > 0),
+         "gpus.mode split does not combine with memory.block_swap yet (planned for M5): set block_swap 0")
+
+
+def two_copies_warning(cfg: RunConfig) -> str | None:
+    """The `two_copies` step-size warning (M3 contract section 1), or None: with tokens_per_step under twice
+    max_tokens most steps hold one sample, so the second card has nothing to do."""
+    if cfg.gpus.mode != "two_copies" or int(cfg.train.tokens_per_step) >= 2 * int(cfg.data.max_tokens):
+        return None
+    return (f"gpus.mode two_copies with train.tokens_per_step {cfg.train.tokens_per_step} under twice "
+            f"data.max_tokens ({cfg.data.max_tokens}): most steps hold one sample, so the second card waits. For a new "
+            f"run, {2 * int(cfg.data.max_tokens)} or {4 * int(cfg.data.max_tokens)} tokens per step (an even number of "
+            f"samples) lets both cards work.")
 
 
 def from_dict(raw: dict) -> RunConfig:
@@ -217,7 +259,10 @@ def to_dict(cfg: RunConfig) -> dict:
 # model.revision is left out like model.path: a run resolves the hub revision to one commit at its start and records
 # it in the base identity; a resume loads exactly that recorded commit (it does not look a branch up again), so a run
 # whose branch moved on still resumes on its own commit, and a model.revision naming another commit is refused.
-_NOT_TRAINING = {"name", "output_dir", "export", ("train", "eval_every"), ("train", "save_every"),
+# gpus (M3) is out as a whole: one card, two copies and a split model train the same samples with the same N per step
+# (only the float summation order differs), so a resume may change the mode or the cards; leaving it out keeps every
+# 0.1.0 config's hash as it was (tests/test_scaffold.py pins one).
+_NOT_TRAINING = {"name", "output_dir", "export", "gpus", ("train", "eval_every"), ("train", "save_every"),
                  ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
                  ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
                  ("memory", "tile_mlp"), ("memory", "vram_limit_gb")}

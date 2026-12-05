@@ -1,7 +1,31 @@
-"""Train a LoRA on one card (M1 contract 4.4): the loop, held-out loss, checkpoints, exact resume, STOP, export.
+"""Train a LoRA on one card or two (M1 contract 4.4, M3 contract): the loop, held-out loss, checkpoints, exact resume,
+STOP, export.
 
     python -m rulzllm.train config.yaml [--job-dir DIR] [--check] [--resume] [--device cuda:0]
     python -m rulzllm.train config.yaml --fit-check [--out fit.json] [--job-dir DIR] [--device cuda:0]
+
+Cards (`gpus`, M3): `gpus.mode one` trains on the card gpus.devices[0] (`--device cuda:N` replaces it; refused with two
+cards). `two_copies` puts a whole model copy on each of gpus.devices[0] (the primary) and gpus.devices[1] (the
+replica), each training its share of every step (rulzllm.multi.twocopies): the base is loaded once and copied card to
+card (rulzllm.model.load.replicate); each copy gets its own LoRA (the replica's factors copied from the primary's), its
+own memory settings and memory.vram_limit_gb on its card. Per step: N counted over every sample of the step, the
+samples shared by assign_by_tokens on the balancer's speeds (balance auto: tokens/s measured per card; even: equal),
+each card backpropagates its samples' summed loss / N in its own thread, the replica's gradients are ADDED onto the
+primary's, clip / AdamW / schedule run on the primary, and its factors are copied to the replica. The logged loss is
+the sum of both cards' summed losses / N. A card's first pass of a kind (grad / no grad) and a pass with a token-count
+shape that card has not run yet run alone (Triton compiles), the rest run together. `split` (rulzllm.multi.split)
+trains ONE model whose decoder layers are divided over the two cards: the first range on gpus.devices[0] (the primary,
+which also holds the embedding, the final norm, lm_head and the loss; a tied head stays with its embedding there), the
+rest on gpus.devices[1]; the ranges come from gpus.split_plan or from each card's free memory at start (the Fit
+planner's rulzllm.fitplan.split_for: the same function and part estimates), the model is loaded on the CPU and placed
+one range at a time, a DeviceMover's hooks move every tensor a layer receives to its card, and the cards take turns
+(no overlap: about one card's speed). Refused: block swap, KV-shared layers (Gemma E2B/E4B). Per card (a position in
+gpus.devices, never a torch.device: tests run two cards that are both the CPU): the kept layers (split: the last n of
+each card's range, in the one MemoryState), the out-of-memory shrinking, the peaks and a status row (status.json
+`cards`; split: role "split" and the card's `layers`); per copy: the model, the LoRA and the MemoryState. gpus.devices
+are nvidia-smi numbers: torch's CUDA number is the same, or the card's place in CUDA_VISIBLE_DEVICES when that lists
+cards (cuda_ordinal); status, checkpoints and fit.json record the nvidia-smi number. Without CUDA every card is the CPU
+(tests only, as for one card).
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
 `data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/` and `export/`. A `STOP` file there ends
@@ -16,7 +40,11 @@ keep_blocks auto's calibration), then ONE forward + backward of the longest trai
 as it is from step 2 on, and writes one JSON object (`--out`, and stdout): fits, the card, its free memory, the
 capacity, the kept layers, the peaks, the time, the sample, and the training run's advice when it does not fit. No
 optimizer step, no checkpoint, no status.json, train.log or data cache in the job dir; the random generators are put
-back. Exit 0 when the check ran (fits true or false), 1 for an error (printed).
+back. Exit 0 when the check ran (fits true or false), 1 for an error (printed). With two copies both copies are loaded
+and calibrated (one card after the other), then the longest sample runs on both cards at once, as training runs them
+(pinned RAM and PCIe shared; when a card's kernels had to compile, after one pass alone per card); `cards` gives each
+card's figures, the top level is the worst card's and `fits` is true when every card fits. A split model runs the pass
+through both cards (`cards` with each card's peaks and layers, `assignment`).
 
 A run, in order:
 
@@ -24,30 +52,37 @@ A run, in order:
    data cache: a resume or a repeated run with the same sources, tokenizer, template and data settings loads the
    samples instead of building them (status.json `data.cache`: hit | miss | off). No training samples is refused, no
    held-out samples means no held-out loss (status says so).
-2. loading: `memory.vram_limit_gb` first (CUDA: torch.cuda.set_per_process_memory_fraction(limit / card), so the
-   process cannot use more, as on a smaller card), then the base (rulzllm.model.load), LoRA (inject_lora, its init
-   drawn after seeding train.seed), the memory settings (apply_memory), AdamW on the fp32 factors (betas 0.9 / 0.999,
-   eps 1e-8) and the schedule.
-3. calibrating (keep_blocks auto, CUDA only): `calibrate` at data.max_tokens, then choose_kept_blocks against the
+2. loading: `memory.vram_limit_gb` first, on each card (CUDA: torch.cuda.set_per_process_memory_fraction(limit /
+   card), so the process cannot use more, as on a smaller card), then the base (rulzllm.model.load; two copies: then
+   replicate), LoRA (inject_lora, its init drawn after seeding train.seed), the memory settings (apply_memory), AdamW
+   on the (primary's) fp32 factors (betas 0.9 / 0.999, eps 1e-8) and the schedule.
+3. calibrating (keep_blocks auto, CUDA only; each card on its own, one after the other: the cards differ in free
+   memory; a split model measures both cards at once, each its own peak, and verifies them together):
+   `calibrate` at data.max_tokens, then choose_kept_blocks against the
    capacity (free plus what this process holds, at most the card and at most vram_limit_gb) less 1.25 GiB (room for
    AdamW's state, allocated in step 1); a count above the three measured ones is run for real (two synthetic steps)
    and stepped down until it fits. The predicted peak is recorded next to the measured ones. The CPU keeps 0. Out
-   of memory while measuring keeps 0; any other error fails the run. A resume keeps the count the checkpoint
+   of memory while measuring keeps 0; any other error fails the run. A resume keeps the counts the checkpoint
    recorded (its memory use stays the run's), unless the new config gives keep_blocks as a number (that is used),
-   or the recorded count is not one auto measured for these settings (block_swap / vram_limit_gb /
-   activation_offload / tile_mlp changed, keep_blocks was a number, or the run stopped out of memory): calibrated
-   again.
+   or the recorded counts are not ones auto measured for these settings (block_swap / vram_limit_gb /
+   activation_offload / tile_mlp changed, the cards changed (gpus mode, devices or split plan, a card's name or
+   memory, a split's layer ranges; a 0.1.0 checkpoint reads as one card on its recorded device), keep_blocks was a
+   number, or the run stopped out of memory): calibrated again (and the balancer starts from equal speeds).
 4. training: per optimizer step, the step plan's samples (rulzllm.data.step_plan; one plan per epoch, shuffled by
    (seed, epoch)). N = the sum of their n_trained, counted before any forward; each sample (batch 1) backpropagates
    loss_sum / N (never a mean: M0 two-copies contract); then clip (max_grad_norm), AdamW, the schedule, zero grads.
-   The logged loss is sum(loss_sum) / N. Out of GPU memory in a step: the gradients go, the kept layers halve
-   (shrink_kept_blocks), the random generators go back to where the step began, and the SAME step runs again from
-   its start (nothing was applied); with none left to give up, the last completed step is saved (with the generators
-   as it left them) and the run fails with advice.
-5. evaluating: held-out loss = sum of loss_sum over the held-out samples / their trained tokens (no grad), at step 0
-   (a fresh run), every eval_every steps and at the end; one that runs out of memory is skipped and recorded
-   (`held_out_errors`).
-6. checkpoints every save_every steps, at STOP and at the end (rulzllm.checkpoint; newest keep_checkpoints kept).
+   The logged loss is sum(loss_sum) / N. Out of GPU memory in a step (two copies: both cards' threads finish first,
+   both copies' gradients go; the main thread's work before AdamW is the primary's; split: the card whose allocator
+   ran out, else every card that keeps layers): the gradients go, the kept layers halve (shrink_kept_blocks) on the
+   card(s) that ran out, the random generators go back to where the step began, and the SAME step runs again from its
+   start (nothing was applied); with none left to give up on a card that ran out, the last completed step is saved
+   (with the generators as it left them) and the run fails with advice.
+5. evaluating: held-out loss = sum of loss_sum over the held-out samples / their trained tokens (no grad; two copies:
+   the samples shared over both cards by the balancer's speeds), at step 0 (a fresh run), every eval_every steps and
+   at the end; one that runs out of memory is skipped and recorded (`held_out_errors`).
+6. checkpoints every save_every steps, at STOP and at the end (rulzllm.checkpoint; newest keep_checkpoints kept): the
+   primary's LoRA, AdamW and schedule (the format of 0.1.0); trainer_state.json adds `gpus` (mode, cards with name
+   and total memory, balance and the speeds in use, kept layers per card).
 7. exporting: rulzllm.export.export_job on the last checkpoint: the PEFT folder always (a failure fails the run), the
    GGUF adapter and the logits check when export.gguf / export.logits_check say so (a failure or a failed check is
    logged and recorded in status.json; the training run stays done: the PEFT folder is valid).
@@ -69,10 +104,12 @@ or the data does (fingerprint). A hub repo resumes on exactly the commit the che
 points now (check_resume_base; refused for another repo, a model.revision naming another commit, or that commit not on
 disk and not fetchable). `model.revision` is outside training_hash. The memory placement settings (memory.block_swap,
 keep_blocks, activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so a resume may change them
-(after an out-of-memory stop, for one); memory.loss and ce_chunk are not. It restores the LoRA, AdamW, the schedule,
-every random generator and the kept-layer count (see 3.), and continues at the next step of the same epoch's plan: on
-the CPU in fp32 a resumed run is bit-identical to an uninterrupted one. A fresh run in a job dir that already has
-checkpoints is refused (the two runs' checkpoints would mix).
+(after an out-of-memory stop, for one); memory.loss and ce_chunk are not. The whole `gpus` section is outside
+training_hash too: a resume may change the mode or the cards (two copies resumed on one card, or the other way round).
+It restores the LoRA (two copies: into the primary, then copied to the replica), AdamW, the schedule, every random
+generator, the kept-layer counts (see 3.) and, on the same cards, the balancer's speeds, and continues at the next step
+of the same epoch's plan: on the CPU in fp32 a resumed one-card run is bit-identical to an uninterrupted one. A fresh
+run in a job dir that already has checkpoints is refused (the two runs' checkpoints would mix).
 """
 from __future__ import annotations
 
@@ -81,7 +118,9 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"  # before torch initialises CUDA: the same card numbers as nvidia-smi
 
 import argparse
+import contextlib
 import dataclasses
+import functools
 import gc
 import importlib.metadata
 import json
@@ -93,7 +132,7 @@ import signal
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -104,6 +143,7 @@ from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
 from . import prepare
+from .multi import twocopies as tcopies
 from .status import FINAL_STATES, STOP_NAME, StatusWriter, rel_path, stop_requested
 
 log = logging.getLogger("rulzllm")
@@ -117,8 +157,13 @@ CONFIG_COPY = "config.yaml"
 DATA_CACHE = "data_cache"  # <job>/data_cache: rulzllm.data.cache
 ADVICE = ("To fit, resume with more memory.block_swap (that many layers keep their weights in RAM), "
           "or start a new run with a lower data.max_tokens or model.base_format 4bit.")
+# a split model refuses block swap (M5): its own advice
+SPLIT_ADVICE = ("To fit, resume with a gpus.split_plan that moves layers off the card that ran out, or start a new run "
+                "with a lower data.max_tokens or model.base_format 4bit.")
 # memory keys whose change makes a resumed keep_blocks auto measure again
 RECALIBRATE_ON = ("block_swap", "vram_limit_gb", "activation_offload", "tile_mlp")
+# ... and the cards (M3): gpus keys whose change does too (compared as the cards really used: their devices)
+RECALIBRATE_ON_GPUS = ("mode", "devices", "split_plan")
 
 
 class TrainError(RuntimeError):
@@ -130,7 +175,25 @@ class ResumeRefused(TrainError):
 
 
 class OutOfMemoryStop(TrainError):
-    """A step ran out of GPU memory with every layer already checkpointed."""
+    """A step ran out of GPU memory with every layer already checkpointed (`cards`: the positions of the card(s) that
+    ran out with nothing left to give up, when known)."""
+
+    cards: list[int] | None = None
+
+
+def advice(mode: str) -> str:
+    """What to change when a run of gpus.mode `mode` does not fit."""
+    return SPLIT_ADVICE if mode == "split" else ADVICE
+
+
+class CardsOutOfMemory(RuntimeError):
+    """Out of GPU memory on one or more cards of a two-card pass; `cards` are their positions. is_oom() counts it
+    (the text says "out of memory"); it holds only the first line of each card's error, never the error itself, so
+    nothing pins the failed pass's tensors."""
+
+    def __init__(self, cards: list[int], what: str):
+        super().__init__(f"out of memory: {what}")
+        self.cards = list(cards)
 
 
 # ------------------------------------------------------------------------------------------------ small helpers
@@ -211,6 +274,163 @@ def resolve_device(name: str | None = None) -> torch.device:
             raise TrainError(f"--device {name}: this process sees {torch.cuda.device_count()} CUDA devices")
         torch.cuda.set_device(dev)
     return dev
+
+
+def cards_wanted(mode: str) -> int:
+    """Cards a gpus.mode runs on: one for `one`, two for `two_copies` and `split` (M3)."""
+    return 1 if mode == "one" else 2
+
+
+BUILT_MODES = ("one", "two_copies", "split")  # gpus.mode values this trainer runs
+
+
+def check_gpus_mode(cfg) -> None:
+    """Refuse (TrainError) a gpus.mode this build does not train yet, before anything in the job dir changes."""
+    if cfg.gpus.mode not in BUILT_MODES:
+        raise TrainError(f"gpus.mode {cfg.gpus.mode} is not available in this build yet; use "
+                         f"{' or '.join(BUILT_MODES)}")
+
+
+VISIBLE_ENV = "CUDA_VISIBLE_DEVICES"
+
+
+@functools.lru_cache(maxsize=1)
+def _smi_uuids() -> dict[int, str] | str:
+    """{nvidia-smi index: GPU UUID} of every card (`nvidia-smi --query-gpu=index,uuid`, read only; nvidia-smi lists
+    every card whatever CUDA_VISIBLE_DEVICES says), or the reason it could not be read. Asked once per process."""
+    import subprocess
+
+    try:
+        p = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"nvidia-smi could not be run ({type(e).__name__}: {e})"
+    if p.returncode != 0:
+        return f"nvidia-smi failed ({(p.stderr or p.stdout).strip()[:200]})"
+    return parse_smi_uuids(p.stdout)
+
+
+def parse_smi_uuids(text: str) -> dict[int, str]:
+    """`nvidia-smi --query-gpu=index,uuid --format=csv,noheader` output as {index: uuid}; lines that do not parse are
+    skipped."""
+    out: dict[int, str] = {}
+    for line in str(text).splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1]:
+            out[int(parts[0])] = parts[1]
+    return out
+
+
+def visible_cards(env: str | None = None, uuids: dict[int, str] | str | None = None
+                  ) -> tuple[str, list[int] | str | None]:
+    """How CUDA_VISIBLE_DEVICES (`env`: its value; None reads the environment) renumbers the cards: ("all", None)
+    when it is unset or empty (an empty value hides nothing on Windows), ("list", [nvidia-smi index of CUDA ordinal
+    0, 1, ...]) when every entry maps to a card: a plain number, or a GPU UUID as nvidia-smi shows it or a unique
+    prefix of one ("GPU-8a1b", matched against `uuids`: {index: uuid}, default nvidia-smi's, _smi_uuids); CUDA stops
+    at the first negative number, so "-1" hides every card. ("opaque", why) when an entry cannot be mapped (a MIG
+    instance, a UUID no card or several cards have, nvidia-smi not readable). The numbers are nvidia-smi's because
+    the trainer sets CUDA_DEVICE_ORDER=PCI_BUS_ID."""
+    raw = os.environ.get(VISIBLE_ENV) if env is None else env
+    raw = (raw or "").strip()
+    if not raw:
+        return "all", None
+    out: list[int] = []
+    for tok in (t.strip() for t in raw.split(",")):
+        if re.fullmatch(r"-?\d+", tok):
+            if int(tok) < 0:
+                break
+            out.append(int(tok))
+            continue
+        if not tok.upper().startswith("GPU-"):
+            return "opaque", f"{tok!r} is not a card number or a GPU UUID (a MIG instance cannot be matched to a card)"
+        table = _smi_uuids() if uuids is None else uuids
+        if isinstance(table, str):
+            return "opaque", f"{tok!r} is a GPU UUID and {table}"
+        hits = [i for i, u in sorted(table.items()) if u.lower().startswith(tok.lower())]
+        if len(hits) != 1:
+            return "opaque", (f"{tok!r} matches {'no card' if not hits else 'several cards'} in nvidia-smi's list "
+                              f"({', '.join(f'{i}: {u}' for i, u in sorted(table.items())) or 'none'})")
+        out.append(hits[0])
+    return "list", out
+
+
+def cuda_ordinal(index: int, env: str | None = None, uuids: dict[int, str] | str | None = None) -> int:
+    """torch's CUDA number of the card nvidia-smi numbers `index` (gpus.devices), through CUDA_VISIBLE_DEVICES
+    (visible_cards). Refused (TrainError): a card that variable hides, or a variable whose entries cannot be matched
+    to nvidia-smi's cards (a MIG instance, an unknown or ambiguous UUID): then torch's card 0 might be any card."""
+    raw = os.environ.get(VISIBLE_ENV, "") if env is None else env
+    kind, visible = visible_cards(raw, uuids)
+    if kind == "all":
+        return int(index)
+    if kind == "list":
+        if int(index) not in visible:
+            raise TrainError(f"gpus.devices: card {index} is hidden from this process by {VISIBLE_ENV}={raw} (it "
+                             f"shows nvidia-smi card(s) {', '.join(map(str, visible)) or 'none'}); unset "
+                             f"{VISIBLE_ENV} or add card {index} to it")
+        return visible.index(int(index))
+    raise TrainError(f"gpus.devices: {VISIBLE_ENV}={raw} cannot be matched to nvidia-smi's card numbers ({visible}), "
+                     f"so nvidia-smi card {index} might not be the card this process would use; unset "
+                     f"{VISIBLE_ENV}, or set it to plain numbers (e.g. 0,1)")
+
+
+def nvidia_index(ordinal: int | None, env: str | None = None, uuids: dict[int, str] | str | None = None
+                 ) -> int | None:
+    """The nvidia-smi number of torch's CUDA card `ordinal` (the inverse of cuda_ordinal); None when it cannot be
+    known (CUDA_VISIBLE_DEVICES entries that cannot be matched to cards)."""
+    if ordinal is None:
+        return None
+    kind, visible = visible_cards(env, uuids)
+    if kind == "all":
+        return int(ordinal)
+    if kind == "list":
+        return visible[int(ordinal)] if 0 <= int(ordinal) < len(visible) else None
+    return None
+
+
+def resolve_devices(cfg, device: str | torch.device | None = None, devices=None) -> list[torch.device]:
+    """The run's cards in gpus.devices order (position 0 = the primary): for each nvidia-smi index N of gpus.devices
+    torch's CUDA card of that number (cuda_ordinal: N itself, or its place in CUDA_VISIBLE_DEVICES when that lists
+    cards; CUDA_DEVICE_ORDER=PCI_BUS_ID makes torch count as nvidia-smi does); without CUDA every card is the CPU
+    (tests only, as for one card). `device` (--device cuda:N, torch's numbering) replaces the card of gpus.mode one;
+    with two cards it is refused. `devices` (tests) replaces gpus.devices as a whole, e.g. ["cpu", "cpu"]. Refused
+    (TrainError): another number of cards than the mode runs on, a card this process does not see, cards of different
+    kinds, one card twice. Status, checkpoints and fit.json record the nvidia-smi number (nvidia_index)."""
+    mode = cfg.gpus.mode
+    want = cards_wanted(mode)
+    if devices is not None:
+        if device is not None:
+            raise TrainError("give a device or a list of devices, not both")
+        devs = [torch.device(d) for d in devices]
+    elif device is not None:
+        if want != 1:
+            raise TrainError(f"--device {device}: gpus.mode {mode} trains on two cards (gpus.devices "
+                             f"{list(cfg.gpus.devices)}); --device only picks the card of gpus.mode one. Set "
+                             f"gpus.devices instead.")
+        return [resolve_device(device)]
+    elif torch.cuda.is_available():
+        devs = [torch.device("cuda", cuda_ordinal(int(i))) for i in cfg.gpus.devices]
+    else:
+        devs = [torch.device("cpu")] * want
+    if len(devs) != want:
+        raise TrainError(f"gpus.mode {mode} trains on {want} card{'' if want == 1 else 's'}, {len(devs)} given")
+    if len({d.type for d in devs}) != 1:
+        raise TrainError(f"the cards must be of one kind, got {', '.join(str(d) for d in devs)}")
+    out = []
+    for d in devs:
+        if d.type == "cuda":
+            if not torch.cuda.is_available():
+                raise TrainError(f"{d}: CUDA is not available in this process")
+            if d.index is None:
+                d = torch.device("cuda", 0)
+            if d.index >= torch.cuda.device_count():
+                raise TrainError(f"gpus.devices: card {d.index} is not there; this process sees "
+                                 f"{torch.cuda.device_count()} CUDA device(s) (numbered as nvidia-smi does)")
+        out.append(d)
+    if out[0].type == "cuda":
+        if len({d.index for d in out}) != len(out):
+            raise TrainError(f"gpus.devices lists a card twice ({', '.join(str(d) for d in out)})")
+        torch.cuda.set_device(out[0])
+    return out
 
 
 def _flatten(d, prefix: str = "") -> dict:
@@ -504,15 +724,18 @@ def plan_kept_blocks(cal: dict | None, capacity: int, *, reserve: int = CALIBRAT
                   "predicted_peak_gb": round(predicted_peak(cal, kept) / GiB, 2)}
 
 
-def accumulate(model, info, samples, device) -> tuple[torch.Tensor, int]:
+def accumulate(model, info, samples, device, *, n_step: int | None = None) -> tuple[torch.Tensor, int]:
     """Forward and backward of one optimizer step's samples, gradients accumulating on the LoRA factors.
 
     N = sum of the samples' n_trained, counted BEFORE any forward; each sample (batch 1) backpropagates its summed
     loss / N, so the step's gradient is that of the mean over all of the step's trained tokens, however they are spread
-    over the samples. Returns (sum of the samples' summed losses, fp32, detached; N)."""
+    over the samples. Two copies pass `n_step`, the N of the WHOLE step (every card's samples): a card runs its share
+    only, divided by the step-wide N, never by its own. Returns (sum of the samples' summed losses, fp32, detached;
+    N)."""
     from rulzllm.model import hidden_states, loss_sum
 
-    n_step = sum(int(s.n_trained) for s in samples)
+    if n_step is None:
+        n_step = sum(int(s.n_trained) for s in samples)
     div = max(n_step, 1)
     total = torch.zeros((), dtype=torch.float32, device=device)
     for s in samples:
@@ -537,8 +760,52 @@ class StepResult:
     seconds: float
     lr: float
     grad_norm: float | None
-    peak_allocated: int | None = None
+    peak_allocated: int | None = None  # the fullest card's peaks of the step
     peak_reserved: int | None = None
+    cards: list[dict] | None = None  # two copies: per card {samples, tokens, seconds, predicted, waited, alone, peaks}
+    retried: bool = False  # the step ran again after running out of memory (its times are not speeds)
+
+
+@dataclass
+class Card:
+    """One card of the run: a position in gpus.devices (0 = the primary). Per-card state is kept by this position,
+    never by the torch.device (tests run two cards that are both the CPU). The kept-layer count is not kept here: it
+    is read from the copy's MemoryState (Trainer.card_kept)."""
+    pos: int
+    device: torch.device
+    index: int | None = None  # its nvidia-smi number (None on the CPU)
+    role: str = "primary"  # primary | replica | split
+    name: str | None = None
+    total: int | None = None  # bytes (CUDA)
+    free_at_start: int | None = None  # bytes free before this run loaded anything (CUDA)
+    vram_limit: dict | None = None  # apply_vram_limit's figures
+    calibration: dict | None = None  # its keep_blocks auto figures
+    verified: list = field(default_factory=list)  # the verify rounds of its last calibration
+    layers: str | None = None  # split: its decoder layers ("0-21")
+    peak_allocated: int = 0  # the run's peaks on this card (bytes)
+    peak_reserved: int = 0
+    last: dict = field(default_factory=dict)  # its share of the last step (the status row's step_* figures)
+
+    def label(self) -> str:
+        return f"GPU {self.index}" if self.index is not None else f"card {self.pos} ({self.device})"
+
+
+@dataclass
+class ModelCopy:
+    """One model copy: its model, LoRA set and MemoryState (with its ActivationOffload), and the card positions it runs
+    on (one per copy for one card and Two copies; Split spreads one copy over two cards)."""
+    model: object
+    lora: object
+    mem: object
+    cards: list[int]
+
+
+def _gb2(n) -> float | None:
+    return None if n is None else round(float(n) / GiB, 2)
+
+
+def _round(v, nd: int = 3):
+    return None if v is None else round(float(v), nd)
 
 
 class _CtrlC:
@@ -574,16 +841,41 @@ class _CtrlC:
 # ------------------------------------------------------------------------------------------------ the trainer
 class Trainer:
     """One training run in one job dir (see the module docstring). `run()` drives it; the pieces are methods so the
-    tests can reach them (train_step, evaluate, save)."""
+    tests can reach them (train_step, evaluate, save).
 
-    def __init__(self, cfg, job: Path, *, status: StatusWriter, device: torch.device, dtype: torch.dtype,
-                 min_dim: int | None = None, on_step: Callable | None = None, base: dict | None = None,
-                 model_cfg=None, source=None):
+    Cards and copies (M3 contract section 0): `self.cards` (Card, by position in gpus.devices) and `self.copies`
+    (ModelCopy: model, LoRA, MemoryState, the cards it runs on). `self.model`, `self.lora` and `self.mem` are the
+    primary copy's (the one AdamW trains and the checkpoint saves); `self.device` is the primary card's."""
+
+    def __init__(self, cfg, job: Path, *, status: StatusWriter, device: torch.device | None = None,
+                 dtype: torch.dtype, min_dim: int | None = None, on_step: Callable | None = None,
+                 base: dict | None = None, model_cfg=None, source=None, devices: list | None = None):
         self.cfg, self.job, self.status = cfg, Path(job), status
         # model.path resolved once for the whole run (resolve_model): the config pinned to the commit, and its Source;
         # None until resolve() (a resume and the fit check pass them in)
         self.model_cfg, self.source = (model_cfg or cfg.model), source
-        self.device, self.dtype, self.min_dim = device, dtype, min_dim
+        if devices is None:
+            if device is None:
+                raise TrainError("Trainer needs its device (or devices)")
+            devices = [device]
+        self.devices = [torch.device(d) for d in devices]
+        self.mode = cfg.gpus.mode
+        if len(self.devices) != cards_wanted(self.mode):
+            raise TrainError(f"gpus.mode {self.mode} trains on {cards_wanted(self.mode)} card(s), "
+                             f"{len(self.devices)} given")
+        check_gpus_mode(cfg)
+        self.device, self.dtype, self.min_dim = self.devices[0], dtype, min_dim
+        roles = {"one": ["primary"], "two_copies": ["primary", "replica"], "split": ["split", "split"]}[self.mode]
+        self.cards = [Card(pos=k, device=d, index=nvidia_index(d.index) if d.type == "cuda" else None, role=roles[k])
+                      for k, d in enumerate(self.devices)]
+        self.copies: list[ModelCopy] = []
+        self.pool: tcopies.CardPool | None = None  # two copies: the cards' worker threads
+        self.mover = None  # split: the DeviceMover (rulzllm.multi.split) moving tensors between the cards
+        self.assignment: list[int] | None = None  # split: the card position of every decoder layer
+        self.split_plan: dict | None = None  # split: fitplan.split_for's figures for the assignment in use
+        self.mover_transform: Callable | None = None  # split, tests: DeviceMover's transform (a cloning one)
+        self.balancer = tcopies.Balancer(len(self.cards), cfg.gpus.balance) if self.mode == "two_copies" else None
+        self.steps_run = 0  # steps this process ran (its first one is not timed for the balancer)
         self.on_step = on_step
         self.build = None
         self.model = self.info = self.lora = self.mem = self.optimizer = self.scheduler = None
@@ -605,8 +897,8 @@ class Trainer:
         self.applying = False  # inside optimizer.step() / scheduler.step() of train_step
         self.vram_limit: dict | None = None  # apply_vram_limit's figures
         self.recalibrate: list[str] = []  # a resume with keep_blocks auto measures again: the memory keys that changed
+        self.stale_speeds = False  # a resume on other cards or memory settings: the recorded balancer speeds go
         self.kept_source = "config"  # where the kept-layer count came from: config | calibrated | recorded
-        self._verified: list[dict] = []  # the verify rounds of the last calibration
         self.phase = "starting"  # what the run is doing (what a first Ctrl+C does depends on it)
         self.stop_reason: str | None = None  # "STOP file" | "Ctrl+C" once the loop stopped
         self.base: dict | None = base  # base_identity of the model this run trains on (trainer_state.json "base")
@@ -677,25 +969,29 @@ class Trainer:
         log.info("Plan: %d steps (%d per epoch, epochs %s, max_steps %s), up to %d tokens per step", self.total,
                  len(self.plan(0)), self.cfg.train.epochs, self.cfg.train.max_steps, self.cfg.train.tokens_per_step)
 
-    def load_model(self) -> None:
-        from rulzllm.model import apply_memory, inject_lora, load
+    def _card_facts(self, card: Card) -> None:
+        """A CUDA card's name, total memory and free memory now (before this run loads anything onto it)."""
+        if card.device.type != "cuda":
+            return
+        card.name = torch.cuda.get_device_name(card.device)
+        free, total = torch.cuda.mem_get_info(card.device)
+        card.total, card.free_at_start = int(total), int(free)
 
+    def load_model(self) -> None:
+        """The cards' facts and vram_limit_gb, then the model(s), LoRA and memory settings by gpus.mode (one card and
+        two copies: _load_copies; split: _load_split), AdamW on the primary's factors and the schedule."""
         cfg, st = self.cfg, self.status
         st.set_state("loading")
-        self.vram_limit = apply_vram_limit(self.device, cfg.memory.vram_limit_gb)  # before anything is on the card
-        st.update(force=True, vram_limit=self.vram_limit)
-        kw = {"min_dim": int(self.min_dim)} if self.min_dim else {}
+        for card in self.cards:
+            self._card_facts(card)
+            card.vram_limit = apply_vram_limit(card.device, cfg.memory.vram_limit_gb)  # before anything is on it
+        self.vram_limit = self.cards[0].vram_limit
+        st.update(force=True, vram_limit=self.vram_limit, gpus=self.gpus_status(), cards=self.card_rows())
         self.resolve()
-        loaded = load(self.model_cfg, cfg.memory, self.device, log=log, dtype=self.dtype, source=self.source, **kw)
-        self.model, self.info = loaded.model, loaded.info
-        if self.base is None:  # (a resume brings the one it checked against the checkpoint)
-            log.info("Recording the base model's identity (sha256 of its weight files, once per run)")
-            self.base = base_identity(self.model_cfg, self.source, pinned=cfg.model.revision)
-        st.update(force=True, base={k: v for k, v in self.base.items() if k != "shards"},
-                  base_shards=len(self.base.get("shards") or {}))
-        seed_all(int(cfg.train.seed))
-        self.lora = inject_lora(self.model, cfg.lora, self.info)
-        self.mem = apply_memory(self.model, cfg.memory, self.info)
+        if self.mode == "split":
+            self._load_split()
+        else:
+            self._load_copies()
         params = self.lora.parameters()
         self.optimizer = torch.optim.AdamW(params, lr=float(cfg.train.lr), betas=(0.9, 0.999), eps=1e-8,
                                            weight_decay=float(cfg.train.weight_decay))
@@ -705,41 +1001,318 @@ class Trainer:
         n_params = sum(p.numel() for p in params)
         log.info("LoRA: %d modules, rank %d, alpha %s%s, %.1fM trainable parameters (fp32); %s on %s", len(
             self.lora.layers), self.lora.rank, self.lora.alpha, " (rsLoRA)" if self.lora.rslora else "", n_params / 1e6,
-            str(self.dtype).replace("torch.", ""), self.device)
+            str(self.dtype).replace("torch.", ""), self.where())
         st.update(force=True, device=str(self.device), lora_modules=len(self.lora.layers), lora_params=n_params,
-                  base_format=self.info.base_format, model_family=self.info.family, kept_blocks=self.mem.kept,
-                  keep_blocks=cfg.memory.keep_blocks)
+                  base_format=self.info.base_format, model_family=self.info.family, kept_blocks=self.card_kept(0),
+                  keep_blocks=cfg.memory.keep_blocks, cards=self.card_rows(), **self.balance_status())
+
+    def _load_kw(self) -> dict:
+        return {"min_dim": int(self.min_dim)} if self.min_dim else {}
+
+    def _record_base(self) -> None:
+        if self.base is None:  # (a resume brings the one it checked against the checkpoint)
+            log.info("Recording the base model's identity (sha256 of its weight files, once per run)")
+            self.base = base_identity(self.model_cfg, self.source, pinned=self.cfg.model.revision)
+        self.status.update(force=True, base={k: v for k, v in self.base.items() if k != "shards"},
+                           base_shards=len(self.base.get("shards") or {}))
+
+    def _on_card(self, pos: int):
+        """Card `pos` as the current CUDA device (a no-op context on the CPU)."""
+        dev = self.cards[pos].device
+        return torch.cuda.device(dev) if dev.type == "cuda" else contextlib.nullcontext()
+
+    def _guard_oom(self, cards: list[int] | None, fn: Callable):
+        """fn(); with two cards an out-of-memory error in it becomes CardsOutOfMemory naming the card(s) it is
+        charged to: `cards`, or (None, a split model) the cards whose allocator ran out (rulzllm.multi.split
+        .out_of_memory_cards; [] when that is not known). Raised outside the except block (its traceback would pin
+        the failed tensors). One card: the error as it is."""
+        if len(self.cards) == 1:
+            return fn()
+        before = self._oom_counts()
+        what = None
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001  (out of memory is named; the rest raised)
+            if not is_oom(e):
+                raise
+            what = _first_line(e)
+            got = list(cards) if cards is not None else self._ran_out(e, before)
+        raise CardsOutOfMemory(got, "; ".join(f"{self.cards[p].label()}: {what}" for p in got) if got else what)
+
+    def _load_copies(self) -> None:
+        """One card, or two copies (contract section 2.1): the base loaded once onto the primary, the replica copied
+        card to card (replicate) before any LoRA or memory setting; each copy its own LoRA (the replica's factors
+        copied from the primary's) and MemoryState. With two cards an out-of-memory error names the card it hit."""
+        from rulzllm.model import apply_memory, inject_lora, load
+        from rulzllm.model.load import replicate
+
+        cfg = self.cfg
+        loaded = self._guard_oom([0], lambda: load(self.model_cfg, cfg.memory, self.device, log=log, dtype=self.dtype,
+                                                   source=self.source, **self._load_kw()))
+        self.model, self.info = loaded.model, loaded.info
+        others = []
+        for card in self.cards[1:]:  # two copies: the replica, copied card to card before any LoRA or memory setting
+            log.info("Copying the base model to %s for the second copy", card.device)
+            others.append(self._guard_oom([card.pos], functools.partial(
+                replicate, self.model, card.device, block_swap=int(cfg.memory.block_swap or 0))))
+        self._record_base()
+        seed_all(int(cfg.train.seed))
+        self.lora = self._guard_oom([0], lambda: inject_lora(self.model, cfg.lora, self.info))
+        self.mem = self._guard_oom([0], lambda: apply_memory(self.model, cfg.memory, self.info))
+        self.copies = [ModelCopy(self.model, self.lora, self.mem, [0])]
+        for k, model in enumerate(others, start=1):
+            self.copies.append(self._guard_oom([k], functools.partial(self._make_replica, k, model)))
+        if len(self.copies) > 1:
+            self.pool = tcopies.CardPool(self.devices, is_oom=is_oom)
+
+    def _make_replica(self, k: int, model) -> ModelCopy:
+        """The replica on card `k`: its LoRA (drawn from the CPU generator alone, under fork_rng, so every generator
+        stays where a one-card run leaves it: CUDA's are neither reseeded nor touched) and memory settings, made with
+        card k as the current CUDA device; then the primary's factors copied in."""
+        from rulzllm.model import apply_memory, inject_lora
+
+        cfg = self.cfg
+        with self._on_card(k):
+            with torch.random.fork_rng(devices=[]):
+                torch.default_generator.manual_seed(int(cfg.train.seed))  # (the primary's init; its factors follow)
+                lora = inject_lora(model, cfg.lora, self.info)
+            mem = apply_memory(model, cfg.memory, self.info)
+        tcopies.copy_lora(self.lora, lora)
+        return ModelCopy(model, lora, mem, [k])
+
+    def _model_config(self) -> dict:
+        """The model's config.json (of the commit this run resolved): what the Fit planner reads too."""
+        path = Path(self.source.path) / "config.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise TrainError(f"cannot read {path}: {e}") from None
+
+    def _load_split(self) -> None:
+        """Split (contract section 3): the card of every decoder layer (rulzllm.multi.split.assignment_for: the
+        Fit planner's split_for, gpus.split_plan or the even cut by each card's free memory at start, capped by
+        vram_limit_gb), the model loaded on the CPU and placed one layer range at a time (load's layer_devices: never
+        whole on one card), LoRA (each factor on its layer's card), one MemoryState counting kept layers per card,
+        and the DeviceMover. Refused (TrainError): KV-shared layers, a malformed plan, a tied head off the
+        primary."""
+        from rulzllm.model import inject_lora, load
+        from rulzllm.model.memory import apply_memory
+        from rulzllm.multi import assign
+        from rulzllm.multi import split as msplit
+
+        cfg = self.cfg
+        free = [None if c.free_at_start is None else c.free_at_start / GiB for c in self.cards]
+        try:
+            res = msplit.assignment_for(cfg, self._model_config(), free, context_gb=0.0)  # (free measured in-context)
+        except msplit.SplitRefused as e:
+            raise TrainError(str(e)) from None
+        self.assignment, self.split_plan = list(res["assignment"]), res
+        for c, r in zip(self.cards, assign.format_ranges(self.assignment, len(self.cards))):
+            c.layers = r
+        per = res.get("per_card") or []
+        log.info("Split: %s%s", "; ".join(
+            f"{c.label()} layers {c.layers}" + (f" (estimate {per[c.pos]['estimate_gb']} of {per[c.pos]['budget_gb']} "
+                                                f"GiB)" if c.pos < len(per) else "") for c in self.cards),
+            f" from gpus.split_plan {cfg.gpus.split_plan}" if str(cfg.gpus.split_plan or "").strip() else "")
+        if not res.get("fits"):
+            log.warning("Split: the estimate says the layers do not fit (%s); going on with this cut (the estimate is "
+                        "not a measurement: --fit-check measures it)", res.get("reason") or "per card")
+        layer_devices = [self.devices[p] for p in self.assignment]
+        loaded = self._guard_oom(None, lambda: load(self.model_cfg, cfg.memory, self.device, log=log, dtype=self.dtype,
+                                                    source=self.source, layer_devices=layer_devices,
+                                                    **self._load_kw()))
+        self.model, self.info = loaded.model, loaded.info
+        if msplit.kv_shared_layers(self.model.config) > 0:  # (the config's defaults included)
+            raise TrainError(f"gpus.mode split: this model has KV-shared layers (num_kv_shared_layers "
+                             f"{msplit.kv_shared_layers(self.model.config)}): not supported in a split model. Use "
+                             f"gpus.mode two_copies or one card.")
+        self._record_base()
+        seed_all(int(cfg.train.seed))
+        self.lora = self._guard_oom(None, lambda: inject_lora(self.model, cfg.lora, self.info))
+        self.mem = apply_memory(self.model, cfg.memory, self.info, layer_cards=self.assignment)
+        self.copies = [ModelCopy(self.model, self.lora, self.mem, [c.pos for c in self.cards])]
+        try:
+            self.mover = msplit.DeviceMover(self.model, self.devices, self.assignment,
+                                            transform=self.mover_transform).install()
+        except msplit.SplitRefused as e:
+            raise TrainError(str(e)) from None
+
+    def where(self) -> str:
+        """The cards for the log: "cuda:0", or "cuda:0 + cuda:1 (two copies)"."""
+        if len(self.cards) == 1:
+            return str(self.device)
+        return f"{' + '.join(str(c.device) for c in self.cards)} ({self.mode.replace('_', ' ')})"
+
+    # ---- per card
+    def copy_on(self, pos: int) -> ModelCopy:
+        """The model copy that runs on card `pos`."""
+        for c in self.copies:
+            if pos in c.cards:
+                return c
+        raise KeyError(f"no model copy on card {pos}")
+
+    def card_kept(self, pos: int) -> int:
+        """Layers keeping their activations on card `pos` (from its copy's MemoryState: a split model counts them
+        per card, the last n of each card's range)."""
+        from rulzllm.model.memory import card_kept_blocks
+
+        return card_kept_blocks(self.copy_on(pos).mem, pos)
+
+    def card_kept_or_none(self, pos: int) -> int | None:
+        """card_kept, or None for a card without a model copy (yet: a replica whose setup failed)."""
+        try:
+            return self.card_kept(pos) if self.copies else None
+        except (KeyError, IndexError):
+            return None
+
+    def set_card_kept(self, pos: int, n: int) -> int:
+        from rulzllm.model.memory import set_card_kept_blocks
+
+        return set_card_kept_blocks(self.copy_on(pos).mem, pos, int(n))
+
+    def shrink_card(self, pos: int) -> bool:
+        """Halve card `pos`'s kept layers after it ran out of memory (shrink_kept_blocks); False with none kept."""
+        from rulzllm.model import shrink_kept_blocks
+
+        copy = self.copy_on(pos)
+        if len(copy.cards) > 1:  # split: that card's count in the one MemoryState
+            return shrink_kept_blocks(copy.mem, pos)
+        return shrink_kept_blocks(copy.mem)
+
+    def gpus_status(self) -> dict:
+        """status.json `gpus`: the mode, the balance and the cards."""
+        return {"mode": self.mode, "balance": self.cfg.gpus.balance if self.mode == "two_copies" else None,
+                "devices": [{"index": c.index, "device": str(c.device), "name": c.name, "total_gb": _gb2(c.total)}
+                            for c in self.cards]}
+
+    def balance_status(self) -> dict:
+        """{"balance": ...} for status.json with two copies, else {}."""
+        return {"balance": self.balancer.status()} if self.balancer is not None else {}
+
+    def card_rows(self) -> list[dict]:
+        """status.json `cards`: one row per card (M3 contract section 5), the last step's figures in it."""
+        rows = []
+        for c in self.cards:
+            last = c.last
+            secs, tokens = last.get("seconds"), last.get("tokens")
+            cuda = c.device.type == "cuda"
+            rows.append({
+                "device": str(c.device), "index": c.index, "name": c.name, "role": c.role, "layers": c.layers,
+                "kept_blocks": self.card_kept_or_none(c.pos), "step_tokens": tokens,
+                "step_samples": last.get("samples"),
+                "step_seconds": _round(secs), "predicted_seconds": _round(last.get("predicted")),
+                "waited_seconds": _round(last.get("waited")),
+                "tokens_per_s": round(tokens / secs, 1) if tokens and secs else None,
+                "vram_step_gb": _gb2(last.get("peak_allocated")) if cuda else None,
+                "vram_step_reserved_gb": _gb2(last.get("peak_reserved")) if cuda else None,
+                "vram_peak_gb": _gb2(c.peak_allocated) if cuda and last else None,
+                "vram_peak_reserved_gb": _gb2(c.peak_reserved) if cuda and last else None,
+                "vram_limit_gb": self.cfg.memory.vram_limit_gb, "free_gb_at_start": _gb2(c.free_at_start)})
+        return rows
+
+    def gpus_layout(self) -> dict:
+        """The cards as resume compares them (RECALIBRATE_ON_GPUS): mode, the devices really used, the split plan,
+        each card's name and total memory (a swapped card behind the same number is another card) and, split, each
+        card's layer range."""
+        return {"mode": self.mode, "devices": [str(c.device) for c in self.cards],
+                "split_plan": self.cfg.gpus.split_plan if self.mode == "split" else "",
+                "cards": [[c.name, _gb2(c.total)] for c in self.cards],
+                "layers": [c.layers for c in self.cards] if self.mode == "split" else None}
+
+    @staticmethod
+    def saved_layout(state: dict) -> dict:
+        """The cards a checkpoint's steps ran on; a checkpoint without `gpus` (0.1.0) ran one card on its device (its
+        card's name and memory unknown: not compared)."""
+        g = state.get("gpus") or None
+        if not g:
+            return {"mode": "one", "devices": [str(state.get("device"))], "split_plan": "", "cards": None,
+                    "layers": None}
+        devs = g.get("devices") or []
+        return {"mode": g.get("mode"), "devices": [str(d.get("device")) for d in devs],
+                "split_plan": g.get("split_plan") or "",
+                "cards": [[d.get("name"), d.get("total_gb")] for d in devs] if all("name" in d for d in devs) else None,
+                "layers": list(g.get("layers") or []) if g.get("mode") == "split" else None}
+
+    @staticmethod
+    def layout_changes(was: dict, now: dict) -> list[str]:
+        """How the cards of `now` differ from the checkpoint's (`was`); [] when they are the same. Card names and
+        memory, and a split's layer ranges, are compared where both sides recorded them."""
+        out = []
+
+        def show(x):
+            plan = f" plan {x['split_plan']}" if x.get("split_plan") else ""
+            return f"{x['mode']} on {' + '.join(x['devices'])}{plan}"
+
+        if (was["mode"], was["devices"], was["split_plan"] or "") != (now["mode"], now["devices"],
+                                                                     now["split_plan"] or ""):
+            out.append(f"gpus {show(was)} -> {show(now)}")
+            return out
+        if was.get("cards") is not None and now.get("cards") is not None and was["cards"] != now["cards"]:
+            def cards(x):
+                return " + ".join(f"{n or '?'} {t if t is not None else '?'} GiB" for n, t in x["cards"])
+            out.append(f"gpus cards {cards(was)} -> {cards(now)}")
+        if was.get("layers") and now.get("layers") and list(was["layers"]) != list(now["layers"]):
+            out.append(f"gpus split layers {' / '.join(map(str, was['layers']))} -> "
+                       f"{' / '.join(map(str, now['layers']))}")
+        return out
+
+    def gpus_record(self) -> dict:
+        """trainer_state.json `gpus`: mode, cards (device, nvidia-smi number, name, total memory), balance and the
+        speeds in use, kept layers and calibration per card, roles, layer ranges (split)."""
+        bal = self.balancer.state() if self.balancer is not None else {}
+        return {"mode": self.mode, "balance": self.cfg.gpus.balance, "split_plan": self.cfg.gpus.split_plan,
+                "devices": [{"device": str(c.device), "index": c.index, "name": c.name, "total_gb": _gb2(c.total)}
+                            for c in self.cards],
+                "speeds": bal.get("speeds"), "decided_at": bal.get("decided_at"), "checked_at": bal.get("checked_at"),
+                "kept_blocks": [self.card_kept_or_none(c.pos) for c in self.cards],
+                "calibration": [c.calibration for c in self.cards],
+                "roles": [c.role for c in self.cards], "layers": [c.layers for c in self.cards]}
 
     def resume_kept(self, state: dict) -> tuple[int, str]:
-        """The kept-layer count of a resumed run: keep_blocks given as a number in the new config is used (apply_memory
-        set it); "auto" keeps the count the checkpoint recorded, unless that count is not one auto measured for these
-        settings: a memory key of RECALIBRATE_ON changed, keep_blocks was a number in the stopped run, or the run
-        stopped out of GPU memory (the checkpoint's `oom_stop`). Then `self.recalibrate` says why and run() measures
-        again. Returns (count now, how)."""
-        from rulzllm.model import set_kept_blocks
-
+        """The kept-layer counts of a resumed run: keep_blocks given as a number in the new config is used on every
+        card (apply_memory set it); "auto" keeps the counts the checkpoint recorded per card, unless they are not ones
+        auto measured for these settings: a memory key of RECALIBRATE_ON changed, the cards changed
+        (RECALIBRATE_ON_GPUS: mode, the devices, the split plan; a card's name or memory: another card behind the
+        same number; a split's layer ranges; a checkpoint without `gpus` ran one card on its recorded device),
+        keep_blocks was a number in the stopped run, or the run stopped out of GPU memory (the checkpoint's
+        `oom_stop`). Then `self.recalibrate` says why and run() measures again. Returns (the primary's count now,
+        how)."""
         mem = self.cfg.memory
-        if mem.keep_blocks != "auto":
-            self.kept_source = "config"
-            return self.mem.kept, f"keep_blocks {mem.keep_blocks} from the config"
         saved = ((state.get("config") or {}).get("memory") or {})
         why = [f"memory.{k} {saved.get(k)} -> {getattr(mem, k)}" for k in RECALIBRATE_ON
                if saved.get(k) != getattr(mem, k)]
+        why += self.layout_changes(self.saved_layout(state), self.gpus_layout())
+        if mem.keep_blocks != "auto":
+            self.kept_source = "config"
+            self.recalibrate = []
+            self.stale_speeds = bool(why)
+            return self.card_kept(0), f"keep_blocks {mem.keep_blocks} from the config"
         if saved.get("keep_blocks", "auto") != "auto":
             why.append(f"memory.keep_blocks {saved.get('keep_blocks')} -> auto")
         if state.get("oom_stop"):
             why.append("the run stopped out of GPU memory")
         self.recalibrate = why
+        self.stale_speeds = bool(why)
         if why:
             self.kept_source = "calibrated"
-            return self.mem.kept, f"to be calibrated again ({', '.join(why)})"
+            return self.card_kept(0), f"to be calibrated again ({', '.join(why)})"
         self.kept_source = "recorded"
-        return set_kept_blocks(self.mem, int(state.get("kept_blocks") or 0)), "as recorded"
+        counts = (state.get("gpus") or {}).get("kept_blocks") or [state.get("kept_blocks")]
+        for c in self.cards:
+            self.set_card_kept(c.pos, int(counts[c.pos] or 0) if c.pos < len(counts) else 0)
+        return self.card_kept(0), "as recorded"
+
+    def _sync_replicas(self) -> None:
+        """The primary's LoRA factors into every other copy (after AdamW, and after a resume restored them)."""
+        for c in self.copies[1:]:
+            tcopies.copy_lora(self.lora, c.lora)
 
     def restore(self, ckpt: Path) -> None:
-        """Continue from a checkpoint (after load_model): LoRA, AdamW, schedule, kept layers (resume_kept), position,
-        history; the random generators last."""
+        """Continue from a checkpoint (after load_model): LoRA (into the primary, then the replica), AdamW, schedule,
+        kept layers (resume_kept), the balancer's speeds (only when the cards and the memory settings are the same:
+        resume_kept found nothing to measure again), position, history; the random generators last."""
         state = ckptio.restore(ckpt, lora_set=self.lora, optimizer=self.optimizer, scheduler=self.scheduler)
+        self._sync_replicas()
         self.step = int(state["step"])
         self.resumed_from = self.step
         self.last_pos = (int(state["epoch"]), int(state["index"]))
@@ -748,9 +1321,24 @@ class Trainer:
         self.held_out = [list(x) for x in state.get("held_out") or []]
         self.held_out_errors = [list(x) for x in state.get("held_out_errors") or []]
         self.calibration = state.get("calibration")
+        same_cards = not self.layout_changes(self.saved_layout(state), self.gpus_layout())
+        cals = (state.get("gpus") or {}).get("calibration") or [self.calibration]
+        if same_cards:
+            for c in self.cards:
+                c.calibration = cals[c.pos] if c.pos < len(cals) else None
         self.tokens_seen = int(state.get("tokens_seen") or 0)
         self.trained_tokens = int(state.get("trained_tokens") or 0)
         kept, how = self.resume_kept(state)
+        if self.balancer is not None:
+            g = state.get("gpus") or {}
+            if self.stale_speeds:
+                log.info("Balance: equal speeds to start with (the speeds the checkpoint recorded were measured on "
+                         "other cards or memory settings)")
+            elif g.get("balance") == self.cfg.gpus.balance and self.balancer.restore(
+                    {"mode": g.get("balance"), "speeds": g.get("speeds"), "decided_at": g.get("decided_at"),
+                     "checked_at": g.get("checked_at")}):
+                log.info("Balance: the speeds in use at step %s are kept (%s)", g.get("decided_at"),
+                         "equal" if g.get("speeds") is None else ", ".join(f"{s:.0f}" for s in g["speeds"]) + " tok/s")
         self.saved_step = self.step
         ckptio.restore_rng(ckpt)
         st = self.status
@@ -763,117 +1351,302 @@ class Trainer:
                 st._last_step_time = None
         st.update(force=True, resumed_from=self.step, held_out=list(self.held_out),
                   held_out_errors=list(self.held_out_errors), kept_blocks=kept, kept_source=self.kept_source,
-                  calibration=self.calibration, epoch=self.epoch_progress(), checkpoints=self._checkpoint_list())
+                  calibration=self.calibration, epoch=self.epoch_progress(), checkpoints=self._checkpoint_list(),
+                  cards=self.card_rows(), **self.balance_status())
         log.info("Resumed from %s: step %d of %d, epoch %d step %d of %d, %d layers keep their activations (%s)",
                  ckpt.name, self.step, self.total, self.pos[0], self.pos[1] + 1, len(self.plan(self.pos[0])), kept,
                  how)
 
     # ---- calibration (CUDA only)
-    def capacity(self) -> int:
-        """capacity_bytes on the run's card now: free + this process's cache, at most the card and vram_limit_gb."""
-        free, total = torch.cuda.mem_get_info(self.device)
-        return capacity_bytes(free, torch.cuda.memory_reserved(self.device), total, self.cfg.memory.vram_limit_gb)
+    def capacity(self, pos: int = 0) -> int:
+        """capacity_bytes on card `pos` now: free + this process's cache, at most the card and vram_limit_gb."""
+        dev = self.cards[pos].device
+        free, total = torch.cuda.mem_get_info(dev)
+        return capacity_bytes(free, torch.cuda.memory_reserved(dev), total, self.cfg.memory.vram_limit_gb)
 
     def calibrate_kept(self) -> None:
-        """keep_blocks auto: measure and choose the kept-layer count (module docstring, 3.); 0 on the CPU."""
-        from rulzllm.model import calibrate, set_kept_blocks
-
+        """keep_blocks auto: measure and choose the kept-layer count (module docstring, 3.) of every card, one card
+        after the other (each against its own capacity; a split model: every card at once, _calibrate_split); 0 on
+        the CPU."""
         cfg, st = self.cfg, self.status
         if cfg.memory.keep_blocks != "auto":
             return
         self.kept_source = "calibrated"
         if self.device.type != "cuda":
             self.calibration = {"kept": 0, "reason": "no calibration on the CPU"}
-            set_kept_blocks(self.mem, 0)
-            st.update(force=True, kept_blocks=0, kept_source=self.kept_source, calibration=self.calibration)
+            for c in self.cards:
+                self.set_card_kept(c.pos, 0)
+                c.calibration = dict(self.calibration)
+            st.update(force=True, kept_blocks=0, kept_source=self.kept_source, calibration=self.calibration,
+                      cards=self.card_rows())
             return
         st.set_state("calibrating")
-        dev = self.device
-        self._verified = []
+        if self.mode == "split":
+            with torch.cuda.device(self.device):
+                self._calibrate_split()
+        else:
+            for c in self.cards:
+                with torch.cuda.device(c.device):
+                    self._calibrate_card(c.pos)
+        self.calibration = self.cards[0].calibration
+        predicted = [c.calibration.get("predicted_peak_gb") for c in self.cards if c.calibration]
+        predicted = [p for p in predicted if p is not None]
+        st.update(force=True, kept_blocks=self.card_kept(0), kept_source=self.kept_source, calibration=self.calibration,
+                  vram_predicted_peak_gb=max(predicted) if predicted else None, cards=self.card_rows())
+
+    def _calibrate_card(self, pos: int) -> None:
+        """calibrate_kept for card `pos` (CUDA): its copy measured at data.max_tokens, the count chosen against this
+        card's capacity and verified on it."""
+        from rulzllm.model import calibrate
+
+        cfg, card = self.cfg, self.cards[pos]
+        copy = self.copy_on(pos)
+        card.verified = []
 
         def measure() -> tuple[int, dict]:
-            cal = calibrate(self.model, int(cfg.data.max_tokens), state=self.mem)
+            cal = calibrate(copy.model, int(cfg.data.max_tokens), state=copy.mem)
             free_cuda()
-            return plan_kept_blocks(cal, self.capacity(), verify=self._verify_kept)
+            return plan_kept_blocks(cal, self.capacity(pos), verify=lambda k: self._verify_kept(k, pos))
 
         def cleanup() -> None:
             self._clear_grads()
             free_cuda()
 
         kept, figures = guarded_calibration(measure, cleanup)
-        kept = set_kept_blocks(self.mem, kept)
+        self._settle_card_calibration(pos, kept, figures)
+
+    def _settle_card_calibration(self, pos: int, kept: int, figures: dict) -> None:
+        cfg, card = self.cfg, self.cards[pos]
+        kept = self.set_card_kept(pos, kept)
         figures["kept"] = kept
-        if self._verified:
-            figures["verified"] = list(self._verified)
+        if card.verified:
+            figures["verified"] = list(card.verified)
         if cfg.memory.vram_limit_gb is not None:
             figures["vram_limit_gb"] = float(cfg.memory.vram_limit_gb)
-        torch.cuda.reset_peak_memory_stats(dev)  # a calibration's peak is not a training step's
-        self.calibration = figures
-        st.update(force=True, kept_blocks=kept, kept_source=self.kept_source, calibration=figures,
-                  vram_predicted_peak_gb=figures.get("predicted_peak_gb"))
-        log.info("keep_blocks auto: %d of %d layers keep their activations at %d tokens (%s)", kept,
+        torch.cuda.reset_peak_memory_stats(card.device)  # a calibration's peak is not a training step's
+        card.calibration = figures
+        log.info("keep_blocks auto: %d of %d layers keep their activations at %d tokens%s (%s)", kept,
                  figures.get("candidates", 0), cfg.data.max_tokens,
+                 f" on {card.label()}" if len(self.cards) > 1 else "",
                  ", ".join(f"{k} {v}" for k, v in figures.items() if k not in ("kept", "candidates", "verified")))
 
-    def _verify_kept(self, k: int) -> bool | None:
-        """Two synthetic max_tokens steps back to back with `k` kept layers: passes with no out-of-memory error, no
-        allocator retries and a reserved peak that leaves the calibration reserve plus checkpointing.verify_margin
-        free (verify_fits)."""
-        from rulzllm.model import set_kept_blocks
-        from rulzllm.model.memory import synthetic_step
+    def _calibrate_split(self) -> None:
+        """calibrate_kept for a split model (CUDA): every card measured at once (memory.calibrate_cards: 1 and 3 kept
+        layers of each card's range, each card's own peak), each card's count chosen against its own capacity
+        (plan_kept_blocks), the predictions above the measured three verified together (checkpointing
+        .verify_kept_counts per card: a card that ran out steps down, the others keep their count). Out of memory
+        while measuring keeps 0 on every card."""
+        from rulzllm.common import checkpointing as ck
+        from rulzllm.model.memory import calibrate_cards
 
-        dev, n = self.device, int(self.cfg.data.max_tokens)
-        set_kept_blocks(self.mem, k)
-        torch.cuda.synchronize(dev)
+        cfg = self.cfg
+        for c in self.cards:
+            c.verified = []
+        plans: dict[int, tuple[int, dict]] = {}
+
+        def measure() -> tuple[int, dict]:
+            cals = calibrate_cards(self.model, int(cfg.data.max_tokens), self.devices, state=self.mem)
+            free_cuda()
+            for c in self.cards:
+                plans[c.pos] = plan_kept_blocks(cals[c.pos], self.capacity(c.pos))
+            predicted = {p: k for p, (k, _) in plans.items()}
+            measured = {p: min(ck.MEASURED_KEPT, int(f.get("candidates") or 0)) for p, (_, f) in plans.items()}
+            if any(predicted[p] > measured[p] for p in predicted):
+                final = ck.verify_kept_counts(predicted, measured, self._verify_split_round)
+                for p, k in final.items():
+                    kept, figures = plans[p]
+                    if k != kept:
+                        figures.update(kept=k, predicted_peak_gb=round(predicted_peak(cals[p], k) / GiB, 2))
+                    plans[p] = (k, figures)
+            return plans[0][0], plans[0][1]
+
+        def cleanup() -> None:
+            self._clear_grads()
+            free_cuda()
+
+        kept0, figures0 = guarded_calibration(measure, cleanup)
+        if not plans or figures0.get("reason", "").startswith("out of memory while measuring"):
+            plans = {c.pos: (0, dict(figures0)) for c in self.cards}  # (out of memory while measuring: 0 everywhere)
+        for c in self.cards:
+            kept, figures = plans[c.pos]
+            figures["layers"] = c.layers
+            self._settle_card_calibration(c.pos, kept, figures)
+
+    def _verify_split_round(self, counts: dict[int, int], searching: list[int]) -> dict[int, bool | None]:
+        """One verify round of a split model: every card at its count (`counts`), two synthetic max_tokens steps back
+        to back, each searching card judged by its own reserved peak, allocator retries and out-of-memory count
+        against its capacity less the calibration reserve (as verify_fits does for one card). An out-of-memory error
+        fails only a searching card that ran out (its allocator's count, else the card the message names); one on a
+        card already settled, or on no known card, leaves the searching cards undetermined
+        (rulzllm.multi.split.verify_round_outcomes)."""
+        from rulzllm.model.memory import oom_count, synthetic_step
+        from rulzllm.multi import split as msplit
+
+        n = int(self.cfg.data.max_tokens)
+        for p, k in counts.items():
+            self.set_card_kept(p, k)
+        caps, before = {}, {}
+        for c in self.cards:
+            torch.cuda.synchronize(c.device)
         free_cuda()
-        capacity = self.capacity()  # (vram_limit_gb included)
-        torch.cuda.reset_peak_memory_stats(dev)
-        before = torch.cuda.memory_stats(dev)
-        oom = False
+        for c in self.cards:
+            caps[c.pos] = self.capacity(c.pos)
+            torch.cuda.reset_peak_memory_stats(c.device)
+            before[c.pos] = (torch.cuda.memory_stats(c.device).get("num_alloc_retries", 0), oom_count(c.device))
+        oom, text = False, ""
         try:
             synthetic_step(self.model, self.mem, n, seed=0)
             synthetic_step(self.model, self.mem, n, seed=1)
         except Exception as e:  # noqa: BLE001  (only out of memory is an answer here)
             if not is_oom(e):
                 raise
+            oom, text = True, _first_line(e)
+        if self.mover is not None:
+            self.mover.clear()
+        stats = {}
+        for c in self.cards:
+            torch.cuda.synchronize(c.device)
+            retries = torch.cuda.memory_stats(c.device).get("num_alloc_retries", 0) - before[c.pos][0]
+            stats[c.pos] = (torch.cuda.max_memory_reserved(c.device), retries, caps[c.pos] - CALIBRATION_RESERVE,
+                            oom_count(c.device) - before[c.pos][1])
+        self._clear_grads()
+        free_cuda()
+        ran_out = None
+        if oom:
+            ran_out = [p for p in stats if stats[p][3] > 0] or msplit.cards_named(
+                text, [c.device.index for c in self.cards])
+            if not any(p in ran_out for p in searching):
+                log.info("keep_blocks auto: the verify round ran out of memory on %s, not on a card whose count is "
+                         "being searched: their counts are tried again (%s)", ", ".join(
+                             self.cards[p].label() for p in ran_out) or "a card not known", text)
+        out = msplit.verify_round_outcomes(searching, stats, ran_out)
+        for p in searching:
+            peak, retries, budget, ooms = stats[p]
+            self.cards[p].verified.append({"kept": int(counts[p]), "fits": out.get(p), "peak_reserved_gb":
+                                           round(peak / GiB, 2), "capacity_gb": round(caps[p] / GiB, 2),
+                                           "budget_gb": round(budget / GiB, 2), "oom": bool(ooms > 0),
+                                           "alloc_retries": int(retries)})
+            log.info("keep_blocks auto: verifying %d kept on %s: %s (peak reserved %.2f GiB, budget %.2f = capacity "
+                     "%.2f less the %.2f reserve%s)", counts[p], self.cards[p].label(),
+                     {True: "fits", False: "does not fit"}.get(out.get(p), "not known (the other card ran out)"),
+                     peak / GiB, budget / GiB, caps[p] / GiB, CALIBRATION_RESERVE / GiB,
+                     ", out of memory" if ooms > 0 else "")
+        return out
+
+    def _verify_kept(self, k: int, pos: int = 0) -> bool | None:
+        """Two synthetic max_tokens steps back to back with `k` kept layers on card `pos`: passes with no
+        out-of-memory error, no allocator retries and a reserved peak that leaves the calibration reserve plus
+        checkpointing.verify_margin free (verify_fits)."""
+        from rulzllm.model.memory import synthetic_step
+
+        card = self.cards[pos]
+        copy = self.copy_on(pos)
+        dev, n = card.device, int(self.cfg.data.max_tokens)
+        self.set_card_kept(pos, k)
+        torch.cuda.synchronize(dev)
+        free_cuda()
+        capacity = self.capacity(pos)  # (vram_limit_gb included)
+        torch.cuda.reset_peak_memory_stats(dev)
+        before = torch.cuda.memory_stats(dev)
+        oom = False
+        try:
+            synthetic_step(copy.model, copy.mem, n, seed=0)
+            synthetic_step(copy.model, copy.mem, n, seed=1)
+        except Exception as e:  # noqa: BLE001  (only out of memory is an answer here)
+            if not is_oom(e):
+                raise
             oom = True
         # (out of the except block: its traceback no longer holds the failed pass's tensors)
         torch.cuda.synchronize(dev)
-        if oom and self.mem.block_swap is not None:
-            self.mem.block_swap.reset()  # prefetched copies of the aborted pass are stale
+        if oom and copy.mem.block_swap is not None:
+            copy.mem.block_swap.reset()  # prefetched copies of the aborted pass are stale
         after = torch.cuda.memory_stats(dev)
         retries = after.get("num_alloc_retries", 0) - before.get("num_alloc_retries", 0)
         peak = torch.cuda.max_memory_reserved(dev)
         self._clear_grads()
         free_cuda()
         ok = verify_fits(oom, retries, peak, capacity)
-        self._verified.append({"kept": int(k), "fits": bool(ok), "peak_reserved_gb": round(peak / GiB, 2),
-                               "capacity_gb": round(capacity / GiB, 2),
-                               "budget_gb": round((capacity - CALIBRATION_RESERVE) / GiB, 2), "oom": oom,
-                               "alloc_retries": int(retries)})
-        log.info("keep_blocks auto: verifying %d kept: %s (peak reserved %.2f GiB, budget %.2f = capacity %.2f less "
-                 "the %.2f reserve%s)", k, "fits" if ok else "does not fit", peak / GiB,
-                 (capacity - CALIBRATION_RESERVE) / GiB, capacity / GiB, CALIBRATION_RESERVE / GiB,
-                 ", out of memory" if oom else "")
+        card.verified.append({"kept": int(k), "fits": bool(ok), "peak_reserved_gb": round(peak / GiB, 2),
+                              "capacity_gb": round(capacity / GiB, 2),
+                              "budget_gb": round((capacity - CALIBRATION_RESERVE) / GiB, 2), "oom": oom,
+                              "alloc_retries": int(retries)})
+        log.info("keep_blocks auto: verifying %d kept%s: %s (peak reserved %.2f GiB, budget %.2f = capacity %.2f "
+                 "less the %.2f reserve%s)", k, f" on {card.label()}" if len(self.cards) > 1 else "",
+                 "fits" if ok else "does not fit", peak / GiB, (capacity - CALIBRATION_RESERVE) / GiB,
+                 capacity / GiB, CALIBRATION_RESERVE / GiB, ", out of memory" if oom else "")
         return ok
 
     # ---- one step
     def _clear_grads(self) -> None:
-        if self.lora is not None:
-            for p in self.lora.parameters():
-                p.grad = None
+        loras = [c.lora for c in self.copies] if self.copies else [self.lora]
+        for lora in loras:
+            if lora is not None:
+                for p in lora.parameters():
+                    p.grad = None
+
+    def _reset_peaks(self) -> None:
+        for c in self.cards:
+            if c.device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(c.device)
+
+    def _card_peaks(self, pos: int) -> dict:
+        dev = self.cards[pos].device
+        if dev.type != "cuda":
+            return {}
+        return {"peak_allocated": int(torch.cuda.max_memory_allocated(dev)),
+                "peak_reserved": int(torch.cuda.max_memory_reserved(dev))}
+
+    def _oom_counts(self) -> list[int]:
+        """Each card's allocator out-of-memory count (rulzllm.model.memory.oom_count; 0 off CUDA)."""
+        from rulzllm.model.memory import oom_count
+
+        return [oom_count(c.device) for c in self.cards]
+
+    def _ran_out(self, e: BaseException, before: list[int]) -> list[int]:
+        """The card position(s) an out-of-memory error `e` is charged to: one card: [0]; the error's own `cards`
+        (CardsOutOfMemory); a split model: the cards whose allocator ran out since `before`, else the cards its text
+        names (rulzllm.multi.split.out_of_memory_cards); [] when that cannot be told."""
+        if len(self.cards) == 1:
+            return [0]
+        cards = getattr(e, "cards", None)
+        if cards:
+            return sorted(set(int(c) for c in cards))
+        if self.mode != "split":
+            return []
+        from rulzllm.multi import split as msplit
+
+        ordinals = [c.device.index if c.device.type == "cuda" else None for c in self.cards]
+        return msplit.out_of_memory_cards(e, before, self._oom_counts(), ordinals)
+
+    def _primary_oom(self, fn: Callable):
+        """fn() on the main thread, where the primary's gradients and optimizer live (two copies: adding the replica's
+        gradients, the clip): out of memory there is the primary's, CardsOutOfMemory([0]) (raised outside the except
+        block, the gradients cleared)."""
+        what = None
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001  (out of memory is the primary's; the rest raised)
+            if not is_oom(e):
+                raise
+            what = _first_line(e)
+        self._clear_grads()
+        raise CardsOutOfMemory([0], f"{self.cards[0].label()}: {what}")
 
     def train_step(self, samples) -> StepResult:
-        """One optimizer step on `samples` (see accumulate): forward/backward, clip, AdamW, schedule, zero grads."""
+        """One optimizer step on `samples` (see accumulate): forward/backward, clip, AdamW, schedule, zero grads. Two
+        copies: _train_step_copies. A split model runs here too (one copy over two cards: the DeviceMover moves the
+        tensors); each card's peaks go into StepResult.cards, the fullest card's into the top-level peaks."""
+        if len(self.copies) > 1:
+            return self._train_step_copies(samples)
         cfg, dev = self.cfg, self.device
         cuda = dev.type == "cuda"
         if cuda:
-            torch.cuda.reset_peak_memory_stats(dev)
+            self._reset_peaks()
         t0 = time.perf_counter()
         total, n = accumulate(self.model, self.info, samples, dev)
         params = self.lora.parameters()
         max_norm = float(cfg.train.max_grad_norm or 0)
-        norm = torch.nn.utils.clip_grad_norm_(params, max_norm if max_norm > 0 else float("inf"))
+        norm = torch.nn.utils.clip_grad_norm_(params, max_norm if max_norm > 0 else float("inf"))  # (any cards)
         grad_norm = float(norm)
         loss = float(total) / max(n, 1)
         if not (math.isfinite(grad_norm) and math.isfinite(loss)):
@@ -888,21 +1661,155 @@ class Trainer:
         self.optimizer.zero_grad(set_to_none=True)
         res = StepResult(loss=loss, n_trained=n, tokens=sum(len(s.input_ids) for s in samples),
                          seconds=time.perf_counter() - t0, lr=lr, grad_norm=grad_norm)
+        if len(self.cards) > 1:  # split: every card ran every sample (its layers of it), one after the other
+            res.cards = [{"samples": len(samples), "tokens": res.tokens, "seconds": res.seconds, "predicted": None,
+                          "waited": None, "alone": False, **self._card_peaks(c.pos)} for c in self.cards]
         if cuda:
-            res.peak_allocated = int(torch.cuda.max_memory_allocated(dev))
-            res.peak_reserved = int(torch.cuda.max_memory_reserved(dev))
+            peaks = [self._card_peaks(c.pos) for c in self.cards]
+            res.peak_allocated = max(p["peak_allocated"] for p in peaks)
+            res.peak_reserved = max(p["peak_reserved"] for p in peaks)
+        return res
+
+    # ---- one step on two copies
+    def _card_pass(self, pos: int, samples, n_step: int) -> dict:
+        """Card `pos`'s share of a step, in its worker thread: accumulate on its copy with the step-wide N. Its seconds
+        run from its first sample's start to its last sample's end (CUDA: synchronized on its card)."""
+        dev = self.cards[pos].device
+        cuda = dev.type == "cuda"
+        if cuda:
+            torch.cuda.synchronize(dev)
+        t0 = time.perf_counter()
+        total, _ = accumulate(self.copy_on(pos).model, self.info, samples, dev, n_step=n_step)
+        total = float(total)
+        if cuda:
+            torch.cuda.synchronize(dev)
+        return {"total": total, "seconds": time.perf_counter() - t0}
+
+    def _raise_failed(self, outcomes: list) -> None:
+        """After every card's job of a pass is done: nothing failed, or every copy's gradients go and the error
+        surfaces: another error as it is, out of memory as CardsOutOfMemory (the cards that ran out)."""
+        oom = [o for o in outcomes if o.oom is not None]
+        errors = [o.error for o in outcomes if o.error is not None]
+        if not oom and not errors:
+            return
+        self._clear_grads()
+        if errors:
+            raise errors[0]
+        raise CardsOutOfMemory([o.card for o in oom], "; ".join(f"{self.cards[o.card].label()}: {o.oom}"
+                                                                for o in oom))
+
+    def backward_copies(self, samples) -> tuple[float, int, list[dict]]:
+        """Forward and backward of one step's samples on the copies (M0 contract section 3): N over every sample,
+        counted before any forward; the samples shared by assign_by_tokens on the balancer's speeds (a card may get
+        none); each card runs its share with the step-wide N in its worker thread (CardPool, the serial-pass rule);
+        once both are done the replica's gradients are ADDED onto the primary's (out of memory there: the
+        primary's). Returns (sum of every card's summed losses, N, a row per card: samples, tokens, seconds,
+        predicted, waited, alone). A card's wait is the pass's wall time less its own seconds: with a pass run alone
+        by the serial-pass rule, the whole of the other card's pass."""
+        n_step = sum(int(s.n_trained) for s in samples)
+        lengths = [len(s.input_ids) for s in samples]
+        shares = tcopies.assign_by_tokens(lengths, self.balancer.speeds())
+        tile = int(self.cfg.memory.tile_mlp or 0)
+        jobs = []
+        for pos, idx in enumerate(shares):
+            mine = [samples[i] for i in idx]
+            if mine:
+                jobs.append(tcopies.CardJob(pos, functools.partial(self._card_pass, pos, mine, n_step),
+                                            tcopies.samples_keys(mine, tile)))
+        outcomes = self.pool.run("grad", jobs)
+        wall = self.pool.last_wall
+        self._raise_failed(outcomes)
+        self._primary_oom(lambda: tcopies.reduce_grads_sum(self.lora, [c.lora for c in self.copies[1:]]))
+        got = {o.card: o for o in outcomes}
+        tokens = [sum(lengths[i] for i in idx) for idx in shares]
+        predicted = self.balancer.predict(tokens)
+        rows = []
+        for pos, idx in enumerate(shares):
+            o = got.get(pos)
+            rows.append({"samples": len(idx), "tokens": tokens[pos], "seconds": o.result["seconds"] if o else 0.0,
+                         "predicted": predicted[pos] if idx else None, "alone": bool(o is not None and o.alone)})
+        wall = max(wall, max(r["seconds"] for r in rows))
+        for r in rows:
+            r["waited"] = max(0.0, wall - r["seconds"])
+        return sum(o.result["total"] for o in outcomes), n_step, rows
+
+    def _train_step_copies(self, samples) -> StepResult:
+        """train_step on two copies: backward_copies (the gradient of the whole step on the primary), then clip,
+        AdamW and the schedule on the primary, and its new factors copied to the replica. Out of memory on the main
+        thread before AdamW (adding the gradients, the clip) is the primary's."""
+        cfg = self.cfg
+        cuda = self.device.type == "cuda"
+        if cuda:
+            self._reset_peaks()
+        t0 = time.perf_counter()
+        total, n, rows = self.backward_copies(samples)
+        params = self.lora.parameters()
+        max_norm = float(cfg.train.max_grad_norm or 0)
+        norm = self._primary_oom(lambda: torch.nn.utils.clip_grad_norm_(params, max_norm if max_norm > 0
+                                                                        else float("inf")))
+        grad_norm = float(norm)
+        loss = float(total) / max(n, 1)
+        if not (math.isfinite(grad_norm) and math.isfinite(loss)):
+            self._clear_grads()
+            raise TrainError(f"step {self.step + 1}: loss {loss} / gradient norm {grad_norm} is not finite; nothing "
+                             f"was applied (the last checkpoint stands)")
+        lr = float(self.optimizer.param_groups[0]["lr"])
+        self.applying = True  # from here an out-of-memory error leaves the factors partly updated: no redo
+        self.optimizer.step()
+        self.scheduler.step()
+        self._sync_replicas()
+        self.applying = False
+        self.optimizer.zero_grad(set_to_none=True)
+        res = StepResult(loss=loss, n_trained=n, tokens=sum(len(s.input_ids) for s in samples),
+                         seconds=time.perf_counter() - t0, lr=lr, grad_norm=grad_norm, cards=rows)
+        if cuda:
+            for c, row in zip(self.cards, rows):
+                row["peak_allocated"] = int(torch.cuda.max_memory_allocated(c.device))
+                row["peak_reserved"] = int(torch.cuda.max_memory_reserved(c.device))
+            res.peak_allocated = max(r["peak_allocated"] for r in rows)
+            res.peak_reserved = max(r["peak_reserved"] for r in rows)
         return res
 
     def _free_after_oom(self) -> None:
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)  # activation offload's side-stream copies of the aborted step end
+        for c in self.cards:
+            if c.device.type == "cuda":
+                torch.cuda.synchronize(c.device)  # activation offload's side-stream copies of the aborted step end
+        if self.mover is not None:
+            self.mover.clear()  # the aborted forward's moved tensors go, the primary is the current device again
         self._clear_grads()
-        if self.mem is not None:
-            if self.mem.block_swap is not None:
-                self.mem.block_swap.reset()
-            if self.mem.offload is not None:
-                self.mem.offload.take_bytes()
+        mems = [c.mem for c in self.copies] if self.copies else [self.mem]
+        for mem in mems:
+            if mem is not None:
+                if mem.block_swap is not None:
+                    mem.block_swap.reset()
+                if mem.offload is not None:
+                    mem.offload.take_bytes()
         free_cuda()
+
+    def _shrink_after_oom(self, known: list[int]) -> tuple[list[int], list[int]]:
+        """After an out-of-memory error charged to the cards `known`: (the cards whose kept layers were halved, the
+        cards stuck with none to give up). Known cards: each halves; one of them with none kept is stuck (the run
+        stops even when another card still keeps some: that would not help it). Not known ([], a split model whose
+        allocator did not say): every card that still keeps some halves; stuck only when none does."""
+        if known:
+            stuck = [p for p in known if self.card_kept(p) <= 0]
+            if stuck:
+                return [], stuck
+            for p in known:
+                self.shrink_card(p)
+            return list(known), []
+        have = [c.pos for c in self.cards if self.card_kept(c.pos) > 0]
+        if not have:
+            return [], [c.pos for c in self.cards]
+        for p in have:
+            self.shrink_card(p)
+        return have, []
+
+    def _kept_text(self, cards: list[int]) -> str:
+        if len(self.cards) == 1:
+            return f"{self.card_kept(0)} layers keeping their activations"
+        return ", ".join(f"{self.card_kept(p)} layers keeping their activations on {self.cards[p].label()}"
+                         for p in cards)
 
     def step_with_retry(self, samples) -> StepResult:
         """train_step; out of GPU memory: free, shrink the kept layers and run the same step again from its start
@@ -913,48 +1820,71 @@ class Trainer:
 
         Every random generator's state is taken before the first attempt and put back before a retry, so the retry
         draws what the first attempt drew (dropout masks: the step is the same step); the checkpoint saved when
-        nothing is left to shrink records that state, the one the last completed step left."""
-        from rulzllm.model import shrink_kept_blocks
+        nothing is left to shrink records that state, the one the last completed step left.
 
+        Two cards: the error is charged to the card(s) that ran out (_ran_out: two copies' threads name them, the main
+        thread's work before AdamW is the primary's; a split model asks each card's allocator) and those halve their
+        kept layers (_shrink_after_oom). Two copies: both cards' threads are done before the error surfaces and both
+        copies' gradients go. A card that ran out with none kept stops the run, even when the other card still keeps
+        some; when the card is not known every card that keeps some gives up half."""
         snap = self._rng_snapshot = ckptio.rng_state()
+        retried = False
         while True:
             what = None
+            known: list[int] = []
             self.applying = False
+            before = self._oom_counts()
             try:
-                return self.train_step(samples)
+                res = self.train_step(samples)
+                res.retried = retried
+                return res
             except Exception as e:  # noqa: BLE001  (out of memory, in either form, is handled; the rest raised)
                 if not is_oom(e):
                     raise
                 what = _first_line(e)
+                known = self._ran_out(e, before)
                 if self.applying:
                     raise OutOfMemoryStop(f"Out of GPU memory in step {self.step + 1} while AdamW applied the update "
                                           f"({what}): the LoRA in memory is partly updated, so nothing was saved; the "
-                                          f"last checkpoint stands. {ADVICE}") from None
+                                          f"last checkpoint stands. {advice(self.mode)}") from None
             # out of the except block: the traceback no longer pins the failed step's tensors
             self._free_after_oom()
             ckptio.set_rng_state(snap)  # as before the failed attempt
-            if shrink_kept_blocks(self.mem):
-                log.warning("Out of GPU memory in step %d (%s): running it again with %d layers keeping their "
-                            "activations", self.step + 1, what, self.mem.kept)
-                self.status.update(force=True, kept_blocks=self.mem.kept)
+            shrunk, stuck = self._shrink_after_oom(known)
+            if shrunk:
+                log.warning("Out of GPU memory in step %d (%s): running it again with %s", self.step + 1, what,
+                            self._kept_text(shrunk))
+                self.status.update(force=True, kept_blocks=self.card_kept(0), cards=self.card_rows())
+                retried = True
                 continue
+            if len(self.cards) > 1:
+                what = f"{what}; {', '.join(self.cards[p].label() for p in stuck)} has no kept layer left to give up"
             # the checkpoint of the last completed step says the run stopped out of memory: a resume with keep_blocks
             # auto measures again instead of reusing a kept count that no longer fits (resume_kept)
             self.oom_stop = True
             saved = self.save(rng=snap) if self.step > 0 else None
             where = f" Saved the last completed step as {saved.name}." if saved is not None else ""
-            raise OutOfMemoryStop(f"Out of GPU memory in step {self.step + 1} with every layer already checkpointed "
-                                  f"({what}).{where} {ADVICE}")
+            err = OutOfMemoryStop(f"Out of GPU memory in step {self.step + 1} with every layer already checkpointed "
+                                  f"({what}).{where} {advice(self.mode)}")
+            err.cards = stuck
+            raise err
+
+    def _optimizer_standins(self, params) -> list[torch.Tensor]:
+        """AdamW's state as it is from step 2 on, for the fit check: two fp32 zero tensors per LoRA factor (the size
+        of exp_avg / exp_avg_sq), each on its factor's card."""
+        return [torch.zeros(p.shape, dtype=torch.float32, device=p.device) for p in params for _ in "mv"]
 
     def fit_step(self, sample) -> dict:
         """The fit check's step (fit_check): forward + backward of `sample` alone, with AdamW's state held as it is
-        from step 2 on (stand-ins: two fp32 zero tensors per LoRA factor, the size of exp_avg / exp_avg_sq), no
-        optimizer step, the gradients and stand-ins dropped afterwards. Out of GPU memory: the kept layers shrink and
-        the pass runs again, as a training step's retry does; with nothing left to shrink OutOfMemoryStop is raised.
-        Returns {seconds, tokens, n_trained, loss, shrinks, optimizer_state_bytes, peak_allocated, peak_reserved,
-        capacity} (the last three CUDA only, else None)."""
-        from rulzllm.model import shrink_kept_blocks
-
+        from step 2 on (_optimizer_standins), no optimizer step, the gradients and stand-ins dropped afterwards. Out
+        of GPU memory: the kept layers shrink (_shrink_after_oom: a split model's card that ran out, or every card
+        that keeps some when that is not known) and the pass runs again, as a training step's retry does; with
+        nothing left to shrink OutOfMemoryStop is raised (`cards`). Returns {seconds, tokens, n_trained, loss,
+        shrinks, optimizer_state_bytes, peak_allocated, peak_reserved, capacity} (the last three CUDA only, else None:
+        the fullest card's peaks and the smallest capacity), plus a split model's `cards`: per card {seconds,
+        peak_allocated, peak_reserved, capacity}. Two copies: _fit_step_copies."""
+        if len(self.copies) > 1:
+            return self._fit_step_copies(sample)
         dev = self.device
         cuda = dev.type == "cuda"
         params = self.lora.parameters()
@@ -962,49 +1892,168 @@ class Trainer:
         shrinks = 0
         while True:
             what = None
+            known: list[int] = []
             standin = None
+            before = self._oom_counts()
             try:
-                standin = [torch.zeros(p.shape, dtype=torch.float32, device=p.device) for p in params for _ in "mv"]
-                capacity = None
+                standin = self._optimizer_standins(params)
+                capacity: list[int | None] = [None] * len(self.cards)
                 if cuda:
-                    torch.cuda.synchronize(dev)
-                    capacity = self.capacity()
-                    torch.cuda.reset_peak_memory_stats(dev)
+                    for c in self.cards:
+                        torch.cuda.synchronize(c.device)
+                        capacity[c.pos] = self.capacity(c.pos)
+                    self._reset_peaks()
                 t0 = time.perf_counter()
                 total, n = accumulate(self.model, self.info, [sample], dev)
                 if cuda:
-                    torch.cuda.synchronize(dev)
+                    for c in self.cards:
+                        torch.cuda.synchronize(c.device)
                 seconds = time.perf_counter() - t0
+                rows = [{"seconds": seconds, "peak_allocated": None, "peak_reserved": None, "capacity": capacity[c.pos],
+                         **self._card_peaks(c.pos)} for c in self.cards]
                 out = {"seconds": seconds, "tokens": len(sample.input_ids), "n_trained": n,
                        "loss": float(total) / max(n, 1), "shrinks": shrinks, "optimizer_state_bytes": state_bytes,
-                       "peak_allocated": None, "peak_reserved": None, "capacity": capacity}
+                       "peak_allocated": None, "peak_reserved": None, "capacity": None}
                 if cuda:
-                    out.update(peak_allocated=int(torch.cuda.max_memory_allocated(dev)),
-                               peak_reserved=int(torch.cuda.max_memory_reserved(dev)))
+                    out.update(peak_allocated=max(r["peak_allocated"] for r in rows),
+                               peak_reserved=max(r["peak_reserved"] for r in rows),
+                               capacity=min(r["capacity"] for r in rows))
+                if len(self.cards) > 1:
+                    out["cards"] = rows
                 return out
             except Exception as e:  # noqa: BLE001  (out of memory, in either form, is handled; the rest raised)
                 if not is_oom(e):
                     raise
                 what = _first_line(e)
+                known = self._ran_out(e, before)
             finally:
-                standin = None
+                standin = None  # noqa: F841
                 self._clear_grads()
             # out of the except block: the traceback no longer pins the failed pass's tensors
             self._free_after_oom()
-            if shrink_kept_blocks(self.mem):
+            shrunk, stuck = self._shrink_after_oom(known)
+            if shrunk:
                 shrinks += 1
-                log.warning("Fit check: out of GPU memory (%s): running the pass again with %d layers keeping their "
-                            "activations", what, self.mem.kept)
+                log.warning("Fit check: out of GPU memory (%s): running the pass again with %s", what,
+                            self._kept_text(shrunk))
                 continue
-            raise OutOfMemoryStop(f"Out of GPU memory in the forward and backward of the longest sample with every "
-                                  f"layer already checkpointed ({what}). {ADVICE}")
+            which = f" on {', '.join(self.cards[p].label() for p in stuck)}" if len(self.cards) > 1 else ""
+            err = OutOfMemoryStop(f"Out of GPU memory in the forward and backward of the longest sample with every "
+                                  f"layer already checkpointed{which} ({what}). {advice(self.mode)}")
+            err.cards = stuck
+            raise err
+
+    def _fit_pass(self, pos: int, sample) -> dict:
+        """Card `pos`'s fit-check pass, in its worker thread: forward + backward of `sample` on its copy, timed and
+        with its card's peaks (CUDA)."""
+        dev = self.cards[pos].device
+        cuda = dev.type == "cuda"
+        if cuda:
+            torch.cuda.synchronize(dev)
+        t0 = time.perf_counter()
+        total, n = accumulate(self.copy_on(pos).model, self.info, [sample], dev)
+        total = float(total)
+        if cuda:
+            torch.cuda.synchronize(dev)
+        out = {"seconds": time.perf_counter() - t0, "total": total, "n": n, "peak_allocated": None,
+               "peak_reserved": None}
+        if cuda:
+            out.update(peak_allocated=int(torch.cuda.max_memory_allocated(dev)),
+                       peak_reserved=int(torch.cuda.max_memory_reserved(dev)))
+        return out
+
+    def _fit_step_copies(self, sample) -> dict:
+        """fit_step with two copies: the longest sample's forward + backward on every card at once, as training runs
+        them (pinned RAM and PCIe shared), with AdamW's stand-ins on the primary (the replica holds no optimizer
+        state). When a card's pass had to run alone (its kernels compiled: the serial-pass rule), the pass runs once
+        more with the cards together and that one is measured. Out of memory on a card: its kept layers shrink and the
+        pass runs again; a card that ran out with none kept raises OutOfMemoryStop (`cards`). Out of memory while
+        allocating AdamW's stand-ins is the primary's (they live there). Returns fit_step's fields (the fullest card's
+        peaks, the slowest card's seconds, the smallest capacity) plus `cards`: per card {seconds, peak_allocated,
+        peak_reserved, capacity}."""
+        cuda = self.device.type == "cuda"
+        params = self.lora.parameters()
+        state_bytes = 2 * sum(p.numel() * 4 for p in params)
+        keys = tcopies.samples_keys([sample], int(self.cfg.memory.tile_mlp or 0))
+        shrinks, warmed = 0, False
+        while True:
+            ran_out: list[int] = []
+            what = ""
+            standin = None
+            if warmed:
+                free_cuda()  # the measured pass starts from an emptied cache, as the one-card check's does
+            try:
+                try:
+                    standin = self._optimizer_standins(params)
+                except Exception as e:  # noqa: BLE001  (out of memory here is the primary's; the rest raised)
+                    if not is_oom(e):
+                        raise
+                    ran_out, what = [0], f"{self.cards[0].label()}: {_first_line(e)}"
+                if not ran_out:
+                    got = self._fit_copies_pass(sample, keys, shrinks, state_bytes, warmed, cuda)
+                    if got == "warmed":
+                        warmed = True
+                        continue
+                    if isinstance(got, dict):
+                        return got
+                    ran_out, what = got
+            finally:
+                standin = None  # noqa: F841
+                self._clear_grads()
+            self._free_after_oom()
+            shrunk, stuck = self._shrink_after_oom(ran_out)
+            if stuck:
+                which = ", ".join(self.cards[p].label() for p in stuck)
+                err = OutOfMemoryStop(f"Out of GPU memory in the forward and backward of the longest sample with "
+                                      f"every layer already checkpointed on {which} ({what}). {advice(self.mode)}")
+                err.cards = stuck
+                raise err
+            shrinks += 1
+            log.warning("Fit check: out of GPU memory (%s): running the pass again with %s", what,
+                        self._kept_text(shrunk))
+
+    def _fit_copies_pass(self, sample, keys, shrinks: int, state_bytes: int, warmed: bool, cuda: bool):
+        """One try of _fit_step_copies: its result (a dict), "warmed" (a card's pass ran alone, compiling: measure
+        again together), or (the cards that ran out, the text)."""
+        capacity: list[int | None] = [None] * len(self.cards)
+        if cuda:
+            for c in self.cards:
+                torch.cuda.synchronize(c.device)
+                capacity[c.pos] = self.capacity(c.pos)
+                torch.cuda.reset_peak_memory_stats(c.device)
+        jobs = [tcopies.CardJob(c.pos, functools.partial(self._fit_pass, c.pos, sample), keys) for c in self.cards]
+        outcomes = self.pool.run("grad", jobs)
+        errors = [o.error for o in outcomes if o.error is not None]
+        if errors:
+            raise errors[0]
+        ran_out = [o.card for o in outcomes if o.oom is not None]
+        what = "; ".join(f"{self.cards[o.card].label()}: {o.oom}" for o in outcomes if o.oom is not None)
+        if ran_out:
+            return ran_out, what
+        if any(o.alone for o in outcomes) and not warmed:
+            log.info("Fit check: the kernels compiled on the way; measuring a second pass with the cards together")
+            return "warmed"
+        rows = [{"seconds": o.result["seconds"], "peak_allocated": o.result["peak_allocated"],
+                 "peak_reserved": o.result["peak_reserved"], "capacity": capacity[o.card]}
+                for o in sorted(outcomes, key=lambda o: o.card)]
+        first = outcomes[0].result
+        peaks = [r["peak_allocated"] for r in rows if r["peak_allocated"] is not None]
+        rpeaks = [r["peak_reserved"] for r in rows if r["peak_reserved"] is not None]
+        caps = [r["capacity"] for r in rows if r["capacity"] is not None]
+        return {"seconds": max(r["seconds"] for r in rows), "tokens": len(sample.input_ids),
+                "n_trained": first["n"], "loss": first["total"] / max(first["n"], 1), "shrinks": shrinks,
+                "optimizer_state_bytes": state_bytes, "peak_allocated": max(peaks) if peaks else None,
+                "peak_reserved": max(rpeaks) if rpeaks else None, "capacity": min(caps) if caps else None,
+                "cards": rows}
 
     # ---- held-out loss
     @torch.no_grad()
     def evaluate(self) -> float | None:
         """Held-out loss: the sum of loss_sum over every held-out sample / their trained tokens; None without any.
-        Out of GPU memory (either form) skips this measurement: recorded in status.json `held_out_errors` ([step,
-        "out of memory"]) and the run's result, the memory freed as after a failed step; training goes on."""
+        Two copies: the samples shared over the cards by assign_by_tokens with the balancer's speeds, each card's
+        sums in its worker thread (no grad), added. Out of GPU memory (either form, on any card) skips this
+        measurement: recorded in status.json `held_out_errors` ([step, "out of memory"]) and the run's result, the
+        memory freed as after a failed step; training goes on."""
         from rulzllm.model import hidden_states, loss_sum
 
         held = self.build.held_out
@@ -1012,22 +2061,25 @@ class Trainer:
             return None
         st = self.status
         st.set_state("evaluating")
-        self.model.eval()
         total, n, t0 = 0.0, 0, time.perf_counter()
         failed = None
-        try:
-            for s in held:
-                ids = torch.tensor([s.input_ids], dtype=torch.long, device=self.device)
-                labels = torch.tensor([s.labels], dtype=torch.long, device=self.device)
-                part, k = loss_sum(self.model, self.info, hidden_states(self.model, ids, None), labels)
-                total += float(part)
-                n += k
-        except Exception as e:  # noqa: BLE001  (out of memory is recorded and skipped; the rest raised)
-            if not is_oom(e):
-                raise
-            failed = _first_line(e, 200)
-        finally:
-            self.model.train()
+        if len(self.copies) > 1:
+            total, n, failed = self._held_out_copies(held)
+        else:
+            self.model.eval()
+            try:
+                for s in held:
+                    ids = torch.tensor([s.input_ids], dtype=torch.long, device=self.device)
+                    labels = torch.tensor([s.labels], dtype=torch.long, device=self.device)
+                    part, k = loss_sum(self.model, self.info, hidden_states(self.model, ids, None), labels)
+                    total += float(part)
+                    n += k
+            except Exception as e:  # noqa: BLE001  (out of memory is recorded and skipped; the rest raised)
+                if not is_oom(e):
+                    raise
+                failed = _first_line(e, 200)
+            finally:
+                self.model.train()
         if failed is not None:  # (out of the except block: the traceback no longer pins the pass's tensors)
             self._free_after_oom()
             self.held_out_errors.append([self.step, "out of memory"])
@@ -1041,6 +2093,47 @@ class Trainer:
         st.set_state("training", held_out=list(self.held_out))
         return loss
 
+    def _held_out_pass(self, pos: int, samples) -> tuple[float, int]:
+        """Card `pos`'s held-out sums (in its worker thread, no grad): (sum of loss_sum, trained tokens)."""
+        from rulzllm.model import hidden_states, loss_sum
+
+        model, dev = self.copy_on(pos).model, self.cards[pos].device
+        total, n = 0.0, 0
+        for s in samples:
+            ids = torch.tensor([s.input_ids], dtype=torch.long, device=dev)
+            labels = torch.tensor([s.labels], dtype=torch.long, device=dev)
+            part, k = loss_sum(model, self.info, hidden_states(model, ids, None), labels)
+            total += float(part)
+            n += k
+        return total, n
+
+    def _held_out_copies(self, held) -> tuple[float, int, str | None]:
+        """evaluate()'s sums over the copies: (total, trained tokens, the out-of-memory text or None). Another error
+        is raised once every card is done."""
+        lengths = [len(s.input_ids) for s in held]
+        shares = tcopies.assign_by_tokens(lengths, self.balancer.speeds())
+        tile = int(self.cfg.memory.tile_mlp or 0)
+        jobs = []
+        for pos, idx in enumerate(shares):
+            mine = [held[i] for i in idx]
+            if mine:
+                jobs.append(tcopies.CardJob(pos, functools.partial(self._held_out_pass, pos, mine),
+                                            tcopies.samples_keys(mine, tile)))
+        for c in self.copies:
+            c.model.eval()
+        try:
+            outcomes = self.pool.run("nograd", jobs)
+        finally:
+            for c in self.copies:
+                c.model.train()
+        errors = [o.error for o in outcomes if o.error is not None]
+        if errors:
+            raise errors[0]
+        oom = [f"{self.cards[o.card].label()}: {o.oom}" for o in outcomes if o.oom is not None]
+        if oom:
+            return 0.0, 0, "; ".join(oom)[:200]
+        return sum(o.result[0] for o in outcomes), sum(o.result[1] for o in outcomes), None
+
     # ---- checkpoints
     def _checkpoint_list(self) -> list[str]:
         return [rel_path(self.job, ckptio.step_dir(self.job, s)) for s in ckptio.list_steps(self.job)]
@@ -1049,7 +2142,7 @@ class Trainer:
         e, i = self.last_pos if self.last_pos is not None else (0, -1)
         return {
             "epoch": e, "index": i, "steps_in_epoch": len(self.plan(e)), "epoch_progress": self.epoch_progress(),
-            "total_steps": self.total, "kept_blocks": int(self.mem.kept) if self.mem is not None else 0,
+            "total_steps": self.total, "kept_blocks": self.card_kept(0) if self.mem is not None else 0,
             "keep_blocks": self.cfg.memory.keep_blocks, "kept_source": self.kept_source,
             "calibration": self.calibration, "vram_limit": self.vram_limit,
             "data_fingerprint": self.build.fingerprint, "training_hash": rcfg.training_hash(self.cfg),
@@ -1060,7 +2153,7 @@ class Trainer:
             "lr": float(self.optimizer.param_groups[0]["lr"]) if self.optimizer is not None else None,
             "tokens_seen": self.tokens_seen, "trained_tokens": self.trained_tokens, "versions": versions(),
             "device": str(self.device), "dtype": str(self.dtype).replace("torch.", ""),
-            "loss_head": getattr(self.mem, "loss_head", None),
+            "loss_head": getattr(self.mem, "loss_head", None), "gpus": self.gpus_record(),
         }
 
     def save(self, rng: dict | None = None) -> Path:
@@ -1096,7 +2189,7 @@ class Trainer:
         cfg, st = self.cfg, self.status
         eval_every, save_every = int(cfg.train.eval_every or 0), int(cfg.train.save_every or 0)
         cuda = self.device.type == "cuda"
-        st.set_state("training", kept_blocks=self.mem.kept, kept_source=self.kept_source)
+        st.set_state("training", kept_blocks=self.card_kept(0), kept_source=self.kept_source)
         while self.step < self.total:
             epoch, index = self.pos
             idx = self.plan(epoch)[index]
@@ -1110,7 +2203,7 @@ class Trainer:
             tps = res.tokens / res.seconds if res.seconds > 0 else None
             fields = {"epoch": self.epoch_progress(), "tokens_per_s": round(tps, 1) if tps else None,
                       "step_seconds": round(res.seconds, 3), "grad_norm": res.grad_norm, "n_trained": res.n_trained,
-                      "step_tokens": res.tokens, "loss_head": self.mem.loss_head, "kept_blocks": self.mem.kept,
+                      "step_tokens": res.tokens, "loss_head": self.mem.loss_head, "kept_blocks": self.card_kept(0),
                       "tokens_seen": self.tokens_seen, "trained_tokens": self.trained_tokens}
             if cuda:
                 self.peak_allocated = max(self.peak_allocated, res.peak_allocated or 0)
@@ -1119,13 +2212,15 @@ class Trainer:
                               vram_step_reserved_gb=round((res.peak_reserved or 0) / GiB, 2),
                               vram_peak_gb=round(self.peak_allocated / GiB, 2),
                               vram_peak_reserved_gb=round(self.peak_reserved / GiB, 2))
+            rows = self._record_cards(res, samples, cuda)
+            fields.update(cards=self.card_rows(), **self.balance_status())
             st.data.update(fields)
             st.step(self.step, res.loss, res.lr)
-            log.info("step %d/%d  epoch %.2f  loss %.4f  lr %.3e  grad %.3f  %d tok (%d trained)  %.1f tok/s%s",
+            log.info("step %d/%d  epoch %.2f  loss %.4f  lr %.3e  grad %.3f  %d tok (%d trained)  %.1f tok/s%s%s",
                      self.step, self.total, fields["epoch"], res.loss, res.lr, res.grad_norm or 0.0, res.tokens,
                      res.n_trained, tps or 0.0,
                      f"  peak {fields['vram_step_gb']:.2f} GiB (reserved {fields['vram_step_reserved_gb']:.2f})"
-                     if cuda else "")
+                     if cuda else "", self._cards_log(rows))
             if self.on_step is not None:
                 self.on_step(self, self.step)
             final = self.step >= self.total
@@ -1142,10 +2237,62 @@ class Trainer:
                     return "stopped"
         return "done"
 
+    def _record_cards(self, res: StepResult, samples, cuda: bool) -> list[dict]:
+        """After a step: each card's share of it (Card.last, the status rows), its run peaks, and the balancer's
+        timings (two copies). Not timed: the first step this process runs, a step that ran again after running out
+        of memory, a card with nothing to do, and every card of a step in which any card's pass ran alone by the
+        serial-pass rule (the alone pass's time includes compiling, and the other card's pass then ran without the
+        contention for PCIe and pinned RAM a shared pass has). The balancer then recomputes when due."""
+        rows = res.cards or [{"samples": len(samples), "tokens": res.tokens, "seconds": res.seconds,
+                              "predicted": None, "waited": None, "alone": False,
+                              "peak_allocated": res.peak_allocated, "peak_reserved": res.peak_reserved}]
+        for c, row in zip(self.cards, rows):
+            c.last = dict(row)
+            if cuda:
+                c.peak_allocated = max(c.peak_allocated, row.get("peak_allocated") or 0)
+                c.peak_reserved = max(c.peak_reserved, row.get("peak_reserved") or 0)
+        if self.balancer is not None:
+            if self.steps_run > 0 and not res.retried and not any(r["alone"] for r in rows):
+                for c, row in zip(self.cards, rows):
+                    if row["samples"]:
+                        self.balancer.observe(c.pos, row["tokens"], row["seconds"])
+            if self.balancer.update(self.step):
+                sp, shares = self.balancer.speeds(), self.balancer.shares()
+                log.info("Balance at step %d: %s", self.step, ", ".join(
+                    f"{c.label()} {sp[c.pos]:.0f} tok/s ({shares[c.pos]:.0%} of the tokens)" for c in self.cards))
+        self.steps_run += 1
+        return rows
+
+    def _cards_log(self, rows: list[dict]) -> str:
+        """The step log line's per-card part (two cards): samples, tokens, seconds, predicted seconds, wait; a split
+        model: each card's layers and peak."""
+        if len(self.cards) < 2:
+            return ""
+        parts = []
+        if self.mode == "split":
+            for c, r in zip(self.cards, rows):
+                peak = f" peak {r['peak_reserved'] / GiB:.2f} GiB reserved" if r.get("peak_reserved") else ""
+                parts.append(f"{c.label()} layers {c.layers}{peak}")
+            return "  | " + "; ".join(parts)
+        for c, r in zip(self.cards, rows):
+            pred = f" (predicted {r['predicted']:.1f})" if r.get("predicted") is not None else ""
+            alone = ", alone" if r.get("alone") else ""
+            parts.append(f"{c.label()} {r['samples']} samples {r['tokens']} tok {r['seconds']:.2f} s{pred}, waited "
+                         f"{r['waited']:.2f} s{alone}")
+        return "  | " + "; ".join(parts)
+
     # ---- export
     def release_model(self) -> None:
-        """Drop the model, LoRA and optimizer (the export reads the checkpoint; the logits check needs the RAM)."""
+        """Drop the model, LoRA and optimizer (the export reads the checkpoint; the logits check needs the RAM), and
+        the cards' worker threads (a split model: the DeviceMover's hooks)."""
+        if self.mover is not None:
+            self.mover.remove()
+            self.mover = None
         self.model = self.lora = self.mem = self.optimizer = self.scheduler = None
+        self.copies = []
+        if self.pool is not None:
+            self.pool.close()
+            self.pool = None
         free_cuda()
 
     def export_base_path(self) -> Path | None:
@@ -1227,7 +2374,7 @@ class Trainer:
         return {"state": "stopped", "step": self.step, "total_steps": self.total, "losses": list(self.losses),
                 "held_out": list(self.held_out),
                 "checkpoint": str(ckptio.step_dir(self.job, self.step)) if self.resumed_from is not None else None,
-                "exports": {}, "kept_blocks": getattr(self.mem, "kept", None), "loss_head": None,
+                "exports": {}, "kept_blocks": self.card_kept_or_none(0), "loss_head": None,
                 "resumed_from": self.resumed_from, "job_dir": str(self.job), "stop_reason": note}
 
     def run(self, *, build=None, resume_ckpt: Path | None = None) -> dict:
@@ -1265,7 +2412,7 @@ class Trainer:
                 state = self.train()
                 if state == "stopped":
                     self.status.update(stop_reason=f"{self.stop_reason} after step {self.step}")
-            loss_head, kept = getattr(self.mem, "loss_head", None), self.mem.kept
+            loss_head, kept = getattr(self.mem, "loss_head", None), self.card_kept(0)
             self.phase = "exporting"
             asked_before = self.ctrl_c.requested  # (during the last step: the run had nothing left but the export)
             exports = self.export()
@@ -1304,7 +2451,8 @@ def _known_errors() -> tuple[type[BaseException], ...]:
     from rulzllm.data import DataError
     from rulzllm.model import LoadError, PreparedBaseError
 
-    return (TrainError, rcfg.ConfigError, DataError, LoadError, PreparedBaseError, ckptio.CheckpointError)
+    return (TrainError, rcfg.ConfigError, DataError, LoadError, PreparedBaseError, ckptio.CheckpointError,
+            tcopies.CardStartError)
 
 
 def _resume_point(job: Path, cfg) -> tuple[Path, dict]:
@@ -1404,17 +2552,21 @@ def check_resume_data(ckpt: Path, state: dict, build) -> None:
 
 
 def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device | None = None,
-        dtype: torch.dtype | None = None, min_dim: int | None = None, on_step: Callable | None = None) -> dict:
+        dtype: torch.dtype | None = None, min_dim: int | None = None, on_step: Callable | None = None,
+        devices: list | None = None) -> dict:
     """Train `cfg` (a RunConfig) in `job_dir` (default cfg.output_dir). Returns the run's result (state done or
     stopped, steps, losses, held-out losses, exports); raises TrainError (state failed in status.json) otherwise.
 
-    `dtype` defaults to bf16 on CUDA and fp32 on the CPU (CPU runs are tests: fp32 makes a resume bit-identical);
-    `min_dim` (the smallest Linear side that is quantized) and `on_step(trainer, step)` (called after every optimizer
-    step) are for tests."""
+    The cards: resolve_devices (gpus.devices; `device` = --device, one card only). `dtype` defaults to bf16 on CUDA
+    and fp32 on the CPU (CPU runs are tests: fp32 makes a resume bit-identical); `devices` (a device list replacing
+    gpus.devices, e.g. ["cpu", "cpu"]), `min_dim` (the smallest Linear side that is quantized) and
+    `on_step(trainer, step)` (called after every optimizer step) are for tests."""
     job = Path(job_dir or cfg.output_dir)
-    dev = device if isinstance(device, torch.device) else resolve_device(device)
-    dtype = dtype or (torch.bfloat16 if dev.type == "cuda" else torch.float32)
     # refusals first: a refused run leaves the job dir as it was
+    check_gpus_mode(cfg)
+    devs = resolve_devices(cfg, device, devices)
+    dev = devs[0]
+    dtype = dtype or (torch.bfloat16 if dev.type == "cuda" else torch.float32)
     ckpt, state, build, base, model_cfg, src = None, None, None, None, None, None
     if resume:
         ckpt, state = _resume_point(job, cfg)
@@ -1438,12 +2590,16 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
         store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
         status = StatusWriter(job, cfg.name, 0)
         log.info("RulZ LLM Trainer %s: %s run %s in %s on %s", __version__, "resuming" if resume else "starting",
-                 cfg.name, job, dev)
+                 cfg.name, job, dev if len(devs) == 1 else
+                 f"{' + '.join(str(d) for d in devs)} ({cfg.gpus.mode.replace('_', ' ')})")
+        warning = rcfg.two_copies_warning(cfg)
+        if warning:
+            log.warning("%s", warning)
         pin = getattr(cfg.model, "revision", None)
         if resume and src is not None and src.is_hub and pin != src.revision:
             log.info("Resuming on commit %s of %s, the one this run trained on (%s is not looked up again)",
                      src.revision, src.repo_id, f"model.revision {pin}" if pin else "the main branch")
-        trainer = Trainer(cfg, job, status=status, device=dev, dtype=dtype, min_dim=min_dim, on_step=on_step,
+        trainer = Trainer(cfg, job, status=status, devices=devs, dtype=dtype, min_dim=min_dim, on_step=on_step,
                           base=base, model_cfg=model_cfg, source=src)  # (a fresh run resolves in prepare_data)
         try:
             return trainer.run(build=build, resume_ckpt=ckpt)
@@ -1462,14 +2618,20 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
             if status.data["state"] not in FINAL_STATES:
                 status.finish("failed", f"{type(e).__name__}: {e}")
             raise
+        finally:
+            if trainer.pool is not None:  # (a failed run: the export did not release the cards' threads)
+                trainer.pool.close()
+                trainer.pool = None
     finally:
         _detach_log(handler)
 
 
 def check(config_path, job_dir=None) -> dict:
     """What `--check` prints: {"ok": True, name, model, job_dir, steps, steps_per_epoch, epochs, max_steps,
-    tokens_per_step, training_hash, data (the summary)} or {"ok": False, "error"}. Reads the tokenizer only: no
-    weights, no status file; the job dir's data cache is read when valid, nothing is written."""
+    tokens_per_step, training_hash, warnings, data (the summary)} or {"ok": False, "error"}. `warnings`: what the
+    config allows but should not be left as it is (config.two_copies_warning: Two copies with steps of one sample).
+    Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
+    written."""
     from rulzllm.data import DataError, step_plan
     from rulzllm.model.load import LoadError
 
@@ -1479,9 +2641,11 @@ def check(config_path, job_dir=None) -> dict:
         summ = prepare.summary(build)
         if build.report.get("cache"):
             summ["cache"] = build.report["cache"]
+        warning = rcfg.two_copies_warning(cfg)
         out = {"ok": True, "name": cfg.name, "model": cfg.model.path, "base_format": cfg.model.base_format,
                "job_dir": str(job_dir or cfg.output_dir), "epochs": cfg.train.epochs, "max_steps": cfg.train.max_steps,
-               "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg)}
+               "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg),
+               "warnings": [warning] if warning else []}
         if not build.train:
             return {**out, "ok": False, "error": "no training samples: every sample was refused or held out",
                     "steps": 0, "data": summ}
@@ -1536,24 +2700,51 @@ def _gb(n) -> float | None:
     return None if n is None else round(float(n) / GiB, 3)
 
 
+FIT_CARD_KEYS = ("device", "index", "name", "fits", "free_gb", "card_gb", "capacity_gb", "kept_blocks", "peak_gb",
+                 "peak_reserved_gb", "headroom_gb", "seconds_per_step", "tokens_per_s", "layers")
+# fit.json's top-level card figures, taken from the worst card's row (row key -> top-level key)
+FIT_TOP_FROM_CARD = {"device": "device", "index": "index", "name": "card", "free_gb": "free_gb", "card_gb": "card_gb",
+                     "capacity_gb": "capacity_gb", "kept_blocks": "kept_blocks", "peak_gb": "peak_gb",
+                     "peak_reserved_gb": "peak_reserved_gb", "headroom_gb": "headroom_gb",
+                     "seconds_per_step": "seconds_per_step", "tokens_per_s": "tokens_per_s"}
+
+
+def worst_card(rows: list[dict]) -> dict:
+    """The card fit.json's top level shows: one that does not fit, else the one with the least headroom, else (no GPU
+    figures) the slowest."""
+    def key(r):
+        head = r.get("headroom_gb")
+        return (r.get("fits") is not False, head if head is not None else float("inf"),
+                -(r.get("seconds_per_step") or 0.0))
+    return min(rows, key=key)
+
+
 def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dtype: torch.dtype | None = None,
-              min_dim: int | None = None) -> dict:
+              min_dim: int | None = None, devices: list | None = None) -> dict:
     """`--fit-check` (module docstring): the run's path up to step 1, then one forward + backward of the longest
     training sample (Trainer.fit_step). Returns {fits, card, device, free_gb, vram_limit_gb, capacity_gb, kept_blocks,
     peak_gb, peak_reserved_gb, seconds_per_step, tokens, sample_id, base_format, max_tokens, advice} plus: ok,
     oom ({phase, error} or None), kept_source, calibration, oom_retries, optimizer_state_gb, headroom_gb,
     tokens_per_s, n_trained, loss_head, card_gb, data_cache, train_samples, model, revision, commit (a hub repo's
-    commit the check resolved once and used for the tokenizer and the weights), seconds, note.
+    commit the check resolved once and used for the tokenizer and the weights), seconds, note, mode (gpus.mode),
+    index (the card's nvidia-smi number), assignment (split: the card position of every layer) and cards: one row per
+    card {device, index, name, fits, free_gb, card_gb, capacity_gb, kept_blocks, peak_gb, peak_reserved_gb,
+    headroom_gb, seconds_per_step, tokens_per_s, layers (split: "0-21")}.
 
     fits: the pass ran without running out of GPU memory (the kept layers may have shrunk on the way, as a training
-    step would). Out of memory anywhere (placing the model, the calibration, the pass) with nothing left to shrink:
-    fits false and `advice`, the training run's. GiB figures; the GPU ones are None on the CPU. peak_gb /
-    peak_reserved_gb are torch's peaks of the pass (AdamW's state included); free_gb is the card's free memory before
-    the model loaded; capacity_gb what this process may hold for the pass (free + its own cache, at most the card and
-    vram_limit_gb). Nothing is written into the job dir (the data cache is only read) and every random generator is
-    put back as it was. Errors other than out of memory are raised."""
+    step would); with two cards, on every card. Out of memory anywhere (placing the model, the calibration, the pass)
+    with nothing left to shrink: fits false and `advice`, the training run's (a card's row: false when it ran out,
+    null when that is not known; out of memory while a card's model copy was set up is that card's). GiB figures;
+    the GPU ones are None on the CPU. peak_gb / peak_reserved_gb are torch's peaks of the pass (AdamW's state
+    included); free_gb is the card's free memory before the model loaded; capacity_gb what this process may hold for
+    the pass (free + its own cache, at most the card and vram_limit_gb).
+    With two cards the top-level card figures are the worst card's (worst_card), so 0.1.0 readers keep working.
+    Nothing is written into the job dir (the data cache is only read) and every random generator is put back as it
+    was. Errors other than out of memory are raised. The cards: resolve_devices (`devices` for tests)."""
     job = Path(job_dir or cfg.output_dir)
-    dev = device if isinstance(device, torch.device) else resolve_device(device)
+    check_gpus_mode(cfg)
+    devs = resolve_devices(cfg, device, devices)
+    dev = devs[0]
     cuda = dev.type == "cuda"
     dtype = dtype or (torch.bfloat16 if cuda else torch.float32)
     out = {"ok": True, "fits": None, "card": None, "device": str(dev), "free_gb": None,
@@ -1563,13 +2754,22 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
            "oom": None, "kept_source": None, "calibration": None, "oom_retries": 0, "optimizer_state_gb": None,
            "headroom_gb": None, "tokens_per_s": None, "n_trained": None, "loss_head": None, "card_gb": None,
            "data_cache": None, "train_samples": None, "model": cfg.model.path,
-           "revision": getattr(cfg.model, "revision", None), "commit": None, "seconds": None, "note": FIT_NOTE}
+           "revision": getattr(cfg.model, "revision", None), "commit": None, "seconds": None, "note": FIT_NOTE,
+           "mode": cfg.gpus.mode, "index": None, "cards": []}
+    if cfg.gpus.mode == "split":
+        out["assignment"] = None
+    facts = [{"device": str(d), "index": nvidia_index(d.index) if d.type == "cuda" else None, "name": None,
+              "free": None, "total": None} for d in devs]
+    out["index"] = facts[0]["index"]
     if cuda:
-        free, total = torch.cuda.mem_get_info(dev)
-        out.update(card=torch.cuda.get_device_name(dev), free_gb=_gb(free), card_gb=_gb(total))
+        for f, d in zip(facts, devs):
+            free, total = torch.cuda.mem_get_info(d)
+            f.update(name=torch.cuda.get_device_name(d), free=int(free), total=int(total))
+        out.update(card=facts[0]["name"], free_gb=_gb(facts[0]["free"]), card_gb=_gb(facts[0]["total"]))
     rng = ckptio.rng_state()  # (load_model seeds every generator; they are put back at the end)
     t_start = time.perf_counter()
     trainer = None
+    res, stuck, kept_cards, layers = None, None, [None] * len(devs), [None] * len(devs)
     phase = "preparing the data"
     try:
         model_cfg, src = resolve_model(cfg.model)  # once: the tokenizer and the weights are of one commit
@@ -1577,7 +2777,7 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
             out["commit"] = src.revision
         build = build_data(cfg, job, write=False, src=src)
         out["data_cache"] = build.report.get("cache")
-        trainer = Trainer(cfg, job, status=_QuietStatus(), device=dev, dtype=dtype, min_dim=min_dim,
+        trainer = Trainer(cfg, job, status=_QuietStatus(), devices=devs, dtype=dtype, min_dim=min_dim,
                           base={"skipped": "fit check"},  # (no sha256 of the weights: nothing is saved)
                           model_cfg=model_cfg, source=src)
         trainer.prepare_data(build)
@@ -1591,7 +2791,7 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
         out.update(kept_source=trainer.kept_source, calibration=trainer.calibration)
         phase = "the forward and backward"
         res = trainer.fit_step(longest)
-        out.update(fits=True, kept_blocks=trainer.mem.kept, oom_retries=res["shrinks"],
+        out.update(fits=True, kept_blocks=trainer.card_kept(0), oom_retries=res["shrinks"],
                    seconds_per_step=round(res["seconds"], 3), n_trained=res["n_trained"],
                    tokens_per_s=round(res["tokens"] / res["seconds"], 1) if res["seconds"] > 0 else None,
                    optimizer_state_gb=_gb(res["optimizer_state_bytes"]), loss_head=trainer.mem.loss_head,
@@ -1600,19 +2800,25 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
         if res["capacity"] is not None and res["peak_reserved"] is not None:
             out["headroom_gb"] = _gb(res["capacity"] - res["peak_reserved"])
     except OutOfMemoryStop as e:
-        out.update(fits=False, advice=ADVICE, oom={"phase": phase, "error": _first_line(e)})
+        stuck = e.cards
+        out.update(fits=False, advice=advice(cfg.gpus.mode), oom={"phase": phase, "error": _first_line(e)})
     except Exception as e:  # noqa: BLE001  (out of memory anywhere is an answer; the rest is raised)
         if not is_oom(e):
             raise
-        out.update(fits=False, advice=ADVICE, oom={"phase": phase, "error": _first_line(e)})
+        stuck = list(getattr(e, "cards", None) or []) or None  # (CardsOutOfMemory: the card a model copy ran out on)
+        out.update(fits=False, advice=advice(cfg.gpus.mode), oom={"phase": phase, "error": _first_line(e)})
     finally:
-        if trainer is not None:
+        if trainer is not None:  # (safe whatever failed: a card may have no model copy yet)
             if trainer.mem is not None and out["kept_blocks"] is None:
-                out["kept_blocks"] = trainer.mem.kept
+                out["kept_blocks"] = trainer.card_kept_or_none(0)
             if out["kept_source"] is None and trainer.mem is not None:
                 out["kept_source"] = trainer.kept_source
             if out["optimizer_state_gb"] is None and trainer.lora is not None:
                 out["optimizer_state_gb"] = _gb(2 * sum(p.numel() * 4 for p in trainer.lora.parameters()))
+            kept_cards = [trainer.card_kept_or_none(c.pos) for c in trainer.cards]
+            layers = [c.layers for c in trainer.cards]
+            if "assignment" in out:
+                out["assignment"] = trainer.assignment
             trainer.release_model()
             trainer.build = None
         free_cuda()
@@ -1625,10 +2831,59 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
                                                     cfg.memory.vram_limit_gb))
         except Exception:  # noqa: BLE001
             pass
+    out["cards"] = _fit_rows(out, facts, res, kept_cards, stuck, cfg, devs if trainer is not None else None,
+                             layers)
+    if len(out["cards"]) > 1:
+        worst = worst_card(out["cards"])
+        out.update({top: worst[k] for k, top in FIT_TOP_FROM_CARD.items()})
     log.info("Fit check: %s (%s)", "fits" if out["fits"] else "does NOT fit",
              ", ".join(f"{k} {out[k]}" for k in ("kept_blocks", "peak_gb", "peak_reserved_gb", "capacity_gb",
                                                   "seconds_per_step", "tokens") if out[k] is not None))
+    for row in out["cards"] if len(out["cards"]) > 1 else []:
+        log.info("Fit check on %s: %s (%s)", row["device"], {True: "fits", False: "does NOT fit"}.get(
+            row["fits"], "not known"), ", ".join(f"{k} {row[k]}" for k in ("kept_blocks", "peak_gb", "headroom_gb",
+                                                                          "seconds_per_step") if row[k] is not None))
     return out
+
+
+def _fit_rows(out: dict, facts: list[dict], res: dict | None, kept: list, stuck: list | None, cfg,
+              devs: list | None, layers: list | None = None) -> list[dict]:
+    """fit.json `cards`: one row per card (FIT_CARD_KEYS). One card: the top-level figures. Two cards: each card's
+    pass (fit_step's `cards`), fits per card (all true when the check fit; false for a card that ran out with nothing
+    left to give up; null when not known); on CUDA a card without a pass gets the capacity it could have held; a
+    split model's layer range per card."""
+    layers = layers or [None] * len(facts)
+    if len(facts) == 1:
+        return [{"device": out["device"], "index": facts[0]["index"], "name": out["card"], "fits": out["fits"],
+                 "free_gb": out["free_gb"],
+                 "card_gb": out["card_gb"], "capacity_gb": out["capacity_gb"], "kept_blocks": out["kept_blocks"],
+                 "peak_gb": out["peak_gb"], "peak_reserved_gb": out["peak_reserved_gb"],
+                 "headroom_gb": out["headroom_gb"], "seconds_per_step": out["seconds_per_step"],
+                 "tokens_per_s": out["tokens_per_s"], "layers": None}]
+    per = (res or {}).get("cards") or [{} for _ in facts]
+    rows = []
+    for k, f in enumerate(facts):
+        r = per[k] if k < len(per) else {}
+        cap, peak_r, secs = r.get("capacity"), r.get("peak_reserved"), r.get("seconds")
+        if cap is None and devs is not None and devs[k].type == "cuda":
+            try:  # no pass on this card: what it could have held
+                free, total = torch.cuda.mem_get_info(devs[k])
+                cap = capacity_bytes(free, torch.cuda.memory_reserved(devs[k]), total, cfg.memory.vram_limit_gb)
+            except Exception:  # noqa: BLE001
+                cap = None
+        if out["fits"] is True:
+            fits = True
+        else:
+            fits = False if stuck and k in stuck else None
+        rows.append({"device": f["device"], "index": f["index"], "name": f["name"], "fits": fits,
+                     "free_gb": _gb(f["free"]),
+                     "card_gb": _gb(f["total"]), "capacity_gb": _gb(cap), "kept_blocks": kept[k],
+                     "peak_gb": _gb(r.get("peak_allocated")), "peak_reserved_gb": _gb(peak_r),
+                     "headroom_gb": _gb(cap - peak_r) if cap is not None and peak_r is not None else None,
+                     "seconds_per_step": round(secs, 3) if secs else None,
+                     "tokens_per_s": round(out["tokens"] / secs, 1) if secs and out["tokens"] else None,
+                     "layers": layers[k] if k < len(layers) else None})
+    return rows
 
 
 def _write_json(path: Path | None, data: dict) -> None:
@@ -1677,7 +2932,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fit-check", action="store_true", help="load the model and run one forward + backward of the "
                                                              "longest sample, write the fit JSON, train nothing")
     ap.add_argument("--out", type=Path, default=None, help="--fit-check: write the JSON to this file too")
-    ap.add_argument("--device", default=None, help="cuda:N (default cuda:0 when available, else cpu)")
+    ap.add_argument("--device", default=None, help="gpus.mode one: the card, cuda:N (default gpus.devices[0]; the CPU "
+                                                    "without CUDA); refused with two cards (set gpus.devices)")
     a = ap.parse_args(argv)
     if a.check:
         answer = check(a.config, a.job_dir)

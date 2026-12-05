@@ -15,6 +15,10 @@
   snapshot, and from_pretrained reads the snapshot folder, so the tokenizer and weights are the pinned commit's.
 * Then the model moves to the device: frozen, eval mode. With `block_swap`, the first `block_swap` decoder layers stay
   in RAM (apply_memory's SeamBlockSwap streams them in), so the whole model never has to fit on the card at once.
+* Two copies (M3): `replicate(model, device)` makes the second card's copy from the placed one, card to card (no
+  second load, no second CPU-side copy).
+* Split model (M3): `load(..., layer_devices=[card per layer])` places each decoder layer on its card straight from
+  the CPU and everything else on the primary (place), so the whole model never sits on one card.
 """
 from __future__ import annotations
 
@@ -137,22 +141,113 @@ def ram_resident_prefixes(model: nn.Module, device: torch.device, block_swap: in
     return tuple(f"{path}.{i}." for i in range(n_swap))
 
 
+def norm_device(d) -> torch.device:
+    """torch.device(d), with an unindexed "cuda" made the current card's ("cuda:N"), so the same card always
+    compares equal (a tensor's device always carries its index)."""
+    d = torch.device(d)
+    if d.type == "cuda" and d.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    return d
+
+
+def placement(model: nn.Module, device: torch.device, layer_devices: list | None = None) -> dict[str, torch.device]:
+    """{module path: the device its own weights go to}: `device` for every module, except (a split model) the
+    modules of decoder layer i, which go to layer_devices[i] (norm_device: "cuda" is the current card)."""
+    device = norm_device(device)
+    out = {}
+    layer_of: dict[str, torch.device] = {}
+    if layer_devices is not None:
+        _, layers, path = find_decoder(model)
+        if len(layer_devices) != len(layers):
+            raise ValueError(f"layer_devices gives {len(layer_devices)} devices for {len(layers)} decoder layers")
+        layer_of = {f"{path}.{i}": norm_device(d) for i, d in enumerate(layer_devices)}
+    for mn, _ in model.named_modules():
+        target = device
+        if layer_of:
+            head = mn.split(".")
+            for k in range(len(head), 0, -1):  # the decoder layer this module belongs to, if any
+                hit = layer_of.get(".".join(head[:k]))
+                if hit is not None:
+                    target = hit
+                    break
+        out[mn] = target
+    return out
+
+
 @torch.no_grad()
-def place(model: nn.Module, device: torch.device, *, block_swap: int = 0) -> None:
+def place(model: nn.Module, device: torch.device, *, block_swap: int = 0,
+          layer_devices: list | None = None) -> None:
     """Move the model to `device`, except the frozen weights of the first `block_swap` decoder layers when the device
     is a GPU (they stay in RAM for SeamBlockSwap). Tensors are moved in place (`.data`), so tied weights stay one
-    Parameter."""
-    device = torch.device(device)
+    Parameter.
+
+    `layer_devices` (a split model, M3): decoder layer i goes to layer_devices[i]; everything else (the embeddings,
+    the rotary tables, the final norm, lm_head: a tied head stays one Parameter with its embedding) goes to `device`,
+    the primary card. The model is placed one layer range at a time, so it never has to fit one card. Block swap
+    does not combine with it."""
+    device = norm_device(device) if layer_devices is not None else torch.device(device)
+    if layer_devices is not None and int(block_swap or 0) > 0:
+        raise ValueError("a split model does not combine with block_swap")
+    targets = placement(model, device, layer_devices)
+    layer_of = bool(layer_devices is not None)
     stay = ram_resident_prefixes(model, device, block_swap)
     for mn, mod in model.named_modules():
         if stay and (mn + ".").startswith(stay):
             continue
+        target = targets[mn]
         for name, p in mod.named_parameters(recurse=False):
-            if p is not None and p.device != device:
-                p.data = p.data.to(device)
+            if p is not None and p.device != target:
+                p.data = p.data.to(target)
         for name, b in mod.named_buffers(recurse=False):
-            if b is not None and b.device != device:
-                mod._buffers[name] = b.to(device)
+            if b is not None and b.device != target:
+                mod._buffers[name] = b.to(target)
+    if layer_of:
+        for mn, mod in model.named_modules():  # a plain tensor attribute (none in the M1 families) follows too
+            for k, v in list(vars(mod).items()):
+                if isinstance(v, torch.Tensor) and not isinstance(v, nn.Parameter) and v.device != targets[mn]:
+                    setattr(mod, k, v.to(targets[mn]))
+        if tied_embeddings(model):
+            emb = model.get_input_embeddings()
+            w = getattr(getattr(emb, "base", emb), "weight", None)
+            if w is not None and w.device != device:
+                raise ValueError(f"lm_head is tied to the input embedding, which is on {w.device}, not on the "
+                                 f"primary {device}")
+
+
+@torch.no_grad()
+def replicate(model: nn.Module, device: torch.device, *, block_swap: int = 0) -> nn.Module:
+    """A second copy of a loaded base (load(): frozen, eval mode, placed) on `device`, for Two copies (M3 contract
+    section 2.1). The module tree is deep-copied while every parameter and buffer is copied straight from where it is
+    to `device` (from the primary card to the second one), so no second CPU-side copy of the model is ever made and
+    the base is read and quantized once. The frozen weights are bit-identical to `model`'s; a weight shared by two
+    modules (tied embedding and head) stays one Parameter in the copy.
+
+    With `block_swap` on a GPU the first block_swap decoder layers stay in RAM, as place() leaves them: the copy gets
+    its own Parameter / buffer objects over the SAME RAM storage (frozen weights are never written; block swap
+    rebinds `.data` per Parameter object, so the two copies' swaps never see each other's), and its own block swap
+    then pins its own copy. Call it before inject_lora and apply_memory: each copy gets its own LoRA, seam, memory
+    state and activation offload."""
+    import copy
+
+    device = torch.device(device)
+    stay = ram_resident_prefixes(model, device, block_swap)
+    memo: dict[int, object] = {}
+    for mn, mod in model.named_modules():
+        in_ram = bool(stay) and (mn + ".").startswith(stay)
+        for p in mod.parameters(recurse=False):
+            if p is not None and id(p) not in memo:
+                data = p.data if (in_ram and p.device.type == "cpu") else p.data.to(device, copy=True)
+                memo[id(p)] = nn.Parameter(data, requires_grad=p.requires_grad)
+        for b in mod.buffers(recurse=False):
+            if b is not None and id(b) not in memo:
+                memo[id(b)] = b if (in_ram and b.device.type == "cpu") else b.to(device, copy=True)
+    out = copy.deepcopy(model, memo)
+    for mn, mod in out.named_modules():  # a plain tensor attribute (none in the M1 families) follows the copy too
+        in_ram = bool(stay) and (mn + ".").startswith(stay)
+        for k, v in list(vars(mod).items()):
+            if isinstance(v, torch.Tensor) and not isinstance(v, nn.Parameter) and not in_ram and v.device != device:
+                setattr(mod, k, v.to(device))
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------- info
@@ -175,13 +270,14 @@ def model_info(model: nn.Module, *, model_type: str, base_format: str, prepared_
 
 # ------------------------------------------------------------------------------------------------------- load
 def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.dtype = torch.bfloat16,
-         min_dim: int = MIN_DIM, source: Source | None = None) -> Loaded:
+         min_dim: int = MIN_DIM, source: Source | None = None, layer_devices: list | None = None) -> Loaded:
     """The frozen base on `device` (eval mode), its tokenizer and ModelInfo (see the module docstring).
 
     `dtype` (bf16 for training; fp32 for exact CPU tests) and `min_dim` (the smallest Linear side that is quantized,
     RulZ AI Trainer's 1024; tests lower it) are keyword-only extras beyond the contract. `source`: model.path already
     resolved (resolve_source, by the trainer once per run): a hub repo's snapshot of one commit, whose metadata,
-    prepared base and weights (fetched by that commit) are the ones loaded; None resolves it here."""
+    prepared base and weights (fetched by that commit) are the ones loaded; None resolves it here. `layer_devices`
+    (a split model): the card of every decoder layer, everything else on `device` (place)."""
     from transformers import AutoConfig, AutoTokenizer
 
     log = log or _log
@@ -232,8 +328,11 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
     assert_plain(model)
     model.requires_grad_(False)
     model.eval()
-    place(model, device, block_swap=int(getattr(cfg_memory, "block_swap", 0) or 0))
+    place(model, device, block_swap=int(getattr(cfg_memory, "block_swap", 0) or 0), layer_devices=layer_devices)
     info = model_info(model, model_type=model_type, base_format=base_format, prepared_path=prepared_path)
+    where = str(device)
+    if layer_devices is not None:
+        where = " + ".join(dict.fromkeys(str(torch.device(d)) for d in [device, *layer_devices])) + " (split)"
     log.info("Loaded %s (%s, %d layers, hidden %d, vocab %d, tied %s) as %s on %s", src.repo_id or src.path,
-             info.family, info.n_layers, info.hidden, info.vocab, info.tied, base_format, device)
+             info.family, info.n_layers, info.hidden, info.vocab, info.tied, base_format, where)
     return Loaded(model=model, tokenizer=tokenizer, info=info)

@@ -63,6 +63,59 @@ def test_model_revision_config():
             config.from_dict({**base, "model": {"path": "m", "revision": bad}})
 
 
+def test_gpus_config():
+    """gpus (M3): one card by default; two_copies and split need two cards; split refuses block swap; a split plan
+    only with split. The whole section is outside training_hash: a 0.1.0 config's hash is unchanged and every mode
+    hashes the same (a resume may switch modes)."""
+    from rulzllm import config
+
+    base = {"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a"]}}
+    cfg = config.from_dict(base)
+    assert (cfg.gpus.mode, cfg.gpus.devices, cfg.gpus.balance, cfg.gpus.split_plan) == ("one", [0], "auto", "")
+    pinned = "ec7a43b584cecf8ce65d361df8cf69556bdee2a9f801a40fc4b89e9c9a3a532a"  # 0.1.0's hash of this config
+    assert config.training_hash(cfg) == pinned
+    two = config.from_dict({**base, "gpus": {"mode": "two_copies", "devices": [1, 0], "balance": "even"}})
+    split = config.from_dict({**base, "gpus": {"mode": "split", "devices": [0, 1], "split_plan": "cuda:0=0-1"}})
+    one_b = config.from_dict({**base, "gpus": {"devices": [1]}})
+    assert config.training_hash(two) == config.training_hash(split) == config.training_hash(one_b) == pinned
+    assert config.to_dict(two)["gpus"] == {"mode": "two_copies", "devices": [1, 0], "balance": "even",
+                                           "split_plan": ""}
+    bad = [({"mode": "pipeline"}, "gpus.mode"),
+           ({"mode": "two_copies"}, "needs two cards"),
+           ({"mode": "split", "devices": [0, 1, 2]}, "needs two cards"),
+           ({"devices": [0, 1]}, "needs one card"),
+           ({"devices": []}, "needs one card"),
+           ({"mode": "two_copies", "devices": [1, 1]}, "twice"),
+           ({"devices": [-1]}, "card numbers"),
+           ({"devices": ["cuda:0"]}, "card numbers"),
+           ({"devices": [True]}, "card numbers"),
+           ({"devices": 0}, "card numbers"),
+           ({"mode": "two_copies", "devices": [0, 1], "balance": "grow"}, "gpus.balance"),
+           ({"split_plan": "cuda:0=0-1"}, "only used with gpus.mode split"),
+           ({"mode": "split", "devices": [0, 1], "split_plan": 3}, "split_plan must be text"),
+           ({"gpu": 1}, "unknown key gpus.gpu")]
+    for g, msg in bad:
+        with pytest.raises(config.ConfigError, match=msg):
+            config.from_dict({**base, "gpus": g})
+    with pytest.raises(config.ConfigError, match="block_swap"):
+        config.from_dict({**base, "gpus": {"mode": "split", "devices": [0, 1]}, "memory": {"block_swap": 2}})
+    # block swap is fine with two copies (each copy swaps its own layers)
+    config.from_dict({**base, "gpus": {"mode": "two_copies", "devices": [0, 1]}, "memory": {"block_swap": 2}})
+
+
+def test_two_copies_warning():
+    from rulzllm import config
+
+    base = {"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a"], "max_tokens": 16384}}
+    assert config.two_copies_warning(config.from_dict(base)) is None  # one card: never
+    two = {**base, "gpus": {"mode": "two_copies", "devices": [0, 1]}}
+    w = config.two_copies_warning(config.from_dict(two))  # the default 16384 tokens per step: one sample a step
+    assert w and "second card waits" in w and "32768" in w and "65536" in w
+    assert config.two_copies_warning(config.from_dict({**two, "train": {"tokens_per_step": 32768}})) is None
+    split = {**base, "gpus": {"mode": "split", "devices": [0, 1]}}
+    assert config.two_copies_warning(config.from_dict(split)) is None
+
+
 def test_status_states(tmp_path):
     from rulzllm import status
 
