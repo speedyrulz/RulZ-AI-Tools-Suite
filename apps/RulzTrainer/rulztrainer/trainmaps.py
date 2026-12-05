@@ -373,6 +373,7 @@ class TrainingMaps:
         import torch
 
         from . import lora as lora_mod
+        from .h3.model import placeholder_seed, same_placeholder_noise
 
         cpu_rng = torch.get_rng_state()
         cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
@@ -392,6 +393,7 @@ class TrainingMaps:
                         sigma = torch.full((latents.shape[0],), s * 1000.0, device=device)
                         maps = {}
                         trig = pr.get("trigger") or {}
+                        seed = placeholder_seed(model)  # MiniMax H3: every pass below sees this one's silent audio
                         if trig:
                             taps = MapTaps(trig)
                             with attention_taps(model, taps):
@@ -408,7 +410,8 @@ class TrainingMaps:
                         if effect and injected:
                             lora_mod.set_multiplier(injected, 0.0)
                             try:
-                                base = model(noisy, sigma, embeds, mask).float()
+                                with same_placeholder_noise(model, seed):
+                                    base = model(noisy, sigma, embeds, mask).float()
                             finally:
                                 lora_mod.set_multiplier(injected, 1.0)
                             maps["effect"] = grid(to_map((pred - base).abs(), latents))
@@ -416,10 +419,12 @@ class TrainingMaps:
                             off = pr.get("off")
                             if off is not None:  # the trigger-off pass: the same picture, noise and LoRA, asked without
                                 e_off, m_off = off["embeds"].to(device), off["mask"].to(device)  # its trigger word
-                                asked = model(noisy, sigma, e_off, m_off).float()
+                                with same_placeholder_noise(model, seed):
+                                    asked = model(noisy, sigma, e_off, m_off).float()
                                 lora_mod.set_multiplier(injected, 0.0)
                                 try:
-                                    plain = model(noisy, sigma, e_off, m_off).float()
+                                    with same_placeholder_noise(model, seed):
+                                        plain = model(noisy, sigma, e_off, m_off).float()
                                 finally:
                                     lora_mod.set_multiplier(injected, 1.0)
                                 maps["effect_off"] = grid(to_map((asked - plain).abs(), latents))
