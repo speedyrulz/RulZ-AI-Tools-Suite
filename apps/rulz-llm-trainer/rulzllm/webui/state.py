@@ -54,6 +54,52 @@ def detect_gpu() -> dict[str, Any] | None:
         return None
 
 
+def parse_gpu_list(text: str) -> list[dict[str, Any]]:
+    """The rows of `nvidia-smi --query-gpu=index,name,memory.total,memory.free --format=csv,noheader,nounits` as
+    `[{"index", "name", "gb", "free_gb"}]` (memory in GiB). Lines that do not parse are skipped."""
+    cards: list[dict[str, Any]] = []
+    for line in (text or "").strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            continue
+        try:
+            index, total, free = int(parts[0]), float(parts[-2]), float(parts[-1])
+        except ValueError:
+            continue
+        name = ", ".join(parts[1:-2]).strip()
+        cards.append({"index": index, "name": name, "gb": total / 1024.0, "free_gb": free / 1024.0})
+    return cards
+
+
+def detect_gpus() -> list[dict[str, Any]]:
+    """Every card nvidia-smi lists, as `[{"index", "name", "gb", "free_gb"}]`; an empty list when there is none.
+
+    The indices are nvidia-smi's, which is what `gpus.devices` means (the trainer sets CUDA_DEVICE_ORDER=PCI_BUS_ID).
+    This process never takes a CUDA context for itself: nvidia-smi only. CUDA_VISIBLE_DEVICES of "-1" or "" means
+    "no GPU" (the tests and CPU-only runs)."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None and visible.strip() in ("", "-1"):
+        return []
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return []
+    try:
+        out = subprocess.run([smi, "--query-gpu=index,name,memory.total,memory.free", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+    except Exception:  # noqa: BLE001
+        return []
+    return parse_gpu_list(out)
+
+
+def card_option_text(card: dict[str, Any]) -> str:
+    """"GPU 1: NVIDIA GeForce RTX 5060 Ti, 14.8 of 15.9 GiB free" for a card picker."""
+    free = card.get("free_gb")
+    total = card.get("gb")
+    mem = f", {free:.1f} of {total:.1f} GiB free" if isinstance(free, (int, float)) and isinstance(total, (int, float)) \
+        else (f", {total:.1f} GiB" if isinstance(total, (int, float)) else "")
+    return f"GPU {card.get('index')}: {card.get('name', '')}{mem}"
+
+
 def gpu_text(gpu: dict[str, Any] | None) -> str:
     if gpu is None:
         return "No CUDA GPU found: training needs one; you can still check the data."
@@ -75,6 +121,8 @@ class AppState:
     port: int = 7890
     gpu_loaded: bool = False
     gpu: dict[str, Any] | None = None
+    gpus_loaded: bool = False
+    gpus: list[dict[str, Any]] = field(default_factory=list)  # every card nvidia-smi lists (detect_gpus)
 
     def __post_init__(self) -> None:
         link_jobs(self.jobs, self.fit, self.export)
@@ -91,6 +139,12 @@ class AppState:
         if not self.gpu_loaded:
             self.gpu, self.gpu_loaded = detect_gpu(), True
         return self.gpu
+
+    def get_gpus(self, refresh: bool = False) -> list[dict[str, Any]]:
+        """Every card (see `detect_gpus`). Read once; `refresh=True` reads again (free memory changes)."""
+        if refresh or not self.gpus_loaded:
+            self.gpus, self.gpus_loaded = detect_gpus(), True
+        return self.gpus
 
 
 def active_run(st: AppState) -> tuple[Path | None, bool]:
@@ -117,4 +171,5 @@ def reset() -> AppState:
     return _state
 
 
-__all__ = ["AppState", "active_run", "detect_gpu", "gpu_text", "get", "reset"]
+__all__ = ["AppState", "active_run", "card_option_text", "detect_gpu", "detect_gpus", "gpu_text", "get",
+           "parse_gpu_list", "reset"]

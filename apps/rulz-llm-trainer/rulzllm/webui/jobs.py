@@ -424,9 +424,13 @@ def _write_record(path: Path, rec: dict) -> None:
     at a time within this process (a module lock). The replace is retried a few times for what the lock cannot stop:
     on Windows another WebUI, a reader or a virus scanner can briefly hold the target."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
     with _record_write_lock:  # the whole write (temp file and replace): threads here never race each other
-        _write_record_locked(path, tmp, rec)
+        _write_record_locked(path, _record_tmp(path), rec)
+
+
+def _record_tmp(path: Path) -> Path:
+    """A temp file name of this writer's own next to the record (two writers never share one)."""
+    return path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
 
 
 def _write_record_locked(path: Path, tmp: Path, rec: dict) -> None:
@@ -652,12 +656,14 @@ class JobManager:
             code = proc.wait()
         except Exception:  # noqa: BLE001
             return
-        with self._lock:
+        # read, compare and write as one step under the module's record lock: a record another writer of this process
+        # puts there meanwhile (another job's start) waits for it, and is then never overwritten with ours
+        with self._lock, _record_write_lock:
             cur = self.record()
             if cur and all(cur.get(k) == rec.get(k) for k in ("pid", "create_time", "started")):
                 cur.update(exit_code=int(code), ended=time.time())
                 try:
-                    _write_record(self.record_path, cur)
+                    _write_record_locked(self.record_path, _record_tmp(self.record_path), cur)
                 except OSError:
                     pass
 

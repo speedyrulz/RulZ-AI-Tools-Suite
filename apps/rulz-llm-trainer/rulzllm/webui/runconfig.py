@@ -29,6 +29,14 @@ LONG_SESSION_CHOICES = {"cut": "Cut at the last answer that fits", "drop": "Drop
                         "middle": "Drop middle turns (loses context)"}
 LOSS_CHOICES = {"liger": "Liger (fused, fastest)", "chunked": "Chunked (fallback)"}
 KIND_CHOICES = {k: k for k in rcfg.SOURCE_KINDS}
+GPU_MODE_CHOICES = {"one": "One card", "two_copies": "Two copies", "split": "Split model"}
+GPU_MODE_NOTES = {
+    "one": "One card trains the whole model.",
+    "two_copies": "Each card holds the whole model and trains its share of every step.",
+    "split": "The model is divided over the two cards, so a model too big for one card can train; the cards take "
+             "turns, so a step is about as slow as one card running every layer.",
+}
+BALANCE_CHOICES = {"auto": "Auto (more samples to the faster card)", "even": "Even (equal shares)"}
 
 
 @dataclass
@@ -67,15 +75,22 @@ FIELD_OF = {
     "memory.tile_mlp": "tile_mlp", "memory.activation_offload": "activation_offload",
     "memory.keep_blocks": "keep_blocks", "memory.block_swap": "block_swap", "memory.loss": "loss",
     "memory.ce_chunk": "ce_chunk", "memory.vram_limit_gb": "vram_limit_gb",
+    "gpus.mode": "gpu_mode", "gpus.devices": "gpu_second", "gpus.balance": "gpu_balance",
+    "gpus.split_plan": "gpu_split_plan",
     "export.gguf": "export_gguf", "export.logits_check": "logits_check", "export.llama_cpp_dir": None,
 }
-_KEY_RE = re.compile(r"\b((?:model|data|lora|train|memory|export)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?|output_dir|name)\b")
+_KEY_RE = re.compile(r"\b((?:model|data|lora|train|memory|export|gpus)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?|output_dir|name)\b")
 
 
 def problem_field(message: str) -> str | None:
     """The form key a ConfigError message names, or None. Messages start with a dotted key ("lora.rank must be ...",
     "unknown key train.lrr"); the longest known prefix of that key wins."""
-    m = _KEY_RE.search(message or "")
+    text = message or ""
+    if "gpus.devices" in text:  # the second card is the one that is missing, repeated or refused
+        return "gpu_primary" if "must be a list" in text else "gpu_second"
+    if "memory.block_swap" in text and "gpus." in text:
+        return "block_swap"
+    m = _KEY_RE.search(text)
     if not m:
         return None
     key = re.sub(r"\[\d+\]", "", m.group(1))
@@ -112,6 +127,8 @@ def form_defaults(output_root: str = "", name: str = "") -> dict[str, Any]:
         "activation_offload": d.memory.activation_offload, "keep_blocks": "auto", "keep_blocks_n": 0,
         "block_swap": d.memory.block_swap, "loss": d.memory.loss, "ce_chunk": d.memory.ce_chunk,
         "export_gguf": d.export.gguf, "logits_check": d.export.logits_check,
+        "gpu_mode": d.gpus.mode, "gpu_primary": d.gpus.devices[0], "gpu_second": None, "gpu_balance": d.gpus.balance,
+        "gpu_split_plan": d.gpus.split_plan,
     }
 
 
@@ -146,6 +163,20 @@ def _list(text: Any) -> list[str]:
     return [p.strip() for p in re.split(r"[,\n;]", str(text or "")) if p.strip()]
 
 
+def _gpus_raw(form: dict[str, Any]) -> dict[str, Any]:
+    """The `gpus` section from the GPU fields: one card for mode one, the primary and the second card otherwise. A
+    two-card mode without a second card gives a one-card list, so the config check refuses it and the page shows
+    the message next to the second-card picker. The split plan is only sent for Split (the config refuses it
+    otherwise, and the field is hidden then)."""
+    mode = form.get("gpu_mode") or "one"
+    devices = [_num(form, "gpu_primary", "The primary card", integer=True)]
+    second = _num(form, "gpu_second", "The second card", integer=True, optional=True)
+    if mode != "one" and second is not None:
+        devices.append(second)
+    return {"mode": mode, "devices": devices, "balance": form.get("gpu_balance") or "auto",
+            "split_plan": str(form.get("gpu_split_plan") or "").strip() if mode == "split" else ""}
+
+
 def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | None = None) -> dict:
     """The config as the dict `rulzllm.config.from_dict` reads. Raises FormError for a value that is no number."""
     sources = [{"path": str(s.get("path") or "").strip(), "kind": s.get("kind") or "auto"}
@@ -162,6 +193,7 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
         export["llama_cpp_dir"] = str(llama_cpp_dir)
     limit = _num(form, "vram_limit_gb", "The memory limit", optional=True)
     return {
+        "gpus": _gpus_raw(form),
         "name": str(form.get("name") or "").strip() or Path(str(job_dir)).name,
         "output_dir": str(job_dir),
         "model": model,
@@ -246,6 +278,9 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
                 keep_blocks="auto" if m.keep_blocks == "auto" else "n",
                 keep_blocks_n=0 if m.keep_blocks == "auto" else int(m.keep_blocks))
     form.update(export_gguf=cfg.export.gguf, logits_check=cfg.export.logits_check)
+    g = cfg.gpus
+    form.update(gpu_mode=g.mode, gpu_primary=g.devices[0], gpu_second=g.devices[1] if len(g.devices) > 1 else None,
+                gpu_balance=g.balance, gpu_split_plan=g.split_plan)
     return form
 
 
@@ -257,6 +292,6 @@ def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_d
     return (to_yaml(res.raw), None) if res.ok else (None, res.problem)
 
 
-__all__ = ["BASE_FORMAT_CHOICES", "ConfigProblem", "ConfigResult", "DEFAULT_VRAM_LIMIT_GB", "FIELD_OF", "FormError",
-           "VRAM_LIMIT_NOTE", "build", "check_config_text", "form_defaults", "form_from_dict", "problem_field",
+__all__ = ["BALANCE_CHOICES", "BASE_FORMAT_CHOICES", "ConfigProblem", "ConfigResult", "DEFAULT_VRAM_LIMIT_GB", "FIELD_OF", "FormError",
+           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text", "form_defaults", "form_from_dict", "problem_field",
            "to_raw", "to_yaml"]

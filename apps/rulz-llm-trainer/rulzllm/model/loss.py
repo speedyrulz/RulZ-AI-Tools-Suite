@@ -12,6 +12,8 @@ per-sample mean (M0 two-copies contract).
 * Final norm: every M1 family's decoder applies its final norm itself (`hidden_states = self.norm(...)` at the end of
   the TextModel forward, checked once per decoder class); loss_sum applies `decoder.norm` only for a decoder that
   does not.
+* Split model (M3): the hidden states are moved to the head's card (the primary) before the final norm and the head,
+  so the loss runs there in every family, whether or not the decoder applied its norm itself.
 * Head: Granite's logit scale (logits / logits_scaling) and Gemma's soft-cap (cap * tanh(logits / cap)) are applied.
 * Liger's fused linear cross-entropy (`reduction="sum"`) on CUDA: the logits never exist whole. On the CPU, or when
   `memory.loss: chunked`, or when Liger cannot run, a chunked cross-entropy: `ce_chunk` tokens at a time, each chunk
@@ -148,6 +150,19 @@ def liger_usable(h: torch.Tensor) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _module_device(module: nn.Module | None) -> torch.device | None:
+    """The device of a module's first own weight (a LoRA-wrapped head: its base Linear's), None without one."""
+    if module is None:
+        return None
+    base = getattr(module, "base", module)
+    w = getattr(base, "weight", None)
+    if isinstance(w, torch.Tensor):
+        return w.device
+    for p in module.parameters():
+        return p.device
+    return None
+
+
 def _memory_settings(model: nn.Module) -> tuple[str, int]:
     state = getattr(model, "_rulz_memory", None)
     if state is None:
@@ -166,6 +181,10 @@ def loss_sum(model: nn.Module, info, hidden: torch.Tensor, labels: torch.Tensor,
     mode = loss or mode
     size = int(chunk or size)
     decoder, _, _ = find_decoder(model)
+    head = model.get_output_embeddings()
+    head_dev = _module_device(head)
+    if head_dev is not None and hidden.device != head_dev:  # a split model: the last layer ran on another card
+        hidden = hidden.to(head_dev)  # (Liger reads head.weight directly: no module hook would move them)
     if not decoder_applies_norm(decoder):
         hidden = decoder.norm(hidden)
     if hidden.dim() == 2:
@@ -178,7 +197,6 @@ def loss_sum(model: nn.Module, info, hidden: torch.Tensor, labels: torch.Tensor,
         return hidden.sum().float() * 0.0, 0  # keeps the graph (a zero gradient), no head call
     idx = keep.nonzero()[:, 0]
     h, y = h.index_select(0, idx), y.index_select(0, idx)
-    head = model.get_output_embeddings()
     softcap = getattr(info, "softcap", None)
     scale = float(getattr(info, "logit_scale", 1.0) or 1.0)
     state = getattr(model, "_rulz_memory", None)

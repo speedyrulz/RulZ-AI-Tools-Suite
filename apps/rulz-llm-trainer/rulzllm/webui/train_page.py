@@ -16,8 +16,10 @@ from typing import Any
 
 from nicegui import run, ui
 
+from rulzllm import config as rcfg
+
 from . import runconfig, state
-from .data_page import show_problem
+from .data_page import show_problem, step_shape_lines, step_shape_of
 from .frame import frame, notify_error, notify_ok
 from .jobs import (check_dir, job_name_error, job_taken, safe_job_name, suggest_free_name, tail_lines)
 from .theme import button
@@ -26,6 +28,7 @@ from .widgets import bound_fields, card, folder_input, page_title
 DATA_FIELDS = {"sources", "max_tokens", "long_sessions", "held_out_every", "held_out_ids", "text_window",
                "text_overlap"}
 FIT_LOG_LINES = 10
+TWO_CARD_MODES = ("two_copies", "split")
 PLAN_CAPTION = "An estimate; Check fit on the GPU measures it."
 
 
@@ -92,6 +95,115 @@ def advice_lines(advice: Any) -> list[str]:
     return [str(a) for a in advice if a]
 
 
+def card_label(card: dict | None, pos: int | None = None) -> str:
+    """"GPU 1" for a per-card row of status.json, fit.json or plan.json: the nvidia-smi `index` when the row has one,
+    else the number in `device` ("cuda:1"), else (a CPU test run: index null, device "cpu") "Card 2" from the row's
+    position `pos`, else the device text."""
+    card = card or {}
+    if isinstance(card.get("index"), int) and not isinstance(card.get("index"), bool):
+        return f"GPU {card['index']}"
+    dev = card.get("device")
+    if isinstance(dev, int) and not isinstance(dev, bool):
+        return f"GPU {dev}"
+    text = str(dev or "")
+    digits = text.rsplit(":", 1)[-1]
+    if digits.isdigit():
+        return f"GPU {digits}"
+    return f"Card {pos + 1}" if pos is not None else (text or "GPU")
+
+
+def mode_name(mode: Any) -> str:
+    return runconfig.GPU_MODE_CHOICES.get(str(mode), "") if mode else ""
+
+
+def mode_choices_state(n_cards: int, loaded: bool = True) -> tuple[dict[str, str], set[str], str]:
+    """The mode picker's labels, the modes that cannot be picked, and the plain reason. Fewer than two cards visible
+    (once the cards have been looked up) disables Two copies and Split model."""
+    labels = dict(runconfig.GPU_MODE_CHOICES)
+    if not loaded or n_cards >= 2:
+        return labels, set(), ""
+    for key in TWO_CARD_MODES:
+        labels[key] += " (needs two cards)"
+    seen = "no card" if n_cards == 0 else "one card"
+    return labels, set(TWO_CARD_MODES), f"Two copies and Split model need two GPUs; this PC shows {seen}."
+
+
+def picker_options(cards: list[dict[str, Any]], wanted: list[Any], loaded: bool = True) -> dict[int, str]:
+    """The card pickers' options: every card with its free memory, plus any card the form names that nvidia-smi did
+    not list (so a config from another PC still shows its choice instead of failing)."""
+    options = {int(c["index"]): state.card_option_text(c) for c in cards if isinstance(c.get("index"), int)}
+    for w in wanted:
+        if isinstance(w, int) and not isinstance(w, bool) and w not in options:
+            options[w] = f"GPU {w} (not found)" if loaded else f"GPU {w}"
+    return dict(sorted(options.items()))
+
+
+def samples_hint(form: dict[str, Any], step_shape: dict | None = None) -> dict[str, Any] | None:
+    """What Two copies means for the step size, as plain lines, or None for the other modes. With the data check's
+    `step_shape` it states the real samples per step; the trainer's own warning (`two_copies_warning`) decides
+    whether the step is too small for two cards. Raising tokens_per_step changes the training, so the suggestion
+    says "for a new run" and never changes the field."""
+    if form.get("gpu_mode") != "two_copies":
+        return None
+    try:
+        tokens, longest = int(float(form.get("tokens_per_step"))), int(float(form.get("max_tokens")))
+    except (TypeError, ValueError):
+        return None
+    lines: list[str] = []
+    if step_shape:
+        # the data check measured the real step plan: its warning and counts decide, not the longest-sample bound
+        lines += step_shape_lines(step_shape, from_check=True)
+        try:
+            steps, ones = int(step_shape.get("steps") or 0), int(step_shape.get("one_sample_steps") or 0)
+        except (TypeError, ValueError):
+            steps = ones = 0
+        warn = bool(step_shape.get("warning")) or (steps > 0 and ones * 2 > steps)
+        if warn and step_shape.get("warning"):
+            lines.append(str(step_shape["warning"]))
+        elif warn:
+            lines.append("Most steps hold a single sample, so the second card waits in those steps.")
+    else:
+        cfg = rcfg.RunConfig()
+        cfg.gpus.mode, cfg.train.tokens_per_step, cfg.data.max_tokens = "two_copies", tokens, longest
+        warn = rcfg.two_copies_warning(cfg) is not None
+        if warn:
+            lines.append(f"With {tokens:,} tokens a step and samples up to {longest:,} tokens, most steps hold one "
+                         "sample, so the second card waits.")
+    if warn:
+        lines.append(f"For a new run, set Tokens per step to {2 * longest:,} or {4 * longest:,}: an even number of "
+                     "samples a step keeps both cards busy. This makes steps bigger and fewer, so it changes the "
+                     "training, and a resume refuses a changed value.")
+    else:
+        lines.append(f"Steps have room for at least two full-length samples ({tokens:,} tokens), so both cards can "
+                     "work. A last step with a remainder can still hold one sample; an even number of samples a "
+                     "step balances best.")
+    return {"warn": warn, "lines": lines}
+
+
+def layer_ranges(assignment: Any, devices: Any = None) -> str:
+    """The split as text: a list with a card POSITION per layer (0 = the primary, as in gpus.devices) ->
+    "GPU 0: layers 0-17; GPU 1: layers 18-39". `devices` (plan.json's gpus.devices) maps positions to GPU numbers,
+    so devices [1, 0] reads "GPU 1: layers 0-17; GPU 0: ...". Text and other shapes are shown as they are."""
+    def gpu(pos: int) -> int:
+        if isinstance(devices, (list, tuple)) and 0 <= pos < len(devices) and isinstance(devices[pos], int):
+            return devices[pos]
+        return pos
+
+    if isinstance(assignment, str):
+        return assignment
+    if isinstance(assignment, dict):
+        return "; ".join(f"{k}: {v}" for k, v in assignment.items())
+    if isinstance(assignment, (list, tuple)) and assignment and all(isinstance(x, int) for x in assignment):
+        parts: list[str] = []
+        start = 0
+        for i in range(1, len(assignment) + 1):
+            if i == len(assignment) or assignment[i] != assignment[start]:
+                parts.append(f"GPU {gpu(assignment[start])}: layers {start}" + (f"-{i - 1}" if i - 1 > start else ""))
+                start = i
+        return "; ".join(parts)
+    return ", ".join(str(a) for a in assignment) if isinstance(assignment, (list, tuple)) else str(assignment or "")
+
+
 def fit_summary(fit: dict | None) -> dict[str, Any] | None:
     """What the fit check measured, ready to show: the verdict, memory as numbers against the limit, speed, advice."""
     if not isinstance(fit, dict):
@@ -119,7 +231,69 @@ def fit_summary(fit: dict | None) -> dict[str, Any] | None:
         "free": memory_text(fit.get("free_gb")) if fit.get("free_gb") is not None else None,
         "kept": fit.get("kept_blocks"), "seconds": sec, "tokens": tokens, "tokens_per_s": speed,
         "advice": advice_lines(fit.get("advice")),
+        "mode": mode_name(fit.get("mode")) if fit.get("mode") not in (None, "one") else "",
+        "cards": _fit_cards(fit),
     }
+
+
+def _fit_cards(fit: dict) -> list[dict[str, Any]]:
+    """One row per card of a two-card fit check (`cards` in fit.json): verdict, peak against the card's capacity, free
+    memory, kept layers and, for Split, its layers. Empty for a 0.1.0 result or a one-card run."""
+    cards = fit.get("cards")
+    if not isinstance(cards, list) or len(cards) < 2:
+        return []
+    rows = []
+    for pos, c in enumerate(cards):
+        if not isinstance(c, dict):
+            continue
+        bits = []
+        if c.get("peak_gb") is not None:
+            bits.append("peak " + memory_text(c["peak_gb"], c.get("capacity_gb")))
+        if c.get("peak_reserved_gb") is not None:
+            bits.append("reserved " + memory_text(c["peak_reserved_gb"]))
+        if c.get("free_gb") is not None:
+            bits.append(memory_text(c["free_gb"]) + " free")
+        if c.get("headroom_gb") is not None:
+            bits.append(f"{fmt_gib(c['headroom_gb'])} GiB to spare")
+        if c.get("kept_blocks") is not None:
+            bits.append(f"{c['kept_blocks']} {'layer' if c['kept_blocks'] == 1 else 'layers'} kept")
+        if c.get("layers"):
+            bits.append(f"layers {c['layers']}")
+        if c.get("seconds_per_step") is not None:
+            bits.append(f"{float(c['seconds_per_step']):.1f} s a step")
+        rows.append({"label": card_label(c, pos), "name": str(c.get("name") or ""), "fits": c.get("fits"),
+                     "text": "; ".join(bits)})
+    return rows
+
+
+def _plan_card_rows(plan: dict) -> list[dict[str, Any]]:
+    """One row per card of the planner's two-card estimate (`per_card` in plan.json): verdict, free memory, the
+    estimate on the card, and its layers for Split."""
+    rows = []
+    for pos, c in enumerate(plan.get("per_card") or []):
+        if not isinstance(c, dict):
+            continue
+        bits = []
+        if c.get("free_gb") is not None:
+            bits.append(memory_text(c["free_gb"]) + " free")
+        if c.get("card_gb_estimate") is not None:
+            bits.append(f"about {fmt_gib(c['card_gb_estimate'])} GiB needed on the card")
+        if c.get("layers"):
+            bits.append(f"layers {c['layers']}")
+        rows.append({"label": card_label(c, pos), "name": str(c.get("name") or ""), "fits": c.get("fits"),
+                     "text": "; ".join(bits)})
+    return rows
+
+
+def _format_fits(f: dict) -> Any:
+    """Whether a base format fits in the plan's mode: `fits_mode` when the plan has it (Two copies and Split need
+    every card to fit), else `fits_one_card` (a 0.1.0 plan)."""
+    return f.get("fits_mode") if "fits_mode" in f else f.get("fits_one_card")
+
+
+def _format_verdict(f: dict, plan: dict) -> str:
+    where = f" in {mode_name(plan.get('mode'))}" if "fits_mode" in f and plan.get("mode") not in (None, "one") else ""
+    return ("fits" if _format_fits(f) else "does not fit") + where
 
 
 def _plan_rows(plan: dict) -> list[tuple[str, str]]:
@@ -146,13 +320,17 @@ def _plan_rows(plan: dict) -> list[tuple[str, str]]:
                                    f"{fmt_gib(f.get('peak_gb_estimate'))} GiB allocated "
                                    f"({fmt_gib(f.get('card_gb_estimate'))} GiB on the card), "
                                    f"{fmt_gib(f.get('pinned_ram_gb'))} GiB pinned RAM: "
-                                   + ("fits" if f.get("fits_one_card") else "does not fit")))
-    for c in plan.get("cards") or []:
+                                   + _format_verdict(f, plan)))
+    for c in [] if plan.get("per_card") else plan.get("cards") or []:
         if isinstance(c, dict):
             fits = [k for k, v in (c.get("fits") or {}).items() if v]
             rows.append((f"Card {c.get('index', '?')}", f"{c.get('name', '')}, {fmt_gib(c.get('free_gb'))} of "
                                                         f"{fmt_gib(c.get('total_gb'))} GiB free; fits: "
                                                         f"{', '.join(fits) if fits else 'none'}"))
+    if plan.get("mode") and plan.get("per_card"):
+        rows.append(("Mode", mode_name(plan["mode"]) or str(plan["mode"])))
+    if plan.get("assignment"):
+        rows.append(("Layers on each card", layer_ranges(plan["assignment"], plan.get("devices"))))
     if plan.get("confidence"):
         rows.append(("Confidence", str(plan["confidence"])))
     return rows
@@ -165,12 +343,15 @@ def plan_summary(plan: dict | None, base_format: str | None = None) -> dict[str,
         return None
     if plan.get("ok") is False:
         return {"fits": None, "rows": [("The estimate could not be made", str(plan.get("error") or "unknown error"))],
-                "suggestion": None, "advice": []}
+                "suggestion": None, "advice": [], "cards": []}
     per = plan.get("per_format") if isinstance(plan.get("per_format"), dict) else None
     if per is not None:
         fmt = base_format or plan.get("base_format")
-        fits = per.get(fmt, {}).get("fits_one_card") if isinstance(per.get(fmt), dict) else None
+        fits = _format_fits(per[fmt]) if isinstance(per.get(fmt), dict) else None
         rows = _plan_rows(plan)
+        per_card = [c.get("fits") for c in plan.get("per_card") or [] if isinstance(c, dict)]
+        if per_card and None not in per_card:
+            fits = all(per_card)  # two cards: every card has to fit
     else:  # a plan of another shape: show what it holds
         fits = plan.get("fits")
         rows = flatten_pairs({k: v for k, v in plan.items() if k not in {"advice", "suggestion", "fits", "label"}})
@@ -178,13 +359,18 @@ def plan_summary(plan: dict | None, base_format: str | None = None) -> dict[str,
     suggestion: str | None = None  # one plain sentence: "Suggestion: int8 at 16,384 tokens (the config fits as it is)"
     if isinstance(sug, dict):
         reason = f" ({sug['reason']})" if sug.get("reason") else ""
+        switch = mode_name(sug.get("mode")) if sug.get("mode") and sug.get("mode") != plan.get("mode") else ""
         if sug.get("base_format") and sug.get("max_tokens"):
-            suggestion = f"Suggestion: {sug['base_format']} at {int(sug['max_tokens']):,} tokens{reason}"
+            suggestion = (f"Suggestion: {switch}, " if switch else "Suggestion: ") + \
+                f"{sug['base_format']} at {int(sug['max_tokens']):,} tokens{reason}"
+        elif switch:
+            suggestion = f"Suggestion: {switch}{reason}"
         elif reason:
             suggestion = f"Suggestion: {sug['reason']}"
     elif sug:
         suggestion = f"Suggestion: {sug}"
     return {"fits": fits, "rows": rows, "suggestion": suggestion, "caption": PLAN_CAPTION,
+            "cards": _plan_card_rows(plan),
             "advice": advice_lines(plan.get("advice")) + advice_lines(plan.get("warnings"))}
 
 
@@ -200,6 +386,19 @@ def _verdict_row(fits: Any, yes: str = "Fits", no: str = "Does not fit") -> None
         ui.label(yes if fits else no)
 
 
+def _card_rows(cards: list[dict[str, Any]], yes: str, no: str) -> None:
+    """One line per card: a verdict word with its icon, the card, and the figures."""
+    for c in cards:
+        with ui.row().classes("items-center gap-2 no-wrap w-full"):
+            fits = c.get("fits")
+            if fits is not None:
+                with ui.row().classes("rz-status items-center gap-1 no-wrap " + ("ok" if fits else "danger")):
+                    ui.icon("check_circle" if fits else "error").classes("text-base")
+                    ui.label(yes if fits else no)
+            ui.label(f"{c['label']} {c['name']}".strip() + (f": {c['text']}" if c.get("text") else "")) \
+                .classes("text-sm rz-num")
+
+
 def render_fit(box: ui.element, summary: dict | None) -> None:
     box.clear()
     if summary is None:
@@ -208,6 +407,8 @@ def render_fit(box: ui.element, summary: dict | None) -> None:
         if summary.get("error"):
             ui.label(f"The fit check could not run: {summary['error']}").classes("text-sm rz-err")
         _verdict_row(summary["fits"])
+        if summary.get("mode"):
+            ui.label(f"Mode: {summary['mode']}").classes("text-sm")
         if summary.get("oom"):
             ui.label(summary["oom"]).classes("text-sm")
         with ui.row().classes("w-full gap-3"):
@@ -221,6 +422,9 @@ def render_fit(box: ui.element, summary: dict | None) -> None:
                     with ui.column().classes("rz-metric gap-0"):
                         ui.label(label).classes("k")
                         ui.label(str(value)).classes("v")
+        if summary.get("cards"):
+            ui.label("Each card (the figures above are the fullest card's)").classes("rz-card-title")
+            _card_rows(summary["cards"], "Fits", "Does not fit")
         if summary.get("card"):
             ui.label(f"Card: {summary['card']}").classes("rz-hint")
         for line in summary["advice"]:
@@ -235,6 +439,8 @@ def render_plan(box: ui.element, summary: dict | None) -> None:
         _verdict_row(summary["fits"], "Estimated to fit", "Estimated not to fit")
         for label, value in summary["rows"]:
             ui.label(f"{label}: {value}").classes("text-sm rz-num")
+        if summary.get("cards"):
+            _card_rows(summary["cards"], "Estimated to fit", "Estimated not to fit")
         if summary["suggestion"]:
             ui.label(summary["suggestion"]).classes("text-sm")
         for line in summary["advice"]:
@@ -343,6 +549,30 @@ def build() -> None:
                     with ui.column().classes("w-48"):
                         number("Loss chunk (tokens)", "ce_chunk", minimum=1, integer=True)
 
+        with card("GPUs", "developer_board", "Which cards train, and how. Free memory is what each card has now."):
+            mode_sel = select("Mode", "gpu_mode", runconfig.GPU_MODE_CHOICES)
+            mode_note = ui.label("").classes("rz-hint")
+            with ui.row().classes("w-full gap-3 items-start"):
+                with ui.column().classes("w-96"):
+                    primary_sel = select("Primary card", "gpu_primary",
+                                         picker_options(st.gpus, [form.get("gpu_primary")], st.gpus_loaded),
+                                         "The primary also holds the embedding, the head and the optimizer.")
+                with ui.column().classes("w-96") as second_col:
+                    second_sel = select("Second card", "gpu_second",
+                                         picker_options(st.gpus, [form.get("gpu_second")], st.gpus_loaded))
+            second_col.bind_visibility_from(form, "gpu_mode", backward=lambda v: v != "one")
+            with ui.column().classes("w-96") as balance_col:
+                select("Balance", "gpu_balance", runconfig.BALANCE_CHOICES,
+                       "Auto gives the faster card more samples, measured as the run goes.")
+            balance_col.bind_visibility_from(form, "gpu_mode", backward=lambda v: v == "two_copies")
+            with ui.column().classes("w-full") as plan_col:
+                with ui.expansion("Advanced: set the layers of each card by hand", icon="tune").classes("w-full"):
+                    text("Split plan", "gpu_split_plan", "Empty: split by each card's free memory. Format: "
+                                                          "cuda:0=0-17;cuda:1=18-39", mono=True)
+            plan_col.bind_visibility_from(form, "gpu_mode", backward=lambda v: v == "split")
+            mode_text = ui.label("").classes("text-sm")
+            hint_box = ui.column().classes("w-full gap-1")
+
         with card("Export", "inventory_2", "Runs at the end of training. The PEFT folder is always written."):
             switch("Also write the GGUF adapter (for LLM Suite and llama.cpp)", "export_gguf")
             switch("Check the GGUF adapter against llama.cpp (needs a lot of RAM: about 32 GB for an 8B model)",
@@ -373,6 +603,49 @@ def build() -> None:
         def preview() -> None:
             name = safe_job_name(str(form.get("name") or ""))
             where.set_text(f"Run folder: {st.output_root() / name}")
+            fill_hint()
+
+        def fill_hint() -> None:
+            """The mode's one-line description and, for Two copies, the samples-per-step lines."""
+            mode_text.set_text(runconfig.GPU_MODE_NOTES.get(str(form.get("gpu_mode")), ""))
+            hint = samples_hint(form, step_shape_of(st.prep.result()) if st.prep.current_job_dir() else None)
+            key = repr(hint)
+            if shown.get("hint") == key:
+                return
+            shown["hint"] = key
+            hint_box.clear()
+            if hint:
+                with hint_box:
+                    for i, line in enumerate(hint["lines"]):
+                        with ui.row().classes("items-start gap-2 no-wrap"):
+                            if i == 0:
+                                ui.icon("warning" if hint["warn"] else "check_circle").classes(
+                                    "text-base " + ("rz-warn" if hint["warn"] else "rz-ok"))
+                            ui.label(line).classes("text-sm" + ("" if i == 0 else " rulz-muted"))
+
+        def fill_gpus() -> None:
+            """Show the cards found: the pickers list each card with its free memory, and Two copies and Split model
+            stay greyed out (with the reason) while fewer than two cards are visible."""
+            cards = st.gpus
+            if len(cards) >= 2:
+                first = [c["index"] for c in cards if isinstance(c.get("index"), int)]
+                if form.get("gpu_primary") not in first and first:
+                    form["gpu_primary"] = first[0]
+                if form.get("gpu_second") is None or form.get("gpu_second") == form.get("gpu_primary"):
+                    form["gpu_second"] = next((i for i in first if i != form.get("gpu_primary")), None)
+            elif len(cards) == 1 and isinstance(cards[0].get("index"), int):
+                form["gpu_primary"] = cards[0]["index"]
+            primary_sel.set_options(picker_options(cards, [form.get("gpu_primary")], st.gpus_loaded), value=form.get("gpu_primary"))
+            second_sel.set_options(picker_options(cards, [form.get("gpu_second")], st.gpus_loaded), value=form.get("gpu_second"))
+            labels, disabled, reason = mode_choices_state(len(cards), st.gpus_loaded)
+            mode_sel.set_options(labels)  # rebuilds the Quasar options, so "disable" goes on afterwards
+            with mode_sel._props.suspend_updates():  # noqa: SLF001  (each change would rebuild the options)
+                for opt, key in zip(mode_sel._props["options"], labels):  # noqa: SLF001
+                    opt["disable"] = key in disabled
+            ui.element.update(mode_sel)  # not Select.update(), which would rebuild the options again
+            if form.get("gpu_mode") in disabled:
+                reason += " The saved choice cannot run here; pick One card."
+            mode_note.set_text(reason)
 
         def problem_note(problem: runconfig.ConfigProblem) -> runconfig.ConfigProblem:
             if problem.field in DATA_FIELDS:
@@ -412,6 +685,7 @@ def build() -> None:
             ui.navigate.to("/monitor")
 
         start_btn.on_click(start_training)
+        shown: dict[str, Any] = {}
 
         def start_plan() -> None:
             work = check_dir(st.output_root(), "plan")
@@ -445,7 +719,6 @@ def build() -> None:
 
         plan_btn.on_click(start_plan)
         fit_btn.on_click(start_fit)
-        shown: dict[str, Any] = {}
 
         def refresh() -> None:
             plan_running, fit_running = st.plan.is_running(), st.fit.is_running()
@@ -485,8 +758,12 @@ def build() -> None:
         async def load_gpu() -> None:
             gpu = await run.io_bound(st.get_gpu)
             gpu_label.set_text("GPU: " + state.gpu_text(gpu))
+            await run.io_bound(st.get_gpus, True)
+            fill_gpus()
+            fill_hint()
 
         preview()
         refresh()
+        fill_gpus()
         ui.timer(1.0, refresh)
         ui.timer(0.1, load_gpu, once=True)

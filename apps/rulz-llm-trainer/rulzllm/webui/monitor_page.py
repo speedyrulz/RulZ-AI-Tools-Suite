@@ -21,11 +21,14 @@ from .frame import STATUS, StatusBadge, frame, notify_error, notify_ok, open_fol
 from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, list_checkpoints, list_exports, list_runs, read_status,
                    run_folder_target, safe_relative, tail_lines)
 from .theme import button
-from .train_page import memory_text
+from .train_page import card_label, memory_text, mode_name
 from .widgets import card, page_title
 
 LOG_LINES = 200
 RESUMABLE = ("stopped", "failed", "interrupted")
+ROLE_TEXT = {"primary": "Primary", "replica": "Copy", "split": "Split part"}
+CARD_COLUMNS = ("Card", "Role", "Layers", "Tokens per second", "Last step", "Step time", "Waited", "Peak memory",
+                "Kept layers")
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -104,16 +107,103 @@ def memory_limit(status: dict | None) -> float | None:
     return None
 
 
+def cards_of(status: dict | None) -> list[dict]:
+    """The per-card rows of status.json (`cards`); empty for a 0.1.0 status, which has none."""
+    cards = (status or {}).get("cards")
+    return [c for c in cards if isinstance(c, dict)] if isinstance(cards, list) else []
+
+
+def _seconds(v: Any) -> str:
+    try:
+        return f"{float(v):.1f} s"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def card_table(status: dict | None) -> list[dict[str, str]]:
+    """One row of text per card for the Monitor's table: the card and its role, its layers (Split), speed, what the
+    last step gave it (tokens and samples), how long that took, how long it waited for the other card, its peak
+    memory against its own limit, and its kept layers. A missing field shows "-"."""
+    rows = []
+    for pos, c in enumerate(cards_of(status)):
+        tps = c.get("tokens_per_s")
+        tokens, samples = c.get("step_tokens"), c.get("step_samples")
+        last = "-"
+        if isinstance(tokens, (int, float)):
+            last = f"{int(tokens):,} tokens"
+            if isinstance(samples, (int, float)):
+                last += f", {int(samples)} sample" + ("" if int(samples) == 1 else "s")
+        name = str(c.get("name") or "")
+        rows.append({
+            "Card": card_label(c, pos) + (f" {name}" if name else ""),
+            "Role": ROLE_TEXT.get(str(c.get("role")), str(c.get("role") or "-")),
+            "Layers": str(c.get("layers") or "all"),
+            "Tokens per second": f"{float(tps):.0f}" if isinstance(tps, (int, float)) else "-",
+            "Last step": last,
+            "Step time": _seconds(c.get("step_seconds")),
+            "Waited": _seconds(c.get("waited_seconds")),
+            "Peak memory": memory_text(c.get("vram_peak_gb"), c.get("vram_limit_gb")),
+            "Kept layers": "-" if c.get("kept_blocks") is None else str(c["kept_blocks"]),
+        })
+    return rows
+
+
+def balance_lines(status: dict | None) -> list[str]:
+    """The Two copies balance in words: which card takes how much of the step's tokens and which card waits for the
+    other ("GPU 0 takes 58% of the tokens; GPU 1 waits 2.1 s a step"), then the measured speeds the split is based
+    on. The share comes from the last step's tokens, else from `balance.shares`. Empty for the other modes."""
+    st = status or {}
+    cards = cards_of(st)
+    if (st.get("gpus") or {}).get("mode") != "two_copies" or len(cards) < 2:
+        return []
+    cards = cards[:2]
+    tokens = [c.get("step_tokens") for c in cards]
+    shares: list[float] | None = None
+    if all(isinstance(t, (int, float)) for t in tokens) and sum(tokens) > 0:
+        shares = [t / sum(tokens) for t in tokens]
+    else:
+        raw = (st.get("balance") or {}).get("shares")
+        if isinstance(raw, list) and len(raw) >= 2 and all(isinstance(x, (int, float)) for x in raw[:2]) \
+                and sum(raw[:2]) > 0:
+            shares = [x / sum(raw[:2]) for x in raw[:2]]
+    parts = []
+    if shares is not None:
+        top = 0 if shares[0] >= shares[1] else 1
+        parts.append(f"{card_label(cards[top], top)} takes {shares[top] * 100:.0f}% of the tokens")
+    waits = [(float(c["waited_seconds"]), i) for i, c in enumerate(cards)
+             if isinstance(c.get("waited_seconds"), (int, float))]
+    if waits:
+        longest, who = max(waits, key=lambda w: w[0])
+        parts.append(f"{card_label(cards[who], who)} waits {longest:.1f} s a step" if longest >= 0.05 else "neither card waits")
+    lines = ["; ".join(parts)] if parts else []
+    bal = st.get("balance") if isinstance(st.get("balance"), dict) else {}
+    speeds = bal.get("speeds")
+    if (st.get("gpus") or {}).get("balance") == "even":
+        lines.append("Balance is even: both cards are given equal shares.")
+    elif isinstance(speeds, list) and len(speeds) >= 2 and all(isinstance(x, (int, float)) for x in speeds[:2]):
+        text = ", ".join(f"{card_label(c, i)} {float(x):,.0f} tokens/s" for i, (c, x) in enumerate(zip(cards, speeds)))
+        when = f" (decided at step {int(bal['decided_at'])})" if isinstance(bal.get("decided_at"), (int, float)) else ""
+        lines.append(f"Shares follow the measured speeds: {text}{when}.")
+    return lines
+
+
+def gpus_title(status: dict | None) -> str:
+    """"Two copies on 2 cards" for the table's hint, "" when the status has no mode."""
+    mode = ((status or {}).get("gpus") or {}).get("mode")
+    return mode_name(mode)
+
+
 def memory_lines(status: dict | None) -> list[tuple[str, str]]:
     """Memory as numbers against the limit ("12.6 of 14.8 GiB"), never raw JSON. Empty on a run that never used CUDA."""
     if not status:
         return []
     limit = memory_limit(status)
     rows: list[tuple[str, str]] = []
+    several = len(cards_of(status)) > 1  # vram_* is the fullest card's: the per-card figures are in the table
     for label, key in (("Peak allocated", "vram_peak_gb"), ("Peak reserved", "vram_peak_reserved_gb"),
                        ("Last step, allocated", "vram_step_gb"), ("Predicted peak (reserved)", "vram_predicted_peak_gb")):
         if status.get(key) is not None:
-            rows.append((label, memory_text(status[key], limit)))
+            rows.append((label + (" (fullest card)" if several else ""), memory_text(status[key], limit)))
     if status.get("kept_blocks") is not None:
         source = status.get("kept_source")
         rows.append(("Layers that keep activations", f"{int(status['kept_blocks'])}" + (f" ({source})" if source else "")))
@@ -259,6 +349,11 @@ def build() -> None:
 
             with card("Memory", "memory", "Peak GPU memory against the limit set on the Train page."):
                 memory_box = ui.column().classes("w-full gap-1")
+
+            with card("GPUs", "developer_board", "One row per card, from the last step.") as gpu_card:
+                balance_box = ui.column().classes("w-full gap-1")
+                gpu_scroll = ui.element("div").classes("w-full").style("overflow-x: auto")
+            gpu_card.set_visibility(False)
 
             with ui.row().classes("w-full gap-4 no-wrap items-stretch"):
                 with ui.column().classes("flex-1 min-w-0"):
@@ -430,6 +525,28 @@ def build() -> None:
                                  "run).").classes("rz-hint")
                     for label, value in rows:
                         ui.label(f"{label}: {value}").classes("text-sm rz-num")
+            # one row per card (two-card runs only; a one-card run has the Memory card)
+            table, bal = card_table(status), balance_lines(status)
+            gpu_key = (gpus_title(status), repr(table), tuple(bal))
+            if view.get("gpu_key") != gpu_key:
+                view["gpu_key"] = gpu_key
+                gpu_card.set_visibility(len(table) > 1)
+                balance_box.clear()
+                gpu_scroll.clear()
+                if len(table) > 1:
+                    with balance_box:
+                        if gpus_title(status):
+                            ui.label(f"Mode: {gpus_title(status)}").classes("text-sm")
+                        for line in bal:
+                            ui.label(line).classes("text-sm rz-num")
+                    with gpu_scroll:
+                        with ui.element("div").style(f"display: grid; grid-template-columns: repeat({len(CARD_COLUMNS)}, "
+                                                     "auto); gap: 4px 20px; align-items: baseline"):
+                            for col in CARD_COLUMNS:
+                                ui.label(col).classes("rz-hint")
+                            for row in table:
+                                for col in CARD_COLUMNS:
+                                    ui.label(row[col]).classes("text-sm rz-num")
             # charts
             losses = st_.get("losses") or []
             loss_key = (len(losses), losses[-1][0] if losses else None)
