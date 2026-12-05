@@ -9752,7 +9752,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         if goal == "style":
             r["optimizer"] = ("adamw8bit", "AdamW8bit at 5e-5 for an Anima style (rank 16). Fizgig's Anima Style preset "
                                            "uses CAME at 5e-5, which this recipe does not offer: AdamW8bit, the wizard's "
-                                           "usual optimizer, stands in for it" + an_note)
+                                           "usual optimizer, stands in for it (CAME can be picked by hand)" + an_note)
             r["learning_rate"] = (5e-5, "Fizgig's Anima Style preset rate (community reports: styles at 5e-5; the "
                                         "model card's own light-touch rate is 2e-5)" + an_note)
         else:

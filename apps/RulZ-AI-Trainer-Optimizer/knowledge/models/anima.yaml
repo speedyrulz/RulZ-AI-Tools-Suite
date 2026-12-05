@@ -48,7 +48,7 @@ facts:
   - text: "Training: rectified flow with logit-normal timesteps (unshifted) and an unweighted MSE loss (diffusion-pipe, sd-scripts, Fizgig); sampling uses a static shift of 3. noise_offset washes colours out and fp8 base files train badly (community reports), so the trainer reads the bf16 file and refuses fp8."
     confidence: REP
     sources: [fizgig_anima_2026_12]
-  - text: "Fizgig's presets: Character rank 16, Muon at 1e-4, 50 epochs; Style rank 16 at 5e-5 on CAME (not offered in this recipe); Official rank 32 at 2e-5, 30 epochs; all with EMA 0.98 at 1 MP. The community's character values are rank 8 to 16 at 1e-4 (sd-scripts guides, Hugging Face discussions), styles at 5e-5; the model card's own light-touch rate is 2e-5."
+  - text: "Fizgig's presets: Character rank 16, Muon at 1e-4, 50 epochs; Style rank 16 at 5e-5 on CAME (an optimizer choice in RulZ AI Trainer, not used by its Wizard); Official rank 32 at 2e-5, 30 epochs; all with EMA 0.98 at 1 MP. The community's character values are rank 8 to 16 at 1e-4 (sd-scripts guides, Hugging Face discussions), styles at 5e-5; the model card's own light-touch rate is 2e-5."
     confidence: DISP
     sources: [fizgig_anima_2026_12, hf_anima_2026_12]
   - text: "Memory, Fizgig's measurements on its own code (rank 16 LoRA, 1 MP, gradient checkpointing, preview included): peak 8.9 GB in bf16, 7.3 GB in int8, 6.6 GB in 4-bit (training alone: 5.7, 4.0, 3.5 GB). Anima 2.9B: 8.3, 6.0, 5.0 GB on an L40S. Not measured on RulZ AI Trainer's port."
@@ -121,7 +121,7 @@ flaws:
         confidence: GUESS
         sources: [fizgig_anima_2026_12]
 open_questions:
-  - "Which rank, learning rate, step budget and optimizer work best for Anima character and style LoRAs in RulZ AI Trainer? None has been measured here (Fizgig's Style preset uses CAME, which is not offered in this recipe)."
+  - "Which rank, learning rate, step budget and optimizer work best for Anima character and style LoRAs in RulZ AI Trainer? None has been measured here (Fizgig's Style preset uses CAME, which the Wizard's recipe does not use)."
   - "Does a Base LoRA preview the same on Turbo as on Base, and does Turbo's different LLM adapter matter for likeness?"
   - "Actual training VRAM and speed on real weights, the file names of the downloads, and the LoRA keys in ComfyUI are unchecked here."
 sources:
