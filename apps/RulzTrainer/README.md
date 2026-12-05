@@ -1260,7 +1260,12 @@ about 3 times the size of the LoRA in fp32 with Adam. Races and full fine-tunes 
 Set `resume_state` to one of those folders to continue where it stopped. Start checks it first: a folder that is not a
 complete state is refused (a folder holding states names the newest one inside), and so is a job folder that is
 itself a state. `resume_from` loads only LoRA weights from
-any exported file. A resumed run carries on with the likeness scale, best scores, patience, smoothing, learning-rate
+any exported file. A file that matches none of the run's LoRA layers (a LoRA of another model or network type) is
+refused; one that covers only part of them, or holds layers the run does not make, is named in the log with how many
+(since 4.46.0). A resumed run keeps the blocks of the LoRA it continues: with `lora_blocks` empty they come from what
+that run recorded, the state's settings or the file's metadata, so blocks the trainer picked itself (MiniMax H3's
+20-49 on stills, `still_lora_blocks` without clips) carry over to the WebUI's out-of-memory restart and to a resume
+set up from the job's `config.yaml`. A resumed run carries on with the likeness scale, best scores, patience, smoothing, learning-rate
 factor and face bias it had, and only a probe above the best files already in the job folder replaces them, even when
 those are newer than the state. A state saved by an older version has no controller: its scale and patience start
 over, and the log says so. The image order, the per-image loss watch and the identity-alignment head start fresh.
@@ -3573,7 +3578,9 @@ Unmeasured here. Its parts:
 1. **DOP** (Differential Output Preservation, from Ostris's AI-Toolkit). Every `dop_every` steps (2), each picture whose
    caption names a subject also trains on a freshly noised copy, with the subject swapped for its class phrase,
    held to what the model predicts there with the LoRA at 0, at `dop_weight` (2). Without the trigger the LoRA
-   learns to change nothing. The log shows the DOP loss.
+   learns to change nothing. The log shows the DOP loss. On MiniMax H3 and P-H3-Image both passes see the same
+   silent-audio rows (since 4.46.0; before, each drew its own noise, so the DOP target held a difference in the audio
+   context the LoRA could not remove; the region prior and the training maps' effect maps had the same mismatch).
 2. **Several subjects**, one per dataset, each with its own trigger (the Dataset rows' *Trigger*, or `trigger:` on a
    `datasets` entry). Two faces learned side by side teach the LoRA that a face belongs to one trigger, not to the
    class, so a second person helps; Fizgig recommends one even for a LoRA of one person. `isolation_balance` repeats
@@ -4617,8 +4624,9 @@ samples and probes can be clips (`sample_frames`, `probe_frames`): see
 **Stills-only runs train blocks 20-49** (since 3.24.0): with no video clips and `lora_blocks` empty, the LoRA leaves
 blocks 0-19 out. Several trainers found that a LoRA trained on photos over all 50 blocks cut H3's motion by about half,
 and that leaving out the first 20 kept it (Fizgig does the same for photos). Set `lora_blocks: all` to train every
-block. A resumed run (`resume_from`, `resume_state`) and a race keep the layout they have. Runs with clips train every
-block as before.
+block. A resumed run (`resume_from`, `resume_state`) and a race keep the layout they have: before 4.46.0 a resume
+with `lora_blocks` still empty made all 50 blocks, so a training state refused to load (the out-of-memory restart
+included) and a `resume_from` trained new layers in blocks 0-19. Runs with clips train every block as before.
 
 **Feed-forward-only photos** (since 3.32.0). adamanthy's recipe from musubi-tuner trains photos on the feed-forward
 layers only (`include_patterns blocks.N.mlp.(fc1|fc2)`): the attention, which carries motion, is left alone, on every
@@ -5426,6 +5434,12 @@ What happens to a clip:
 layout (its audio rows denoised alongside and never decoded) and decoded by the VAE's own chunked decoder; the turbo
 LoRA was distilled on video, so 8-step clip samples are what it was made for. The released H3 makes 5-15 s clips
 (121-360 frames); shorter ones are what samples can afford.
+
+**Long H3 clips** (since 4.46.0). Past about 99,900 packed rows in one forward (batch x sequence: a clip of about 14 s at
+768 x 1344, longer at smaller sizes) the value rows of H3's fused attention projection span more than 2^31 elements,
+and PyTorch's memory-efficient attention addresses them in 32-bit, so it read the wrong memory and the clip trained and
+sampled on noise (found by kohya-ss/musubi-tuner#1089 and AkaneTendo25's musubi-tuner fork). Such a forward now copies
+the value rows first; shorter ones are unchanged. Not run here on a clip that long.
 
 **MiniMax H3 clip samples on a first and last frame** (FL2VA, `sample_start_images` / `sample_end_images`; off by
 default). Give *Sample start pictures* (one path per line, by sample prompt, repeated when there are fewer) and each
