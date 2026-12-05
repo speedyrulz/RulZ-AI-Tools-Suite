@@ -3075,6 +3075,7 @@ class Form:
             finetune_extract_ranks=parse_ranks(v("finetune_extract_ranks")),
             finetune_save_delta=bool(v("finetune_save_delta")), finetune_resume=s("finetune_resume"),
             finetune_anchor=num("finetune_anchor", float),
+            finetune_step_in_backward=bool(v("finetune_step_in_backward")),
             lora_targets=[t for t in TARGETS + list(EXTRA_TARGETS) if self.w.get(f"target_{t}") is not None
                           and self.w[f"target_{t}"].value],
             train_text_embedder=bool(v("train_text_embedder")), resume_from=s("resume_from"),
@@ -20089,6 +20090,15 @@ def build_page(local: bool = True):
                                          "2026), measured above an unheld fine-tune in likeness and prompt-following. "
                                          "It replaces weight decay, which would shrink the model's own weights toward "
                                          "zero. Keeps the window's original weights on the GPU (1-2 bytes each).")
+                            w["finetune_step_in_backward"] = ui.switch(
+                                "Step in the backward pass (Adafactor, less VRAM)",
+                                value=d.finetune_step_in_backward).tooltip(
+                                "Adafactor only. Each layer steps as soon as its gradient is complete and the "
+                                "gradient is freed, so a window needs about 7 bytes per weight instead of 10 and "
+                                "fewer windows make a cycle (after ai-toolkit). The update is Adafactor's own, but "
+                                "Max grad norm is not applied, gradient accumulation must be 1, and a layer whose "
+                                "gradient is not finite sits that step out while the others step. Untested on a GPU: "
+                                "compare a short run with it off.")
                             w["finetune_resume"] = ui.input("Continue from deltas (optional)",
                                                             value=d.finetune_resume).classes("w-96 max-w-full")
                         ft_fields.bind_visibility_from(w["finetune"], "value")
