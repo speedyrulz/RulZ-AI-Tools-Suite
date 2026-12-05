@@ -1182,6 +1182,22 @@ it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it
   18 dB from each other (same subject, shifted framing). Not compared with ComfyUI's render, not run inside a training
   run.
 
+### Speed boost in MiniMax-H3-Image samples (`sample_speed_boost`)
+
+With `sample_speed_boost: true` (Train tab, Attention kernel: "Speed boost in samples (H3 Image)"; off by default) the
+training samples of a MiniMax-H3-Image run render their first steps (2 of the usual 6) on a latent half as wide and half
+as high, then the latent is grown to full size, with fresh noise in the new fine detail, and the remaining steps run at
+full size. The early steps only settle the coarse shapes, which fit on the small grid at about a quarter of the cost.
+Only the training samples are boosted: likeness probes, self-training pictures and LoRA tests always render at full
+size, and so does every other model (the log says once that the setting does not apply). Off, a render is bit-for-bit
+what it was. The approach is SPEED ("Spectral Progressive Diffusion", Xiao, Chao, Yariv, Wetzstein, 2026), as used by
+LC Speed Boost (ComfyUI_LC123_nodes, MIT, (c) 2026 lonecatone23) and by Fizgig; the code (`rulztrainer/h3/speed_boost.py`)
+is RulZ's own, written from the maths. It has not been timed or compared with full-size samples on the real model yet:
+the CPU tests check the maths and the schedule with a stand-in model only. One known approximation: the step right
+after the grow starts between two of the model's distilled heads (about 0.94 at 6 steps), and the heads are picked as
+for any step off the grid, from the nearest grid point (as ComfyUI does), not by the exact share of the step each head
+covers.
+
 ## Settings a model cannot use
 
 Since 3.26.0, picking a model in the WebUI greys out the settings that model cannot use, on the Train tab and in the
@@ -1990,6 +2006,17 @@ stays Muon's. The rows run along the longer side (as in modded-nanogpt: an ortho
 already even), so a LoRA's `lora_down` is evened out per input feature and `lora_up` per output channel; a square OFT
 block stays about as it was. OneTrainer's Muon has it on by default. Costs one more fp32 number per row next to the
 momentum. Never run in a real training here: race `normuon` against `muon` and `adamw8bit` before relying on it.
+
+**CAME (`optimizer: came`, for LoRA, LoKr and OFT; not yet tested on a real model in RulZ AI Trainer).** CAME
+(Luo et al. 2023, "Confidence-guided Adaptive Memory Efficient Optimization") is Adafactor's factored second moment
+plus a first moment, with each step scaled down where that first moment disagrees with the current update (the
+"confidence"). It keeps one fp32 number per weight and small row and column statistics, so its state is about
+Muon's (4 bytes per weight in the memory plan). It takes the learning rate as set, so the scheduler, warm-up and
+LoRA+ drive it as they drive AdamW. Its steps grow where the update holds steady, and on Fizgig's test they ran 4 to 30
+times larger than AdamW's at the same rate on a LoRA-shaped toy, so an AdamW-sized rate can overtrain: Fizgig uses
+5e-5, and RulZ AI Trainer warns above 1e-4. A full fine-tune refuses it (use `adafactor`). Source: the official
+implementation (github.com/yangluo7/CAME, MIT, copied unchanged into `rulztrainer/optimizers/came.py`). The Wizard
+never picks it: it is only a choice. Race it against `adamw8bit` before relying on it.
 
 ## Self-tuning optimizers: Automagic 3 and 4 (`optimizer: automagic3 | automagic4`)
 
@@ -5519,7 +5546,7 @@ the `keel_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quan
 auto, none, int8 or int8_convrot (so `nvfp4`), `compile_model: true`,
 `loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora, `dora`,
 `train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
-GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, muon, normuon) work.
+GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, muon, normuon, came) work.
 
 **int8 UNet** (since 3.26.0). `transformer_quant: int8` or `int8_convrot` trains the LoRA on a UNet whose transformer
 blocks hold int8 weights: the plain linear layers of their attention and feed-forward (640 wide and up; under
@@ -5590,7 +5617,7 @@ ComfyUI's `custom_nodes` and load `workflows/RulzTrainer Likeness Scoring.json`;
 |---|---|
 | Gradient checkpointing | on |
 | Batch size | 1 (use gradient accumulation instead) |
-| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested) |
+| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested), or `came` (Adafactor-style factored statistics plus a confidence-guided first moment; LoRA, LoKr and OFT only; steps run larger than AdamW's at the same rate, so use about 5e-5; untested on a real model) |
 | Resolution | 1024 |
 | Text encoder device | `auto` (spreads over all GPUs + CPU during caching only) |
 | Max caption tokens | 512 to 1024 unless you train on very long prompts |
@@ -6059,3 +6086,7 @@ Open source under the [MIT License](LICENSE). Base models you download (the mode
 
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
+
+Credits: the half-size start of MiniMax-H3-Image samples (`sample_speed_boost`) follows SPEED ("Spectral Progressive
+Diffusion", Xiao, Chao, Yariv, Wetzstein, 2026) as used by LC Speed Boost (ComfyUI_LC123_nodes, MIT, (c) 2026
+lonecatone23) and Fizgig; the code is RulZ's own.
