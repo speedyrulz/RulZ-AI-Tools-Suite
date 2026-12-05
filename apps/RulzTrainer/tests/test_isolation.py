@@ -75,10 +75,10 @@ def test_pairs(tmp_path):
     analysis = {str(photos[0].resolve()): {"bbox": [30, 40, 70, 80], "det": 0.9, "W": 100, "H": 160}}
     out = tmp_path / "pairs"
     pairs = ISO.build_pairs(s, photos, out, people, 5, seed=42, analysis=analysis)
-    assert len(pairs) == 5 and all(p.is_file() for p, _ in pairs)
+    assert len(pairs) == 5 and all(p.is_file() and m.is_file() for p, _, m in pairs)
     with Image.open(pairs[0][0]) as im:
         assert im.size == (2 * ISO.PANEL, ISO.PANEL)
-    for _, cap in pairs:  # the stranger first, then the subject's fused word, on opposite sides
+    for _, cap, _m in pairs:  # the stranger first, then the subject's fused word, on opposite sides
         assert cap.startswith("stranger number") and ", and gweltman on the " in cap and cap.endswith(ISO.TAIL)
         assert ("on the left, and gweltman on the right" in cap) or ("on the right, and gweltman on the left" in cap)
     stamp = pairs[0][0].stat().st_mtime_ns
@@ -86,6 +86,229 @@ def test_pairs(tmp_path):
     assert again == pairs and pairs[0][0].stat().st_mtime_ns == stamp  # unchanged inputs: reused
     assert ISO.face_box({"bbox": [30, 40, 70, 80], "det": 0.9, "W": 100, "H": 160}) == (6, 16, 94, 104)
     assert ISO.face_box({"bbox": [30, 40, 70, 80], "det": 0.2, "W": 100, "H": 160}) is None
+
+
+def _masked_strangers(tmp_path, n=4):
+    """Fake strangers with a person mask each: white on the left half of the 64 x 80 picture, black on the right."""
+    people = _strangers(tmp_path, n)
+    out = []
+    for i, (path, meta) in enumerate(people):
+        m = Image.new("L", (64, 80), 0)
+        m.paste(255, (0, 0, 32, 80))
+        mp = path.with_name(f"s{i}-masklabel.png")
+        m.save(mp)
+        out.append((path, {**meta, "mask": mp}))
+    return out
+
+
+def _my_photos(tmp_path, n=3):
+    photos = []
+    for i in range(n):
+        p = tmp_path / f"me{i}.png"
+        Image.new("RGB", (100, 160), (200, 10 * i, 10)).save(p)
+        photos.append(p)
+    return photos
+
+
+def test_pair_masks_and_caption_ending(tmp_path):
+    import numpy as np
+
+    assert ISO.TAIL == "a split-screen diptych of two separate close-up portraits"
+    s = ISO.resolve_subject("ds", "gwelt", ["gwelt, a man"])
+    people = _masked_strangers(tmp_path)
+    pairs = ISO.build_pairs(s, _my_photos(tmp_path), tmp_path / "pairs", people, 8, seed=3)
+    assert len(pairs) == 8 and all(c.endswith(ISO.TAIL) for _, c, _m in pairs)
+    want = np.zeros((ISO.PANEL, ISO.PANEL), np.uint8)
+    want[:, :ISO.PANEL // 2] = 255  # the mask squared like the picture (a 64 x 80 picture: centre square 64 x 64)
+    sides = set()
+    for png, cap, mp in pairs:
+        assert mp == png.with_name(png.stem + "-mask.png") and mp.is_file()
+        with Image.open(mp) as im:
+            assert im.mode == "L" and im.size == (2 * ISO.PANEL, ISO.PANEL)
+            arr = np.asarray(im)
+        side = ISO.pair_side(cap, "gweltman")
+        sides.add(side)
+        mine, theirs = (arr[:, :ISO.PANEL], arr[:, ISO.PANEL:]) if side == "left" else (arr[:, ISO.PANEL:], arr[:, :ISO.PANEL])
+        assert (mine == 255).all()  # the subject's half trains whole, whichever side it is on
+        far = np.r_[0:ISO.PANEL // 2 - 16, ISO.PANEL // 2 + 16:ISO.PANEL]  # (the resize softens the edge itself)
+        assert (theirs[:, far] == want[:, far]).all()
+        assert theirs[:, 10].min() == 255 and theirs[:, ISO.PANEL - 10].max() == 0
+    assert sides == {"left", "right"}
+
+
+def test_a_missing_stranger_mask_is_a_white_panel(tmp_path):
+    import numpy as np
+
+    s = ISO.resolve_subject("ds", "gwelt", ["gwelt, a man"])
+    people = [(p, {**m, "mask": None}) for p, m in _strangers(tmp_path)]
+    pairs = ISO.build_pairs(s, _my_photos(tmp_path), tmp_path / "pairs", people, 3, seed=1)
+    for _, _, mp in pairs:
+        with Image.open(mp) as im:
+            assert (np.asarray(im) == 255).all()
+
+
+def test_an_old_signature_rebuilds(tmp_path):
+    import json
+
+    s = ISO.resolve_subject("ds", "gwelt", ["gwelt, a man"])
+    people = _masked_strangers(tmp_path)
+    photos = _my_photos(tmp_path)
+    out = tmp_path / "pairs"
+    first = ISO.build_pairs(s, photos, out, people, 3, seed=1)
+    meta = json.loads((out / "pairs.json").read_text(encoding="utf-8"))
+    assert meta["sig"]["tail"] == ISO.TAIL and meta["sig"]["masks"] == 1
+    again = ISO.build_pairs(s, photos, out, people, 3, seed=1)
+    assert again == first and again[0][0].stat().st_mtime_ns == first[0][0].stat().st_mtime_ns
+    del meta["sig"]["tail"], meta["sig"]["masks"]  # pairs written before the diptych ending and the masks
+    (out / "pairs.json").write_text(json.dumps(meta), encoding="utf-8")
+    first[0][2].unlink()  # (and a missing mask file alone rebuilds too, below)
+    rebuilt = ISO.build_pairs(s, photos, out, people, 3, seed=1)
+    assert all(m.is_file() for _, _, m in rebuilt)
+    assert json.loads((out / "pairs.json").read_text(encoding="utf-8"))["sig"]["tail"] == ISO.TAIL
+    first[1][2].unlink()
+    ISO.build_pairs(s, photos, out, people, 3, seed=1)
+    assert all(m.is_file() for _, _, m in rebuilt)
+
+
+def _fake_download(files, calls):
+    def snapshot_download(repo, repo_type, revision, local_dir, allow_patterns):
+        calls.append(revision)
+        d = Path(local_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        import json
+        rows = [{"file": f"stranger_{i:02d}.png", "description": f"s{i}", "sex": "man"} for i in range(2)]
+        (d / "strangers.json").write_text(json.dumps(rows), encoding="utf-8")
+        for r in rows:
+            Image.new("RGB", (8, 8)).save(d / r["file"])
+            if files:
+                Image.new("L", (8, 8), 255).save(d / (Path(r["file"]).stem + "-masklabel.png"))
+    return snapshot_download
+
+
+def test_strangers_download_again_without_masks_or_for_another_revision(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    calls = []
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _fake_download(True, calls))
+    got = ISO.strangers(tmp_path)
+    assert calls == [ISO.STRANGERS_REVISION] and len(got) == 2 and all(m["mask"] is not None for _, m in got)
+    ISO.strangers(tmp_path)
+    assert len(calls) == 1  # current: reused
+    d = tmp_path / "strangers__fizgig"
+    (d / "revision.txt").write_text("b690f7aa\n", encoding="utf-8")  # a copy made from the old revision
+    ISO.strangers(tmp_path)
+    assert len(calls) == 2
+    (d / "stranger_01-masklabel.png").unlink()  # the right revision marker but a mask missing
+    ISO.strangers(tmp_path)
+    assert len(calls) == 3
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _fake_download(False, calls))  # a set with no masks
+    (d / "revision.txt").unlink()
+    for f in d.glob("*-masklabel.png"):
+        f.unlink()
+    got = ISO.strangers(tmp_path)
+    assert len(got) == 2 and all(m["mask"] is None for _, m in got)  # white panels later, one log line each
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _fake_download(True, calls))
+    ISO.strangers(tmp_path)
+    n = len(calls)
+    (d / "stranger_00.png").unlink()  # a picture missing (its mask still there): downloaded again
+    got = ISO.strangers(tmp_path)
+    assert len(calls) == n + 1 and len(got) == 2
+
+
+def test_pairs_with_a_stand_in_mask_rebuild_once_the_mask_is_there(tmp_path):
+    import numpy as np
+
+    s = ISO.resolve_subject("ds", "gwelt", ["gwelt, a man"])
+    photos = _my_photos(tmp_path)
+    out = tmp_path / "pairs"
+    masked = _masked_strangers(tmp_path)
+    unmasked = [(p, {**m, "mask": None}) for p, m in masked]
+    first = ISO.build_pairs(s, photos, out, unmasked, 3, seed=1)
+    with Image.open(first[0][2]) as im:
+        assert (np.asarray(im) == 255).all()  # white stand-in while the mask was missing
+    again = ISO.build_pairs(s, photos, out, masked, 3, seed=1)  # the masks were repaired
+    with Image.open(again[0][2]) as im:
+        assert (np.asarray(im) == 0).any()  # rebuilt with the real mask
+
+
+def test_load_batch_gives_the_pooled_loss_mask(tmp_path):
+    import random
+
+    import numpy as np
+    from rulztrainer import dataset as D
+
+    m = np.zeros((64, 128), np.uint8)
+    m[:, 64:] = 255  # the right half trains
+    mp = tmp_path / "m.png"
+    Image.fromarray(m, "L").save(mp)
+    cfg = TrainConfig(cache_dir=str(tmp_path / "c"))
+    text = tmp_path / "t.safetensors"
+    from safetensors.torch import save_file
+    save_file({"embeds": torch.zeros(3, 8)}, str(text))
+    lat = tmp_path / "l.safetensors"
+    save_file({"latent": torch.zeros(4, 4, 8)}, str(lat))
+
+    def item(mask):
+        return D.Item(image=tmp_path / "x.png", caption="c", width=128, height=64, latent_path=lat,
+                      latent_flip_path=None, text_path=text, category="pair" if mask else "image", loss_mask=mask)
+
+    plain = D.load_batch([item(None)], cfg, random.Random(0))
+    assert plain.loss_mask is None
+    got = D.load_batch([item(mp), item(None)], cfg, random.Random(0)).loss_mask
+    assert got.shape == (2, 1, 4, 8)
+    assert torch.equal(got[0, 0, :, :4], torch.zeros(4, 4)) and torch.equal(got[0, 0, :, 4:], torch.ones(4, 4))
+    assert torch.equal(got[1], torch.ones(1, 4, 8))  # an item without a mask trains whole
+    # a mask at a different aspect is fitted like the picture (centred crop): a 2:1 mask in a square bucket
+    sq_item = item(mp)
+    sq_item.width = sq_item.height = 64
+    assert D.batch_loss_mask([sq_item]).shape == (1, 1, 4, 4)
+
+
+def test_loss_mask_leaves_the_stranger_half_out():
+    from rulztrainer.losses import apply_loss_mask
+
+    torch.manual_seed(0)
+    sq = torch.rand(2, 3, 4, 8)
+    mask = torch.ones(2, 1, 4, 8)
+    mask[0, :, :, :4] = 0  # sample 0: the stranger's left half masked black
+    out = apply_loss_mask(sq, mask)
+    assert torch.allclose(out[1], sq[1])  # an all-ones mask: unchanged
+    assert torch.allclose(out[0, :, :, :4], torch.zeros(3, 4, 4))
+    # the same loss as the subject's half alone (its mean over the half, up to the mean-1 scaling of the weights)
+    assert torch.allclose(out[0].mean(), sq[0, :, :, 4:].mean())
+    # the weights keep mean 1, and a mask on a different grid is averaged to the loss's
+    assert torch.allclose(out[0].sum() / sq[0, :, :, 4:].sum(), torch.tensor(2.0))
+    coarse = apply_loss_mask(sq, torch.ones(2, 1, 2, 4))
+    assert torch.allclose(coarse, sq)
+    # a clip's [B, C, T, h, w] loss
+    clip = apply_loss_mask(torch.rand(2, 3, 2, 4, 8), mask)
+    assert clip.shape == (2, 3, 2, 4, 8) and float(clip[0, :, :, :, :4].abs().max()) == 0.0
+    assert float(apply_loss_mask(sq, torch.zeros(2, 1, 4, 8)).abs().max()) == 0.0  # all black: nothing, no NaN
+
+
+def test_pairs_are_masked_in_the_trainer_without_region_weights(tmp_path, monkeypatch):
+    """_isolation_prepare gives every pair its mask; the loss applies it whatever region_weights says."""
+    from rulztrainer import dataset as D
+
+    root = tmp_path / "gwelt"
+    root.mkdir()
+    for i in range(3):
+        Image.new("RGB", (96, 128), (10 * i, 90, 140)).save(root / f"{i}.png")
+        (root / f"{i}.txt").write_text(f"a man at a cafe {i}", encoding="utf-8")
+    cfg = TrainConfig(datasets=[{"path": str(root), "trigger": "gwelt"}], cache_dir=str(tmp_path / "cache"),
+                      isolation=True, isolation_pairs=2, resolutions=[0.25], region_weights=False)
+    items = D.scan_dataset(cfg)
+    people = _masked_strangers(tmp_path)
+    monkeypatch.setattr(ISO, "strangers", lambda models_dir: people)
+    tr = Trainer.__new__(Trainer)
+    tr.face_analysis = {}
+    tr.isolation = None
+    items = tr._isolation_prepare(cfg, items)
+    pairs = [it for it in items if it.category == "pair"]
+    assert pairs and all(it.loss_mask is not None and it.loss_mask.is_file() for it in pairs)
+    assert all(it.loss_mask is None for it in items if it.category != "pair")
+    mask = D.batch_loss_mask(pairs[:1])
+    assert mask.shape == (1, 1, pairs[0].height // 16, pairs[0].width // 16) and 0.0 < float(mask.mean()) < 1.0
 
 
 def test_fusion_warning_with_a_real_tokenizer():
