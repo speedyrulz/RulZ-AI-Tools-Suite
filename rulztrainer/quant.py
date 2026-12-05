@@ -108,13 +108,51 @@ def rotate_weight(w: torch.Tensor, group: int) -> torch.Tensor:
     return (w.reshape(out_f, in_f // group, group) @ h.T).reshape(out_f, in_f)
 
 
-def quantize_int8(w: torch.Tensor, convrot: bool, group: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
-    w = w.float()
-    if convrot:
-        w = rotate_weight(w, group)
-    scale = (w.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-12)
-    q = torch.round(w / scale).clamp(-128, 127).to(torch.int8)
+# Quantizing a whole weight at once makes several fp32 copies of it (the float copy, the rotation, |w|, w / scale, the
+# rounding): about 12-16 bytes a weight for int8 and 30 for nvfp4, so a Krea 2 feed-forward weight (16384 x 6144, 100M
+# weights) took 1.2-3 GB beside the model while it loaded. The weight is quantized in row chunks instead (after
+# OneTrainer's quantize_int8_tensorwise_chunked); every scale is per row (nvfp4's per-tensor one is the largest |w|,
+# found in a first pass over the same chunks), so the bytes are the same. The chunks are balanced (no chunk of a few
+# rows at the end): the rotation's matmul can round differently at a handful of rows (seen on the CPU below about 150
+# matmul rows), and a weight that fits in one chunk runs exactly the old code.
+QUANT_CHUNK_ELEMENTS = 16 * 2**20  # int8: about 3 fp32 chunk copies at a time, ~200 MB
+NVFP4_CHUNK_ELEMENTS = 4 * 2**20  # nvfp4's rounding makes ~30 bytes of temporaries a weight: ~130 MB
+
+
+def _row_chunks(rows: int, cols: int, elements: int) -> list[tuple[int, int]]:
+    """[start, stop) row ranges of at most about `elements` weights each, balanced (sizes differ by at most one row);
+    one range when the weight fits; one row per range when a single row is larger."""
+    if rows <= 0:
+        return []
+    n = max(1, min(rows, _ceil_div(rows * cols, max(1, elements))))
+    base, extra = divmod(rows, n)
+    bounds = [0]
+    for k in range(n):
+        bounds.append(bounds[-1] + base + (k < extra))
+    return list(zip(bounds, bounds[1:]))
+
+
+def _quantize_int8_rows(read, rows: int, cols: int, convrot: bool, group: int,
+                        device) -> tuple[torch.Tensor, torch.Tensor]:
+    """quantize_int8 of the [rows, cols] weight that read(start, stop) gives a row range of (any float dtype; it is
+    never written to), a row chunk at a time."""
+    q = torch.empty((rows, cols), dtype=torch.int8, device=device)
+    scale = torch.empty((rows, 1), dtype=torch.float32, device=device)
+    for i, j in _row_chunks(rows, cols, QUANT_CHUNK_ELEMENTS):
+        w = read(i, j).float()  # (the caller's own tensor when it is fp32: only read)
+        if convrot:
+            w = rotate_weight(w, group)
+        s = (w.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-12)
+        t = w / s
+        del w
+        t.round_().clamp_(-128, 127)
+        q[i:j] = t  # (whole numbers in the int8 range: the cast is exact)
+        scale[i:j] = s
     return q, scale
+
+
+def quantize_int8(w: torch.Tensor, convrot: bool, group: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
+    return _quantize_int8_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], convrot, group, w.device)
 
 
 def dequantize_int8(q: torch.Tensor, scale: torch.Tensor, convrot: bool, group: int, dtype) -> torch.Tensor:
@@ -161,28 +199,45 @@ def _f32_to_e2m1_codes(x: torch.Tensor) -> torch.Tensor:
     return code | (sign << 3)
 
 
+def _quantize_nvfp4_rows(read, rows: int, cols: int, device, per_tensor_scale: torch.Tensor | None = None):
+    """quantize_nvfp4 of the [rows, cols] weight that read(start, stop) gives a row range of (never written to), a row
+    chunk at a time: the largest |w| in a first pass over the chunks, then each chunk's blocks."""
+    pr, pc = _roundup(rows, 16), _roundup(cols, 16)
+    chunks = _row_chunks(rows, cols, NVFP4_CHUNK_ELEMENTS)
+    if per_tensor_scale is None:
+        amax = None  # (the padding the weight gets below is zeros: it never raises the largest |w|)
+        for i, j in chunks:
+            a = read(i, j).float().abs().amax()
+            amax = a if amax is None else torch.maximum(amax, a)
+        per_tensor_scale = amax / (F8_E4M3_MAX * F4_E2M1_MAX)
+    # an all-zero weight (a zero-initialised layer) would divide 0 by 0: every block then NaN
+    per_tensor_scale = torch.as_tensor(per_tensor_scale, dtype=torch.float32, device=device).clamp(min=1e-12)
+    packed = torch.empty((pr, pc // 2), dtype=torch.uint8, device=device)
+    scales = torch.empty((pr, pc // 16), dtype=torch.float8_e4m3fn, device=device)
+    for i, j in chunks:
+        w = read(i, j).float()
+        last = j == rows and pr != rows  # the zero rows up to a multiple of 16 go with the last chunk
+        if pc != cols or last:
+            w = nn.functional.pad(w, (0, pc - cols, 0, pr - rows if last else 0))
+        n = w.shape[0]
+        x = w.reshape(n, -1, 16)
+        block_scale = x.abs().amax(dim=-1) / F4_E2M1_MAX
+        scaled = (block_scale / per_tensor_scale).clamp(max=F8_E4M3_MAX)
+        scaled_fp8 = scaled.to(torch.float8_e4m3fn)
+        total = per_tensor_scale * scaled_fp8.float()
+        safe = torch.where(total == 0, torch.ones_like(total), total)
+        data = (x / safe.unsqueeze(-1)).clamp(-F4_E2M1_MAX, F4_E2M1_MAX)
+        data = torch.where((total == 0).unsqueeze(-1), torch.zeros_like(data), data).reshape(n, pc)
+        del w, x
+        codes = _f32_to_e2m1_codes(data).reshape(-1)
+        packed[i:i + n] = (codes[::2] << 4 | codes[1::2]).reshape(n, pc // 2)
+        scales[i:i + n] = scaled_fp8
+    return packed, to_blocked(scales), per_tensor_scale
+
+
 def quantize_nvfp4(w: torch.Tensor, per_tensor_scale: torch.Tensor | None = None):
     """Returns (packed uint8 [rows_p, cols_p/2], block scales fp8 swizzled, per-tensor fp32 scale)."""
-    w = w.float()
-    rows, cols = w.shape
-    pr, pc = _roundup(rows, 16), _roundup(cols, 16)
-    if (pr, pc) != (rows, cols):
-        w = nn.functional.pad(w, (0, pc - cols, 0, pr - rows))
-    if per_tensor_scale is None:
-        per_tensor_scale = w.abs().amax() / (F8_E4M3_MAX * F4_E2M1_MAX)
-    # an all-zero weight (a zero-initialised layer) would divide 0 by 0: every block then NaN
-    per_tensor_scale = torch.as_tensor(per_tensor_scale, dtype=torch.float32, device=w.device).clamp(min=1e-12)
-    x = w.reshape(pr, -1, 16)
-    block_scale = x.abs().amax(dim=-1) / F4_E2M1_MAX
-    scaled = (block_scale / per_tensor_scale).clamp(max=F8_E4M3_MAX)
-    scaled_fp8 = scaled.to(torch.float8_e4m3fn)
-    total = per_tensor_scale * scaled_fp8.float()
-    safe = torch.where(total == 0, torch.ones_like(total), total)
-    data = (x / safe.unsqueeze(-1)).clamp(-F4_E2M1_MAX, F4_E2M1_MAX)
-    data = torch.where((total == 0).unsqueeze(-1), torch.zeros_like(data), data).reshape(pr, pc)
-    codes = _f32_to_e2m1_codes(data).reshape(-1)
-    packed = (codes[::2] << 4 | codes[1::2]).reshape(pr, pc // 2)
-    return packed, to_blocked(scaled_fp8), per_tensor_scale
+    return _quantize_nvfp4_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], w.device, per_tensor_scale)
 
 
 def dequantize_nvfp4(packed: torch.Tensor, block_scales: torch.Tensor, per_tensor_scale: torch.Tensor,
@@ -228,11 +283,30 @@ class QuantWeight:
             return dequantize_int8(self.qdata, self.scale, self.fmt == "int8_convrot", self.group, dtype)
         return dequantize_nvfp4(self.qdata, self.scale, self.scale2, self.orig_shape, dtype)
 
+    def dequantize_rows(self, start: int, stop: int, dtype=torch.float32) -> torch.Tensor:
+        """Rows start..stop of dequantize(dtype), the same values, without dequantizing the other rows."""
+        if self.fmt in ("int8", "int8_convrot"):
+            return dequantize_int8(self.qdata[start:stop], self.scale[start:stop], self.fmt == "int8_convrot",
+                                   self.group, dtype)
+        # the eager lookup's maths (fp8 block scale x per-tensor scale, then x the e2m1 value: what the kernel computes)
+        # on just these rows; the swizzled block scales are unswizzled whole (1/16 byte a weight)
+        pr, half = self.qdata.shape
+        pc = half * 2
+        packed = self.qdata[start:stop]
+        n = packed.shape[0]
+        lut = _E2M1_LUT.to(packed.device, torch.float32)
+        codes = torch.stack([packed >> 4, packed & 0x0F], dim=-1).reshape(n, pc)
+        vals = lut[codes.int()].reshape(n, pc // 16, 16)
+        del codes
+        scales = from_blocked(self.scale, pr, pc // 16)[start:stop].float() * self.scale2.float()
+        return (vals * scales.unsqueeze(-1)).reshape(n, pc)[:, : self.orig_shape[1]].to(dtype)
+
     def split_rows(self, n: int) -> list["QuantWeight"]:
         """Split along out_features into n equal parts (used to unfuse qkv)."""
-        if self.fmt == "nvfp4":
-            parts = self.dequantize(torch.float32).chunk(n, 0)
-            return [quantize_weight(p, "nvfp4") for p in parts]
+        if self.fmt == "nvfp4":  # (torch.chunk's parts: ceil(rows / n) rows each, the last one fewer)
+            rows = self.orig_shape[0]
+            size = _ceil_div(rows, n)
+            return [requantize(self, "nvfp4", rows=(a, min(rows, a + size))) for a in range(0, rows, size)]
         return [QuantWeight(self.fmt, q, s, None, (q.shape[0], self.orig_shape[1]), self.group)
                 for q, s in zip(self.qdata.chunk(n, 0), self.scale.chunk(n, 0))]
 
@@ -240,16 +314,33 @@ class QuantWeight:
         return self.qdata.numel() * self.qdata.element_size() + self.scale.numel() * self.scale.element_size()
 
 
+def quantize_rows(read, rows: int, cols: int, fmt: str, group: int = 256, device=None) -> QuantWeight:
+    """quantize_weight of the [rows, cols] weight that read(start, stop) returns a row range of, a row chunk at a time
+    (see QUANT_CHUNK_ELEMENTS), so the whole weight never has to exist in fp32. read's result is only read."""
+    if fmt == "int8" or fmt == "int8_convrot":
+        convrot = fmt == "int8_convrot" and cols % group == 0
+        q, s = _quantize_int8_rows(read, rows, cols, convrot, group, device)
+        return QuantWeight("int8_convrot" if convrot else "int8", q, s, None, (rows, cols), group)
+    if fmt == "nvfp4":
+        packed, bs, s2 = _quantize_nvfp4_rows(read, rows, cols, device)
+        return QuantWeight("nvfp4", packed, bs, s2, (rows, cols))
+    raise ValueError(f"Unknown quant format {fmt}")
+
+
 def quantize_weight(w: torch.Tensor, fmt: str, group: int = 256) -> QuantWeight:
     w = w.detach()
-    if fmt == "int8" or fmt == "int8_convrot":
-        convrot = fmt == "int8_convrot" and w.shape[1] % group == 0
-        q, s = quantize_int8(w, convrot, group)
-        return QuantWeight("int8_convrot" if convrot else "int8", q, s, None, tuple(w.shape), group)
-    if fmt == "nvfp4":
-        packed, bs, s2 = quantize_nvfp4(w)
-        return QuantWeight("nvfp4", packed, bs, s2, tuple(w.shape))
-    raise ValueError(f"Unknown quant format {fmt}")
+    return quantize_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], fmt, group, w.device)
+
+
+def requantize(qw: QuantWeight, fmt: str, group: int = 256, rows: tuple[int, int] | None = None,
+               cols: int | None = None) -> QuantWeight:
+    """quantize_weight(qw.dequantize(torch.float32)[r0:r1, :cols], fmt, group), the same bytes, with each row chunk
+    dequantized only as it is quantized: a format change on load (int8 file -> nvfp4, say) or a cut of a quantized
+    weight never holds the whole weight in fp32. rows: (r0, r1), default all; cols: the first `cols` columns."""
+    r0, r1 = rows if rows is not None else (0, qw.orig_shape[0])
+    c = qw.orig_shape[1] if cols is None else cols
+    return quantize_rows(lambda i, j: qw.dequantize_rows(r0 + i, r0 + j)[:, :c], r1 - r0, c, fmt, group,
+                         qw.qdata.device)
 
 
 def can_quantize(w: torch.Tensor, fmt: str, min_dim: int = 1024) -> bool:

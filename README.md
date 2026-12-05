@@ -932,6 +932,12 @@ RulZ AI Trainer reproduces the ComfyUI file bit for bit).
 Only the frozen base weights are quantized. The LoRA trains in fp32. Exported LoRAs are bf16 by default
 (`lora_save_dtype`).
 
+Quantizing on load works on row chunks of each weight (about 16M weights a chunk for int8, 4M for nvfp4), so its
+fp32 temporaries stay small. For a 16384 x 6144 Krea 2 feed-forward weight in bf16, the CPU peak above the loaded
+weight (the quantized result included) dropped from 1.15 GB to 0.27 GB for int8 / int8_convrot and from 2.3 GB to
+0.18 GB for nvfp4. On the CPU the bytes are the same as quantizing the whole weight at once. GPU peaks were not
+measured, and neither was whether the GPU rounds the int8_convrot rotation the same at every chunk size.
+
 ### int8 compute: W8A8 (`int8_matmul`, `int8_backward`)
 
 int8 and int8_convrot layers do not dequantize their weight any more. With `int8_matmul: true` (the default)

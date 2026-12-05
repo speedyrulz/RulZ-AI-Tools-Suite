@@ -109,13 +109,29 @@ def fold_diffusers_pdd_heads(state: dict) -> dict:
     return state
 
 
+def _ceil_half(n: int) -> int:
+    return -(-n // 2)
+
+
+def _swapped_rows(w, n: int, h: int, i: int, j: int) -> torch.Tensor:
+    """Rows i..j of [b; a] in fp32, where a = rows 0..h and b = rows h..n of the nvfp4 weight w."""
+    nb = n - h
+    parts = []
+    if i < nb:
+        parts.append(w.dequantize_rows(h + i, h + min(j, nb)))
+    if j > nb:
+        parts.append(w.dequantize_rows(max(i, nb) - nb, j - nb))
+    return parts[0] if len(parts) == 1 else torch.cat(parts)
+
+
 def swap_halves(w):
     """[a; b] -> [b; a] by rows: diffusers' [value; gate] <-> the checkpoint's [gate; value] (a permutation of output
     rows, so an int8 weight with its per-row scales swaps as it is)."""
     if isinstance(w, Q.QuantWeight):
-        if w.fmt == "nvfp4":
-            a, b = w.dequantize(torch.float32).chunk(2, 0)
-            return Q.quantize_weight(torch.cat([b, a]), "nvfp4")
+        if w.fmt == "nvfp4":  # requantized from [b; a] a row chunk at a time (a: torch.chunk's first, larger half)
+            n, h = w.orig_shape[0], _ceil_half(w.orig_shape[0])
+            return Q.quantize_rows(lambda i, j: _swapped_rows(w, n, h, i, j), n, w.orig_shape[1], "nvfp4",
+                                   device=w.qdata.device)
         qa, qb = w.qdata.chunk(2, 0)
         sa, sb = w.scale.chunk(2, 0)
         return Q.QuantWeight(w.fmt, torch.cat([qb, qa]), torch.cat([sb, sa]), None, w.orig_shape, w.group)
