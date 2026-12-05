@@ -30,6 +30,7 @@ from . import int8_attention
 from . import lora as lora_mod
 from . import profiling
 from . import race as race_mod
+from . import sampleprompts as SP
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
 from . import weightnoise
 from .trainclock import Clock
@@ -1512,7 +1513,7 @@ class Trainer(RaceParallelMixin):
 
     def prepare_cache(self, items):
         cfg = self.cfg
-        prompts = [render_prompt(self, p, "sample") for p in cfg.sample_prompts] \
+        prompts = [render_prompt(self, p, "sample") for p in SP.texts(cfg.sample_prompts)] \
             + ([render_negative(self, "sample")] if self._samples_on() else [])
         if cfg.probe_every > 0 or self._reward_probes():
             from . import promptcheck
@@ -3889,7 +3890,7 @@ class Trainer(RaceParallelMixin):
         snap = reference.snapshot([p for refs in picked.values() for p in refs], cfg.sample_width, cfg.sample_height)
         out = []
         for i, refs in picked.items():
-            prompt = render_prompt(self, cfg.sample_prompts[i], "sample")
+            prompt = render_prompt(self, SP.prompt_text(cfg.sample_prompts[i]), "sample")
             keys = [snap[p][0] for p in refs]
             path = reference.reference_cache_path(cfg, prompt, keys, cfg.sample_width, cfg.sample_height)
             self.reference_jobs[i] = {"refs": list(refs), "keys": keys, "path": path,
@@ -5818,7 +5819,7 @@ class Trainer(RaceParallelMixin):
             it.dop_caption = dc
             it.dop_text_path = text_cache_path(cfg, dc) if dc is not None else None
             n_dop += dc is not None
-        cfg.sample_prompts = [iso.fuse(p, rules) for p in cfg.sample_prompts]
+        cfg.sample_prompts = [SP.map_text(p, lambda t: iso.fuse(t, rules)) for p in cfg.sample_prompts]  # (not the flags)
         cfg.probe_face_prompt = iso.fuse(cfg.probe_face_prompt, rules)
         cfg.probe_body_prompt = iso.fuse(cfg.probe_body_prompt, rules)
         if cfg.probe_checks:  # the extra prompts of the prompt check, written out so the fused words stay in them
@@ -8206,7 +8207,7 @@ class Trainer(RaceParallelMixin):
         try:
             texts, negatives = [], {}
             if samples:
-                texts += [render_prompt(self, p, "sample") for p in cfg.sample_prompts]
+                texts += [render_prompt(self, p, "sample") for p in SP.texts(cfg.sample_prompts)]
                 negatives["sample"] = render_negative(self, "sample")
             if probes:
                 texts += [render_prompt(self, p, "probe") for p in (cfg.probe_face_prompt, cfg.probe_body_prompt) if p]
@@ -8714,6 +8715,13 @@ class Trainer(RaceParallelMixin):
                  ", ".join(sorted({sl.device for sl in slots})))
         self._sample_finish(paths, step)
 
+    def _sample_prompts_seeds(self) -> list[tuple[str, int]]:
+        """Each sample prompt's text (without its --seed flags) and the seed it renders on: its own, else the run's
+        sample seed (+ its number with Walk seed on), as before."""
+        cfg = self.cfg
+        return [(text, SP.seed_for(i, own, cfg.sample_seed, cfg.sample_walk_seed))
+                for i, (text, own) in enumerate(SP.split_line(x) for x in cfg.sample_prompts)]
+
     def _sample_jobs(self, step: int, n_slots: int = 1) -> list:
         """The sample round's RenderJobs, one per sample prompt."""
         cfg = self.cfg
@@ -8727,7 +8735,7 @@ class Trainer(RaceParallelMixin):
         if frames > 1 and getattr(self, "keyframe_starts", None):  # MiniMax H3: each clip's first / last frame
             starts, ends = list(self.keyframe_starts), list(self.keyframe_ends)
         jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
-                          cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed + (i if cfg.sample_walk_seed else 0),
+                          cfg.sample_steps, cfg.sample_cfg, seed,
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
@@ -8735,7 +8743,7 @@ class Trainer(RaceParallelMixin):
                           start_image=starts[i % len(starts)] if starts else "",
                           end_image=ends[i % len(ends)] if ends else "", boost=boost,
                           **self._reference_job_fields(cfg, i, prompt, frames))
-                for i, prompt in enumerate(cfg.sample_prompts)]
+                for i, (prompt, seed) in enumerate(self._sample_prompts_seeds())]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture
             i = n_prompts + k  # (numbered after the prompts: the Monitor reads step<NNNNNN>_<i>.png)
@@ -8791,7 +8799,7 @@ class Trainer(RaceParallelMixin):
         from . import personlikeness as PL
 
         pl, cfg = self.person_likeness, self.cfg
-        return PL.score_samples(paths, step, cfg.sample_prompts, list(pl.people.values()), self.person_scorers,
+        return PL.score_samples(paths, step, SP.texts(cfg.sample_prompts), list(pl.people.values()), self.person_scorers,
                                 pl.controllers, cfg.face_weight, cfg.body_weight, self.job_dir)
 
     def _make_face_scorer(self):
