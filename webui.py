@@ -358,6 +358,7 @@ _notify_cache: dict = {"stamp": None, "data": None}
 _notify_lock = threading.Lock()
 NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
 _FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
+_slow_sent: dict = {"key": None}  # (job folder, level, step) of the last run_slow message sent
 _queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
 
 
@@ -1148,8 +1149,29 @@ def queue_tick() -> None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
         notify_post(ended)
+    slow_notify()
     if became_empty:
         notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
+
+
+def slow_notify() -> None:
+    """Tell the channels once per new slowdown level of the run now going (status.json's "slowdown", written by the
+    trainer). Never raises: a message must not touch the queue or the run."""
+    try:
+        if _job_dir is None or not _running():
+            return
+        st = read_status() or {}
+        slow = st.get("slowdown")
+        if not isinstance(slow, dict) or not slow.get("level"):
+            return
+        key = (str(_job_dir), int(slow["level"]), slow.get("step"))  # (a resume or a new stage warns afresh)
+        if _slow_sent["key"] == key:
+            return
+        _slow_sent["key"] = key
+        notify_post({"kind": "run_slow", "source": "local", "job": _job_dir.name, "step": slow.get("step"),
+                     "level": slow.get("level"), "ratio": slow.get("ratio"), "seconds": slow.get("seconds")})
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
 
 
 def queue_loop() -> None:
@@ -22547,6 +22569,8 @@ def build_page(local: bool = True):
                 error_box.visible = False
                 resume_box = ui.label("").classes("rz-banner warning")
                 resume_box.visible = False
+                slow_box = ui.label("").classes("rz-banner warning")  # steps getting slower (status "slowdown")
+                slow_box.visible = False
                 disk_box = ui.label("").classes("rz-banner warning")
                 disk_box.visible = False
                 bucket_box = ui.label("").classes("rz-banner info")
@@ -23287,6 +23311,7 @@ def build_page(local: bool = True):
                     for key in ("stage", "step", "loss", "lr", "eta"):
                         show(key, "-")
                     resume_box.visible = False
+                    slow_box.visible = False
                     return
                 step, total = st.get("step", 0), st.get("total", 0) or 0
                 eta = st.get("eta")
@@ -23330,6 +23355,9 @@ def build_page(local: bool = True):
                 notice = str(st.get("resume_notice") or "").strip()
                 resume_box.text = notice
                 resume_box.visible = bool(notice)
+                slow = st.get("slowdown") if isinstance(st.get("slowdown"), dict) else None
+                slow_box.text = str(slow.get("message") or "") if slow else ""
+                slow_box.visible = bool(slow_box.text)
                 # before the first step the run's bar moves (the Stage tile says how far the stage is), so a long
                 # setup step does not sit at a still 0%
                 setup = act is not None and step == 0 and not str(st.get("stage") or "").startswith("training")
