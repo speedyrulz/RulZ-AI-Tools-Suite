@@ -9,6 +9,7 @@ import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefau
 import { API_RE_ID, RE_OUTCOMES, RE_SESSION_HEADER } from '@shared/re'
 import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
+import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import type { InstanceManager } from '../engine/instances'
 import {
   adapterChoiceList,
@@ -72,6 +73,11 @@ const RE_SKILLS = '/v1/re/skills'
 const RE_PRACTICE_PREFIX = '/v1/re/practice/'
 /** POST /v1/re/kit saves the shared RE training kit folder. */
 const RE_KIT = '/v1/re/kit'
+/** GET /v1/re/sets, POST /v1/re/sets, GET /v1/re/sets/{id}: the kit's task sets and set generation jobs. */
+const RE_SETS = '/v1/re/sets'
+/** GET/POST /v1/re/batches, GET /v1/re/batches/{id}, POST /v1/re/batches/{id}/stop: practice batch runs. */
+const RE_BATCHES = '/v1/re/batches'
+const isBatchRoute = (path: string): boolean => [RE_SETS, RE_BATCHES].some((p) => path === p || path.startsWith(`${p}/`))
 const PRACTICE_ID = /^[\w-]{1,80}$/
 /** The modes other apps may ask about and load with (header X-RulZ-Mode, the mode routes). */
 const API_MODES = ['coding', 're'] as const
@@ -153,6 +159,8 @@ export interface ApiServerDeps {
     gradePractice: (taskId: string, target: string, text: string) => Promise<{ answer: string | null; passed: boolean; expected: string }>
     /** Saves the kit folder and returns that kit's practice list (error set when the kit has no tasks). */
     setKit: (kitDir: string) => Promise<RePracticeInfo>
+    /** Task sets and batch runs (/v1/re/sets, /v1/re/batches); without it those routes answer 404. */
+    batches?: ReBatchApi
   }
 }
 
@@ -321,6 +329,16 @@ export class ApiServer {
     if (modeRoute && method === 'POST' && !/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) {
       return fail(415, 'Send the request as application/json.', 'invalid_request_error')
     }
+    // Task sets and batch runs: they generate programs and make a model work on this PC, so only other apps may call
+    // them (no Origin, an own Host), POSTs must be JSON, and on a network bind a POST needs the API key.
+    const batchRoute = isBatchRoute(path)
+    if (batchRoute) {
+      if (req.headers.origin !== undefined || !ownHost(req.headers.host)) return fail(403, 'Batch calls cannot come from a web page.', 'permission_error')
+      if (method === 'POST') {
+        if (settings.bind === 'lan' && !settings.apiKey) return fail(403, 'Starting or stopping batch runs and sets needs an API key when the server listens on the network. Set one in the API server settings.', 'permission_error')
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) return fail(415, 'Send the request as application/json.', 'invalid_request_error')
+      }
+    }
 
     // Watched from the start, so a client that leaves while its model loads is noticed too.
     let clientGone = false
@@ -455,6 +473,43 @@ export class ApiServer {
           if (!skill) return fail(404, unknownSkillText(name, skills.map((s) => s.name)), 'not_found_error')
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ name: skill.name, description: skill.description, body: skill.body }))
         }
+        return finish(200)
+      }
+      if (batchRoute) {
+        const api = this.deps.re?.batches
+        if (!api) return fail(404, `Unknown endpoint: ${method} ${path}`, 'not_found_error')
+        const rest = path.startsWith(`${RE_SETS}/`) ? path.slice(RE_SETS.length + 1) : path.startsWith(`${RE_BATCHES}/`) ? path.slice(RE_BATCHES.length + 1) : ''
+        const parts = rest ? rest.split('/').map((p) => decodeURIComponent(p)) : []
+        const isSets = path === RE_SETS || path.startsWith(`${RE_SETS}/`)
+        let out: unknown
+        try {
+          if (isSets && method === 'GET' && !parts.length) out = await api.listSets()
+          else if (isSets && method === 'POST' && !parts.length) {
+            const body = await jsonBody()
+            if (!body) return
+            out = await api.startSet(body)
+          } else if (isSets && method === 'GET' && parts.length === 1) out = await api.getSet(parts[0])
+          else if (!isSets && method === 'GET' && !parts.length) out = await api.listBatches()
+          else if (!isSets && method === 'POST' && !parts.length) {
+            const body = await jsonBody()
+            if (!body) return
+            // A starting run waits for its model to load, maybe minutes: a caller that gives up must not leave a run behind.
+            const gone = new AbortController()
+            res.on('close', () => {
+              if (!res.writableFinished) gone.abort()
+            })
+            out = await api.startBatch(body, gone.signal)
+          } else if (!isSets && method === 'GET' && parts.length === 1) out = await api.getBatch(parts[0])
+          else if (!isSets && method === 'POST' && parts.length === 2 && parts[1] === 'stop') {
+            const body = await jsonBody()
+            if (!body) return
+            out = await api.stopBatch(parts[0], body)
+          } else return fail(404, `Unknown endpoint: ${method} ${path}`, 'not_found_error')
+        } catch (e) {
+          if (e instanceof BatchApiError) return fail(e.status, e.message, e.status === 404 ? 'not_found_error' : 'invalid_request_error')
+          throw e
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(out))
         return finish(200)
       }
       if (path === RE_OVERVIEW && method === 'GET') {

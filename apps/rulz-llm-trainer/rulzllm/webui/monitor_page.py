@@ -8,6 +8,7 @@ The helpers at the top are pure (no NiceGUI elements), so the tests call them wi
 """
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -18,15 +19,26 @@ from nicegui import ui
 from . import state
 from .export_page import check_lines, checkpoint_rows
 from .frame import STATUS, StatusBadge, frame, notify_error, notify_ok, open_folder
-from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, list_checkpoints, list_exports, list_runs, read_status,
-                   run_folder_target, safe_relative, tail_lines)
+from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, list_checkpoints, list_exports,
+                   list_runs, read_json, read_status, run_folder_target, safe_relative, tail_lines)
 from .theme import button
 from .train_page import card_label, memory_text, mode_name
 from .widgets import card, page_title
 
 LOG_LINES = 200
 RESUMABLE = ("stopped", "failed", "interrupted")
-ROLE_TEXT = {"primary": "Primary", "replica": "Copy", "split": "Split part"}
+ROLE_TEXT = {"primary": "Primary", "replica": "Copy", "split": "Split part", "helper": "Helper"}
+HELPER_STATUS = {  # the states rulzllm.helper writes to helper.json
+    "starting": ("Starting", "hourglass_top", "info"),
+    "loading": ("Loading the model", "memory", "info"),
+    "idle": ("Waiting for the next checkpoint", "schedule", "info"),
+    "evaluating": ("Evaluating", "analytics", "ok"),
+    "stopped": ("Stopped", "stop_circle", "info"),
+    "crashed": ("Crashed", "error", "danger"),
+}
+HELPER_RESULT = {"timeout": "The trainer stopped it after waiting for the last checkpoint.",
+                 "crashed": "It ended with an error (see helper.log in the run folder).",
+                 "not started": "It could not be started."}
 CARD_COLUMNS = ("Card", "Role", "Layers", "Tokens per second", "Last step", "Step time", "Waited", "Peak memory",
                 "Kept layers")
 
@@ -239,6 +251,243 @@ def chart_options(points: list, palette: dict[str, str], *, symbols: bool = Fals
     }
 
 
+def read_helper(job_dir: str | Path, status: dict | None = None) -> dict | None:
+    """The evaluation helper's account: `<job>/helper.json` (the helper's own file, always the freshest) laid over the
+    `helper` block of status.json (the same, plus `process` {pid, running, exit_code} and `result`, which only the
+    trainer knows). None for a run without a helper."""
+    mirrored = (status or {}).get("helper")
+    mirrored = mirrored if isinstance(mirrored, dict) else None
+    own = read_json(Path(job_dir) / "helper.json")
+    if mirrored is None:
+        return own
+    return {**mirrored, **own} if own else mirrored
+
+
+def probe_steps_on_disk(job_dir: str | Path | None) -> list[int]:
+    """Steps with a `<job>/probes/step-<N>.jsonl` file on disk, oldest first (0 = base)."""
+    if job_dir is None:
+        return []
+    steps: list[int] = []
+    try:
+        entries = list((Path(job_dir) / "probes").iterdir())
+    except OSError:
+        return []
+    for p in entries:
+        m = re.fullmatch(r"step-(\d+)\.jsonl", p.name)
+        if m and p.is_file():
+            steps.append(int(m.group(1)))
+    return sorted(steps)
+
+
+def _format_step_list(steps: list[int]) -> str:
+    return ", ".join("base (step 0)" if s == 0 else f"step {s}" for s in steps)
+
+
+def _num(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def preference_data(status: dict | None) -> tuple[list[list[float]], float | None, dict[str, Any] | None]:
+    """Parse `status.preference` (`[[step, accuracy, margin, n], ...]`) into ECharts points `[[step, pct]]`,
+    the base model's accuracy percentage at step 0 (or None), and the latest measurement dict (or None). A row with
+    no accuracy (null) is left out."""
+    raw = (status or {}).get("preference")
+    if not isinstance(raw, list) or not raw:
+        return [], None, None
+    parsed: list[dict[str, Any]] = []
+    for row in raw:
+        try:
+            if isinstance(row, dict):
+                step = int(row["step"])
+                acc = float(row["accuracy"])
+                margin = float(row["margin"]) if row.get("margin") is not None else None
+                n = int(row["n"]) if row.get("n") is not None else None
+            elif isinstance(row, (list, tuple)) and len(row) >= 2:
+                step = int(row[0])
+                acc = float(row[1])
+                margin = float(row[2]) if len(row) > 2 and row[2] is not None else None
+                n = int(row[3]) if len(row) > 3 and row[3] is not None else None
+            else:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        pct = acc * 100.0 if acc <= 1.0 else acc
+        parsed.append({"step": step, "accuracy_pct": round(pct, 2), "margin": margin, "n": n})
+    if not parsed:
+        return [], None, None
+    parsed.sort(key=lambda r: r["step"])
+    base_pct = next((r["accuracy_pct"] for r in parsed if r["step"] == 0), None)
+    points = [[r["step"], r["accuracy_pct"]] for r in parsed]
+    return points, base_pct, parsed[-1]
+
+
+def preference_extra(status: dict | None) -> list[str]:
+    """The quieter lines under the preference chart: the latest per-token accuracy and margin (`preference_per_token`
+    rows [step, accuracy, margin]) and what the pairs were (`preference_info`: read, scored, refused, evaluation only).
+    Nothing for a run without pairs; null numbers are left out."""
+    st = status or {}
+    lines: list[str] = []
+    rows = [r for r in (st.get("preference_per_token") or []) if isinstance(r, (list, tuple)) and len(r) >= 2]
+    if rows:
+        step, acc = rows[-1][0], _num(rows[-1][1])
+        margin = _num(rows[-1][2]) if len(rows[-1]) > 2 else None
+        if acc is not None:
+            bits = [f"per token {acc * 100:.1f}% (step {step})"]
+            if margin is not None:
+                bits.append(f"margin {margin:.4f}")
+            lines.append("Preference accuracy, " + ", ".join(bits))
+    info = st.get("preference_info")
+    if isinstance(info, dict):
+        scored, read = info.get("scored"), info.get("read")
+        text = f"{scored} pairs scored" if isinstance(scored, int) else "Pairs"
+        if isinstance(read, int):
+            text += f" of {read} read"
+        parts = []
+        if isinstance(info.get("held_out"), int) and info["held_out"]:
+            parts.append(f"{info['held_out']} held out by the run's own split")
+        if isinstance(info.get("unmatched"), int) and info["unmatched"]:
+            parts.append(f"{info['unmatched']} not in its training data")
+        if parts:
+            text += ": " + ", ".join(parts)
+        text += " (every pair: evaluation only)" if info.get("evaluation_only") else ""
+        refused = info.get("refused")
+        if isinstance(refused, dict) and refused:
+            text += "; refused: " + ", ".join(f"{n} {why}" for why, n in refused.items())
+        left_out = info.get("trained_left_out")
+        if isinstance(left_out, int) and left_out:
+            text += f"; {left_out} trained-on pairs left out"
+        lines.append(text)
+    if (st.get("gpus") or {}).get("mode") == "train_helper" and (rows or isinstance(info, dict)):
+        lines.append("The helper scores the pairs at checkpoints only.")
+    return lines
+
+
+def preference_chart_options(points: list, base_pct: float | None, palette: dict[str, str]) -> dict:
+    """Preference accuracy chart (% over step) with the base model's accuracy as a dashed reference line."""
+    series_item: dict[str, Any] = {
+        "type": "line", "showSymbol": True, "data": points,
+        "lineStyle": {"width": 1.5, "color": palette["accent"]},
+        "itemStyle": {"color": palette["accent"]},
+    }
+    if base_pct is not None:
+        series_item["markLine"] = {
+            "silent": True, "symbol": "none",
+            "lineStyle": {"type": "dashed", "color": palette["muted"], "width": 1.5},
+            "label": {"formatter": f"Base {base_pct:.1f}%", "color": palette["muted"]},
+            "data": [{"yAxis": round(base_pct, 2)}],
+        }
+    y_axis = {"type": "value", "min": 0, "max": 100, **_axis(palette)}
+    y_axis["axisLabel"] = {**y_axis["axisLabel"], "formatter": "{value}%"}
+    return {
+        "animation": False, "backgroundColor": "transparent", "textStyle": {"color": palette["muted"]},
+        "grid": {"left": 52, "right": 16, "top": 20, "bottom": 28},
+        "tooltip": {"trigger": "axis", "backgroundColor": palette["surface"], "borderColor": palette["border"],
+                    "textStyle": {"color": palette["text"]}},
+        "xAxis": {"type": "value", "name": "step", "nameLocation": "middle", "nameGap": 22, "min": 0, **_axis(palette)},
+        "yAxis": y_axis,
+        "series": [series_item],
+    }
+
+
+def helper_view(helper: dict | None) -> dict[str, Any]:
+    """The helper's account in words: `{line, tone, icon, error, errors, skipped, result, seconds}` (any may be None).
+    A process that has gone while helper.json still says it works is shown as ended, not as busy."""
+    h = helper if isinstance(helper, dict) else {}
+    out: dict[str, Any] = {"line": None, "tone": "info", "icon": "info", "error": None, "errors": [], "skipped": None,
+                           "result": None, "seconds": None}
+    if not h:
+        return out
+    state = str(h.get("state") or "").strip().lower()
+    word, icon, tone = HELPER_STATUS.get(state, (state.capitalize() or "Unknown", "info", "info"))
+    proc = h.get("process") if isinstance(h.get("process"), dict) else {}
+    if proc.get("running") is False and state in ("starting", "loading", "idle", "evaluating"):
+        word, icon, tone = "Ended without saying so (see helper.log)", "error", "danger"
+    bits = []
+    cur = h.get("current") if isinstance(h.get("current"), dict) else None
+    if cur and state == "evaluating" and isinstance(cur.get("step"), int):
+        bits.append("base (step 0)" if cur["step"] == 0 else f"step {cur['step']}")
+        if cur.get("what"):
+            bits.append(str(cur["what"]))
+    dev = h.get("device")
+    out["line"] = (f"Helper ({dev}): " if dev else "Helper: ") + word + (f" ({', '.join(bits)})" if bits else "")
+    out["tone"], out["icon"] = tone, icon
+    out["error"] = str(h["error"]) if h.get("error") else None
+    out["errors"] = [str(e) for e in (h.get("errors") or []) if e]
+    skipped = [r for r in (h.get("skipped") or []) if isinstance(r, dict) and isinstance(r.get("step"), int)]
+    if skipped:
+        why = sorted({str(r["why"]) for r in skipped if r.get("why")})
+        out["skipped"] = "Skipped checkpoints: " + _format_step_list(sorted(r["step"] for r in skipped)) + (
+            f" ({'; '.join(why)})" if len(why) == 1 else "")
+    out["result"] = HELPER_RESULT.get(str(h.get("result") or ""))
+    secs = _num(h.get("evaluating_seconds"))
+    out["seconds"] = secs
+    return out
+
+
+def probe_progress_summary(status: dict | None, helper: dict | None,
+                           job_dir: str | Path | None = None) -> dict[str, Any] | None:
+    """Summarize the evaluation's probes from `status.probes` ({done_steps, last_step, count, seconds, refused}), the
+    helper's account and the `<job>/probes/step-*.jsonl` files. Returns None when the run has no probes and no helper
+    (a 0.2.0 run, or one with only pairs)."""
+    probes = (status or {}).get("probes")
+    probes = probes if isinstance(probes, dict) else {}
+    helper = helper if isinstance(helper, dict) else {}
+    hprobes = helper.get("probes") if isinstance(helper.get("probes"), dict) else {}
+    disk_steps = probe_steps_on_disk(job_dir)
+    if not probes and not helper and not disk_steps:
+        return None
+    done: set[int] = set(disk_steps)
+    for src in (probes.get("done_steps"), hprobes.get("done_steps")):
+        if isinstance(src, list):
+            for s in src:
+                try:
+                    done.add(int(s))
+                except (TypeError, ValueError):
+                    pass
+    done_steps = sorted(done)
+    count = probes.get("count") if isinstance(probes.get("count"), int) else hprobes.get("count")
+    seconds = _num(probes.get("seconds"))
+    if seconds is None:
+        seconds = _num(hprobes.get("seconds"))
+    time_text: str | None = None
+    if seconds is not None and seconds >= 0:
+        time_text = f"{seconds:.1f} s" if seconds < 60 else fmt_eta(seconds)
+    refused = probes.get("refused") if isinstance(probes.get("refused"), int) else hprobes.get("refused")
+    hv = helper_view(helper)
+    info = (status or {}).get("probe_info")
+    info = info if isinstance(info, dict) else {}
+    notes_out: list[str] = []
+    if isinstance(info.get("long"), int) and info["long"]:
+        n = info["long"]
+        notes_out.append(f"{n} probe{' is' if n == 1 else 's are'} too long for the longest sample (data.max_tokens) "
+                         f"and {'is' if n == 1 else 'are'} never run.")
+    if isinstance(info.get("refused"), dict) and info["refused"]:
+        notes_out.append("Probes refused: " + ", ".join(f"{n} {why}" for why, n in info["refused"].items()))
+    return {
+        "done_steps": done_steps,
+        "done_text": _format_step_list(done_steps) if done_steps else "None yet",
+        "count": count if isinstance(count, int) else None,
+        "seconds": seconds,
+        "time_text": time_text,
+        "not_run": refused if isinstance(refused, int) and refused else None,
+        "notes": notes_out,
+        "helper_state": str(helper.get("state") or "").strip().lower() or None,
+        "helper_line": hv["line"],
+        "helper_icon": hv["icon"],
+        "helper_tone": hv["tone"],
+        "helper_error": hv["error"],
+        "helper_errors": hv["errors"],
+        "helper_result": hv["result"],
+        "helper_seconds": hv["seconds"],
+        "skipped_text": hv["skipped"],
+    }
+
+
+def eval_problems(status: dict | None) -> list[str]:
+    """`status.eval_errors`: evaluations that failed while the run went on (one line each), newest last."""
+    return [str(e) for e in ((status or {}).get("eval_errors") or []) if e]
+
+
 def error_messages(status: dict | None, last_exit: dict | None, log_text: str = "") -> list[str]:
     """Everything the page should say plainly went wrong: the run's `error`, an export that failed, a logits check that
     did not match, and a start or resume that ended at once (a refused resume leaves no status, only the trainer's
@@ -310,7 +559,8 @@ def current_target(st) -> Path | None:
 
 def build() -> None:
     st = state.get()
-    view: dict[str, Any] = {"dir": None, "loss_key": None, "ho_key": None, "files_key": None, "runs_key": None}
+    view: dict[str, Any] = {"dir": None, "loss_key": None, "ho_key": None, "pref_key": None, "eval_key": None,
+                            "files_key": None, "runs_key": None, "pref_points": [], "pref_base": None}
     with frame("monitor") as look:
         page_title("Monitor", "A run, live. It follows the training job; pick another run below to look at it.")
 
@@ -365,11 +615,25 @@ def build() -> None:
                             .style("height: 240px")
                         ho_hint = ui.label("No held-out loss yet.").classes("rz-hint")
 
+            with card("Evaluation", "fact_check", "Preference accuracy and probe progress.") as eval_card:
+                pref_box = ui.column().classes("w-full gap-2")
+                with pref_box:
+                    pref_summary_label = ui.label("").classes("text-sm rz-num").mark("pref-summary")
+                    pref_chart = ui.echart(preference_chart_options([], None, look.palette)).classes("w-full") \
+                        .style("height: 220px")
+                    pref_extra_box = ui.column().classes("w-full gap-0")
+                pref_box.set_visibility(False)
+                probe_box = ui.column().classes("w-full gap-1")
+            eval_card.set_visibility(False)
+
             def repaint(_light: bool) -> None:
                 chart.options.update(chart_options(chart.options["series"][0]["data"], look.palette))
                 chart.update()
                 ho_chart.options.update(chart_options(ho_chart.options["series"][0]["data"], look.palette, symbols=True))
                 ho_chart.update()
+                pref_chart.options.update(
+                    preference_chart_options(view["pref_points"], view["pref_base"], look.palette))
+                pref_chart.update()
 
             look.on_change(repaint)
 
@@ -391,6 +655,11 @@ def build() -> None:
         def open_run(path: str) -> None:
             st.monitor_job = path
             tick()
+
+        def open_compare() -> None:
+            if view["dir"] is not None:
+                st.monitor_job = str(view["dir"])  # the Compare page opens on the run shown here
+            ui.navigate.to("/compare")
 
         def do_stop() -> None:
             if st.jobs.request_stop():
@@ -484,7 +753,7 @@ def build() -> None:
             is_active = job_dir is not None and active is not None and Path(job_dir) == active
             running = bool(running_job and is_active)
             if view["dir"] != job_dir:
-                view.update(dir=job_dir, loss_key=None, ho_key=None, files_key=None)
+                view.update(dir=job_dir, loss_key=None, ho_key=None, pref_key=None, eval_key=None, files_key=None)
             empty.set_visibility(job_dir is None)
             live.set_visibility(job_dir is not None)
             runs_key = (str(st.output_root()), running_job, round(time.time() / 5))
@@ -561,6 +830,78 @@ def build() -> None:
                 ho_chart.options["series"][0]["data"] = ho
                 ho_chart.update()
                 ho_hint.set_visibility(not ho)
+            # evaluation: preference accuracy + probes + helper
+            pref_pts, pref_base, pref_latest = preference_data(status)
+            helper = read_helper(job_dir, status)
+            probe_info = probe_progress_summary(status, helper, job_dir)
+            pref_lines = preference_extra(status)
+            problems = eval_problems(status)
+            paused = _num(st_.get("eval_seconds"))
+            has_eval = bool(pref_pts or probe_info or problems or pref_lines)
+            eval_card.set_visibility(has_eval)
+            pref_key = (repr(pref_pts), pref_base, tuple(pref_lines))
+            if view["pref_key"] != pref_key:
+                view["pref_key"] = pref_key
+                view["pref_points"] = pref_pts
+                view["pref_base"] = pref_base
+                pref_box.set_visibility(bool(pref_pts or pref_lines))
+                pref_extra_box.clear()
+                with pref_extra_box:
+                    for line in pref_lines:
+                        ui.label(line).classes("rz-hint")
+                if pref_pts and pref_latest is not None:
+                    bits = [f"Preference accuracy: {pref_latest['accuracy_pct']:.1f}% (step {pref_latest['step']})"]
+                    if pref_base is not None and pref_latest["step"] != 0:
+                        bits.append(f"base {pref_base:.1f}%")
+                    if pref_latest.get("margin") is not None:
+                        bits.append(f"margin {pref_latest['margin']:.3f}")
+                    if pref_latest.get("n") is not None:
+                        bits.append(f"{pref_latest['n']} pairs")
+                    pref_summary_label.set_text(", ".join(bits))
+                    pref_chart.options.update(preference_chart_options(pref_pts, pref_base, look.palette))
+                    pref_chart.update()
+                pref_summary_label.set_visibility(bool(pref_pts))
+                pref_chart.set_visibility(bool(pref_pts))
+            eval_key = repr((probe_info, problems, paused))
+            if view["eval_key"] != eval_key:
+                view["eval_key"] = eval_key
+                probe_box.clear()
+                with probe_box:
+                    if probe_info is not None:
+                        if probe_info["helper_line"]:
+                            with ui.row().classes(
+                                f"rz-status items-center gap-1 no-wrap {probe_info['helper_tone']}"
+                            ):
+                                ui.icon(probe_info["helper_icon"]).classes("text-base")
+                                ui.label(probe_info["helper_line"])
+                        if probe_info["helper_error"]:
+                            ui.label(f"Helper error: {probe_info['helper_error']}").classes("text-sm rz-err")
+                        for msg in probe_info["helper_errors"]:
+                            ui.label(f"Helper: {msg}").classes("text-sm rz-warn")
+                        if probe_info["helper_result"]:
+                            ui.label(probe_info["helper_result"]).classes("rz-hint")
+                        ui.label(f"Probes done: {probe_info['done_text']}").classes("text-sm rz-num")
+                        meta_bits = []
+                        if probe_info["count"] is not None:
+                            meta_bits.append(f"{probe_info['count']} probes")
+                        if probe_info["not_run"]:
+                            meta_bits.append(f"{probe_info['not_run']} not run (too long or out of memory)")
+                        if probe_info["time_text"]:
+                            meta_bits.append(f"Probes time: {probe_info['time_text']}")
+                        if meta_bits:
+                            ui.label("; ".join(meta_bits)).classes("text-sm rulz-muted rz-num")
+                        for msg in probe_info["notes"]:
+                            ui.label(msg).classes("rz-hint")
+                        if probe_info["skipped_text"]:
+                            ui.label(probe_info["skipped_text"]).classes("rz-hint")
+                    if paused:
+                        ui.label(f"The run paused for evaluation: {fmt_eta(paused) if paused >= 60 else f'{paused:.1f} s'}"
+                                 ).classes("text-sm rulz-muted rz-num")
+                    for msg in problems:
+                        ui.label(f"Evaluation problem (the run went on): {msg}").classes("text-sm rz-warn")
+                    if probe_info is not None and probe_info["done_steps"]:
+                        with ui.row().classes("items-center gap-2 pt-1"):
+                            button("Open Compare", icon="compare", on_click=open_compare).mark("open-compare")
             # data
             data = st_.get("data") or {}
             data_label.set_text(

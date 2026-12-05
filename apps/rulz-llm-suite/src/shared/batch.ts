@@ -129,6 +129,13 @@ export interface BatchRun {
   models?: BatchRunModel[]
   /** With `models`: how the tasks are split between them. */
   split?: BatchSplit
+  /**
+   * Started over the API (POST /v1/re/batches). Its `adapters` are then a per-run override the pool applied when it
+   * loaded the model (never saved to the model's load settings), and a resume applies them again. Absent = started in the window.
+   */
+  source?: 'api'
+  /** The task set an API run was started with (the set's id in the kit). */
+  setId?: string
 }
 
 /** How a turn in the chat ended: 'done' a final reply (graded by then), 'stopped' by the user or the run, 'error' the request failed, 'rounds' the tool round limit, 'failed' it never started. */
@@ -474,6 +481,8 @@ export function cleanBatchRun(raw: unknown): BatchRun | null {
       : {}),
     ...(optNum(r.cost) !== undefined ? { cost: optNum(r.cost) } : {}),
     ...(str(r.stopReason, 500) && status !== 'done' ? { stopReason: str(r.stopReason, 500) } : {}),
-    ...(multi ? { models, split } : {})
+    ...(multi ? { models, split } : {}),
+    ...(r.source === 'api' ? { source: 'api' as const } : {}),
+    ...(str(r.setId, 40) ? { setId: str(r.setId, 40) } : {})
   }
 }

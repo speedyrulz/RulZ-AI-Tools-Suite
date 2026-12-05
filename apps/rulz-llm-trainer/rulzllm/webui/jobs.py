@@ -357,6 +357,24 @@ def export_command(run_dir: str | Path, step: int, out_dir: str | Path, check: b
     return cmd + ["--out", str(out_dir)]
 
 
+def taskscores_command(run_dir: str | Path, adapter: str | Path, model: str, *, set_id: str | None = None,
+                       per_family: int | None = None, seed: int | None = None, attempts: int = 2,
+                       minutes_per_task: float = 5.0, out: str | Path | None = None) -> list[str]:
+    """`python -m rulzllm.taskscores`: runs base vs base + adapter practice batches through LLM Suite."""
+    cmd = [sys.executable, "-m", "rulzllm.taskscores", str(run_dir), "--adapter", str(adapter), "--model", str(model),
+           "--attempts", str(int(attempts)), "--minutes-per-task", str(float(minutes_per_task))]
+    if set_id:
+        cmd += ["--set-id", str(set_id)]
+    else:
+        if per_family is not None:
+            cmd += ["--per-family", str(int(per_family))]
+        if seed is not None:
+            cmd += ["--seed", str(int(seed))]
+    if out is not None:
+        cmd += ["--out", str(out)]
+    return cmd
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # Processes
 # ----------------------------------------------------------------------------------------------------------------
@@ -791,6 +809,23 @@ class ExportJob(ToolJob):
         if not list_checkpoints(kwargs["run_dir"]) or int(kwargs["step"]) not in list_checkpoints(kwargs["run_dir"]):
             raise JobError(f"The run has no complete checkpoint at step {kwargs['step']}.")
         return super().start(out_dir, None, **kwargs)
+
+
+class TaskScoresJob(ToolJob):
+    """`python -m rulzllm.taskscores`: runs base vs base + adapter on LLM Suite. One at a time; not linked to this
+    app's GPU lock because LLM Suite owns its own GPU."""
+
+    kind = "task scores"
+    lock_name = None
+    record_name = ".webui_taskscores_job.json"
+    log_name = "taskscores.log"
+    default_command = staticmethod(lambda config, work_dir, run_dir, adapter, model, **kw: taskscores_command(  # noqa: E731
+        run_dir, adapter, model, **kw))  # type: ignore[assignment]
+
+    def start(self, work_dir, config_text=None, **kwargs):  # type: ignore[override]
+        if not kwargs.get("run_dir") or not kwargs.get("adapter") or not kwargs.get("model"):
+            raise JobError("Task scores need a run folder, an exported GGUF adapter and an LLM Suite base model.")
+        return super().start(work_dir, None, **kwargs)
 
 
 def link_jobs(train: JobManager, fit: JobManager, export: JobManager) -> None:

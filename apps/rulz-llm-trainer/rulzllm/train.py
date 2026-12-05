@@ -29,8 +29,38 @@ are nvidia-smi numbers: torch's CUDA number is the same, or the card's place in 
 cards (cuda_ordinal); status, checkpoints and fit.json record the nvidia-smi number. Without CUDA every card is the CPU
 (tests only, as for one card).
 
+Evaluation (M4, the `eval` section, rulzllm.evals): besides the held-out loss a run can answer fixed prompts (probes:
+greedy decoding through the quantized model with the KV cache, the base model once before step 1 with the LoRA switched
+off, then the checkpoint's LoRA at every eval.probe_every-th checkpoint: `probes/step-N.jsonl`, step 0 = the base) and
+score held-out preference pairs (accuracy of chosen over rejected by log-probability with the training loss head: base
+once, then every eval.pairs_every steps, 0 = with the held-out loss: `preference/step-N.json`). status.json carries
+`probes` {done_steps, last_step, count, seconds, refused}, `preference` [[step, accuracy, margin, n]],
+`preference_per_token`, `preference_info`, `eval_seconds` and `eval_errors`, all derived from those files (so a resume
+continues the charts). In one-card, Two copies and Split runs the evaluation runs on the training card BETWEEN steps
+(the primary copy; a split model through its DeviceMover; the run pauses, state `evaluating`, and logs how long): it
+never changes training (the model's mode, the LoRA's scale and every random generator are put back, a test proves the
+losses, LoRA, optimizer state and generators bit-identical with and without it), and a failure of it is recorded in
+`eval_errors`, never raised. A STOP does not wait for probes. The `eval` section is outside training_hash.
+
+Train + helper (`gpus.mode train_helper`, two cards in gpus.devices): devices[0] trains as ONE card (the Trainer sees one
+card; checkpoints and resume treat the run as one-card, so a one-card run resumes under it and back without measuring the
+kept layers again) and devices[1] runs `python -m rulzllm.helper` (rulzllm.helper), a separate process the trainer starts
+right after its own model is loaded (so the two never quantize the base at once; a hub repo's pinned commit, the load
+dtype and min_dim are passed on) and stops at the end. The helper loads the same prepared base on its card, answers the
+probes and scores the pairs for the base, then for each checkpoint it finds complete (reading its LoRA whole into memory
+first, so the trainer's pruning can delete the folder; skipping to the newest when it falls behind) and writes the same
+files; the trainer never waits for it during training, mirrors its files and `helper.json` into status.json (`helper`:
+the helper's own account plus {process: {pid, running, exit_code}, result}) after every step, and pairs are scored at
+checkpoints only (eval.pairs_every is ignored). When training ends the helper is asked to drain (finish the checkpoint
+under way and the newest one, then exit) while the export runs; the trainer then waits HELPER_FINISH_SECONDS at most for
+it and terminates it after that (`helper.result`: finished | timeout | crashed). A helper that crashes, or cannot be
+started, is logged and recorded in `eval_errors` and never fails the run. It exits by itself when the trainer's process is
+gone. With neither eval.probes nor eval.pairs no helper is started (a warning says the second card idles). Fit check and
+the Fit planner treat the training card as one card (the planner adds the helper card's inference estimate).
+
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
-`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/` and `export/`. A `STOP` file there ends
+`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/`, `export/`, and with eval: `probes/`,
+`preference/` and, with a helper, `helper.json` and `helper.log`. A `STOP` file there ends
 the run after the step under way: checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
 (preparing, loading, calibrating, the step-0 held-out loss) a STOP or a Ctrl+C ends the run once that phase is done,
 state `stopped`, nothing saved; during the final export a Ctrl+C lets the export finish, then the state is `stopped`.
@@ -144,7 +174,7 @@ import yaml
 from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
-from . import prepare
+from . import evals, prepare
 from .multi import twocopies as tcopies
 from .status import FINAL_STATES, STOP_NAME, StatusWriter, rel_path, stop_requested
 
@@ -279,11 +309,12 @@ def resolve_device(name: str | None = None) -> torch.device:
 
 
 def cards_wanted(mode: str) -> int:
-    """Cards a gpus.mode runs on: one for `one`, two for `two_copies` and `split` (M3)."""
+    """Cards a gpus.mode needs: one for `one`, two for `two_copies`, `split` (M3) and `train_helper` (M4: the second
+    card is the evaluation helper's; the Trainer itself trains on the first only)."""
     return 1 if mode == "one" else 2
 
 
-BUILT_MODES = ("one", "two_copies", "split")  # gpus.mode values this trainer runs
+BUILT_MODES = ("one", "two_copies", "split", "train_helper")  # gpus.mode values this trainer runs
 
 
 def check_gpus_mode(cfg) -> None:
@@ -883,8 +914,14 @@ class Trainer:
             raise TrainError(f"gpus.mode {self.mode} trains on {cards_wanted(self.mode)} card(s), "
                              f"{len(self.devices)} given")
         check_gpus_mode(cfg)
+        # Train + helper: devices[0] trains as one card, devices[1] is the evaluation helper's (a separate process,
+        # rulzllm.helper): the Trainer's own cards, copies and passes are those of one card
+        self.helper_device = self.devices[1] if self.mode == "train_helper" else None
+        if self.mode == "train_helper":
+            self.devices = self.devices[:1]
         self.device, self.dtype, self.min_dim = self.devices[0], dtype, min_dim
-        roles = {"one": ["primary"], "two_copies": ["primary", "replica"], "split": ["split", "split"]}[self.mode]
+        roles = {"one": ["primary"], "two_copies": ["primary", "replica"], "split": ["split", "split"],
+                 "train_helper": ["primary"]}[self.mode]
         self.cards = [Card(pos=k, device=d, index=nvidia_index(d.index) if d.type == "cuda" else None, role=roles[k])
                       for k, d in enumerate(self.devices)]
         self.copies: list[ModelCopy] = []
@@ -925,6 +962,11 @@ class Trainer:
         self._rng_snapshot: dict | None = None  # every generator's state at the start of the step under way
         self.held_out_errors: list[list] = []  # [step, "out of memory"] per held-out measurement that ran out
         self.oom_stop = False  # the run stopped out of GPU memory (recorded in the checkpoint it saved)
+        self.tokenizer = None  # the base model's tokenizer (load_model)
+        self.evaluator: evals.Evaluator | None = None  # M4: the probes and pairs answered between steps
+        self.helper = None  # M4: Train + helper: rulzllm.helper.HelperProcess
+        self.eval_seconds = 0.0  # time the run paused for probes and pairs
+        self.eval_errors: list[str] = []  # an evaluation that failed (the run went on)
 
     # ---- plans
     def plan(self, epoch: int) -> list[list[int]]:
@@ -1069,7 +1111,7 @@ class Trainer:
         cfg = self.cfg
         loaded = self._guard_oom([0], lambda: load(self.model_cfg, cfg.memory, self.device, log=log, dtype=self.dtype,
                                                    source=self.source, **self._load_kw()))
-        self.model, self.info = loaded.model, loaded.info
+        self.model, self.info, self.tokenizer = loaded.model, loaded.info, loaded.tokenizer
         others = []
         for card in self.cards[1:]:  # two copies: the replica, copied card to card before any LoRA or memory setting
             log.info("Copying the base model to %s for the second copy", card.device)
@@ -1149,7 +1191,7 @@ class Trainer:
         loaded = self._guard_oom(None, lambda: load(self.model_cfg, cfg.memory, self.device, log=log, dtype=self.dtype,
                                                     source=self.source, layer_devices=layer_devices,
                                                     **self._load_kw()))
-        self.model, self.info = loaded.model, loaded.info
+        self.model, self.info, self.tokenizer = loaded.model, loaded.info, loaded.tokenizer
         if msplit.kv_shared_layers(self.model.config) > 0:  # (the config's defaults included)
             raise TrainError(f"gpus.mode split: this model has KV-shared layers (num_kv_shared_layers "
                              f"{msplit.kv_shared_layers(self.model.config)}): not supported in a split model. Use "
@@ -1209,9 +1251,12 @@ class Trainer:
 
     def gpus_status(self) -> dict:
         """status.json `gpus`: the mode, the balance and the cards."""
-        return {"mode": self.mode, "balance": self.cfg.gpus.balance if self.mode == "two_copies" else None,
-                "devices": [{"index": c.index, "device": str(c.device), "name": c.name, "total_gb": _gb2(c.total)}
-                            for c in self.cards]}
+        out = {"mode": self.mode, "balance": self.cfg.gpus.balance if self.mode == "two_copies" else None,
+               "devices": [{"index": c.index, "device": str(c.device), "name": c.name, "total_gb": _gb2(c.total)}
+                           for c in self.cards]}
+        if self.helper_device is not None:  # Train + helper: the second card runs the evaluation helper
+            out["helper_device"] = str(self.helper_device)
+        return out
 
     def balance_status(self) -> dict:
         """{"balance": ...} for status.json with two copies, else {}."""
@@ -1242,7 +1287,8 @@ class Trainer:
         """The cards as resume compares them (RECALIBRATE_ON_GPUS): mode, the devices really used, the split plan,
         each card's name and total memory (a swapped card behind the same number is another card) and, split, each
         card's layer range."""
-        return {"mode": self.mode, "devices": [str(c.device) for c in self.cards],
+        return {"mode": "one" if self.mode == "train_helper" else self.mode,  # (the training is one card's)
+                "devices": [str(c.device) for c in self.cards],
                 "split_plan": self.cfg.gpus.split_plan if self.mode == "split" else "",
                 "cards": [[c.name, _gb2(c.total)] for c in self.cards],
                 "layers": [c.layers for c in self.cards] if self.mode == "split" else None}
@@ -1256,10 +1302,11 @@ class Trainer:
             return {"mode": "one", "devices": [str(state.get("device"))], "split_plan": "", "cards": None,
                     "layers": None}
         devs = g.get("devices") or []
-        return {"mode": g.get("mode"), "devices": [str(d.get("device")) for d in devs],
+        mode = "one" if g.get("mode") == "train_helper" else g.get("mode")  # (a helper does not change the training)
+        return {"mode": mode, "devices": [str(d.get("device")) for d in devs],
                 "split_plan": g.get("split_plan") or "",
                 "cards": [[d.get("name"), d.get("total_gb")] for d in devs] if all("name" in d for d in devs) else None,
-                "layers": list(g.get("layers") or []) if g.get("mode") == "split" else None}
+                "layers": list(g.get("layers") or []) if mode == "split" else None}
 
     @staticmethod
     def layout_changes(was: dict, now: dict) -> list[str]:
@@ -1900,6 +1947,15 @@ class Trainer:
             err.cards = stuck
             raise err
 
+    def _free_after_eval_oom(self) -> None:
+        """What an evaluation pass that ran out of memory leaves to clean up: its own tensors and the allocator's cache
+        (and a split model's moved tensors, the DeviceMover's per-forward cache). Never the training's state: the LoRA's
+        gradients, the optimizer, block swap and activation offload are not touched (the model's mode and the LoRA's
+        scale are put back by the evaluation's own context managers)."""
+        if self.mover is not None:
+            self.mover.clear()
+        free_cuda()
+
     def _optimizer_standins(self, params) -> list[torch.Tensor]:
         """AdamW's state as it is from step 2 on, for the fit check: two fp32 zero tensors per LoRA factor (the size
         of exp_avg / exp_avg_sq), each on its factor's card."""
@@ -2165,6 +2221,181 @@ class Trainer:
             return 0.0, 0, "; ".join(oom)[:200]
         return sum(o.result[0] for o in outcomes), sum(o.result[1] for o in outcomes), None
 
+    # ---- evaluation beyond the held-out loss (M4: probes, preference accuracy, the helper)
+    def setup_eval(self) -> None:
+        """After the model is loaded (and a resume's checkpoint restored): in one-card, Two copies and Split runs an
+        Evaluator over the primary model (the replica idles meanwhile; a split model answers through its DeviceMover);
+        in Train + helper the helper process on the second card. Nothing is done when eval.probes and eval.pairs are
+        empty (Train + helper then says the second card idles). The status fields are rebuilt from the files on disk
+        (a resume continues the charts)."""
+        cfg = self.cfg
+        if not (cfg.eval.probes or cfg.eval.pairs):
+            if self.mode == "train_helper":
+                log.warning("gpus.mode train_helper with eval.probes and eval.pairs empty: there is nothing for the "
+                            "helper to do, so none is started and the second card idles")
+            return
+        # Everything from here on is isolated: the files were checked before the job dir was touched; whatever else is
+        # wrong with the evaluation (a probes file without a usable probe, a folder that cannot be made, a helper that
+        # cannot be started) is logged, recorded in eval_errors, and the run trains on
+        try:
+            if self.mode == "train_helper":
+                self.start_helper()
+            else:
+                ev = evals.Evaluator(
+                    cfg, self.job, model=self.model, info=self.info, lora=self.lora, tokenizer=self.tokenizer,
+                    device=self.device, max_tokens=int(cfg.data.max_tokens), on_oom=self._free_after_eval_oom,
+                    build=self.build)
+                for note in ev.prepare():
+                    log.info("Evaluation: %s", note)
+                self.eval_errors.extend(ev.errors)
+                self.evaluator = ev
+            self.sync_eval_status(force=True)
+        except Exception as e:  # noqa: BLE001  (evaluation must never end a run)
+            log.error("Evaluation setup failed: %s: %s; the run goes on without it", type(e).__name__, e,
+                      exc_info=True)
+            self.eval_errors.append(f"evaluation setup: {type(e).__name__}: {e}"[:300])
+            self.evaluator = None
+            if self.helper is not None:
+                self.helper.stop_now()
+                self.helper = None
+            self.sync_eval_status(force=True)
+
+    def start_helper(self) -> None:
+        """Train + helper: start `python -m rulzllm.helper` on the second card (it loads the same prepared base the
+        training card just loaded, so the two never quantize at once). A helper that cannot be started is logged and
+        recorded; the run goes on without it."""
+        from . import helper as helper_mod
+
+        cfg = self.cfg
+        hub = self.source is not None and getattr(self.source, "is_hub", False)
+        try:
+            write_config_copy(cfg, self.job)  # the helper reads the run's own copy
+            self.helper = helper_mod.HelperProcess(
+                self.job, str(self.helper_device), dtype=str(self.dtype).replace("torch.", ""), min_dim=self.min_dim,
+                revision=getattr(self.model_cfg, "revision", None) if hub else None)
+            self.helper.start()
+        except Exception as e:  # noqa: BLE001  (a config copy that cannot be written, a process that cannot start)
+            log.error("The evaluation helper could not be started (%s: %s); the run goes on without it",
+                      type(e).__name__, e)
+            self.eval_errors.append(f"the helper could not be started: {type(e).__name__}: {e}"[:300])
+            self.helper = None
+            return
+        if int(cfg.eval.pairs_every or 0) > 0:
+            log.info("Train + helper: eval.pairs_every is ignored, the helper scores the pairs at every checkpoint")
+
+    def sync_eval_status(self, *, force: bool = False) -> None:
+        """status.json's evaluation fields from the files on disk (rulzllm.evals.scan: `probes`, `preference`,
+        `preference_per_token`), `preference_info` / `probe_info` (what the pairs and probes were), `helper` (Train +
+        helper: helper.json and the process), `eval_seconds` (the time the run paused for evaluation) and
+        `eval_errors`. Nothing is added to a run that evaluates nothing (and has no evaluation error to show)."""
+        if self.evaluator is None and self.helper is None:
+            if self.eval_errors:  # an evaluation that could not be set up: the reason still reaches the status
+                self.status.update(force=force, eval_seconds=0.0, eval_errors=list(self.eval_errors[-20:]))
+            return
+        fields = evals.scan(self.job)
+        if self.evaluator is not None:
+            fields.update({k: v for k, v in self.evaluator.status_fields().items() if k in ("preference_info",
+                                                                                            "probe_info")})
+        if self.helper is not None:
+            info = self.helper.info()
+            fields["helper"] = info
+            if info.get("preference_info"):
+                fields["preference_info"] = info["preference_info"]
+            if info.get("probe_info"):
+                fields["probe_info"] = info["probe_info"]
+        fields.update(eval_seconds=round(self.eval_seconds, 1), eval_errors=list(self.eval_errors[-20:]))
+        self.status.update(force=force, **fields)
+
+    def run_eval(self, what: str, fn: Callable) -> None:
+        """fn() (probes and / or pairs on the model in memory) with the run paused: state `evaluating`, the time logged
+        and counted (`eval_seconds`), the allocator's cache given back afterwards. Evaluation never changes training
+        (the model's mode, the LoRA's scale and every random generator are put back by what fn runs), and a failure of
+        it is logged and recorded, never raised: the run goes on."""
+        st = self.status
+        prior = st.data.get("state") or "training"
+        st.set_state("evaluating")
+        t0 = time.perf_counter()
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001  (an evaluation bug must not end a long run; the traceback is in the log)
+            log.error("Evaluation (%s) failed: %s: %s", what, type(e).__name__, e, exc_info=True)
+            self.eval_errors.append(f"{what}: {type(e).__name__}: {e}"[:300])
+        finally:
+            dt = time.perf_counter() - t0
+            self.eval_seconds += dt
+            free_cuda()
+        log.info("Evaluation (%s): the run paused %.1f s", what, dt)
+        st.set_state(prior if prior in ("training", "calibrating", "loading", "preparing") else "training")
+        self.sync_eval_status(force=True)
+
+    def eval_base(self) -> None:
+        """Before step 1: the base model's answers and pair scores (the LoRA switched off), unless the files are
+        there already (a resume). Not in Train + helper: the helper does it on its own card."""
+        ev = self.evaluator
+        if ev is None:
+            return
+        if (ev.has_probes and not ev.probes_done(0)) or (ev.has_pairs and not ev.preference_done(0)):
+            self.phase = "evaluating the base model"
+            self.run_eval("base model", lambda: (ev.run_probes(0), ev.run_preference(0)))
+
+    def eval_after_step(self, *, final: bool, held_event: bool, saved: bool) -> None:
+        """After a step (and its held-out loss and checkpoint). Train + helper: look at the helper (a crash is logged
+        and recorded; the run goes on) and mirror its files into status.json. Otherwise, on the card between steps:
+        the probes when a checkpoint was saved and eval.probe_every says so (probes_due), the preference pairs every
+        eval.pairs_every steps, or with the held-out loss when that is 0, and at the end."""
+        if self.helper is not None:
+            note = self.helper.crashed()
+            if note:
+                log.warning("%s", note)
+                self.eval_errors.append(note[:300])
+            self.sync_eval_status()
+            return
+        ev = self.evaluator
+        if ev is None:
+            return
+        every = int(self.cfg.eval.pairs_every or 0)
+        pairs_now = ev.has_pairs and (final or (held_event if every == 0 else self.step % every == 0))
+        probes_now = ev.has_probes and saved and evals.probes.probes_due(
+            self.step, save_every=int(self.cfg.train.save_every or 0), probe_every=int(self.cfg.eval.probe_every),
+            total=self.total)
+        if not (pairs_now or probes_now):
+            return
+        step = self.step
+
+        def work():
+            if probes_now:
+                ev.run_probes(step)
+            if pairs_now:
+                ev.run_preference(step)
+
+        self.run_eval(f"step {step}", work)
+
+    def drain_helper(self) -> None:
+        """The training ended: ask the helper to finish the checkpoint under way and the newest one, then exit."""
+        if self.helper is not None:
+            self.helper.request_stop("drain")
+
+    def finish_helper(self) -> None:
+        """After the export: wait (HELPER_FINISH_SECONDS at most, mirroring its progress into status.json) for the
+        helper to finish; one that is still working then is terminated. Records how it ended (`helper.result`)."""
+        h = self.helper
+        if h is None:
+            return
+        deadline = time.monotonic() + h.finish_seconds
+        if h.running():
+            log.info("Waiting for the evaluation helper to finish the last checkpoint (at most %.0f s)",
+                     h.finish_seconds)
+        while h.running() and time.monotonic() < deadline:
+            time.sleep(1.0)
+            self.sync_eval_status()
+        result = h.finish(seconds=max(0.0, deadline - time.monotonic()))
+        log.info("The evaluation helper ended: %s", result)
+        if result == "timeout":
+            self.eval_errors.append("the helper was still working when the wait ended and was terminated")
+        elif result == "crashed":
+            self.eval_errors.append("the helper ended with an error (see helper.log)")
+        self.sync_eval_status(force=True)
+
     # ---- checkpoints
     def _checkpoint_list(self) -> list[str]:
         return [rel_path(self.job, ckptio.step_dir(self.job, s)) for s in ckptio.list_steps(self.job)]
@@ -2255,10 +2486,13 @@ class Trainer:
             if self.on_step is not None:
                 self.on_step(self, self.step)
             final = self.step >= self.total
-            if final or (eval_every and self.step % eval_every == 0):
+            held_event = bool(final or (eval_every and self.step % eval_every == 0))
+            if held_event:
                 self.evaluate()
-            if final or (save_every and self.step % save_every == 0):
+            saved = bool(final or (save_every and self.step % save_every == 0))
+            if saved:
                 self.save()
+            self.eval_after_step(final=final, held_event=held_event, saved=saved)
             if not final:
                 why = self.stop_wanted()
                 if why:
@@ -2421,6 +2655,7 @@ class Trainer:
                 self.restore(resume_ckpt)
             if (early := self._stopped_before_training()) is not None:
                 return early
+            self.setup_eval()  # (Train + helper: the helper starts now and loads while this card calibrates)
             if resume_ckpt is not None:
                 if self.recalibrate:  # keep_blocks auto after a memory placement change (resume_kept)
                     self.phase = "calibrating"
@@ -2433,6 +2668,7 @@ class Trainer:
                 if int(self.cfg.train.eval_every or 0) > 0:
                     self.phase = "measuring the step-0 held-out loss"
                     self.evaluate()  # step 0: the base's held-out loss, the line the training must come down from
+            self.eval_base()  # the base model's probe answers and pair scores (not in Train + helper)
             if (early := self._stopped_before_training()) is not None:
                 return early
             if self.step >= self.total:
@@ -2446,7 +2682,9 @@ class Trainer:
             loss_head, kept = getattr(self.mem, "loss_head", None), self.card_kept(0)
             self.phase = "exporting"
             asked_before = self.ctrl_c.requested  # (during the last step: the run had nothing left but the export)
+            self.drain_helper()  # (the helper works on the last checkpoint while the export runs)
             exports = self.export()
+            self.finish_helper()
             if state == "done" and self.ctrl_c.requested and not asked_before:  # the export finished, then the stop
                 state = "stopped"
                 self.status.update(stop_reason="Ctrl+C during the export (finished first)")
@@ -2483,7 +2721,7 @@ def _known_errors() -> tuple[type[BaseException], ...]:
     from rulzllm.model import LoadError, PreparedBaseError
 
     return (TrainError, rcfg.ConfigError, DataError, LoadError, PreparedBaseError, ckptio.CheckpointError,
-            tcopies.CardStartError)
+            tcopies.CardStartError, evals.ProbeFileError, evals.PairsError)
 
 
 def _resume_point(job: Path, cfg) -> tuple[Path, dict]:
@@ -2595,6 +2833,7 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
     job = Path(job_dir or cfg.output_dir)
     # refusals first: a refused run leaves the job dir as it was
     check_gpus_mode(cfg)
+    evals.check_files(cfg)  # the probes file and the pairs files are there
     devs = resolve_devices(cfg, device, devices)
     dev = devs[0]
     dtype = dtype or (torch.bfloat16 if dev.type == "cuda" else torch.float32)
@@ -2617,6 +2856,8 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
         if (job / STOP_NAME).exists():
             (job / STOP_NAME).unlink()
             log.info("Removed a STOP file left by an earlier stop")
+        if not resume:
+            evals.clear_outputs(job)  # the answers of an earlier run in this folder are not this run's
         write_config_copy(cfg, job)
         store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
         status = StatusWriter(job, cfg.name, 0)
@@ -2650,6 +2891,8 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
                 status.finish("failed", f"{type(e).__name__}: {e}")
             raise
         finally:
+            if trainer.helper is not None:  # (a failed or stopped run: the helper never keeps the second card)
+                trainer.helper.stop_now()
             if trainer.pool is not None:  # (a failed run: the export did not release the cards' threads)
                 trainer.pool.close()
                 trainer.pool = None
@@ -2776,6 +3019,7 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
     check_gpus_mode(cfg)
     devs = resolve_devices(cfg, device, devices)
     dev = devs[0]
+    fdevs = devs[:1] if cfg.gpus.mode == "train_helper" else devs  # (the helper's card trains nothing: not measured)
     cuda = dev.type == "cuda"
     dtype = dtype or (torch.bfloat16 if cuda else torch.float32)
     out = {"ok": True, "fits": None, "card": None, "device": str(dev), "free_gb": None,
@@ -2790,10 +3034,10 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
     if cfg.gpus.mode == "split":
         out["assignment"] = None
     facts = [{"device": str(d), "index": nvidia_index(d.index) if d.type == "cuda" else None, "name": None,
-              "free": None, "total": None} for d in devs]
+              "free": None, "total": None} for d in fdevs]
     out["index"] = facts[0]["index"]
     if cuda:
-        for f, d in zip(facts, devs):
+        for f, d in zip(facts, fdevs):
             free, total = torch.cuda.mem_get_info(d)
             f.update(name=torch.cuda.get_device_name(d), free=int(free), total=int(total))
         out.update(card=facts[0]["name"], free_gb=_gb(facts[0]["free"]), card_gb=_gb(facts[0]["total"]))
@@ -2862,7 +3106,7 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
                                                     cfg.memory.vram_limit_gb))
         except Exception:  # noqa: BLE001
             pass
-    out["cards"] = _fit_rows(out, facts, res, kept_cards, stuck, cfg, devs if trainer is not None else None,
+    out["cards"] = _fit_rows(out, facts, res, kept_cards, stuck, cfg, fdevs if trainer is not None else None,
                              layers)
     if len(out["cards"]) > 1:
         worst = worst_card(out["cards"])

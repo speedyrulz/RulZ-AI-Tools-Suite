@@ -1,0 +1,313 @@
+r"""`python -m rulzllm.taskscores <job dir> --model <LLM Suite model> --adapter <adapter> [options]`
+
+Scores a LoRA adapter on RE practice tasks through RulZ LLM Suite: the base model on a task set, then the base model
+plus the adapter on the same set (two runs one after the other, the adapter given to the second run only; LLM Suite
+never saves it in the model's settings), then the two scoreboards side by side. Nothing runs on this app's GPU; LLM Suite
+loads the model and runs the tasks. Needs LLM Suite open with its API server on (LLM Suite 0.49.0 or newer).
+
+  --model M            the base model: an LLM Suite model id, file name, or a part of it (as listed by `/v1/models`)
+  --adapter A          the adapter: its LLM Suite name (the GGUF file name without .gguf, as in the model's adapter
+                       choices) or the path of the GGUF file (its file name is used). The file must be in LLM Suite's
+                       models folder: copy it there from the Export page.
+  --set-id ID          score on this task set (see LLM Suite's New session page); default: generate a new set
+  --per-family N       with a new set: tasks per family (default 3)       --seed N   its seed (default: random)
+  --attempts N         tries per task (default 2; also --tries)
+  --minutes-per-task M a task still running after this long is stopped (default 30; also --minutes)
+  --max-tasks N        at most this many tasks per try, spread over the families (default: all)
+  --out FILE           the comparison file (default <job>/taskscores/<id>.json)
+  --scale S            the adapter's strength (default 1.0)
+  --url / --api-key    where LLM Suite listens (default: read from its settings.json, else http://127.0.0.1:1234)
+
+The comparison file `<job>/taskscores/<id>.json` is written when the work starts and after every poll, so a page can
+follow it. Fields:
+
+  id, created, updated   epoch seconds (updated changes at every write)
+  status                 starting | running | done | error | stopped | failed (an unexpected LLM Suite problem)
+  error                  a sentence when status is error (or stopped)
+  job, suite_url         the job folder, LLM Suite's address
+  model                  {id, name} of the base model;  adapter_name  the adapter file name
+  set_id, set            the task set (list_sets entry: id, label, count, families, seed)
+  options                {attempts, minutesPerTask, maxTasks, perFamily, seed}
+  phase                  generating_set | base | adapter | done
+  active_batch_id        the LLM Suite run under way (None when none)
+  base, adapter          one arm each: id (LLM Suite run id), label, status, stopReason, modelId, modelName, adapters,
+                         contextLength, maxToolRounds, setId, options, items {total, finished}, tasks (every try's
+                         taskId, family, attempt, status, ...), summary {solved, scored, rate, total, finished,
+                         tasksSolved, tasksScored, counts, medianRounds, medianMs, outputTokens, denied, perFamily
+                         {family: {solved, scored, rate}}}.  rate is a fraction (solved / scored)
+  comparable             True / False when the file is final, None while it is not
+  refusal_reason         why the arms must not be set side by side (a different set, model, context length,
+                         tool-round limit or option; a run that did not finish), else None
+  pairs                  {paired, counts {both, neither, adapter_only, base_only, unpaired}, tasks [{taskId, attempt,
+                         family, base, adapter, outcome}]}
+
+Exit codes: 0 done, 1 other errors, 2 LLM Suite not running, 3 unknown model, adapter or set, 4 another run is going on
+in LLM Suite, 5 a run did not finish.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from .suite import (MAX_SCALE, SuiteBusy, SuiteClient, SuiteError, SuiteNotFound, SuiteNotRunning, SuiteTimeout, arm_of,
+                    compare, models_dir_hint)
+
+
+class TaskScoresError(Exception):
+    """A problem to tell the user; `code` is the exit code."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def adapter_name_of(arg: str) -> str:
+    """The adapter's LLM Suite name from `--adapter`: a name as it is, a file path by its file name without .gguf."""
+    text = arg.strip()
+    if "/" in text or "\\" in text or text.lower().endswith(".gguf"):
+        return Path(text.replace("\\", "/")).name.removesuffix(".gguf").removesuffix(".GGUF")
+    return text
+
+
+def pick_adapter(client: SuiteClient, model: dict, arg: str) -> str:
+    """The adapter name LLM Suite knows for this model, or a TaskScoresError saying what to do."""
+    name = adapter_name_of(arg)
+    choices = client.adapter_choices(str(model["id"]))
+    names = [str(c.get("name")) for c in choices]
+    if name in names:
+        return name
+    lowered = [n for n in names if n.lower() == name.lower()]
+    if len(lowered) == 1:
+        return lowered[0]
+    if len(lowered) > 1:
+        raise TaskScoresError(f"The adapter name {name!r} is ambiguous for {model.get('name')}: {', '.join(lowered)}. "
+                              "Give the exact name.", 3)
+    where = models_dir_hint()
+    hint = (f" Copy the GGUF adapter into LLM Suite's models folder ({where}) from the Export page, "
+            "then rescan the models in LLM Suite." if where else
+            " Copy the GGUF adapter into LLM Suite's models folder from the Export page, then rescan the models in LLM Suite.")
+    listing = ", ".join(names[:8]) if names else "none"
+    raise TaskScoresError(f"LLM Suite has no adapter called {name!r} for {model.get('name')} (its adapters: {listing}).{hint}", 3)
+
+
+def write_json(path: Path, data: dict) -> None:
+    """Writes `data` as JSON next to its final place and renames it, so a page never reads half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _free_path(folder: Path, stem: str) -> Path:
+    path = folder / f"{stem}.json"
+    n = 2
+    while path.exists():
+        path = folder / f"{stem}-{n}.json"
+        n += 1
+    return path
+
+
+def exit_code_of(e: SuiteError) -> int:
+    """The exit code for an LLM Suite problem: 2 not running, 3 not found, 4 busy, 1 anything else."""
+    if isinstance(e, SuiteNotRunning):
+        return 2
+    if isinstance(e, SuiteNotFound):
+        return 3
+    if isinstance(e, SuiteBusy):
+        return 4
+    return 1
+
+
+def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str | None = None, per_family: int = 3,
+                   seed: int | None = None, attempts: int = 2, minutes_per_task: float = 30.0, max_tasks: int = 0,
+                   scale: float = 1.0, client: SuiteClient | None = None, out: str | Path | None = None,
+                   poll: float = 5.0, timeout: float | None = None, log: Callable[[str], None] = print,
+                   now: Callable[[], float] = time.time) -> dict:
+    """Base run, then base + adapter run, then the comparison file. Returns the final file's content. Raises
+    TaskScoresError (with its exit code) when something stops the work; the file then says so too (status error,
+    stopped or failed, never left at running).
+
+    `timeout`: seconds each run may take from its start; default is every try's time limit (minutes per task x tasks x
+    tries) plus 15 minutes for the model to load."""
+    job = Path(job_dir)
+    if not job.is_dir():
+        raise TaskScoresError(f"The job folder {job} does not exist.", 1)
+    if not (isinstance(poll, (int, float)) and math.isfinite(poll) and poll > 0):
+        raise TaskScoresError("The polling interval (--poll) must be above 0 seconds.", 1)
+    if not (isinstance(scale, (int, float)) and math.isfinite(scale) and scale != 0 and abs(scale) <= MAX_SCALE):
+        raise TaskScoresError(f"The adapter strength (--scale) must be a number other than 0, within +-{MAX_SCALE:g}.", 1)
+    if timeout is not None and not (math.isfinite(timeout) and timeout > 0):
+        raise TaskScoresError("--timeout must be above 0 seconds.", 1)
+    cli = client or SuiteClient()
+    started = now()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
+    path = Path(out) if out else _free_path(job / "taskscores", f"scores-{stamp}")
+    minutes_sent = max(1, math.ceil(minutes_per_task))  # what LLM Suite is told (whole minutes, 0 would mean no limit)
+    doc: dict = {"id": path.stem, "created": started, "updated": started, "status": "starting", "error": None,
+                 "job": str(job), "suite_url": cli.base_url, "phase": "starting", "active_batch_id": None,
+                 "options": {"attempts": int(attempts), "minutesPerTask": minutes_sent, "maxTasks": int(max_tasks),
+                             "perFamily": int(per_family) if not set_id else None, "seed": seed if not set_id else None},
+                 "comparable": None, "refusal_reason": None}
+
+    def save(**changes: object) -> None:
+        doc.update(changes)
+        doc["updated"] = now()
+        write_json(path, doc)
+
+    def fail(message: str, code: int, status: str = "error") -> TaskScoresError:
+        save(status=status, error=message, active_batch_id=None)
+        return TaskScoresError(message, code)
+
+    def stop_active() -> None:
+        active = doc.get("active_batch_id")
+        if active:
+            try:
+                cli.stop_batch(str(active), "now")
+            except SuiteError:
+                pass
+
+    try:
+        try:
+            cli.health()
+        except SuiteNotRunning as e:
+            raise fail(str(e), 2) from None
+        # What LLM Suite knows: the model, the adapter in its models folder, the set.
+        base_model = cli.find_model(model)
+        doc["model"] = {"id": base_model["id"], "name": base_model["name"]}
+        try:
+            adapter_name = pick_adapter(cli, base_model, adapter)
+        except TaskScoresError as e:
+            raise fail(str(e), e.code) from None
+        doc["adapter_name"] = adapter_name
+        busy = cli.active_batch()
+        if busy:
+            raise fail(f"Another batch run is already running in LLM Suite (run {busy}). Wait for it or stop it there first.", 4)
+
+        sets = cli.list_sets()
+        if set_id:
+            found = next((x for x in sets if x.get("id") == set_id), None)
+            if not found:
+                have = ", ".join(str(x.get("id")) for x in sets[:8]) or "none"
+                raise fail(f"LLM Suite has no task set {set_id!r} (its sets: {have}).", 3)
+            task_set = found
+        else:
+            save(status="running", phase="generating_set")
+            log(f"Generating a task set ({per_family} per family{f', seed {seed}' if seed is not None else ''}) ...")
+            task_set = cli.generate_set(f"{job.name} task scores"[:80], per_family, seed=seed, poll=min(poll, 2.0))
+        doc["set_id"] = task_set.get("id")
+        doc["set"] = task_set
+        options: dict = {"attempts": int(attempts), "minutesPerTask": minutes_sent}
+        if max_tasks:
+            options["maxTasks"] = int(max_tasks)
+        count = int(task_set.get("count") or 0)
+        tries = (min(count, int(max_tasks)) if max_tasks and count else (int(max_tasks) or count)) * int(attempts)
+        # Each try may use its time limit; the model loads before the first. No set size known: a generous day.
+        run_timeout = timeout if timeout is not None else (tries * minutes_sent * 60 + 900 if tries else 86400.0)
+        save(status="running")
+
+        arms: dict[str, dict] = {}
+        for phase, label, adapters in (("base", f"{job.name} base", []),
+                                       ("adapter", f"{job.name} + {adapter_name}", [{"name": adapter_name, "scale": scale}])):
+            label = label[:80]  # LLM Suite's limit; checked here so a long job name cannot fail the second run
+            save(phase=phase)
+            log(f"Starting the {phase} run ({label}) ...")
+            try:
+                run_id = cli.start_batch(label, str(task_set["id"]), str(base_model["id"]), adapters, options)
+            except SuiteBusy as e:
+                raise fail(str(e), 4) from None
+            except (SuiteNotRunning, SuiteTimeout):
+                raise
+            except SuiteError as e:
+                raise fail(f"LLM Suite could not start the {phase} run: {e}", 5) from None
+            save(active_batch_id=run_id)
+
+            def on_update(run: dict, phase: str = phase) -> None:
+                items = run.get("items") or {}
+                log(f"  {phase}: {items.get('finished', 0)} / {items.get('total', 0)} tries, "
+                    f"{(run.get('summary') or {}).get('solved', 0)} solved")
+                save(**{phase: arm_of(run, "Base" if phase == "base" else "Base + adapter")})
+
+            final = cli.wait_batch(run_id, poll=poll, timeout=run_timeout, on_update=on_update)
+            arms[phase] = final
+            save(**{phase: arm_of(final, "Base" if phase == "base" else "Base + adapter")}, active_batch_id=None)
+            if final.get("status") != "done":
+                why = final.get("stopReason") or f"the run ended as {final.get('status')}"
+                raise fail(f"The {phase} run did not finish ({why}). It is in LLM Suite's run list; the partial "
+                           "scoreboard is in this file.", 5, status="stopped")
+            log(f"The {phase} run is done: {final.get('summary', {}).get('solved', 0)} of "
+                f"{final.get('summary', {}).get('scored', 0)} solved.")
+
+        result = compare(arms["base"], arms["adapter"])
+        save(status="done", phase="done", comparable=result["comparable"], refusal_reason=result["refusal_reason"],
+             pairs=result["pairs"], base=result["base"], adapter=result["adapter"], active_batch_id=None)
+        log(f"Done: {path}")
+        if not result["comparable"]:
+            log(str(result["refusal_reason"]))
+        return doc
+    except TaskScoresError:
+        raise
+    except KeyboardInterrupt:
+        stop_active()
+        save(status="stopped", error="Stopped.", active_batch_id=None)
+        raise TaskScoresError("Stopped.", 5) from None
+    except SuiteError as e:
+        # Whatever else LLM Suite answered or did not answer: the file must not stay at "running" with a run id, and a
+        # run still going there is stopped (it would score tasks nobody reads).
+        stop_active()
+        raise fail(str(e), exit_code_of(e), status="failed") from None
+    except Exception as e:  # noqa: BLE001 - the file is the record of what happened
+        stop_active()
+        raise fail(f"Unexpected error: {type(e).__name__}: {e}", 1, status="failed") from None
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python -m rulzllm.taskscores", description=__doc__.split("\n\n")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("job", help="the job (run) folder; the result goes to <job>/taskscores/")
+    p.add_argument("--model", required=True)
+    p.add_argument("--adapter", required=True)
+    p.add_argument("--set-id", "--set", dest="set_id", default=None)
+    p.add_argument("--new-set", action="store_true", help="generate a new set (the default without --set-id)")
+    p.add_argument("--per-family", type=int, default=3)
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--attempts", "--tries", dest="attempts", type=int, default=2)
+    p.add_argument("--minutes-per-task", "--minutes", dest="minutes", type=float, default=30.0)
+    p.add_argument("--max-tasks", type=int, default=0)
+    p.add_argument("--scale", type=float, default=1.0)
+    p.add_argument("--out", default=None)
+    p.add_argument("--url", default=None)
+    p.add_argument("--api-key", default=None)
+    p.add_argument("--poll", type=float, default=5.0)
+    p.add_argument("--timeout", type=float, default=None,
+                   help="seconds each run may take (default: its tasks' time limits plus 15 minutes)")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.set_id and args.new_set:
+        print("Give --set-id or --new-set, not both.", file=sys.stderr)
+        return 1
+    if args.attempts < 1 or args.minutes <= 0 or args.per_family < 1:
+        print("--attempts and --per-family must be at least 1 and --minutes-per-task above 0.", file=sys.stderr)
+        return 1
+    client = SuiteClient(args.url, args.api_key)
+    try:
+        run_taskscores(args.job, model=args.model, adapter=args.adapter, set_id=args.set_id, per_family=args.per_family,
+                       seed=args.seed, attempts=args.attempts, minutes_per_task=args.minutes, max_tasks=args.max_tasks,
+                       scale=args.scale, client=client, out=args.out, poll=args.poll, timeout=args.timeout,
+                       log=lambda text: print(text, flush=True))
+    except TaskScoresError as e:
+        print(str(e), file=sys.stderr)
+        return e.code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -43,6 +43,7 @@ def fake_setup(shape: str) -> None:
     st.export = jobs.ExportJob(folder=root, cwd=root, command=tool("export"))
     st.prep = jobs.DataCheckJob(folder=root, cwd=root, command=tool("report"))
     st.plan = jobs.FitPlanJob(folder=root, cwd=root, command=tool("plan"))
+    st.taskscores = jobs.TaskScoresJob(folder=root, cwd=root, command=tool("taskscores"))
     jobs.link_jobs(st.jobs, st.fit, st.export)
     run = st.output_root() / f"sim-{shape}"
     if not run.exists():
