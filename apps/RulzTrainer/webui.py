@@ -3047,7 +3047,7 @@ class Form:
             transformer_quant=v("transformer_quant"), text_encoder_quant=v("text_encoder_quant"),
             gradient_checkpointing=bool(v("gradient_checkpointing")),
             checkpoint_keep_blocks=int(v("checkpoint_keep_blocks")),
-            int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"),
+            int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"), fused_lora=bool(v("fused_lora")),
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
             # (a hidden switch keeps its value: only with the FP4 backward picked, where it shows)
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
@@ -3075,6 +3075,7 @@ class Form:
             finetune_extract_ranks=parse_ranks(v("finetune_extract_ranks")),
             finetune_save_delta=bool(v("finetune_save_delta")), finetune_resume=s("finetune_resume"),
             finetune_anchor=num("finetune_anchor", float),
+            finetune_step_in_backward=bool(v("finetune_step_in_backward")),
             lora_targets=[t for t in TARGETS + list(EXTRA_TARGETS) if self.w.get(f"target_{t}") is not None
                           and self.w[f"target_{t}"].value],
             train_text_embedder=bool(v("train_text_embedder")), resume_from=s("resume_from"),
@@ -8802,6 +8803,7 @@ RACE_LABELS = {
     "dop_weight": "DOP weight (LoRA Isolation)", "dop_every": "DOP every N steps (LoRA Isolation)",
     "sdxl_prediction": "SDXL prediction", "sdxl_zero_terminal_snr": "SDXL zero terminal SNR",
     "int8_backward": "int8 backward", "nvfp4_backward": "nvfp4 backward (fp4 is faster on RTX 50)",
+    "fused_lora": "fused LoRA (int8 layers)",
 }
 
 
@@ -20286,6 +20288,13 @@ def build_page(local: bool = True):
                                              "(exact). int8: grad_out is also quantized per token and multiplied with "
                                              "the int8 weight (about 1% gradient error, saves the bf16 weight copy in "
                                              "backward).")
+                                w["fused_lora"] = ui.switch("Fused LoRA", value=d.fused_lora) \
+                                    .bind_visibility_from(w["int8_matmul"], "value", lambda x: bool(x)) \
+                                    .tooltip("Plain LoRA on int8 layers only (not DoRA, LoKr or OFT). Adds the LoRA "
+                                             "inside the int8 layer's own kernels: its up projection in the forward's "
+                                             "rescale pass, its input gradient in the backward's grad_x GEMM. Same "
+                                             "result up to rounding, a little less memory traffic per layer. Off: "
+                                             "the LoRA runs as separate matmuls. Untested on a GPU so far.")
                                 w["nvfp4_matmul"] = ui.select({True: "native FP4 (RTX 50 / Blackwell)",
                                                                False: "dequantize to bf16"},
                                                               value=d.nvfp4_matmul, label="nvfp4 layers compute") \
@@ -20701,6 +20710,15 @@ def build_page(local: bool = True):
                                          "2026), measured above an unheld fine-tune in likeness and prompt-following. "
                                          "It replaces weight decay, which would shrink the model's own weights toward "
                                          "zero. Keeps the window's original weights on the GPU (1-2 bytes each).")
+                            w["finetune_step_in_backward"] = ui.switch(
+                                "Step in the backward pass (Adafactor, less VRAM)",
+                                value=d.finetune_step_in_backward).tooltip(
+                                "Adafactor only. Each layer steps as soon as its gradient is complete and the "
+                                "gradient is freed, so a window needs about 7 bytes per weight instead of 10 and "
+                                "fewer windows make a cycle (after ai-toolkit). The update is Adafactor's own, but "
+                                "Max grad norm is not applied, gradient accumulation must be 1, and a layer whose "
+                                "gradient is not finite sits that step out while the others step. Untested on a GPU: "
+                                "compare a short run with it off.")
                             w["finetune_resume"] = ui.input("Continue from deltas (optional)",
                                                             value=d.finetune_resume).classes("w-96 max-w-full")
                         ft_fields.bind_visibility_from(w["finetune"], "value")
