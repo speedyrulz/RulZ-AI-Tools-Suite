@@ -57,7 +57,8 @@ RECIPE_FIELDS = ("model_arch", "model_source", "model_path", "model_file_quant",
                  "sample_model_path", "sample_model_quant", "turbo_lora", "turbo_lora_strength", "sample_lora",
                  "sample_lora_strength", "lora_rank", "lora_alpha", "lora_targets", "lora_blocks", "network_type",
                  "lokr_factor", "oft_block_size", "oft_constraint", "dora", "train_text_embedder",
-                 "attention_backend", "sample_int8_attention", "int8_matmul", "int8_backward", "nvfp4_matmul", "nvfp4_backward",
+                 "attention_backend", "sample_int8_attention", "sample_speed_boost", "int8_matmul", "int8_backward",
+                 "nvfp4_matmul", "nvfp4_backward",
                  "max_token_length", "sample_width", "sample_height", "sample_steps", "sample_cfg", "sample_shift",
                  "sample_skip_layer", "sample_frames", "probe_frames", "probe_size", "probe_steps", "probe_cfg")
 
