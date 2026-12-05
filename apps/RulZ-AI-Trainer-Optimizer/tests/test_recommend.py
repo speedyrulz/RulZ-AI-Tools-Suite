@@ -43,6 +43,25 @@ def test_zimage_base_and_turbo():
     assert (turbo['probe_steps'], turbo['probe_cfg']) == (8, 1.0)
 
 
+def test_anima_variants():
+    from rulz_optimizer.knowledge import load
+    knowledge = load()
+    model = knowledge.models['anima']
+    assert [v['id'] for v in model.variants] == ['base', 'base_previews', 'anima_29b']
+    base = recommend(knowledge, model.id, None, Goals()).config()
+    assert base['model_arch'] == 'anima' and base['model_path'] == 'circlestone-labs/Anima'
+    assert (base['optimizer'], base['learning_rate'], base['lora_rank'], base['lora_alpha']) == ('muon', 1e-4, 16, 16.0)
+    assert base['timestep_sampling'] == 'reference' and base['resolutions'] == [1.0]
+    assert base['sample_model_path'] == 'circlestone-labs/Anima-Turbo'  # previews on Turbo
+    assert (base['sample_steps'], base['sample_cfg']) == (10, 1.0)
+    assert base['training_adapter'] == '' and base['turbo_lora'] == ''
+    on_base = recommend(knowledge, model.id, None, Goals(variant='base_previews')).config()
+    assert on_base['sample_model_path'] == '' and (on_base['sample_steps'], on_base['sample_cfg']) == (20, 4.5)
+    big = recommend(knowledge, model.id, None, Goals(variant='anima_29b')).config()
+    assert big['model_path'] == 'Gazingstars123/Anima-2.9B' and big['sample_model_path'] == ''
+    assert (big['sample_steps'], big['sample_cfg']) == (20, 4.5)
+
+
 def test_wan22_5b():
     from rulz_optimizer.knowledge import load, validate
     from rulz_optimizer.trainer_keys import KEYS

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+from pathlib import Path
 
 from .config import (ARCH_SAMPLE_LORA, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
@@ -144,6 +145,14 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
             out.append(("vae_file", repo, COMFY_VAE_FILES[fam]))
     if cfg.turbo_lora == "auto" and fam in ARCH_TURBO and not cfg.samples_on_distilled_model():
         out.append(("turbo_lora", ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file"]))
+    if fam == "anima" and cfg.sample_model_path and not Path(cfg.sample_model_path).expanduser().exists():
+        # the sampling model by a release name (circlestone-labs/Anima-Turbo): downloaded and replaced by its local file
+        # before the run, so the text cache of its LLM adapter is tagged by the file's own fingerprint from the start
+        from .anima.loading import named_file
+
+        named = named_file(cfg.sample_model_path)
+        if named is not None:
+            out.append(("sample_model_path", *named))
     if (cfg.turbo_lora == "auto" and cfg.turbo_lora_2 == "auto" and fam in WAN22_14B_FAMILIES
             and not cfg.samples_on_distilled_model()):
         # Wan 2.2 A14B's Lightning LoRA is a pair: turbo_lora the high-noise expert's, turbo_lora_2 the low-noise one's
