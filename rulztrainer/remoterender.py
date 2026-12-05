@@ -46,11 +46,13 @@ RENDER_SOURCES = ["probeworker.py", "remoterender.py", "trainer.py", "archs.py",
 FAMILY_DIRS = {"moss_image": "moss", "fibo2": "fibo", "krea2": "krea2", "qwen_image21": "qwen21",
                "flux3_klein": "flux3", "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4",
                "minimax_h3": "h3", "p_h3_image": "ph3", "minimax_h3_image": "h3image", "pan2": "pan2",
-               "sdxl": "sdxl", "zimage": "zimage", "wan22_5b": "wan22", "ltx2": "ltx2", "ltx25": "ltx2"}
+               "sdxl": "sdxl", "zimage": "zimage", "wan22_5b": "wan22", "ltx2": "ltx2", "ltx25": "ltx2",
+               "anima": "anima"}
 # other families' folders whose code a family's renders run as well: Wan 2.2 re-exports PAN 2's VAE (pan2/loading.py,
 # its wan22_vae_config.json) and imports pan2/model.py's timestep embedding; LTX-2.3: pan2/model.py's timestep
 # embedding, moss/single_file.py's readers; H3 Image runs h3/model.py (its attention, sample_int8_attention)
 FAMILY_EXTRA_DIRS = {"wan22_5b": ("pan2",), "ltx2": ("pan2", "moss"), "ltx25": ("pan2", "moss"),
+                     "anima": ("moss", "krea2"),  # its single-file readers (moss) and the Qwen-Image VAE (krea2)
                      "minimax_h3_image": ("h3",)}
 # the config fields that change a render's pictures (the rest of the config is training, not rendering)
 RECIPE_FIELDS = ("model_arch", "model_source", "model_path", "model_file_quant", "transformer_quant",

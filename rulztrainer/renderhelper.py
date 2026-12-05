@@ -348,10 +348,33 @@ def inside(path: Path, root: Path) -> Path:
 
 def local_embed_path(cfg_dict: dict, prompt: str) -> Path:
     """Where the Renderer looks for a prompt's text embeds under this local config."""
+    from .archs import get_arch
     from .config import TrainConfig
     from .dataset import text_cache_path
 
-    return text_cache_path(TrainConfig.from_dict(cfg_dict), prompt)
+    cfg = TrainConfig.from_dict(cfg_dict)
+    return text_cache_path(get_arch(cfg).sampling_text_cfg(cfg), prompt)  # (what the Renderer's load_text_embeds reads)
+
+
+def override_text_problem(before: dict, after: dict) -> str | None:
+    """None, or why the helper's own sampling model (--sample-model) cannot render the run's prompts: the embeds come from
+    the instance encoded for the run's sampling model, and a model that reads text another way (Anima Turbo's LLM adapter
+    is not Base's) would be given another model's context. Compares the text caches the two configs read."""
+    try:
+        from .archs import get_arch
+        from .config import TrainConfig
+        from .dataset import text_cache_path
+
+        run, mine = TrainConfig.from_dict(before), TrainConfig.from_dict(after)
+        arch = get_arch(run)
+        same = (text_cache_path(arch.sampling_text_cfg(run), "") == text_cache_path(arch.sampling_text_cfg(mine), ""))
+    except Exception:  # noqa: BLE001 - not readable here: the render itself says what is wrong
+        return None
+    if same:
+        return None
+    return ("the helper's own sampling model reads text another way than the run's (a different LLM adapter: the "
+            "prompts were encoded for the run's sampling model, whose files are not all on this PC, or are not the "
+            "same). Leave --sample-model off, or use the run's own sampling model")
 
 
 def ensure_hf_file(repo: str, file: str):
@@ -694,8 +717,12 @@ class Helper:
         cfg.update(cache_dir=str(work / "cache"), device=self.devices[0] if self.use_pool else self.o.device,
                    models_dir=str(models))
         if override:
+            run_cfg = dict(cfg)
             cfg["sample_model_path"] = self.o.sample_model
             cfg["sample_model_quant"] = self.o.sample_quant or "auto"
+            problem = override_text_problem(run_cfg, cfg)
+            if problem:
+                raise NotReady(problem)
         self.status.update(message="Fetching the prompts' text embeds.")
         for prompt, rel in (prep.get("embeds") or {}).items():
             target = local_embed_path(cfg, prompt)

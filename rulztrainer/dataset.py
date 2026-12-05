@@ -1083,10 +1083,16 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         length = text_length(length)
     if arch == "wan22_5b":
         length = 512
+    if arch == "anima":  # the DiT's 512 text rows, always; the cache holds the LLM adapter's output, so it is tagged by
+        length = 512  # the adapter's weights (Anima Turbo's adapter is not Base's: anima.loading.text_cache_tag)
     if arch in ("ltx2", "ltx25"):  # always 1024 Gemma tokens (the connectors' registers need them all)
         length = 1024
     if arch == "sdxl":
         tag += _sdxl_text_tag(cfg)
+    if arch == "anima":
+        from .anima.loading import text_cache_tag
+
+        tag += text_cache_tag(cfg)
     return cfg.resolved_cache_dir() / "text" / f"{_hash(prompt)}_{length}{tag}.safetensors"
 
 
