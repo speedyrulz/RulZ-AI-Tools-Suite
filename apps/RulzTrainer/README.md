@@ -1189,7 +1189,10 @@ size, and so does every other model (the log says once that the setting does not
 what it was. The approach is SPEED ("Spectral Progressive Diffusion", Xiao, Chao, Yariv, Wetzstein, 2026), as used by
 LC Speed Boost (ComfyUI_LC123_nodes, MIT, (c) 2026 lonecatone23) and by Fizgig; the code (`rulztrainer/h3/speed_boost.py`)
 is RulZ's own, written from the maths. It has not been timed or compared with full-size samples on the real model yet:
-the CPU tests check the maths and the schedule with a stand-in model only.
+the CPU tests check the maths and the schedule with a stand-in model only. One known approximation: the step right
+after the grow starts between two of the model's distilled heads (about 0.94 at 6 steps), and the heads are picked as
+for any step off the grid, from the nearest grid point (as ComfyUI does), not by the exact share of the step each head
+covers.
 
 ## Settings a model cannot use
 

@@ -268,6 +268,15 @@ def test_renderjob_boost_survives_the_remote_render_json_round_trip(tmp_path):
     assert remoterender.job_from_dict(d, tmp_path).boost is False
 
 
+def test_a_boosted_job_has_its_own_compiled_shape_key():
+    """A full-size probe of the same size must not mark a boosted sample's graphs (its half-size grid too) as traced,
+    or a parallel round would run that grid under the no-recompile stance (Codex review)."""
+    plain, boosted = make_job(), make_job(boost=True)
+    assert (plain.width, plain.height) == (boosted.width, boosted.height)
+    assert plain.shape_key != boosted.shape_key
+    assert make_job(boost=True).shape_key == boosted.shape_key
+
+
 def test_only_the_training_sample_jobs_ever_set_boost():
     src = (Path(__file__).resolve().parents[1] / "rulztrainer" / "trainer.py").read_text(encoding="utf-8")
     tree = ast.parse(src)

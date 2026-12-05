@@ -123,6 +123,8 @@ class RenderJob:
         key = (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
         if self.ref_images:  # (its own sequence length: each picture's grid)
             key = key + (tuple(self.ref_sizes) or (len(self.ref_images),),)
+        if self.boost:  # (sample_speed_boost: its first steps trace a half-size grid as well, so its own graphs)
+            key = key + ("boost",)
         return key + (True,) if self.audio else key
 
 
