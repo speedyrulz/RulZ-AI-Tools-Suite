@@ -49,8 +49,19 @@ def test_log_mel_matches_golden_and_handles_mono():
     want = golden["log_mel"]
     assert got.shape == want.shape == (1, 2, 131, 64)
     assert got.dtype == torch.float32
-    max_diff = (got - want).abs().max().item()
-    assert max_diff < 1e-4, f"log_mel max abs diff {max_diff} >= 1e-4"
+    # float32 rounding of the STFT and mel sums differs a little between CPU types (CI runners vs the PC that made the
+    # golden): an absolute error of about 1e-8 to 1e-6 in a mel value, which the log turns into e / mel. In loud bins
+    # (mel above 1e-3) that stays far below 1e-4, so they keep the strict check; in near-silent bins, down to the
+    # LOG_MEL_CLAMP floor of 1e-5, it grows to a few 1e-3 (measured: 0.0033 on a GitHub runner, 0.0027 against a
+    # float64 reference of the same pipeline). Those get 1e-2. A real change (a 0.1% louder wave) moves loud bins by
+    # about 1e-3, so the strict part still catches it.
+    loud = want > math.log(1e-3)
+    assert loud.sum().item() > want.numel() // 2
+    diff = (got - want).abs()
+    max_diff = diff[loud].max().item()
+    assert max_diff < 1e-4, f"log_mel max abs diff {max_diff} >= 1e-4 in bins above mel 1e-3"
+    quiet_diff = diff[~loud].max().item()
+    assert quiet_diff < 1e-2, f"log_mel max abs diff {quiet_diff} >= 1e-2 in near-silent bins"
 
     # mono [B, 1, N] duplicates to two identical channels
     mono = golden["wave"][:, :1, :]
