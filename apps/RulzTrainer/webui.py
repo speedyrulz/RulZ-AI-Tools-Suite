@@ -14604,15 +14604,13 @@ def it_command(path, lambdas, top_k, threshold, lowrank: bool, device: str, stat
     return cmd
 
 
-def it_device_options(gpus: list[tuple[str, str]], held: dict[str, str]) -> list[dict]:
-    """The device select's options: CPU first, then each GPU; one that a training job or a LoRA test holds is shown as
-    busy and cannot be picked."""
-    out = [{"value": "cpu", "label": "CPU (slow)"}]
+def it_device_options(gpus: list[tuple[str, str]], held: dict[str, str]) -> dict[str, str]:
+    """The device select's options, {value: label} (what ui.select takes: a list would be read as the values
+    themselves): CPU first, then each GPU; one that a training job or a LoRA test holds is labelled busy, and Start
+    refuses it (it_start)."""
+    out = {"cpu": "CPU (slow)"}
     for g, label in gpus:
-        if g in held:
-            out.append({"value": g, "label": f"{label} (busy: {held[g]})", "disable": True})
-        else:
-            out.append({"value": g, "label": label})
+        out[g] = f"{label} (busy: {held[g]})" if g in held else label
     return out
 
 
@@ -14982,7 +14980,7 @@ def build_intruder_section(get_options, get_gpus, reload_runs, apply_prefill, is
                 topk_in = ui.input("Top k", value="10").props("dense").classes("w-24")
                 thr_in = ui.input("Threshold", value="0.5").props("dense").classes("w-28")
                 lowrank_sw = ui.switch("Low-rank pre-filter", value=True)
-                device_sel = ui.select([{"value": "cpu", "label": "CPU (slow)"}], value="cpu", label="Device") \
+                device_sel = ui.select(it_device_options([], {}), value="cpu", label="Device") \
                     .props("dense").classes("w-80")
             refusal = ui.label("").classes("rz-hint rz-warn")
             with ui.row().classes("items-center gap-2"):

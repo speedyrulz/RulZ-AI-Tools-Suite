@@ -658,3 +658,27 @@ def test_options_reach_the_job(run, monkeypatch):
     assert seen == {"top_k": 7, "threshold": 0.4, "lowrank": False, "niter": 11, "device": "cpu"}
     assert Path(rep["outs"][0]).name == "a_intruders-l0.75-k7-t0.4.safetensors"
     assert re.search(r"-k7-t0\.4", rep["outs"][0])
+
+
+def test_the_lora_tester_refuses_an_intruder_reduced_kohya_file_up_front(tmp_path):
+    """A kohya output with intruders found has rank r + k on those layers, and the tester loads kohya files into slots
+    of the run's rank (load_lora_weights refuses another): validate says so before a test starts, instead of the
+    test failing on that contestant. One with no directions added (same ranks) and comfy outputs still pass."""
+    import test_loratest as TL  # the tester's own spec helpers (tests/ is on sys.path under pytest)
+
+    from rulztrainer import loratest as T
+
+    spec = TL.make_spec(tmp_path)
+    path = tmp_path / spec["contestants"][0]["lora"]
+
+    def kohya_with(meta):
+        TL.kohya_file(path, ["unet.a.q"])
+        save_file(load_file(str(path)), str(path), metadata=meta)
+
+    kohya_with({"rulztrainer_intruders": json.dumps({"directions": 3, "lambda": 0.75})})
+    with pytest.raises(T.SpecError, match="intruder-reduced kohya file.*ComfyUI"):
+        T.validate(spec, tmp_path)
+    kohya_with({"rulztrainer_intruders": json.dumps({"directions": 0, "lambda": 0.75})})
+    T.validate(spec, tmp_path)  # nothing found: the same ranks as the run, which loads
+    kohya_with({})
+    T.validate(spec, tmp_path)  # a plain kohya file, as before
