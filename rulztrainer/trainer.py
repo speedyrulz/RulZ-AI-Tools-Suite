@@ -49,6 +49,7 @@ from .idloss import effective_weight as idloss_weight
 from .losses import apply_loss_mask, elementwise_loss
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
+from .slowwatch import SlowWatch, counts_step, message as slow_message
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
 log = logging.getLogger("rulztrainer")
@@ -2271,6 +2272,7 @@ class Trainer(RaceParallelMixin):
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
         self.recent_step_times = step_times  # (sweep_split sizes a sweep from them)
+        self.slowwatch = SlowWatch()  # steps getting slower than at their fastest (slowwatch.py)
         self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
@@ -2570,6 +2572,7 @@ class Trainer(RaceParallelMixin):
                     job = (self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1, n_total,
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
+            step_elements = sum(int(getattr(j[2], "numel", lambda: 0)()) for jobs in per_rep for j in jobs)  # latents trained
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -2599,8 +2602,10 @@ class Trainer(RaceParallelMixin):
                                 log.info("Data parallel: compilation settled, replicas now run in parallel "
                                          "(new shapes run uncompiled instead of recompiling)")
                 else:
+                    n_before = compile_count()
                     lists = [work_list(entries[0])]
-                timed = [(r, sec, tok) for r, lst in enumerate(lists) for _, sec, tok in lst]
+                    compiled_now = compile_count() != n_before  # (a compiling step is not the card's speed: slowwatch)
+                timed =[(r, sec, tok) for r, lst in enumerate(lists) for _, sec, tok in lst]
                 results = [res for lst in lists for res, _, _ in lst]
                 accum_loss += sum(r[0] for r in results)
                 step_id += [r[2] for r in results if r[2] is not None]
@@ -2724,6 +2729,7 @@ class Trainer(RaceParallelMixin):
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
             self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
+            self._slow_check(step, step_times[-1], step_elements, counts_step(compute_done, compiled_now))
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
@@ -5737,12 +5743,33 @@ class Trainer(RaceParallelMixin):
             return f"{side_to_mp(side):g} MP (stage {self.res_stage + 1}/{len(self.sides)})"
         return describe_sides(self.cfg)
 
+    def _slow_check(self, step: int, seconds: float, elements: int, counts: bool) -> None:
+        """Feed a finished step to the slowdown watch; on a new level, log it and tell the status. Off for races (their
+        configurations differ in speed, and parallel lanes share one lockstep time). Never stops a run."""
+        try:
+            watch = getattr(self, "slowwatch", None)
+            if watch is None or not counts or self.race_parallel or self.race is not None:
+                return
+            level = watch.feed(seconds, elements)
+            if level is None:
+                return
+            text = slow_message(watch.seconds_now, watch.ratio)
+            log.warning(text)
+            self.status.update(slowdown={"level": level, "ratio": round(watch.ratio, 2),
+                                         "seconds": round(watch.seconds_now, 2), "step": step, "message": text})
+        except Exception as e:  # noqa: BLE001
+            log.debug("slowdown watch skipped: %s", e)
+
     def _enter_stage(self, stage: int, step: int, initial: bool = False, carry_reg: bool = True) -> None:
         """Build the batcher for a resolution stage (all resolutions at once unless resolution_step_up). carry_reg:
         the regularisation pictures go on with the pass the queue before this one was in (a rebuild of the same
         run's queue); off for a race configuration's first queue, which the queue before it is not its own."""
         cfg = self.cfg
         self.res_stage = max(0, min(stage, len(self.sides) - 1))
+        if not initial and getattr(self, "slowwatch", None) is not None:
+            self.slowwatch.reset()  # a new resolution is a new baseline: the last stage's warning goes too
+            with contextlib.suppress(Exception):
+                self.status.update(slowdown=None)
         if cfg.resolution_step_up:
             items = items_for_side(self.all_items, self.sides[self.res_stage])
             if not items:
