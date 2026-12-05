@@ -24,6 +24,8 @@ dot against the stored weight, scaled and stored in the grad dtype; bit-identica
 RULZ_INT8_GRAD_TRITON=0 turns off just that kernel.
 The nvfp4 fp4 backward requantizes W^T straight from the stored codes in one kernel (nvfp4_weight_t, bit-identical to
 dequantize -> transpose -> quantize); RULZ_NVFP4_WT_TRITON=0 turns off just that kernel.
+The int8 backward kernel compiles without triton's prefetch pass on triton 3.8+ (install_prefetch_skip: the pass spills
+8-bit GEMMs on RTX 30 / 40); RULZ_TRITON_PREFETCH=1 keeps it.
 """
 from __future__ import annotations
 
@@ -498,8 +500,11 @@ if HAS_TRITON:
     @triton.autotune(configs=_int8_grad_configs(), key=["M_KEY", "N", "K"])
     @triton.jit
     def _i8_grad_mm_kernel(g_ptr, q_ptr, gs_ptr, o_ptr, M, N, K, M_KEY, sgm, sqn, som,
-                           BM: tl.constexpr, BK: tl.constexpr, BN: tl.constexpr, GROUP_M: tl.constexpr):
-        """o[M, K] = (g8[M, N] @ q[N, K]) (int32 accumulate) * gs[M], stored as o's dtype."""
+                           BM: tl.constexpr, BK: tl.constexpr, BN: tl.constexpr, GROUP_M: tl.constexpr,
+                           NO_PREFETCH: tl.constexpr):
+        """o[M, K] = (g8[M, N] @ q[N, K]) (int32 accumulate) * gs[M], stored as o's dtype. NO_PREFETCH is not read here:
+        it is INT8_GRAD_NO_PREFETCH at launch, so a kernel compiled with triton's prefetch pass and one compiled
+        without it get different cache keys (see install_prefetch_skip)."""
         pid = tl.program_id(0)
         num_m = tl.cdiv(M, BM)
         num_k = tl.cdiv(K, BK)
@@ -545,7 +550,8 @@ if HAS_TRITON:
         with _on_device(g_i8.device):
             grid = lambda meta: (triton.cdiv(m, meta["BM"]) * triton.cdiv(k, meta["BK"]),)  # noqa: E731
             _i8_grad_mm_kernel[grid](g_i8, qdata, gs, out, m, n, k, triton.next_power_of_2(m),
-                                     g_i8.stride(0), qdata.stride(0), out.stride(0))
+                                     g_i8.stride(0), qdata.stride(0), out.stride(0),
+                                     NO_PREFETCH=INT8_GRAD_NO_PREFETCH)
         return out
 
     @triton.jit
@@ -862,6 +868,134 @@ def _disable_int8_grad_triton(exc: Exception) -> None:
         USE_TRITON_INT8_GRAD = False
         log.warning("triton int8 backward kernel failed (%s: %s); int8 backward uses torch._int_mm + rescale",
                     type(exc).__name__, exc)
+
+
+# ---- triton's prefetch pass and the int8 backward kernel (RTX 30 / RTX 40)
+#
+# Since triton 3.8 the prefetch pass, which triton runs on sm_8x only (Ampere and Ada: RTX 30, RTX 40, A100), carries
+# the 8-bit operands of a GEMM loop's next iteration one byte per register, so an int8 GEMM can spill registers
+# (OneTrainer found it slow on its own 8-bit matmul and compiles that without the pass; scripts/check_triton_prefetch.py
+# shows the spills for this kernel). install_prefetch_skip leaves the pass out of the int8 backward kernel only: the
+# instruction schedule changes, the results are bit for bit the same. Other kernels, and other GPUs, compile as
+# before. RULZ_TRITON_PREFETCH=1 keeps the pass and touches nothing of triton's, for comparing.
+KEEP_TRITON_PREFETCH = os.environ.get("RULZ_TRITON_PREFETCH", "0") == "1"
+PREFETCH_SKIP_MIN_TRITON = (3, 8)  # older triton keeps the pass (see scripts/check_triton_prefetch.py)
+PREFETCH_SKIP_KERNELS = ("_i8_grad_mm_kernel",)
+PREFETCH_SKIP_STATE = "not tried"  # what install_prefetch_skip did: "installed", or why not
+# The int8 backward kernel's NO_PREFETCH constexpr, True while the pass is left out of it. triton keys a compiled kernel
+# on its constexprs, not on how its passes were patched, so this keeps a kernel compiled with the pass (in triton's
+# cache on disk from an earlier version, or from a RULZ_TRITON_PREFETCH=1 run) from being reused without it, and the
+# other way round.
+INT8_GRAD_NO_PREFETCH = False
+_PREFETCH_LOGGED: set = set()
+
+
+def _triton_version(version: str) -> tuple[int, int]:
+    """(major, minor) of a triton version string: "3.9.0" and triton-windows' "3.9.0.post30" -> (3, 9)."""
+    parts = [int("".join(itertools.takewhile(str.isdigit, p)) or 0) for p in str(version).split(".")[:2]]
+    return tuple(parts + [0] * (2 - len(parts)))
+
+
+def _prefetch_patch():
+    """(the patched make_ttgir's set of kernel names, triton's passes module, CUDABackend), the set None while triton
+    is not patched. Raises when this triton has no such internals (triton-windows or a later triton may differ)."""
+    from triton._C.libtriton import passes
+    from triton.backends.nvidia.compiler import CUDABackend
+
+    passes.ttgpuir.add_prefetch  # noqa: B018  (the pass this is about must exist)
+    current = CUDABackend.__dict__["make_ttgir"]
+    return getattr(getattr(current, "__func__", current), "_rulz_skip_prefetch", None), passes, CUDABackend
+
+
+def _patch_prefetch(passes, CUDABackend) -> set:
+    """Wrap triton's make_ttgir (records which kernel it compiles, per thread) and add_prefetch (adds the pass unless
+    that kernel's name is in the returned set). Installed once per process: a reload of this module finds the set."""
+    add_prefetch = passes.ttgpuir.add_prefetch
+    current = CUDABackend.__dict__["make_ttgir"]
+    if not isinstance(current, staticmethod):
+        raise TypeError("CUDABackend.make_ttgir is not a staticmethod in this triton")
+    make_ttgir = current.__func__
+    names: set = set()
+    local = threading.local()
+
+    def add_prefetch_unless_skipped(*args, **kwargs):
+        name = getattr(local, "kernel", None)
+        if name is None or name not in names:
+            return add_prefetch(*args, **kwargs)
+        if name not in _PREFETCH_LOGGED:  # only sm_8x gets here: triton adds the pass for no other GPU
+            _PREFETCH_LOGGED.add(name)
+            log.info("Compiling %s without triton's prefetch pass (RTX 30 / 40 int8 GEMM; RULZ_TRITON_PREFETCH=1 "
+                     "keeps it)", name)
+        return None
+
+    def make_ttgir_skipping_prefetch(mod, *args, **kwargs):
+        try:
+            name = mod.get_entry_func_name()
+        except Exception:  # noqa: BLE001  (no name: the pass stays)
+            name = None
+        before = getattr(local, "kernel", None)
+        local.kernel = name
+        try:
+            return make_ttgir(mod, *args, **kwargs)
+        finally:
+            local.kernel = before
+
+    make_ttgir_skipping_prefetch._rulz_skip_prefetch = names
+    add_prefetch_unless_skipped._rulz_original = add_prefetch
+    passes.ttgpuir.add_prefetch = add_prefetch_unless_skipped
+    try:
+        CUDABackend.make_ttgir = staticmethod(make_ttgir_skipping_prefetch)
+    except Exception:
+        passes.ttgpuir.add_prefetch = add_prefetch
+        raise
+    return names
+
+
+def install_prefetch_skip(names=PREFETCH_SKIP_KERNELS, force: bool = False) -> str:
+    """Leave triton's prefetch pass out of the kernels `names` from their next compile on (sm_8x only; triton runs the
+    pass nowhere else). Without `force`, RULZ_TRITON_PREFETCH=1 and a triton older than 3.8 keep it. Never raises:
+    returns (and keeps in PREFETCH_SKIP_STATE) "installed", or why triton was left as it is."""
+    global PREFETCH_SKIP_STATE, INT8_GRAD_NO_PREFETCH
+    state = "installed"
+    try:
+        if not HAS_TRITON:
+            state = "kept: triton unavailable"
+        else:
+            patched, passes, backend = _prefetch_patch()
+            version = getattr(triton, "__version__", "0")
+            if not force and KEEP_TRITON_PREFETCH:
+                state = "kept: RULZ_TRITON_PREFETCH=1"
+            elif not force and _triton_version(version) < PREFETCH_SKIP_MIN_TRITON:
+                state = f"kept: triton {version} is older than 3.8"
+            if state != "installed":
+                if patched is not None:  # an earlier import of this module patched triton: leave these kernels out
+                    patched.difference_update(names)
+            else:
+                (patched if patched is not None else _patch_prefetch(passes, backend)).update(names)
+    except Exception as e:  # noqa: BLE001  (triton laid out otherwise: compile as before)
+        state = f"kept: triton's prefetch pass could not be patched ({type(e).__name__}: {e})"
+    PREFETCH_SKIP_STATE = state
+    if "_i8_grad_mm_kernel" in names:
+        INT8_GRAD_NO_PREFETCH = state == "installed"
+    log.debug("triton prefetch pass for %s: %s", ", ".join(names), state)
+    return state
+
+
+def remove_prefetch_skip(names=PREFETCH_SKIP_KERNELS) -> None:
+    """Give the kernels `names` triton's prefetch pass back from their next compile on (an A/B in one process)."""
+    global INT8_GRAD_NO_PREFETCH, PREFETCH_SKIP_STATE
+    try:
+        patched = _prefetch_patch()[0] if HAS_TRITON else None
+    except Exception:  # noqa: BLE001
+        patched = None
+    if patched is not None:
+        patched.difference_update(names)
+    if "_i8_grad_mm_kernel" in names:
+        INT8_GRAD_NO_PREFETCH = False
+        PREFETCH_SKIP_STATE = "kept: remove_prefetch_skip"
+
+
+install_prefetch_skip()
 
 
 def quantize_act_int8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

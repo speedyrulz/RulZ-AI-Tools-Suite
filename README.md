@@ -1023,6 +1023,17 @@ The same kernel for the exact `bf16` backward was measured too and not used: it 
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
 
+On RTX 30 and RTX 40 (sm_8x), triton 3.8 and newer add a prefetch pass to GEMM loops that keeps the next step's 8-bit
+tiles in registers, one byte per register. The trainer compiles the `int8` backward kernel without that pass (only that
+kernel, only on triton 3.8+), as OneTrainer does for its own 8-bit matmul. This was checked by compiling, not on a GPU:
+with triton 3.9 for sm_86 and sm_89, 4 of the kernel's 8 autotune configs spilled registers with the pass (108 to 520
+bytes of spill stores per thread) and every config used more registers (230 to 255); without it none spill (128 to 255
+registers), which is the same code triton 3.7 made. RTX 50 is not affected: triton does not run the pass there. The
+output is the same either way; the speed has not been measured yet. `scripts/check_triton_prefetch.py` repeats the
+compile check without a GPU, and `scripts/bench_i8_grad.py --prefetch-ab` times both on an RTX 30 / 40.
+`RULZ_TRITON_PREFETCH=1` keeps the pass. The setting is part of the kernel's cache key, so a kernel cached the other
+way is not reused.
+
 ### nvfp4 compute: native FP4 on Blackwell (`nvfp4_matmul`)
 
 nvfp4 layers multiply on the **FP4 tensor cores** of Blackwell GPUs (RTX 50, compute capability 12.x; B200 10.x)
