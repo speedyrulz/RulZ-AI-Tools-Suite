@@ -3757,7 +3757,7 @@ loaded with and the trunk never accumulates re-quantization error.
   free at that moment less 8% of the card. The new plan is used when it has fewer windows, or when a planned window would not fit
   the measured cost; otherwise the plan stays. The log shows the measured bytes per weight, the limit, and the old and
   new window counts. A typed `finetune_window_gb` is never changed.
-- **Stepping in the backward pass** (`finetune_step_in_backward`, off; adafactor only; new in 4.47.0). Each layer is
+- **Stepping in the backward pass** (`finetune_step_in_backward`, off; adafactor only; new in 4.49.0). Each layer is
   stepped as soon as the backward pass has finished its gradient, and the gradient is freed there, so a window's fp32
   gradients (4 bytes per weight) are never all on the card at once; a 2-D weight is also stepped a slice of rows at a
   time (32M numbers a slice), so the step's own temporaries stay small. The window plan counts 7 bytes per weight
