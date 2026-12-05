@@ -3002,6 +3002,7 @@ class Form:
             # (a hidden switch keeps its value: only with the FP4 backward picked, where it shows)
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
             attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
+            sample_speed_boost=bool(v("sample_speed_boost")),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
             **({"zimage_variant": v("zimage_variant") or "auto"}
                if "zimage_variant" in TrainConfig.__dataclass_fields__ and "zimage_variant" in self.w else {}),
@@ -19551,6 +19552,14 @@ def build_page(local: bool = True):
                                              "closely. Training attention is unchanged. Without the package or on an "
                                              "unsupported GPU the log says so and normal attention runs. Not yet "
                                              "compared on a GPU here: compare before relying on it.")
+                                w["sample_speed_boost"] = ui.switch("Speed boost in samples (H3 Image)",
+                                                                    value=d.sample_speed_boost) \
+                                    .tooltip("MiniMax-H3-Image training samples: the first steps (2 of the usual 6) "
+                                             "render at half width and height, then the picture grows to full size "
+                                             "and the rest run there, so a sample renders faster. The idea is SPEED "
+                                             "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
+                                             "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
+                                             "compare the pictures before relying on it.")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):

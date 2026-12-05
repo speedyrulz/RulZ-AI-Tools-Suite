@@ -1178,6 +1178,22 @@ it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it
   18 dB from each other (same subject, shifted framing). Not compared with ComfyUI's render, not run inside a training
   run.
 
+### Speed boost in MiniMax-H3-Image samples (`sample_speed_boost`)
+
+With `sample_speed_boost: true` (Train tab, Attention kernel: "Speed boost in samples (H3 Image)"; off by default) the
+training samples of a MiniMax-H3-Image run render their first steps (2 of the usual 6) on a latent half as wide and half
+as high, then the latent is grown to full size, with fresh noise in the new fine detail, and the remaining steps run at
+full size. The early steps only settle the coarse shapes, which fit on the small grid at about a quarter of the cost.
+Only the training samples are boosted: likeness probes, self-training pictures and LoRA tests always render at full
+size, and so does every other model (the log says once that the setting does not apply). Off, a render is bit-for-bit
+what it was. The approach is SPEED ("Spectral Progressive Diffusion", Xiao, Chao, Yariv, Wetzstein, 2026), as used by
+LC Speed Boost (ComfyUI_LC123_nodes, MIT, (c) 2026 lonecatone23) and by Fizgig; the code (`rulztrainer/h3/speed_boost.py`)
+is RulZ's own, written from the maths. It has not been timed or compared with full-size samples on the real model yet:
+the CPU tests check the maths and the schedule with a stand-in model only. One known approximation: the step right
+after the grow starts between two of the model's distilled heads (about 0.94 at 6 steps), and the heads are picked as
+for any step off the grid, from the nearest grid point (as ComfyUI does), not by the exact share of the step each head
+covers.
+
 ## Settings a model cannot use
 
 Since 3.26.0, picking a model in the WebUI greys out the settings that model cannot use, on the Train tab and in the
@@ -5996,3 +6012,7 @@ Open source under the [MIT License](LICENSE). Base models you download (the mode
 
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
+
+Credits: the half-size start of MiniMax-H3-Image samples (`sample_speed_boost`) follows SPEED ("Spectral Progressive
+Diffusion", Xiao, Chao, Yariv, Wetzstein, 2026) as used by LC Speed Boost (ComfyUI_LC123_nodes, MIT, (c) 2026
+lonecatone23) and Fizgig; the code is RulZ's own.
