@@ -1186,8 +1186,11 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
     kohya = any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
                 for k in state)
     kohya_names = {}
+    unet = any(n.startswith("unet.") for n in injected)  # SDXL's facade: only its unet. layers have kohya names
     if kohya:  # (SDXL: the unet. layers; Anima and the like: the module names themselves, lora_unet_blocks_0_...)
         for name in injected:
+            if unet and not name.startswith("unet."):
+                continue
             key = "lora_unet_" + name.removeprefix("unet.").replace(".", "_")
             if key in kohya_names:
                 raise ValueError(f"Ambiguous kohya module names: {kohya_names[key]} and {name}")
@@ -1242,7 +1245,10 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
                 (p + name for p in (PEFT_PREFIX, COMFY_PREFIX) if f"{p}{name}.lora_A.weight" in state), PEFT_PREFIX + name)
             down, up = state.get(f"{key}.lora_A.weight"), state.get(f"{key}.lora_B.weight")
         else:
-            key = ("lora_unet_" + name.removeprefix("unet.").replace(".", "_") if kohya else COMFY_PREFIX + name)
+            key = ("lora_unet_" + name.removeprefix("unet.").replace(".", "_")
+                   if kohya and (not unet or name.startswith("unet.")) else COMFY_PREFIX + name)
+            if f"{key}.lora_down.weight" not in state and f"{COMFY_PREFIX}{name}.lora_down.weight" in state:
+                key = COMFY_PREFIX + name  # (a file with both layouts: the ComfyUI names, as before)
             down, up = state.get(f"{key}.lora_down.weight"), state.get(f"{key}.lora_up.weight")
         if down is None or up is None:
             continue

@@ -2360,16 +2360,29 @@ class TrainConfig:
                 pass  # (unreadable now: the loader says so when it reads the file)
         if self.sample_model_path:
             sample_file = anima_loading.sampling_transformer_file(self.sample_model_path, self.models_dir)
+            if (sample_file is None and anima_loading.named_file(self.sample_model_path) is None
+                    and re.fullmatch(r"[\w.-]+/[\w.-]+", str(self.sample_model_path).strip())):
+                raise ValueError(f"sample_model_path {self.sample_model_path!r}: an Anima sampling model is a .safetensors "
+                                 "file, a folder holding one, or a named release (circlestone-labs/Anima-Turbo, "
+                                 "circlestone-labs/Anima-Turbo-v1.2b, circlestone-labs/Anima, Gazingstars123/Anima-2.9B): "
+                                 "its LLM adapter must be read to cache the preview prompts, and another repo id is not "
+                                 "downloaded for that. Download the file and give its path")
             sample_blocks = None
             if sample_file is not None:
                 try:
-                    sample_blocks = anima_sf.block_count_of_file(sample_file)
+                    header = anima_sf.read_header(sample_file)
                 except (OSError, ValueError):
-                    pass
+                    header = None  # (unreadable now: the sampler says so when it loads the file)
+                if header is not None:
+                    anima_sf.refuse_fp8(header, sample_file.name)  # (an fp8 Turbo would only fail at the first preview)
+                    try:
+                        sample_blocks = anima_sf.block_count_of_file(sample_file)
+                    except (OSError, ValueError):
+                        pass
             if sample_blocks is None:  # not on this machine yet: the name (the 2.9B has no Turbo or Turbo LoRA)
                 sample_blocks = 40 if re.search(r"2[._-]?9b", str(self.sample_model_path).lower()) else 28
             train_blocks = blocks if blocks is not None else (
-                40 if re.search(r"2[._-]?9b", str(self.transformer_file or self.model_path).lower()) else 28)
+                40 if re.search(r"2[._-]?9b", anima_loading.model_name_of_config(self).lower()) else 28)
             if sample_blocks != train_blocks:
                 raise ValueError(f"sample_model_path {self.sample_model_path!r} has {sample_blocks} blocks and the model "
                                  f"trained has {train_blocks}: Anima Turbo is a 28-block file, so a LoRA trained on "

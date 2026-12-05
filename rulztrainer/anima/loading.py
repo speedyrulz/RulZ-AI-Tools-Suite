@@ -208,6 +208,12 @@ def sampling_transformer_file(sample_model_path: str, models_dir: str = "models"
     named = named_file(sample_model_path)
     if named is None:
         return None
+    copy = Path(models_dir) / str(sample_model_path).strip().replace("\\", "/").rstrip("/").replace("/", "__")
+    try:  # (a copy resolve_model_dir laid out, when the same name was a model_path here)
+        if copy.is_dir():
+            return _find_dit(copy)
+    except (OSError, FileNotFoundError):
+        pass
     try:
         from huggingface_hub import try_to_load_from_cache
 
@@ -226,8 +232,15 @@ def block_count_of_config(cfg: TrainConfig) -> int:
             return asf.block_count_of_file(path)
         except (OSError, ValueError):
             pass
-    name = str(cfg.transformer_file or cfg.model_path or "").lower()
-    return 40 if re.search(r"2[._-]?9b", name) else M.ANIMA_CONFIG["num_blocks"]
+    return 40 if re.search(r"2[._-]?9b", model_name_of_config(cfg).lower()) else M.ANIMA_CONFIG["num_blocks"]
+
+
+def model_name_of_config(cfg: TrainConfig) -> str:
+    """The name of the DiT the config trains: its own file in files mode, else the repo id or folder (a transformer_file
+    left over from an earlier files-mode setup is not read in hf mode, so it does not name the model either)."""
+    if cfg.model_source == "files" and cfg.transformer_file:
+        return str(cfg.transformer_file)
+    return str(cfg.model_path or "")
 
 
 _BLOCK_KEY = re.compile(r"(?:^|[._])blocks[._](\d+)(?=[._])")
@@ -454,7 +467,8 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
     named = named_file(model_path)
     from huggingface_hub import hf_hub_download, snapshot_download
 
-    if named is not None and named[0] != REPO:  # (2.9B: its DiT from its repo, the rest from Anima's)
+    if named is not None and named[1] != HF_FILES["transformer_file"]:
+        # (2.9B: its DiT from its repo, the rest from Anima's; Turbo: a name, not a repo of its own, so its DiT from Anima's)
         wanted = [(named[0], named[1], local / "split_files" / "diffusion_models"),
                   (REPO, HF_FILES["text_encoder_file"], local), (REPO, HF_FILES["vae_file"], local)]
         if all((dest / (Path(f).name if dest.name == "diffusion_models" else f)).is_file() for _, f, dest in wanted):
@@ -529,18 +543,21 @@ def local_transformer_path(cfg: TrainConfig) -> Path | None:
     """The DiT file the config reads, if it is on this machine now (nothing is downloaded): the config's own file in
     files mode, else the one in a local copy of the repo (a folder, or models/<repo>/ as resolve_model_dir lays it out).
     None when there is none."""
-    if cfg.model_source == "files" and cfg.transformer_file:
-        p = Path(cfg.transformer_file).expanduser()
-        return p if p.is_file() else None
-    if not cfg.model_path:
+    try:
+        if cfg.model_source == "files" and cfg.transformer_file:
+            p = Path(cfg.transformer_file).expanduser()
+            return p if p.is_file() else None
+        if not cfg.model_path:
+            return None
+        p = Path(cfg.model_path).expanduser()
+        for root in (p, Path(cfg.models_dir) / cfg.model_path.replace("/", "__")):
+            if root.is_dir():
+                try:
+                    return _find_dit(root)
+                except FileNotFoundError:
+                    pass
+    except OSError:  # (a name this OS cannot take as a path)
         return None
-    p = Path(cfg.model_path).expanduser()
-    for root in (p, Path(cfg.models_dir) / cfg.model_path.replace("/", "__")):
-        if root.is_dir():
-            try:
-                return _find_dit(root)
-            except FileNotFoundError:
-                pass
     return None
 
 
@@ -557,4 +574,4 @@ def text_cache_tag(cfg: TrainConfig) -> str:
             pass
     import hashlib
 
-    return "_r" + hashlib.sha256(str(cfg.transformer_file or cfg.model_path or "").encode("utf-8")).hexdigest()[:11]
+    return "_r" + hashlib.sha256(model_name_of_config(cfg).encode("utf-8")).hexdigest()[:11]

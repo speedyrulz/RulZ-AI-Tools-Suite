@@ -4358,8 +4358,8 @@ commercially. The wizard's card and the review say so. Anima 2.9B is a community
   model opts in with `kohya_plain_names` for sampling LoRAs.)
 - **Defaults** (Fizgig's Anima presets, whose values are the community's, not yet measured by him or here). Character and object: rank 16 with alpha 16, **Muon at 1e-4**,
   about 50 epochs (1000 to 4000 steps), 1 MP, weight average 0.98. Style: rank 16 with **AdamW8bit at 5e-5**. Fizgig's
-  Anima Style preset uses CAME at 5e-5; CAME is not in this version of the trainer, so AdamW8bit stands in for it and the
-  wizard's reason says so. Training noise is logit-normal and unshifted (`timestep_sampling: reference`); the sampler's shift
+  Anima Style preset uses CAME at 5e-5; no Wizard recipe uses CAME yet, so AdamW8bit stands in for it and the wizard's
+  reason says so. CAME can be picked by hand (`optimizer: came`). Training noise is logit-normal and unshifted (`timestep_sampling: reference`); the sampler's shift
   of 3 is built in. The card's own rate is a light 2e-5 (Fizgig's Official preset: rank 32, 30 epochs).
 - **Memory.** Fizgig's peaks for a rank-16 LoRA at 1 MP with gradient checkpointing and previews, on its own code (not
   measured on this port): Base bf16 8.9 GB, int8 7.3 GB, 4-bit 6.6 GB; Anima 2.9B 8.3, 6.0 and 5.0 GB (an L40S run). The
@@ -4371,7 +4371,7 @@ commercially. The wizard's card and the review say so. Anima 2.9B is a community
 - **Not supported.** A full fine-tune (refused: the extraction's kohya export and the generic path have not run on Anima),
   `train_text_embedder`, LoKr, OFT and DoRA (the file is kohya's plain `lora_down` / `lora_up` layout, as for SDXL), a
   quantized text encoder (`text_encoder_quant` other than `auto` or `none`), the Turbo-LoRA
-  previews Fizgig has (use the Turbo checkpoint as the sampling model instead), and the CAME optimizer. A kohya file also
+  previews Fizgig has (use the Turbo checkpoint as the sampling model instead). A kohya file also
   means the LoRA tester runs Anima LoRAs on one device and without seed soups, as for SDXL.
 - **Latents.** The Qwen-Image VAE is read exactly as for Krea 2, so the two families share their latent caches
   (`_qwenvae`).

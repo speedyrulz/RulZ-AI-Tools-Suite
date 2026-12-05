@@ -288,6 +288,69 @@ def test_the_render_helper_fetches_the_dits_before_naming_the_embeds(monkeypatch
     assert calls == []
 
 
+def test_hf_mode_does_not_read_a_leftover_transformer_file(tmp_path):
+    # model_source hf reads the repo; a transformer_file left from a files-mode setup names neither the blocks nor the tag
+    left = C.TrainConfig(model_source="hf", model_path=REPO, model_arch="anima", models_dir=str(tmp_path / "m"),
+                         transformer_file="Anima-2.9B-preview-v1.safetensors")
+    assert AL.model_name_of_config(left) == REPO and AL.block_count_of_config(left) == 28
+    assert AL.text_cache_tag(left) == AL.text_cache_tag(C.TrainConfig(model_source="hf", model_path=REPO,
+                                                                       models_dir=str(tmp_path / "m")))
+    left.sample_model_path = "circlestone-labs/Anima-Turbo"
+    left.validate_anima()  # Base + Turbo: not refused for the leftover 2.9B name
+    big = C.TrainConfig(model_source="hf", model_path="Gazingstars123/Anima-2.9B", model_arch="anima",
+                        models_dir=str(tmp_path / "m"), transformer_file="anima-base-v1.0.safetensors",
+                        sample_model_path="circlestone-labs/Anima-Turbo")
+    with pytest.raises(ValueError, match="28 blocks"):
+        big.validate_anima()  # 2.9B + Turbo: refused, whatever the leftover name says
+
+
+def test_a_sampling_model_must_be_a_file_a_folder_or_a_named_release(tmp_path):
+    cfg = files_cfg(tmp_path, tmp_path / "anima-base-v1.0.safetensors", sample_model_path="someone/custom-anima-turbo")
+    with pytest.raises(ValueError, match="named release"):
+        cfg.validate_anima()
+    files_cfg(tmp_path, tmp_path / "x.safetensors", sample_model_path="/workspace/anima-turbo.safetensors").validate_anima()
+
+
+def test_an_fp8_sampling_model_is_refused_before_the_run(tmp_path):
+    fp8 = tmp_path / "anima-turbo-fp8.safetensors"
+    save_file({"net.blocks.0.self_attn.q_proj.weight": torch.zeros(2, 2).to(torch.float8_e4m3fn)}, str(fp8))
+    with pytest.raises(ValueError, match="fp8"):
+        files_cfg(tmp_path, tmp_path / "x.safetensors", sample_model_path=str(fp8)).validate_anima()
+
+
+def test_turbo_as_the_training_model_downloads_from_animas_repo(monkeypatch, tmp_path):
+    import huggingface_hub
+
+    got = []
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda repo, f, local_dir: got.append((repo, f)))
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *a, **k: pytest.fail("no Anima-Turbo repo"))
+    AL.resolve_model_dir("circlestone-labs/Anima-Turbo", str(tmp_path))
+    assert (REPO, "split_files/diffusion_models/anima-turbo-v1.2.safetensors") in got
+    assert {r for r, _ in got} == {REPO}
+
+
+def test_a_named_sampling_model_is_found_in_the_models_folder(tmp_path):
+    dit = write_dit(tmp_path / "circlestone-labs__Anima" / "split_files" / "diffusion_models"
+                    / "anima-base-v1.0.safetensors", tiny())
+    assert AL.sampling_transformer_file("circlestone-labs/Anima", str(tmp_path)) == dit
+
+
+def test_kohya_loading_keeps_sdxls_names_and_a_mixed_files_comfy_layers(tmp_path):
+    lin = torch.nn.Linear(4, 4)
+    inj = {"unet.down.0.proj": L.LoRALinear(lin, rank=2, alpha=2), "te1.q": L.LoRALinear(torch.nn.Linear(4, 4), 2, 2)}
+    f = tmp_path / "mixed.safetensors"
+    w = {"lora_unet_down_0_proj.lora_down.weight": torch.ones(2, 4), "lora_unet_down_0_proj.lora_up.weight": torch.ones(4, 2),
+         "lora_unet_down_0_proj.alpha": torch.tensor(2.0)}
+    save_file(w, str(f))
+    assert L.load_lora_weights(inj, f) == 1  # SDXL: the unet. layer only, as before (te1.q has no lora_unet_ name)
+    plain = {"blocks.0.q": L.LoRALinear(torch.nn.Linear(4, 4), 2, 2), "blocks.1.q": L.LoRALinear(torch.nn.Linear(4, 4), 2, 2)}
+    g = tmp_path / "both.safetensors"
+    save_file({"lora_unet_blocks_0_q.lora_down.weight": torch.ones(2, 4), "lora_unet_blocks_0_q.lora_up.weight": torch.ones(4, 2),
+               f"{L.COMFY_PREFIX}blocks.1.q.lora_down.weight": torch.ones(2, 4),
+               f"{L.COMFY_PREFIX}blocks.1.q.lora_up.weight": torch.ones(4, 2)}, str(g))
+    assert L.load_lora_weights(plain, g) == 2  # the kohya layer and the ComfyUI-named one
+
+
 def test_renders_read_the_sampling_models_cache(tmp_path):
     """load_text_embeds (samples, probes, reward and self-training renders) and the render helper read the cache of the
     adapter that renders; the training captions' paths keep the training model's."""
@@ -521,7 +584,7 @@ def test_style_recipe_does_not_use_came():
     assert r["timestep_sampling"][0] == "reference"  # (not the generic style logsnr: Fizgig's Anima Style is logit-normal)
     obj = recs(REPO, "object")
     assert obj["optimizer"][0] == "muon" and obj["learning_rate"][0] == 1e-4  # an object trains as a character
-    assert "came" not in C.OPTIMIZERS
+    assert "came" in C.OPTIMIZERS and "came" not in (r["optimizer"][0], obj["optimizer"][0])  # a choice, never the recipe's
 
 
 def test_the_2_9b_previews_on_itself():
