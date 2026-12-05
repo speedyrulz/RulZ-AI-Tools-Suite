@@ -2789,6 +2789,47 @@ too.
 The file format and the instance commands (`rulz_agent.py test-start | test-status | test-stop`, `rulz_remote.py
 pull --tests`) are in `docs/lora-test-contract.md`.
 
+## Intruder reduction (`python -m rulztrainer.intruders`, experimental, since 4.48.0)
+
+A LoRA learns its subject, but in some layers it also adds whole new directions that nothing in the base model
+resembles. The paper behind this ("LoRA vs Full Fine-tuning: An Illusion of Equivalence", Shuttleworth et al., 2024)
+calls them intruder dimensions and ties them to forgetting: the model drifts from what it knew. On a character LoRA
+that can show as training rooms and outfits leaking into probes, or full-body probes turning into portraits. This tool
+finds those directions in a finished LoRA and turns them down. Ported from PEFT 0.22.0's `reduce_intruder_dimension`
+(Apache-2.0). Not yet tested on real weights: compare by eye too.
+
+- **How it finds them:** per layer, the top `top_k` (10) directions of the base weight plus the LoRA's change are
+  compared with all of the base weight's own directions; one whose closest match has a cosine below `threshold` (0.5)
+  is an intruder. A quick low-rank pass picks the layers that get the full check (on by default; `--no-lowrank` checks
+  every layer in full, slower).
+- **What it changes:** each intruder is turned down to `lambda` of its size (0.75 by default; 0 removes it). One new
+  LoRA per lambda, next to the original: `<file>_intruders-l0.75.safetensors` (with `-k` / `-t` added when top_k or
+  threshold are not the defaults). It never overwrites a file. The change is saved exactly: a layer with k intruders
+  gets rank r + k, and layers without any are copied unchanged. (PEFT squeezes the result back to rank r, which also
+  drops part of the rest of the change.) The new file uses the original's layout (ComfyUI, PEFT, folded, comfy_ab or
+  kohya) and loads in ComfyUI like any LoRA.
+- **The cost:** PEFT warns that it "comes at a cost of task accuracy". Here that means some likeness can go with the
+  intruders. Try 0.75 first, then 0.5, and compare them with the original in Test LoRAs.
+- **What it needs:** the run's `config.yaml` next to the LoRA (or `--config`). The base model is loaded from it the
+  way the run loaded it (its quantization; `--quant` overrides), on the CPU, and each layer is checked on its own, so
+  memory is the model plus a few hundred MB. On the CPU a big model takes hours; `--device cuda:N` runs the checks on
+  a GPU, only when you pick one.
+- **What it refuses:** DoRA (no LoRA can hold its change), LoKr, OFT, BOFT, LoHa, GLoRA and other files that are not
+  plain LoRAs, PEFT files whose alpha is not their rank (ComfyUI and diffusers read those at different strengths), and
+  Wan 2.2 A14B LoRAs (two experts).
+- **The report:** how many directions were turned down in how many layers, the layers with the most, and the time
+  taken. The new file's metadata (`rulztrainer_intruders`) holds the same numbers.
+
+In the WebUI, the **Test LoRAs** tab's **Intruder reduction** section picks a LoRA of a run on this PC and runs the
+tool in the background (CPU by default; a GPU that a training job or a test uses cannot be picked). It shows the
+progress, and **Test in LoRA tester** fills the tester's form with the original and the new files at strength 1.0 and a
+face and a body prompt. That hand-off is not available for kohya files (SDXL, Anima): the tester loads those at the
+run's rank, so load the new files in ComfyUI.
+
+From the command line, in the trainer's folder: `python -m rulztrainer.intruders <lora> --lambda 0.75 0.5 [--top-k
+10] [--threshold 0.5] [--no-lowrank] [--device cpu|cuda:N] [--config <run>/config.yaml] [--quant <fmt>] [--status
+<file>.json]`.
+
 ## Post-hoc EMA (`scripts/posthoc_ema.py`)
 
 `lora_ema` averages the LoRA while it trains, with a decay chosen before the run. Post-hoc EMA (musubi-tuner's
