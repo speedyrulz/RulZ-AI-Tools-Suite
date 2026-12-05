@@ -115,12 +115,17 @@ class RenderJob:
     # prompt's features read with them (h3/reference.py) and their row tags
     ref_images: tuple = ()
     ref_sizes: tuple = ()  # (w, h) of each reference picture as the model sees it
+    # MiniMax-H3-Image training samples only (sample_speed_boost): the first steps render at half size (h3/speed_boost.py).
+    # Probes, self-training pictures and LoRA tests never set it
+    boost: bool = False
 
     @property
     def shape_key(self):
         key = (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
         if self.ref_images:  # (its own sequence length: each picture's grid)
             key = key + (tuple(self.ref_sizes) or (len(self.ref_images),),)
+        if self.boost:  # (sample_speed_boost: its first steps trace a half-size grid as well, so its own graphs)
+            key = key + ("boost",)
         return key + (True,) if self.audio else key
 
 
@@ -5103,6 +5108,8 @@ class Trainer(RaceParallelMixin):
                 board.set(_slot.device, f"{_job.label} | step {k}/{total}")
 
             clip = {"frames": job.frames} if job.frames > 1 else {}
+            if job.boost:  # (only H3 Image samples: no other family's sampler is passed the key)
+                edit = {**edit, "boost": True}
             if clip and job.audio:  # (only a family that makes sound gets such a job: LTX-2.3)
                 clip["with_audio"] = True
             lat = self.arch.sample(slot.model, pos_e, pos_m, neg_e, neg_m, width=job.width, height=job.height,
@@ -8710,6 +8717,7 @@ class Trainer(RaceParallelMixin):
         out_dir = self.job_dir / "samples"
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
+        boost = self._speed_boost_samples()
         starts = list(getattr(self, "start_images", None) or [])  # an I2V family: each prompt's start picture
         ends = []
         if frames > 1 and getattr(self, "keyframe_starts", None):  # MiniMax H3: each clip's first / last frame
@@ -8721,7 +8729,7 @@ class Trainer(RaceParallelMixin):
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
                           audio=frames > 1 and getattr(self.arch, "trains_audio", False),
                           start_image=starts[i % len(starts)] if starts else "",
-                          end_image=ends[i % len(ends)] if ends else "",
+                          end_image=ends[i % len(ends)] if ends else "", boost=boost,
                           **self._reference_job_fields(cfg, i, prompt, frames))
                 for i, prompt in enumerate(cfg.sample_prompts)]
         pairs = getattr(self, "edit_pairs", None) or []
@@ -8730,8 +8738,22 @@ class Trainer(RaceParallelMixin):
             jobs.append(RenderJob(it.caption, it.width, it.height, cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed,
                                   out_dir / edit_sample_name(self._image_prefix(), step, i, it.image),
                                   f"edit sample {k + 1}/{len(pairs)} at step {step}", shown=f"edit: {it.caption}",
-                                  text_path=it.text_path, context_path=it.ref_latent_path))
+                                  text_path=it.text_path, context_path=it.ref_latent_path, boost=boost))
         return jobs
+
+    def _speed_boost_samples(self) -> bool:
+        """sample_speed_boost for this run's training samples: on only for MiniMax-H3-Image (any other family logs once
+        that it does not apply and renders as always). Probes, self-training pictures and LoRA tests never ask."""
+        cfg = self.cfg
+        if not getattr(cfg, "sample_speed_boost", False):
+            return False
+        if cfg.arch_name() != "minimax_h3_image":
+            if not getattr(self, "_speed_boost_noted", False):
+                self._speed_boost_noted = True
+                log.info("sample_speed_boost applies to MiniMax-H3-Image only (this run is %s); samples render at full size",
+                         cfg.arch_name())
+            return False
+        return True
 
     def _sample_finish(self, paths: list, step: int) -> None:
         """What follows a sample round's pictures, wherever they were rendered (on the trainer thread: the scorers are
