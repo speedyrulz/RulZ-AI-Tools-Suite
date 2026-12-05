@@ -941,7 +941,13 @@ RulZ AI Trainer reproduces the ComfyUI file bit for bit).
 Only the frozen base weights are quantized. The LoRA trains in fp32. Exported LoRAs are bf16 by default
 (`lora_save_dtype`).
 
-### int8 compute: W8A8 (`int8_matmul`, `int8_backward`)
+Quantizing on load works on row chunks of each weight (about 16M weights a chunk for int8, 4M for nvfp4), so its
+fp32 temporaries stay small. For a 16384 x 6144 Krea 2 feed-forward weight in bf16, the CPU peak above the loaded
+weight (the quantized result included) dropped from 1.15 GB to 0.27 GB for int8 / int8_convrot and from 2.3 GB to
+0.18 GB for nvfp4. On the CPU the bytes are the same as quantizing the whole weight at once. GPU peaks were not
+measured, and neither was whether the GPU rounds the int8_convrot rotation the same at every chunk size.
+
+### int8 compute: W8A8 (`int8_matmul`, `int8_backward`, `fused_lora`)
 
 int8 and int8_convrot layers do not dequantize their weight any more. With `int8_matmul: true` (the default)
 each Linear runs **W8A8**: the activations are quantized per token to int8 (symmetric, fp32 scale per row), the
@@ -1032,6 +1038,56 @@ The same kernel for the exact `bf16` backward was measured too and not used: it 
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
 
+The fused kernel can also read a transposed copy of the weight (`RULZ_INT8_GRAD_KMAJOR`, `auto` by default). The
+backward sums over the weight's out features, but the stored weight is contiguous along its in features, so the int8
+tensor cores get that operand in the wrong order. RTX 30 and 40 cards (compute capability 8.x) have no 8-bit
+transposing load, so the kernel reads it one byte at a time. Compiled ahead of time for sm_89 (sm_86 is the same),
+one main-loop iteration of the first tile config (128 x 128 x 64) has 67 such byte loads and 455 instructions on the
+stored weight, and 3 and 365 on the copy; on the 128 x 128 x 128 tile, 131 -> 3 and 666 -> 426. OneTrainer measured
+the stored order about 30% slower on an RTX 4070 Ti SUPER and transposes from 1536 tokens. With `auto`, on compute
+capability 8.x and from 1536 rows per call (tokens times batch), each backward call first copies the weight with a
+tiled triton transpose and runs the kernel on the copy. The copy takes in x out bytes (about 100 MB for Krea 2's
+widest layer) and is freed when the call returns. torch's own `.t().contiguous()` was not used: it reads one byte per
+weight row in each warp. The output is bit-identical either way, because int32 sums are exact. This was checked on
+the CPU with triton's interpreter, for every tile config in both orders and for bf16, fp16 and fp32. Hopper and
+Blackwell keep the stored order. `1` copies on any GPU at any token count; `0` never copies. If the copy fails, one
+warning is logged and the stored order is used for the rest of the run; the fused kernel stays on. An out-of-memory
+error is passed on as usual. Not measured on a GPU yet: the 1536 threshold is OneTrainer's Ada figure.
+`scripts/bench_i8_grad.py --skip-int8 --skip-fp4` times both orders per Krea 2 shape and token count, copy included,
+and prints the token count from which the copy pays. The sm_120 (RTX 50) build shows the same byte loads (67 per
+iteration; 237 instructions vs 93 on the copy), so that A/B is worth running on an RTX 5090 too.
+
+On RTX 30 and RTX 40 (sm_8x), triton 3.8 and newer add a prefetch pass to GEMM loops that keeps the next step's 8-bit
+tiles in registers, one byte per register. The trainer compiles the `int8` backward kernel without that pass (only that
+kernel, only on triton 3.8+), as OneTrainer does for its own 8-bit matmul. This was checked by compiling, not on a GPU:
+with triton 3.9 for sm_86 and sm_89, 4 of the kernel's 8 autotune configs spilled registers with the pass (108 to 520
+bytes of spill stores per thread) and every config used more registers (230 to 255); without it none spill (128 to 255
+registers), which is the same code triton 3.7 made. On the k-major copy (above) the same 4 configs spill with the
+pass (188 to 696 bytes) and none without it. RTX 50 is not affected: triton does not run the pass there. The
+output is the same either way; the speed has not been measured yet. `scripts/check_triton_prefetch.py` repeats the
+compile check without a GPU, and `scripts/bench_i8_grad.py --prefetch-ab` times both on an RTX 30 / 40.
+`RULZ_TRITON_PREFETCH=1` keeps the pass. The setting is part of the kernel's cache key, so a kernel cached the other
+way is not reused.
+
+**Fused LoRA (`fused_lora`, opt-in, off by default).** A plain LoRA on a W8A8 layer otherwise runs as its own
+matmuls next to the int8 ones, and each [tokens, features] result is written, read back and added. With
+`fused_lora: true` the layer and its LoRA run as one autograd function (after OneTrainer's
+`LinearW8A8LoRAFunction`): in the forward, the LoRA's up projection `scale * (x A^T) B^T` is added inside the int8
+rescale kernel (fp32, one rounding with the bias); in the backward, the LoRA's input gradient `(g B) A` is added in the
+epilogue of the `int8` backward's grad_x kernel (with the weight in either order, above), and with the `bf16` backward as one addmm onto grad_x. For
+int8_convrot it is added before the inverse Hadamard as `(g B)(A H)`: H is symmetric and orthonormal, so this equals
+adding `(g B) A` after it, and rotating the [rank, in] weight costs nothing next to another pass over grad_x. The LoRA
+still reads the unrotated x. With `lora_dropout` the forward is fused the same way and the LoRA's input gradient goes
+back through the dropout (its mask is autograd's, so a checkpoint's recomputation draws the same one). The result is
+the unfused one up to rounding (one rounding instead of two or three; the CPU tests see at most about 1 bf16 / fp16
+step of the largest value). It applies only to `network_type: lora` without DoRA, on int8 / int8_convrot layers with
+`int8_matmul` on, bf16 or fp16 inputs on CUDA; everything else (LoKr, OFT, DoRA, nvfp4 or bf16 layers, a fine-tune,
+the sampling-only extras, Hull's gains and Keel's face tap while armed) runs the plain path, and the log says when the
+setting does nothing. It is a race key. `RULZ_FUSED_LORA_TRITON=0` turns its kernels off (the same sums then run as
+torch matmuls); if one fails at run time, one warning is logged and the torch version is used for the rest of the run.
+Untested on a GPU so far: `scripts/bench_int8.py --fused-lora` compares fused and unfused at Krea 2's layer shapes
+(ranks 16, 32 and 64). In the WebUI it is *Fused LoRA*, next to *int8 backward*.
+
 ### nvfp4 compute: native FP4 on Blackwell (`nvfp4_matmul`)
 
 nvfp4 layers multiply on the **FP4 tensor cores** of Blackwell GPUs (RTX 50, compute capability 12.x; B200 10.x)
@@ -1095,9 +1151,9 @@ ones with cosine 0.99 at sigma 0.2, 0.93-0.96 at 0.5 and 0.97-0.98 at 0.8, and a
 | **FP4** | **7.93** (-9%) | 0.0724 (every step within 0.0007) | 13.1 GB |
 
 20 steps show that training behaves the same, not what thousands of steps do with noisier gradients. Compare
-samples on your own data before using it for a final run, or race it: `int8_backward` and `nvfp4_backward` are race
-keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its own `seed=` for the
-seed spread) shows whether FP4 keeps the likeness.
+samples on your own data before using it for a final run, or race it: `int8_backward`, `nvfp4_backward` and
+`fused_lora` are race keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its
+own `seed=` for the seed spread) shows whether FP4 keeps the likeness.
 
 **Requantized weight from the stored codes (fp4 backward).** The weight the fp4 backward multiplies with, W^T in
 16-blocks along the output axis, is made by one fused triton kernel straight from the stored FP4 codes and block
