@@ -676,7 +676,9 @@ class Variant:
 
     @property
     def scale(self) -> float:
-        return self.alpha / self.rank if self.kind == "lora" else 1.0
+        from .lora import SCALED_KINDS
+
+        return self.alpha / self.rank if self.kind in SCALED_KINDS else 1.0
 
     @property
     def label(self) -> str:
