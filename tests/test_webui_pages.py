@@ -89,7 +89,8 @@ def env(tmp_path, monkeypatch, caplog):
 async def test_every_page_builds(env):
     async with simulate() as user:
         for path, text in (("/data", "Check data"), ("/train", "Start training"), ("/monitor", "Earlier runs"),
-                           ("/export", "Copy GGUF to folder"), ("/settings", "GGUF export")):
+                           ("/compare", "Probe answers"), ("/export", "Copy GGUF to folder"),
+                           ("/settings", "GGUF export")):
             await user.open(path)
             await user.should_see(text)
 
@@ -106,10 +107,10 @@ async def test_start_page_goes_to_data_without_runs_and_to_monitor_with_one(env)
 async def test_navigation_has_the_five_pages_and_a_word_for_every_state(env):
     from rulzllm.webui.frame import PAGES
 
-    assert [p[0] for p in PAGES] == ["Data", "Train", "Monitor", "Export", "Settings"]
+    assert [p[0] for p in PAGES] == ["Data", "Train", "Monitor", "Compare", "Export", "Settings"]
     async with simulate() as user:
         await user.open("/monitor")
-        for label in ("Data", "Train", "Monitor", "Export", "Settings"):
+        for label in ("Data", "Train", "Monitor", "Compare", "Export", "Settings"):
             await user.should_see(label)
 
 

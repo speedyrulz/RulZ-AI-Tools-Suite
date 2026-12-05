@@ -71,6 +71,14 @@ slack (SLACK: M1 reserved 13.46 GiB for 12.63 allocated) against the card's free
 slack against memory.vram_limit_gb (the allocator's cap; the context is outside it). Without a visible card: against
 vram_limit_gb, else a 16 GB card's usable 15.0 GiB (REFERENCE_CARD_GB, M0's cap).
 
+Train + helper (`gpus.mode train_helper`, M4): devices[0] trains as one card (every training figure above is the
+one-card plan, `fits` is about that card), devices[1] runs the evaluation helper (rulzllm.helper), which holds the base
+at the config's base_format plus the LoRA's fp32 factors (no optimizer, no gradients, no block swap) and answers a probe
+or scores a pair at data.max_tokens at most (the engine refuses longer ones): `helper` {index, name, free_gb, fits,
+card_gb_estimate, peak_gb_estimate, context_tokens, parts: {weights, lora, kv_cache, transient}} and per_card[1] (role
+"helper") carry it. A helper card that is not expected to fit is a warning, not a "does not fit": the run trains on, the
+helper is the part that would fail (and a failed helper never fails the run).
+
 `suggestion` ({base_format, max_tokens, mode, fits, reason}): the config's base_format at its max_tokens when it fits, in
 the config's gpus.mode; with two cards chosen, the other two-card modes next (two_copies, then split); then int8,
 then 4bit at the same length; else the longest of 32k, 24k, 16k, 12k, 8k, 6k, 4k, 3k, 2k, 1k tokens at which one of
@@ -364,6 +372,26 @@ def fits(peak_bytes: float, *, card_free_gb: float | None, limit_gb: float | Non
     if limit_gb is None:
         return alloc + CONTEXT_GB * GiB <= REFERENCE_CARD_GB * GiB
     return True
+
+
+# ------------------------------------------------------------------------------------------------ the helper's card
+def helper_estimate(a: Arch, cfg, fmt: str, tokens: int) -> dict:
+    """The evaluation helper's card in Train + helper (module docstring): bytes. The base at `fmt` (every layer on the
+    card, the embeddings and head), the LoRA's fp32 factors only, the KV cache of every attention layer for `tokens`
+    (2 x kv heads x head dim x 2 bytes per token; a linear-attention layer keeps a fixed state, not counted), and the
+    larger of one layer's no-gradient forward (the hidden states, the attention projections and the MLP's gate / up
+    outputs of `tokens`, bf16: a coarse figure, not measured) and the loss head's transient (Liger's, measured on the
+    training side) plus the shared rotary tables. Returns {peak, parts: {weights, lora, kv_cache, transient,
+    shared_inputs}}."""
+    r = per_format(a, cfg, fmt, tokens)
+    n_attn = sum(1 for k in a.kinds if k != "linear_attention")
+    kv = n_attn * 2.0 * a.kv_heads * a.head_dim * 2.0 * tokens
+    proj = (a.heads + 2 * a.kv_heads) * a.head_dim
+    layer = 2.0 * tokens * (4 * a.hidden + proj + 3 * a.intermediate)
+    head = head_transient(a, tokens, loss=str(cfg.memory.loss), ce_chunk=int(cfg.memory.ce_chunk))
+    parts = {"weights": r["weights"], "lora": r["lora_params"] * 4.0, "kv_cache": kv, "transient": max(layer, head),
+             "shared_inputs": shared_inputs(a, tokens)}
+    return {"peak": sum(parts.values()), "parts": parts}
 
 
 # ------------------------------------------------------------------------------------------------ two cards
@@ -705,6 +733,20 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
     if mode == "split" and int(a.text.get("num_kv_shared_layers") or 0) > 0:
         warnings.append("gpus.mode split refuses models with KV-shared layers (num_kv_shared_layers > 0)")
     copies = 2 if mode == "two_copies" else 1
+    helper = None
+    if mode == "train_helper":  # devices[1] is the evaluation helper's card; devices[0] trains as one card
+        hr = helper_estimate(a, cfg, cfg.model.base_format, tokens)
+        h_fits = fits(hr["peak"], card_free_gb=frees[1], limit_gb=limit)
+        helper = {"index": int(cfg.gpus.devices[1]), "name": sel[1]["name"] if sel[1] else None, "free_gb": frees[1],
+                  "fits": h_fits, "card_gb_estimate": _gb(hr["peak"] + slack(hr["peak"]) + CONTEXT_GB * GiB),
+                  "peak_gb_estimate": _gb(hr["peak"]), "context_tokens": tokens,
+                  "parts": {k: _gb(v) for k, v in hr["parts"].items()}}
+        if not h_fits:
+            warnings.append(f"gpus.mode train_helper: the helper card (GPU {helper['index']}) is not expected to hold "
+                            f"{cfg.model.base_format} weights and the longest probe or pair at {tokens} tokens "
+                            f"(about {helper['card_gb_estimate']} GiB needed, "
+                            f"{'unknown' if frees[1] is None else f'{frees[1]} GiB'} free): the run trains on, but "
+                            f"the helper may run out of memory")
     out_formats = {}
     n_lora = 0
     splits: dict[str, dict] = {}
@@ -739,6 +781,12 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
             sp = splits[base]["per_card"][p]
             row.update(fits=sp["fits"], layers=sp["layers"], n_layers=sp["n_layers"], budget_gb=sp["budget_gb"],
                        card_gb_estimate=round(sp["estimate_gb"] + CONTEXT_GB, 2))
+        elif mode == "train_helper":
+            row["role"] = "helper" if p == 1 else "training"
+            if p == 1:
+                row.update(fits=helper["fits"], card_gb_estimate=helper["card_gb_estimate"])
+            else:
+                row["fits"] = fits(per_format(a, cfg, base, tokens)["peak"], card_free_gb=frees[p], limit_gb=limit)
         else:
             row["fits"] = fits(per_format(a, cfg, base, tokens)["peak"], card_free_gb=frees[p], limit_gb=limit)
         per_card.append(row)
@@ -775,6 +823,7 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
         "budget_gb": round(float(budget), 2), "budget_source": source,
         "fits": fits_now, "advice": advice, "suggestion": suggestion,
         "mode": mode, "devices": [int(d) for d in cfg.gpus.devices], "copies": copies, "per_card": per_card,
+        "helper": helper,
         "assignment": assignment, "ranges": ranges, "split_reason": splits[base]["reason"] if mode == "split" else "",
         "step_hint": step_hint,
         "cards": card_rows, "confidence": "low" if warnings and (a.family not in MEASURED or a.moe) else "medium",

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import settings as settings_mod
-from .jobs import DataCheckJob, ExportJob, FitCheckJob, FitPlanJob, JobManager, link_jobs
+from .jobs import DataCheckJob, ExportJob, FitCheckJob, FitPlanJob, JobManager, TaskScoresJob, link_jobs
 from .runconfig import form_defaults
 
 
@@ -114,6 +114,7 @@ class AppState:
     export: ExportJob = field(default_factory=ExportJob)
     prep: DataCheckJob = field(default_factory=DataCheckJob)
     plan: FitPlanJob = field(default_factory=FitPlanJob)
+    taskscores: TaskScoresJob = field(default_factory=TaskScoresJob)
     form: dict[str, Any] = field(default_factory=dict)  # the Data and Train pages' form (one config)
     export_form: dict[str, Any] = field(default_factory=dict)  # the Export page's choices
     monitor_job: str = ""  # the run folder the Monitor shows ("" = the current or last job)

@@ -18,7 +18,7 @@ def register_pages() -> None:
     from nicegui import app, ui
     from starlette.responses import RedirectResponse
 
-    from . import data_page, export_page, monitor_page, settings_page, train_page
+    from . import compare_page, data_page, export_page, monitor_page, settings_page, train_page
     from .jobs import list_runs
 
     if not hasattr(app.config, "reconnect_timeout"):
@@ -34,6 +34,7 @@ def register_pages() -> None:
     ui.page("/data")(data_page.build)
     ui.page("/train")(train_page.build)
     ui.page("/monitor")(monitor_page.build)
+    ui.page("/compare")(compare_page.build)
     ui.page("/export")(export_page.build)
     ui.page("/settings")(settings_page.build)
 
