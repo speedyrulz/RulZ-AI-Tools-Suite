@@ -94,6 +94,46 @@ def test_a_failed_k_major_launch_falls_back_in_the_same_call(kmajor):
 
 
 @needs_triton
+def test_a_lora_epilogue_goes_to_both_launches(kmajor):
+    """fused_lora's epilogue arguments reach the k-major launch and, after it fails, the stored-order one."""
+    g_i8, g_scale, q = _operands()
+    xd, dn = torch.randn(5, 4), torch.randn(4, 96)
+    launches = []
+
+    def launch(g, gs, qq, out, m, n, k, sqn, sqk, **lora_kw):
+        launches.append((sqn, sqk, lora_kw.get("xd_ptr") is xd, lora_kw.get("dn_ptr") is dn, lora_kw.get("R")))
+        if sqn == 1:
+            raise RuntimeError("simulated compile failure of the k-major kernel")
+        return out
+
+    kmajor.setattr(Q, "_transpose_i8_triton", lambda src, *a, **k: src.t().contiguous())
+    kmajor.setattr(Q, "_int8_grad_mm_launch", launch)
+    Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16, k_major=True, lora=(xd, dn))
+    assert launches == [(1, 64, True, True, 4), (96, 1, True, True, 4)]
+    assert Q.USE_INT8_GRAD_KMAJOR is False  # the stored order ran: the failure was the copy's
+
+
+@needs_triton
+def test_a_failure_in_both_orders_is_not_blamed_on_the_copy(kmajor):
+    """When the stored-order launch fails too (a fused_lora epilogue that does not compile, say), the error goes to
+    the caller's own fallback and the k-major copy stays on for the calls that work."""
+    g_i8, g_scale, q = _operands()
+    launches = []
+
+    def launch(g, gs, qq, out, m, n, k, sqn, sqk, **lora_kw):
+        launches.append(sqn)
+        raise RuntimeError(f"simulated epilogue failure ({sqn})")
+
+    kmajor.setattr(Q, "_transpose_i8_triton", lambda src, *a, **k: src.t().contiguous())
+    kmajor.setattr(Q, "_int8_grad_mm_launch", launch)
+    with pytest.raises(RuntimeError, match=r"epilogue failure \(96\)"):
+        Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16, k_major=True,
+                               lora=(torch.randn(5, 4), torch.randn(4, 96)))
+    assert launches == [1, 96]
+    assert Q.USE_INT8_GRAD_KMAJOR is True
+
+
+@needs_triton
 def test_out_of_memory_in_the_copy_passes_through(kmajor):
     g_i8, g_scale, q = _operands()
 

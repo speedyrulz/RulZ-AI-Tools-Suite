@@ -1082,6 +1082,9 @@ class TrainConfig:
     int8_matmul: bool = True  # int8/int8_convrot layers: W8A8 (int8 activations x int8 weight via torch._int_mm)
     int8_backward: str = "int8"  # int8 (default since 4.33.0: also quantizes grad_out, -13 to -18% step time on a 5090;
     #                                2026-12-02 Krea 2 likeness race: no loss seen, within noise) | bf16 (exact: grad = grad_out @ W in bf16)
+    fused_lora: bool = False  # plain LoRA on int8 W8A8 layers: its up projection added in the rescale pass and its
+    #                           input gradient in the backward GEMM (one rounding each, no extra [tokens, features]
+    #                           tensors); same result up to rounding; nothing for DoRA / LoKr / OFT or other layers
     nvfp4_matmul: bool = True  # nvfp4 layers on Blackwell GPUs (RTX 50): activations to NVFP4, FP4 tensor-core matmul
     #                            (W4A4, backward exact in bf16); off, or on older GPUs: weight dequantized to bf16
     nvfp4_backward: str = "bf16"  # native nvfp4 layers' grad_x: bf16 (exact) | fp4 (FP4 tensor cores, faster, approx.)
@@ -2076,6 +2079,8 @@ class TrainConfig:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
         if self.int8_backward not in ("bf16", "int8"):
             raise ValueError(f"int8_backward must be bf16 or int8, got {self.int8_backward!r}")
+        if not isinstance(self.fused_lora, bool):
+            raise ValueError(f"fused_lora must be true or false, got {self.fused_lora!r}")
         if self.nvfp4_backward not in ("bf16", "fp4"):
             raise ValueError(f"nvfp4_backward must be bf16 or fp4, got {self.nvfp4_backward!r}")
         if self.nvfp4_backward_cache:  # (with nvfp4_backward bf16 it does nothing: a race's bf16 rows, their winner.yaml)

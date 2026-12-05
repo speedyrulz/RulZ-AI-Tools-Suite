@@ -2033,6 +2033,16 @@ class Trainer(RaceParallelMixin):
             from .multigpu import split_model
 
             split_model(model, self.devices, trained=backprop, plan=cfg.split_plan)
+        n_fused = lora_mod.configure_fused_lora(model, cfg.fused_lora)
+        for m, _, _ in self.replicas[1:]:
+            lora_mod.configure_fused_lora(m, cfg.fused_lora)
+        if cfg.fused_lora:
+            if n_fused:
+                log.info("fused_lora: the LoRA of %d int8 W8A8 layers runs inside their kernels (forward: rescale "
+                         "pass; backward: grad_x GEMM)", n_fused)
+            else:
+                log.info("fused_lora does nothing in this run: it needs a plain LoRA (not DoRA, LoKr or OFT, not a "
+                         "fine-tune) on int8 / int8_convrot layers with int8_matmul on")
         if cfg.resume_from:
             n = self._load_resume_lora(injected, cfg.resume_from)
             log.info("Resumed %d LoRA modules from %s", n, cfg.resume_from)

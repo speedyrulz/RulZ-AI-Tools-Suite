@@ -73,6 +73,9 @@ def compile_one(Q, arch: int, cfg, out_type: str, skip: bool):
     types = {"g_ptr": "*i8", "q_ptr": "*i8", "gs_ptr": "*fp32", "o_ptr": out_type}
     # sqk = 1: the weight as stored, n-major (triton specializes a 1 into a constant, so a real launch compiles this)
     constexprs = dict(cfg.kwargs, NO_PREFETCH=skip, sqk=1)
+    # fused_lora's epilogue arguments are None without a LoRA, which triton compiles as constants (no epilogue)
+    constexprs.update({name: None for name in ("xd_ptr", "dn_ptr", "R", "sxd", "sdn", "BLOCK_R", "R_TILES")
+                       if name in fn.arg_names})
     signature = {}
     for name in fn.arg_names:
         signature[name] = "constexpr" if name in constexprs else types.get(name, "i32")
