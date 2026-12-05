@@ -29,6 +29,7 @@ LOCAL_KINDS = {
     "run_finished": "A run on this PC finished",
     "run_failed": "A run on this PC failed",
     "run_stopped": "A run on this PC was stopped",
+    "run_slow": "A run on this PC is getting slower",
     "queue_empty": "The queue is empty",
 }
 FLEET_KINDS = {
@@ -181,6 +182,13 @@ def message(event: dict) -> tuple[str, str]:
             return "Run failed", f"Run {job} failed{at}"
         if kind == "run_stopped":
             return "Run stopped", f"Run {job} was stopped{at}"
+        if kind == "run_slow":
+            sec, ratio = event.get("seconds"), event.get("ratio")
+            try:
+                how = f": {float(sec):.1f} s a step now, about {float(ratio):.1f}x slower than at its fastest"
+            except (TypeError, ValueError):
+                how = ""
+            return "Run getting slower", f"Run {job} is getting slower{at}{how}"
         if kind == "queue_empty":
             more = f". {_plain(event.get('countdown'))} (cancel it on the Monitor)" if event.get("countdown") else ""
             return "Queue empty", "The queue is empty: every run has ended and nothing is waiting" + more
