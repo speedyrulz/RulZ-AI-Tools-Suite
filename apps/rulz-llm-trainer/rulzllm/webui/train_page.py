@@ -95,9 +95,10 @@ def advice_lines(advice: Any) -> list[str]:
     return [str(a) for a in advice if a]
 
 
-def card_label(card: dict | None) -> str:
+def card_label(card: dict | None, pos: int | None = None) -> str:
     """"GPU 1" for a per-card row of status.json, fit.json or plan.json: the nvidia-smi `index` when the row has one,
-    else the number in `device` ("cuda:1"), else the device text."""
+    else the number in `device` ("cuda:1"), else (a CPU test run: index null, device "cpu") "Card 2" from the row's
+    position `pos`, else the device text."""
     card = card or {}
     if isinstance(card.get("index"), int) and not isinstance(card.get("index"), bool):
         return f"GPU {card['index']}"
@@ -106,7 +107,9 @@ def card_label(card: dict | None) -> str:
         return f"GPU {dev}"
     text = str(dev or "")
     digits = text.rsplit(":", 1)[-1]
-    return f"GPU {digits}" if digits.isdigit() else (text or "GPU")
+    if digits.isdigit():
+        return f"GPU {digits}"
+    return f"Card {pos + 1}" if pos is not None else (text or "GPU")
 
 
 def mode_name(mode: Any) -> str:
@@ -240,7 +243,7 @@ def _fit_cards(fit: dict) -> list[dict[str, Any]]:
     if not isinstance(cards, list) or len(cards) < 2:
         return []
     rows = []
-    for c in cards:
+    for pos, c in enumerate(cards):
         if not isinstance(c, dict):
             continue
         bits = []
@@ -253,12 +256,12 @@ def _fit_cards(fit: dict) -> list[dict[str, Any]]:
         if c.get("headroom_gb") is not None:
             bits.append(f"{fmt_gib(c['headroom_gb'])} GiB to spare")
         if c.get("kept_blocks") is not None:
-            bits.append(f"{c['kept_blocks']} layers kept")
+            bits.append(f"{c['kept_blocks']} {'layer' if c['kept_blocks'] == 1 else 'layers'} kept")
         if c.get("layers"):
             bits.append(f"layers {c['layers']}")
         if c.get("seconds_per_step") is not None:
             bits.append(f"{float(c['seconds_per_step']):.1f} s a step")
-        rows.append({"label": card_label(c), "name": str(c.get("name") or ""), "fits": c.get("fits"),
+        rows.append({"label": card_label(c, pos), "name": str(c.get("name") or ""), "fits": c.get("fits"),
                      "text": "; ".join(bits)})
     return rows
 
@@ -267,7 +270,7 @@ def _plan_card_rows(plan: dict) -> list[dict[str, Any]]:
     """One row per card of the planner's two-card estimate (`per_card` in plan.json): verdict, free memory, the
     estimate on the card, and its layers for Split."""
     rows = []
-    for c in plan.get("per_card") or []:
+    for pos, c in enumerate(plan.get("per_card") or []):
         if not isinstance(c, dict):
             continue
         bits = []
@@ -277,7 +280,7 @@ def _plan_card_rows(plan: dict) -> list[dict[str, Any]]:
             bits.append(f"about {fmt_gib(c['card_gb_estimate'])} GiB needed on the card")
         if c.get("layers"):
             bits.append(f"layers {c['layers']}")
-        rows.append({"label": card_label(c), "name": str(c.get("name") or ""), "fits": c.get("fits"),
+        rows.append({"label": card_label(c, pos), "name": str(c.get("name") or ""), "fits": c.get("fits"),
                      "text": "; ".join(bits)})
     return rows
 

@@ -240,7 +240,7 @@ def test_the_fit_summary_has_one_row_per_card(tmp_path):
     assert s["mode"] == "Split model" and s["allocated"] == "13.9 of 14.8 GiB"
     assert [c["label"] for c in s["cards"]] == ["GPU 0", "GPU 1"] and all(c["fits"] for c in s["cards"])
     assert "peak 12.6 of 14.8 GiB" in s["cards"][0]["text"] and "layers 0-17" in s["cards"][0]["text"]
-    assert "0.9 GiB to spare" in s["cards"][1]["text"] and "1 layers kept" in s["cards"][1]["text"]
+    assert "0.9 GiB to spare" in s["cards"][1]["text"] and "1 layer kept" in s["cards"][1]["text"]
 
 
 # --------------------------------------------------------------------------------------------------------------------
