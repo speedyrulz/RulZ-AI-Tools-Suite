@@ -46,7 +46,8 @@ def forward_backward(job):
     configuration's settings in the job). Returns (loss value, per-image multipliers, None)."""
     from . import lora as lora_mod
     from .archs import get_arch
-    from .losses import elementwise_loss
+    from .dataset import batch_loss_mask
+    from .losses import apply_loss_mask, elementwise_loss
 
     (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, ctx = job[:11]
     sound = job[11] if len(job) > 11 else None  # a batch with sound (LTX-2.3): (audio latents, their noise)
@@ -83,6 +84,9 @@ def forward_backward(job):
         class_w = regionwatch.weight_maps([rm.parts for rm in regions.meta], [fixed] * len(batch), sq) if fixed else None
         if class_w is not None:
             sq = sq * class_w
+    pair_masks = batch_loss_mask(batch)  # LoRA Isolation's pairs: the stranger's background stays out of the loss
+    if pair_masks is not None:
+        sq = apply_loss_mask(sq, pair_masks)
     per = sq.mean(dim=tuple(range(1, sq.ndim)))
     if regions is not None and cfg.region_weights and cfg.region_prior_weight > 0 and bool(regions.prior.any()):
         lora_mod.set_multiplier(rinj, 0.0)

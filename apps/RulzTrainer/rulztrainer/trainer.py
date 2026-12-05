@@ -41,10 +41,11 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, Tra
 from .config import side_to_mp
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
                       ideogram4_caption_warning, items_for_side, load_batch,
+                      batch_loss_mask,
                       scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
 from .archs import detect_arch, get_arch
 from .idloss import effective_weight as idloss_weight
-from .losses import elementwise_loss
+from .losses import apply_loss_mask, elementwise_loss
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
@@ -2297,6 +2298,9 @@ class Trainer(RaceParallelMixin):
                 sq = sq * wmap
             elif class_w is not None:
                 sq = sq * class_w
+            pair_masks = batch_loss_mask(batch)  # LoRA Isolation: a stranger's background stays out of the loss (the
+            if pair_masks is not None:  # subject's half trains whole), with or without region_weights; the DOP pass
+                sq = apply_loss_mask(sq, pair_masks)  # below is the plain preservation loss and is not masked
             if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
                 at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
                     else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)
@@ -5754,7 +5758,7 @@ class Trainer(RaceParallelMixin):
                                     getattr(self, "face_analysis", None))
             reps = next((it.repeats // max(1, it.repeat_mult) for it in items if it.dataset == d), spec.repeats)
             tag = get_arch(cfg).latent_tag
-            for png, caption in pairs:
+            for png, caption, loss_mask in pairs:
                 caption = iso.fuse(caption, rules)
                 for side in cfg.dataset_sides(spec):
                     bw, bh = bucket_size(2 * iso.PANEL, iso.PANEL, cfg, side)
@@ -5764,7 +5768,7 @@ class Trainer(RaceParallelMixin):
                                       text_path=text_cache_path(cfg, caption), category="pair", side=side,
                                       repeats=reps, dataset=d,
                                       loss_scale=cfg.isolation_pair_weight * float(spec.weight),  # x its dataset's
-                                      pair_side=iso.pair_side(caption, s.fused)))
+                                      pair_side=iso.pair_side(caption, s.fused), loss_mask=loss_mask))
                     n_pairs += 1
         n_dop = 0
         for it in items:
