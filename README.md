@@ -932,7 +932,7 @@ RulZ AI Trainer reproduces the ComfyUI file bit for bit).
 Only the frozen base weights are quantized. The LoRA trains in fp32. Exported LoRAs are bf16 by default
 (`lora_save_dtype`).
 
-### int8 compute: W8A8 (`int8_matmul`, `int8_backward`)
+### int8 compute: W8A8 (`int8_matmul`, `int8_backward`, `fused_lora`)
 
 int8 and int8_convrot layers do not dequantize their weight any more. With `int8_matmul: true` (the default)
 each Linear runs **W8A8**: the activations are quantized per token to int8 (symmetric, fp32 scale per row), the
@@ -1023,6 +1023,25 @@ The same kernel for the exact `bf16` backward was measured too and not used: it 
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
 
+**Fused LoRA (`fused_lora`, opt-in, off by default).** A plain LoRA on a W8A8 layer otherwise runs as its own
+matmuls next to the int8 ones, and each [tokens, features] result is written, read back and added. With
+`fused_lora: true` the layer and its LoRA run as one autograd function (after OneTrainer's
+`LinearW8A8LoRAFunction`): in the forward, the LoRA's up projection `scale * (x A^T) B^T` is added inside the int8
+rescale kernel (fp32, one rounding with the bias); in the backward, the LoRA's input gradient `(g B) A` is added in the
+epilogue of the `int8` backward's grad_x kernel, and with the `bf16` backward as one addmm onto grad_x. For
+int8_convrot it is added before the inverse Hadamard as `(g B)(A H)`: H is symmetric and orthonormal, so this equals
+adding `(g B) A` after it, and rotating the [rank, in] weight costs nothing next to another pass over grad_x. The LoRA
+still reads the unrotated x. With `lora_dropout` the forward is fused the same way and the LoRA's input gradient goes
+back through the dropout (its mask is autograd's, so a checkpoint's recomputation draws the same one). The result is
+the unfused one up to rounding (one rounding instead of two or three; the CPU tests see at most about 1 bf16 / fp16
+step of the largest value). It applies only to `network_type: lora` without DoRA, on int8 / int8_convrot layers with
+`int8_matmul` on, bf16 or fp16 inputs on CUDA; everything else (LoKr, OFT, DoRA, nvfp4 or bf16 layers, a fine-tune,
+the sampling-only extras, Hull's gains and Keel's face tap while armed) runs the plain path, and the log says when the
+setting does nothing. It is a race key. `RULZ_FUSED_LORA_TRITON=0` turns its kernels off (the same sums then run as
+torch matmuls); if one fails at run time, one warning is logged and the torch version is used for the rest of the run.
+Untested on a GPU so far: `scripts/bench_int8.py --fused-lora` compares fused and unfused at Krea 2's layer shapes
+(ranks 16, 32 and 64). In the WebUI it is *Fused LoRA*, next to *int8 backward*.
+
 ### nvfp4 compute: native FP4 on Blackwell (`nvfp4_matmul`)
 
 nvfp4 layers multiply on the **FP4 tensor cores** of Blackwell GPUs (RTX 50, compute capability 12.x; B200 10.x)
@@ -1086,9 +1105,9 @@ ones with cosine 0.99 at sigma 0.2, 0.93-0.96 at 0.5 and 0.97-0.98 at 0.8, and a
 | **FP4** | **7.93** (-9%) | 0.0724 (every step within 0.0007) | 13.1 GB |
 
 20 steps show that training behaves the same, not what thousands of steps do with noisier gradients. Compare
-samples on your own data before using it for a final run, or race it: `int8_backward` and `nvfp4_backward` are race
-keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its own `seed=` for the
-seed spread) shows whether FP4 keeps the likeness.
+samples on your own data before using it for a final run, or race it: `int8_backward`, `nvfp4_backward` and
+`fused_lora` are race keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its
+own `seed=` for the seed spread) shows whether FP4 keeps the likeness.
 
 **Requantized weight from the stored codes (fp4 backward).** The weight the fp4 backward multiplies with, W^T in
 16-blocks along the output axis, is made by one fused triton kernel straight from the stored FP4 codes and block
