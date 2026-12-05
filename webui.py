@@ -32,7 +32,7 @@ from fastapi import Request
 from nicegui import app, background_tasks, run, ui
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, WAN_EXPERTS,
@@ -72,11 +72,11 @@ EXTRA_TARGETS = {
                                 "recipe leaves them under-trained)"),
     "text_in": (("qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b"),
                 "the text projection that brings the text encoder's features into the model"),
-    "embed": (("fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "zimage"),
+    "embed": (("fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "zimage", "anima"),
               "image / text / timestep embedders and the final layer"),
     "mode_blocks": (("flux3_klein",), "the 5 text and 5 image per-mode blocks that run before the 28 joint ones (on by "
                                       "default: the attention / feed-forward groups apply there too)"),
-    "modulation": (("flux3_klein", "flux2_klein", "flux2_klein4b", "zimage"),
+    "modulation": (("flux3_klein", "flux2_klein", "flux2_klein4b", "zimage", "anima"),
                    "the shift / scale / gate projections of the timestep"),
     "token_refiner": (("minimax_h3",), "the 2 token-refiner blocks over the text (musubi-tuner leaves them out; the "
                                        "training adapters train them)"),
@@ -86,6 +86,7 @@ N_BLOCKS = {"moss_image": 42, "fibo2": 44, "krea2": 28, "qwen_image21": 32, "flu
 # Ideogram 4: 34 blocks; its per-block modulation, text projection and embedders are LoRA targets too
 N_BLOCKS["ideogram4"] = 34
 N_BLOCKS["zimage"] = 30  # Z-Image: 30 main blocks (the 2 noise-refiner and 2 context-refiner blocks stay resident)
+N_BLOCKS["anima"] = 28  # Anima Base and Turbo: 28 blocks (the community's Anima 2.9B has 40: family_blocks)
 for _t in ("adaln", "text_in", "embed"):
     EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4",), EXTRA_TARGETS[_t][1])
 N_BLOCKS["minimax_h3"] = 50
@@ -129,6 +130,31 @@ def preset_arch(preset: str, model_path: str = "") -> str:
     """The model family behind a preset name (or a custom path / repo id)."""
     path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
     return TrainConfig(model_path=path).arch_name()
+
+
+def anima_29b(name: str) -> bool:
+    """Does a model path, repo id or file name say Anima 2.9B (the community's 40-block expansion)?"""
+    return bool(re.search(r"2[._-]?9b", str(name or "").lower()))
+
+
+def family_blocks(preset: str, model_path: str = "") -> int:
+    """The blocks of the model a preset (or a custom path) names: N_BLOCKS by family, and 40 for Anima 2.9B."""
+    path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+    fam = TrainConfig(model_path=path).arch_name()
+    return 40 if fam == "anima" and anima_29b(path) else N_BLOCKS[fam]
+
+
+def config_blocks(cfg: TrainConfig) -> int:
+    """The blocks of the model a config trains (Anima: read from the file when it is there, else from the name)."""
+    fam = cfg.arch_name()
+    if fam != "anima":
+        return get_arch(cfg).n_blocks or 28
+    try:
+        from rulztrainer.anima.loading import block_count_of_config
+
+        return block_count_of_config(cfg)
+    except Exception:  # noqa: BLE001
+        return 40 if anima_29b(cfg.transformer_file or cfg.model_path) else 28
 
 
 # capabilities.py names TrainConfig fields; where the form's control has another name or holds a mode instead of the
@@ -1455,6 +1481,8 @@ def download_model(model_path: str, arch: str | None = None) -> str:
                     "a single bf16 file per expert is smaller)")
         except Exception as e:  # noqa: BLE001
             return f"Failed: {e}"
+    if arch == "anima":  # the DiT, text encoder and VAE only (the 2.9B: its DiT from its own repo)
+        from rulztrainer.anima.loading import resolve_model_dir
     if arch == "ideogram4":  # without its unconditional model (9.3 GB)
         from rulztrainer.ideogram4.loading import resolve_model_dir
     try:
@@ -8914,6 +8942,18 @@ MODEL_GB["flux2_klein4b"] = {"bf16": 7.75, "int8": 4.4, "nvfp4": 2.6}
 # Z-Image (Base and Turbo, 6.15 B weights): bf16 12.3 GB. int8 6.2 GB (Fizgig). nvfp4 is an estimate (about 4.5 bits a
 # weight on the blocks, the embedders and refiners kept bf16), not measured.
 MODEL_GB["zimage"] = {"bf16": 12.3, "int8": 6.2, "nvfp4": 3.6}
+# Anima (CircleStone Labs, 2.1 B weights incl. the LLM adapter; the file is 3.99 GB bf16): the rows are the weights as they
+# sit on the GPU plus the part of Fizgig's peak that is not the flat STEP_HEADROOM_GB, so that weights + the step allowance
+# equal Fizgig's measured peaks of a rank-16 LoRA at 1 MP with previews (checkpointing): bf16 8.9 GB, int8 7.3, 4-bit 6.6.
+# Those are Fizgig's measurements on his trainer, not RulZ's. Only the blocks' attention and MLP linears are quantized (the
+# AdaLN modulation, embedders and the LLM adapter stay bf16, anima.model.FULL_PRECISION).
+MODEL_GB["anima"] = {"bf16": 4.4, "int8": 2.8, "nvfp4": 2.1}
+# Anima 2.9B (40 blocks, the file is 5.57 GB): Fizgig measured peaks of 8.3 / 6.0 / 5.0 GB on an L40S (rank 16, 1 MP,
+# previews; below Anima's, so his planner counts them at Anima's figures plus the larger DiT's share and never tighter than
+# the smaller model's: 9.4 / 7.7 / 6.9 GB). The rows here are those planning peaks less the step allowance, so a plan reads
+# his planning figures; the weights themselves are a little more than that (the file is 5.57 GB), which only makes the
+# per-block size of a block swap small.
+MODEL_GB["anima_29b"] = {"bf16": 4.9, "int8": 3.2, "nvfp4": 2.4}
 # SDXL: the UNet is 2.6 B weights, bf16 5.1 GB (about 5 here). int8 / int8_convrot quantize the linears of its
 # transformer blocks only (about 2 B of the weights; the convolutions and the rest stay bf16), so about 3.2 GB: an
 # estimate, not measured. nvfp4 is not available (capabilities.py; its 5.0 is a placeholder). The two text encoders
@@ -8991,6 +9031,14 @@ def adapter_words(cfg: TrainConfig, overrides: dict | None = None) -> str:
     return f"the {name}, its gradients and {get('optimizer')} state{average}"
 
 
+def model_gb_row(cfg: TrainConfig) -> dict:
+    """MODEL_GB's row for the model a config trains: its family's (Anima 2.9B has a row of its own)."""
+    fam = cfg.arch_name()
+    if fam == "anima" and config_blocks(cfg) > 28:
+        return MODEL_GB["anima_29b"]
+    return MODEL_GB.get(fam, MODEL_GB["moss_image"])
+
+
 def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: float | None, quant: str) -> str | None:
     """The quantization the memory plan counts (a key of MODEL_GB's rows) for a transformer_quant setting: auto is the
     file's own format, or for a model that is quantized as it loads the one its family picks for a card of `vram` GB.
@@ -8998,7 +9046,7 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
     if fam == "sdxl":
         return "int8" if quant in ("int8", "int8_convrot") else "bf16"
     if quant == "auto":
-        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS):  # their float files are quantized for the memory
+        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS):  # their float files are quantized for the memory
             quant = "bf16" if model_file_quant == "bf16" else "int8"
             quant = "nvfp4" if model_file_quant == "nvfp4_mixed" else quant  # Ideogram 4's 5.5 GB file
         elif vram is None:
@@ -9012,6 +9060,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      # Fizgig's measured peaks (rank 16, 1 MP, checkpointing, preview included): bf16 17.2, int8 12.3,
                      # nf4 10.1 GB -> bf16 from 22 GB, int8 from 10 GB, else nvfp4 (zimage/loading.py's auto)
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
+                     # anima/loading.py's auto: bf16 from 12 GB, int8 from 8 GB, else nvfp4 (Fizgig's peaks: 8.9 / 7.3 / 6.6 GB)
+                     "anima": "bf16" if vram >= 12 else "int8" if vram >= 8 else "nvfp4",
                      "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
                      "wan22_14b": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",  # wan22/loading.py (estimates, per expert)
                      "wan22_14b_i2v": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",
@@ -9034,7 +9084,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "sdxl", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+                      "sdxl", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -9045,7 +9095,7 @@ def measured_quant(fam: str, model_source: str, model_file_quant: str, vram: flo
     it must not be taken for the same model. Unknown: auto on a repo of a family with no rule by card size, and
     auto on a bf16 file of a family that quantizes it for the card."""
     if quant == "auto":
-        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
         if from_file and model_file_quant == "bf16" and fam in QUANTIZED_FROM_BF16:
             return None
         if not from_file and fam not in AUTO_QUANT_BY_CARD:
@@ -9080,9 +9130,9 @@ def measured_swap(cfg: TrainConfig, vram: float, quant: str, r: dict, per_block_
         resolved = measured_quant(fam, cfg.model_source, cfg.model_file_quant, vram, quant)
         if resolved is None:
             return None, True
-        blocks = get_arch(cfg).n_blocks or 28
+        blocks = config_blocks(cfg)
         if per_block_gb is None:
-            per_block_gb = MODEL_GB.get(fam, MODEL_GB["moss_image"]).get(resolved, 10.0) / blocks
+            per_block_gb = model_gb_row(cfg).get(resolved, 10.0) / blocks
         adapter = adapter_overrides(r)
         over = {**adapter, **{k: r[k][0] for k in MEASURED_PLAN_KEYS if k in r and k in WIZARD_AUTO}, **(picks or {})}
         want = measured.settings(cfg, over)
@@ -9159,8 +9209,8 @@ def block_swap_fit(cfg: TrainConfig, vram: float, quant: str,
 
     fam = cfg.arch_name()
     quant = plan_quant(cfg, vram, quant)
-    gb = MODEL_GB.get(fam, MODEL_GB["moss_image"]).get(quant, 10.0)
-    blocks = get_arch(cfg).n_blocks or 28
+    gb = model_gb_row(cfg).get(quant, 10.0)
+    blocks = config_blocks(cfg)
     extra = adapter_extra_gb(cfg) if adapter_gb is None else max(0.0, float(adapter_gb or 0.0))
     over = gb + STEP_HEADROOM_GB + extra - vram
     if over <= 0:
@@ -9266,6 +9316,25 @@ MODEL_NOTES = {
                                               "trains text-only one-frame LoRAs, and a LoRA made on one H3 checkpoint "
                                               "degrades the other (diffusers' note)."),
 }
+MODEL_NOTES["Anima"] = (
+    "Non-commercial", "CircleStone Labs' Anima (2B, with Comfy Org), an anime and illustration model: train LoRAs on "
+                      "this Base (the model card says so). Single files from circlestone-labs/Anima, about 5.4 GB in "
+                      "all: the DiT (4.0 GB), the Qwen3 0.6B text encoder (1.1 GB) and the Qwen-Image VAE (0.24 GB), "
+                      "plus the 4.0 GB Anima Turbo that previews render on (10 steps, no guidance; the card says to "
+                      "start generating on Turbo). 8 GB card and up: Fizgig's measured peaks (rank 16, 1 MP, previews) "
+                      "are 8.9 GB in bf16, 7.3 GB int8, 6.6 GB 4-bit. Reads danbooru tags or prose. CircleStone Labs "
+                      "Non-Commercial License, with NVIDIA's Open Model License beneath it: non-commercial use; a LoRA "
+                      "trained on it is a derivative under the same licence, and images made with it may be used "
+                      "commercially. LoRAs load in ComfyUI. Not yet run on the real model in RulZ AI Trainer.")
+MODEL_NOTES["Anima-2.9B"] = (
+    "Non-commercial", "Anima 2.9B (preview, a community model by Gazingstars123, not affiliated with CircleStone Labs): "
+                      "Anima Base grown from 28 to 40 blocks, with the same text encoder, VAE and licence. Its 5.6 GB "
+                      "DiT replaces Base's: about 7 GB to download in all. A LoRA trained on it loads on 2.9B (and its "
+                      "merges), not on Anima Base, and the other way round. There is no 2.9B Turbo, so previews render "
+                      "on 2.9B itself (20 steps at CFG 4.5). Fizgig measured peaks of 8.3 GB bf16, 6.0 int8 and 5.0 "
+                      "4-bit on an L40S and plans for 9.4, 7.7 and 6.9 GB; the plan here counts his planning figures. "
+                      "CircleStone Labs Non-Commercial License: non-commercial use. Not yet run on the real model in RulZ "
+                      "AI Trainer.")
 MODEL_NOTES["SDXL-Base-1.0"] = (
     "Experimental", "Stability AI's SDXL 1.0 base (2.6B UNet, two CLIP text encoders), the model most community "
                     "checkpoints (Illustrious, Pony, NoobAI) are fine-tuned from. Trains a LoRA on the UNet only, "
@@ -9399,6 +9468,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
     zi_note = " (Fizgig's measurement, not RulZ's)"
+    anima = cfg.arch_name() == "anima"
+    an_note = " (Fizgig's Anima preset: community values, not yet measured by him or by RulZ)"
+    anima_big = anima and config_blocks(cfg) > 28  # the community's 2.9B: no Turbo exists, previews render on itself
+    anima_turbo = anima and not anima_big and (not cfg.sample_model_path
+                                               or get_arch(cfg).distilled_sample_model(cfg.sample_model_path))
     h3_image = cfg.arch_name() == "minimax_h3_image"
     moss = cfg.arch_name() == "moss_image"
     character = goal == "character"
@@ -9464,6 +9538,14 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["transformer_quant"] = ("auto", "FLUX.2 Klein 4B (bf16 7.75 GB) picks for the memory it runs in: bf16 from "
                                           "20 GB, int8 (4.4 GB) from 10 GB, else nvfp4 (2.6 GB); estimated, not measured")
         r["text_encoder_quant"] = ("auto", "Qwen3-4B (bf16 8 GB) runs as it is from 12 GB, else int8 ConvRot (half)")
+    elif anima:
+        r["transformer_quant"] = ("auto", ("Anima 2.9B (bf16 5.6 GB; Fizgig's planning peaks 9.4 / 7.7 / 6.9 GB in bf16 / "
+                                           "int8 / 4-bit with previews, at 1 MP)" if anima_big else
+                                           "Anima (bf16 4.0 GB; Fizgig's peaks 8.9 / 7.3 / 6.6 GB in bf16 / int8 / 4-bit "
+                                           "with previews, at 1 MP)")
+                                  + " picks for the memory it runs in: bf16 from 12 GB, int8 from 8 GB, else nvfp4")
+        r["text_encoder_quant"] = ("auto", "Qwen3 0.6B (1.1 GB) runs in fp32 and is never quantized; it is unloaded "
+                                           "after the captions are cached")
     elif zimage:
         r["transformer_quant"] = ("auto", "Z-Image (bf16 12.3 GB) picks for the memory it runs in: bf16 from 24 GB "
                                           "(a 1 MP LoRA step peaked at 17.2 GB), int8 (6.2 GB; peak 12.3 GB) from 11 GB "
@@ -9606,6 +9688,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         steps = int(min(4000, max(1000, round(per_epoch * 200, -2))))
         r["steps"] = (steps, "BFL's FLUX 3 Klein recipe: 4000 steps for 20 images, about 200 epochs; here "
                              f"{epochs_reason(steps, per_epoch, 200, per_step)} ({n} images)")
+    if anima and n:  # Fizgig's Anima presets: 50 epochs (30 for the official preset), every epoch saved
+        steps = int(min(4000, max(1000, round(per_epoch * 50, -2))))
+        r["steps"] = (steps, "Fizgig's Anima presets train 50 epochs (his character guides aim for 1000-1500 steps on "
+                             f"20-30 images); here {epochs_reason(steps, per_epoch, 50, per_step)} ({n} images)")
     if ideo_character:  # about 200 steps per picture (repeats counted), 3000 to 8000 in all
         if n:
             r["steps"] = (int(min(8000, max(3000, round(items * 200, -2)))),
@@ -9685,6 +9771,22 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                 r["lora_rank"] = (rank, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\"): rank 16, alpha 16"
                                   + k2_note)
             r["lora_alpha"] = (float(rank), "alpha equal to rank keeps the adapter's scale at 1")
+    if anima and not cfg.finetune:
+        if goal == "style":
+            r["optimizer"] = ("adamw8bit", "AdamW8bit at 5e-5 for an Anima style (rank 16). Fizgig's Anima Style preset "
+                                           "uses CAME at 5e-5, which this recipe does not offer: AdamW8bit, the wizard's "
+                                           "usual optimizer, stands in for it (CAME can be picked by hand)" + an_note)
+            r["learning_rate"] = (5e-5, "Fizgig's Anima Style preset rate (community reports: styles at 5e-5; the "
+                                        "model card's own light-touch rate is 2e-5)" + an_note)
+        else:
+            r["optimizer"] = ("muon", "Fizgig trains every picture model's LoRA presets on Muon, Anima's Character preset "
+                                      "too (rank 16, 1e-4, 50 epochs): it takes AdamW's learning rate as it is" + an_note)
+            r["learning_rate"] = (1e-4, "Fizgig's Anima Character preset: community values for characters at rank 8-16 "
+                                        "are 1e-4 (the model card's light-touch 2e-5 is for style-preserving "
+                                        "training)" + an_note)
+        if cfg.network_type == "lora":
+            r["lora_rank"] = (16, "Fizgig's Anima Character and Style presets: rank 16, alpha 16" + an_note)
+            r["lora_alpha"] = (16.0, "alpha equal to rank keeps the adapter's scale at 1")
     if ideo and not cfg.finetune:
         dop = bool(cfg.isolation) and float(cfg.dop_weight or 0) > 0  # isolation trains Automagic as AdamW
         if ideo_character:
@@ -9718,7 +9820,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     if moss and not cfg.finetune and cfg.optimizer not in AUTOMAGIC:  # AdamW-style decay: a fine-tune has none
         r["weight_decay"] = (1e-4, "MOSS-Image users ran 5e-5 to 2e-4 (the trainer's default is 0.01): 1e-4 is the "
                                    "middle; community values, not compared in RulZ AI Trainer")
-    if goal == "style":
+    if anima:  # (also for a style: Fizgig's Anima Style preset trains the same timesteps as the Character one)
+        r["timestep_sampling"] = ("reference", "logit-normal timesteps, unshifted: what diffusion-pipe, sd-scripts and "
+                                               "Fizgig train Anima on (the shift of 3 is the sampler's only)")
+        r["timestep_shift"] = (1.0, "leave it at 1: this setting would be applied on top of the reference draw")
+    elif goal == "style":
         r["timestep_sampling"] = ("logsnr", "spends most steps at very high noise, where an art style is learned "
                                             "(the style-friendly sampler)")
     elif sdxl:
@@ -9818,6 +9924,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif klein2_distilled:
         r["sample_steps"] = (4, "the distilled FLUX.2 Klein (your sampling model) is a 4-step model")
         r["sample_cfg"] = (1.0, "the distilled Klein samples without guidance")
+    elif anima_turbo:
+        r["sample_steps"] = (ANIMA_TURBO_SAMPLE[0], "Anima Turbo (the previews' model) is made for 8-12 steps (the card): 10")
+        r["sample_cfg"] = (ANIMA_TURBO_SAMPLE[1], "Turbo samples without guidance (the card: CFG 1)")
+    elif anima:
+        r["sample_steps"] = (20, "the community finds 16-20 steps enough on Anima (the card: 30-50)")
+        r["sample_cfg"] = (4.5, "about 4.5: below 2 washes out, above about 7 oversaturates (Fizgig); the card says 4-5, "
+                                "with its negative prompt")
     elif zimage and zi_turbo:
         r["sample_steps"] = (8, "Z-Image Turbo is an 8-step distill (shift 3)")
         r["sample_cfg"] = (1.0, "Turbo samples without guidance")
@@ -9884,6 +9997,14 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     else:
         r["sample_steps"] = (20, "the reference MOSS-Image sampler")
         r["sample_cfg"] = (3.0, "the reference MOSS-Image guidance scale")
+    if anima_turbo:
+        r["sample_model_path"] = ("circlestone-labs/Anima-Turbo", "previews and probes render on Anima Turbo (4.0 GB, "
+                                  "downloaded), where the model card says to generate and where Fizgig renders by "
+                                  "default; your LoRA, trained on Base, is copied onto it. Its text is cached separately "
+                                  "(Turbo's adapter is not Base's). Clear it to preview on Base")
+    elif anima_big:
+        r["sample_model_path"] = ("", "Anima 2.9B has no Turbo: previews render on 2.9B itself (a 28-block Turbo cannot "
+                                      "carry a 40-block LoRA)")
     if ideo:
         r["turbo_mode"] = ("none", "community reports: Ideogram 4's turbo LoRA at CFG 1 wrecks character LoRAs, so "
                                    "previews and probes render the full 20 steps at guidance 7. The guidance pass "
@@ -9896,8 +10017,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                       "report). Only acts with guidance above 1, i.e. without the turbo LoRA")
     if character:
         r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
-        if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model():
-            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if cfg.samples_on_distilled_model()
+        if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model() or anima_turbo:
+            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (cfg.samples_on_distilled_model() or anima_turbo)
                                 else "fast probes with the turbo LoRA")
             r["probe_cfg"] = (1.0, "turbo models sample without guidance")
         else:
@@ -10353,6 +10474,19 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         out.append(("info", "FLUX.2 Klein 4B is Apache 2.0 and not gated (the 9B is non-commercial and gated): no "
                             "Hugging Face login is needed for its repos or for Comfy-Org/Flux-2-Klein-4B. This trains "
                             "text-to-image LoRAs, not edit LoRAs."))
+    elif cfg.arch_name() == "anima":
+        big = config_blocks(cfg) > 28
+        out.append(("info", f"{'Anima 2.9B (a community model, not affiliated with CircleStone Labs)' if big else 'Anima'} "
+                            "is under the CircleStone Labs Non-Commercial License (with NVIDIA's Open Model License "
+                            "beneath it): non-commercial use, a LoRA trained on it is a derivative under the same "
+                            "licence, images made with it may be used commercially. Not gated: no Hugging Face login is "
+                            "needed. Train on the bf16 Base file (fp8 files train badly and are refused); not yet run "
+                            "on the real model in RulZ AI Trainer: check the first samples. Captions: Anima reads "
+                            "danbooru tags (lowercase, spaces for underscores) or prose; the card's quality prefix is "
+                            "\"masterpiece, best quality, score_7, safe,\"."))
+        if cfg.sample_model_path and get_arch(cfg).distilled_sample_model(cfg.sample_model_path):
+            out.append(("info", "Previews render on Anima Turbo: their text is cached with Turbo's own LLM adapter (a "
+                                "second, short caching pass), and Turbo samples 10 steps at CFG 1."))
     elif cfg.arch_name() == "wan22_5b":
         out.append(("info", "Wan 2.2 TI2V-5B is Apache-2.0 and not gated: no Hugging Face login is needed for "
                             "Wan-AI's diffusers repo or Comfy-Org's single files. Trains text-to-video LoRAs only "
@@ -12042,11 +12176,18 @@ class Wizard:
                           "Raw: Turbo needs 8 steps without guidance where Raw needs 28 or more with it. Empty = "
                           "preview on Raw.", show_if=is_krea, adv=True):
             self.bind(ui.input("Sampling model (repo id or folder)"), "sample_model_path").classes("w-full")
+        is_anima = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "anima")
+        with self.setting("sample_model_path", "Preview with Anima Turbo",
+                          "Renders previews and probes on Anima Turbo (10 steps, no guidance) carrying your LoRA, while "
+                          "training stays on Base: the model card says to generate on Turbo. The prompts are cached "
+                          "again with Turbo's own LLM adapter. Empty = preview on Base (20 steps at CFG 4.5). Anima "
+                          "2.9B has no Turbo: leave it empty there.", show_if=is_anima, adv=True):
+            self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
         with self.setting("turbo_mode", "Turbo LoRA",
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
                           "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
                           "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 and FLUX.2 "
-                          "Klein 9B 4. FLUX 3 Klein, FLUX.2 Klein 4B and Z-Image have none. The steps and guidance "
+                          "Klein 9B 4. FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image and Anima have none (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
                           adv=True):
@@ -19246,7 +19387,8 @@ def build_page(local: bool = True):
                                 files_status = hint("")
                                 hint("A file left empty is downloaded on the first run, from Comfy-Org's ComfyUI repackages "
                                      "(MOSS-Image, Krea 2, FIBO 2.0, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and "
-                                     "H3-Image, Z-Image, FLUX.2 Klein 4B, Wan 2.2 TI2V-5B). Exceptions: FLUX 3 Klein comes from "
+                                     "H3-Image, Z-Image, FLUX.2 Klein 4B, Wan 2.2 TI2V-5B); Anima's (the DiT, Qwen3 0.6B and the VAE) from "
+                                     "circlestone-labs/Anima, the 2.9B's DiT from Gazingstars123/Anima-2.9B. Exceptions: FLUX 3 Klein comes from "
                                      "black-forest-labs/flux-3-image-klein-comfy (gated); FLUX.2 Klein 9B's diffusion "
                                      "file from BFL (gated), its text encoder and VAE from Comfy-Org; P-H3-Image from "
                                      "PrunaAI; LTX-2.3's all-in-one file from Lightricks/LTX-2.3 (bf16 46.1 GB) or "
@@ -19284,12 +19426,12 @@ def build_page(local: bool = True):
                                            "w-[40rem]").tooltip("Empty: downloaded. Qwen3.5-9B: MOSS-Image. Qwen3-VL-4B: "
                                                                 "Krea 2, FIBO 2.0, FLUX 3 Klein, P-H3-Image. Qwen3-VL-8B: "
                                                                 "Qwen-Image 2.1, Ideogram 4. Qwen3-8B: FLUX.2 Klein 9B. "
-                                                                "Qwen3-4B: Klein 4B, Z-Image. Qwen3-VL-32B: MiniMax H3 and "
+                                                                "Qwen3-4B: Klein 4B, Z-Image. Qwen3 0.6B: Anima. Qwen3-VL-32B: MiniMax H3 and "
                                                                 "H3-Image. UMT5-XXL: Wan 2.2 TI2V-5B. Gemma 3 12B (with "
                                                                 "tokenizer inside): LTX-2.3. SDXL: the checkpoint's own.")
                                 path_input(f, "vae_file", "VAE file (optional)", "file", "", "w-[40rem]") \
                                     .tooltip("Empty: downloaded. Flux2 VAE: FIBO 2.0, FLUX 3 Klein, both FLUX.2 Kleins, "
-                                             "Ideogram 4 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2. "
+                                             "Ideogram 4 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2, Anima. "
                                              "FLUX.1 VAE (ae.safetensors): Z-Image. Wan 2.2 VAE: PAN 2, Wan 2.2 TI2V-5B. "
                                              "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL and "
                                              "LTX-2.3: the checkpoint's own (nothing is downloaded).")
@@ -20001,7 +20143,7 @@ def build_page(local: bool = True):
                             block_boxes: list = []
 
                             def n_blocks() -> int:
-                                return N_BLOCKS[preset_arch(w["model_preset"].value, w["model_path"].value)]
+                                return family_blocks(w["model_preset"].value, w["model_path"].value)
 
                             def blocks_from_text():
                                 from rulztrainer.lora import parse_blocks
@@ -20051,7 +20193,7 @@ def build_page(local: bool = True):
                                     if i >= min(N_BLOCKS.values()):  # blocks only some families have
                                         cb.bind_visibility_from(
                                             w["model_preset"], "value",
-                                            lambda p, i=i: i < N_BLOCKS[preset_arch(p, w["model_path"].value)])
+                                            lambda p, i=i: i < family_blocks(p, w["model_path"].value))
                                     block_boxes.append(cb)
                             w["lora_blocks"].on_value_change(lambda e: blocks_from_text())
                         with ui.column().classes("w-full gap-0").bind_visibility_from(
@@ -20866,6 +21008,12 @@ def build_page(local: bool = True):
                              ).bind_visibility_from(
                             w["model_preset"], "value",
                             lambda p: preset_arch(p, w["model_path"].value) == "zimage")
+                        hint("Anima: Base samples 20 steps at CFG 4.5 with the card's negative prompt; Anima Turbo, set as the "
+                             "sampling model below, takes 10 steps at CFG 1 (the sampler's shift of 3 is built in). No "
+                             "turbo LoRA applies."
+                             ).bind_visibility_from(
+                            w["model_preset"], "value",
+                            lambda p: preset_arch(p, w["model_path"].value) == "anima")
                         hint("FLUX.2 Klein 4B: no turbo LoRA exists. Base samples 50 steps at CFG 4.0 (the diffusers "
                              "Klein pipeline's defaults); the distilled "
                              "black-forest-labs/FLUX.2-klein-4B as the sampling model below takes 4 steps at CFG 1."
@@ -24077,6 +24225,7 @@ checkpoints; longer averages (0.995) lag behind. Training states keep both the r
 ## Sampling model
 Optionally sample with a different checkpoint than you train on (for example train on Base, preview on SFT).
 The trained LoRA is copied onto it before each sampling pass; the training model waits in system RAM meanwhile.
+Anima: the Wizard sets Anima Turbo here (its prompts are cached with Turbo's own adapter).
 
 ## Turbo LoRA
 An optional ComfyUI-format LoRA (for example an 8-step distill) applied only while generating sample images,
@@ -24477,6 +24626,30 @@ pipe = Krea2Pipeline.from_pretrained("krea/Krea-2-Turbo", torch_dtype=torch.bflo
 pipe.load_lora_weights("output/<job>/<job>.safetensors")
 image = pipe("<trigger>, ...", num_inference_steps=8, guidance_scale=0.0).images[0]
 ```
+
+## Anima
+
+Pick **Anima** (CircleStone Labs' 2B anime and illustration model, `circlestone-labs/Anima`, not gated) and train on the
+Base file: the model card says LoRAs should be trained on Base. The single files are the DiT (4.0 GB), the Qwen3 0.6B
+text encoder (1.1 GB) and the Qwen-Image VAE (0.24 GB, the one Krea 2 uses), about 5.4 GB; an 8 GB card and up trains it
+(Fizgig's peaks at 1 MP with previews: 8.9 GB bf16, 7.3 GB int8, 6.6 GB 4-bit; not measured here). Anima reads danbooru
+tags or prose; the card's prefix is `masterpiece, best quality, score_7, safe,`.
+
+Previews render on **Anima Turbo** (10 steps, CFG 1), where the card says to generate: the Wizard sets
+`circlestone-labs/Anima-Turbo` as the *sampling model* (4.0 GB, downloaded) and your Base LoRA is copied onto it. Turbo's
+LLM adapter is not Base's, and the trainer caches the adapter's output with every caption, so the sample and probe prompts
+are cached a second time with Turbo's text encoder (a short pass; the training captions keep Base's). Clear the sampling
+model to preview on Base (20 steps at CFG 4.5, with the card's negative prompt).
+
+**Anima 2.9B** (Gazingstars123's preview, 40 blocks, not affiliated with CircleStone Labs) is the same family: pick
+**Anima-2.9B**. A LoRA trained on it loads on 2.9B, not on Anima Base, and the other way round: a file with more blocks
+than the model has is refused. Anima Turbo has 28 blocks, so 2.9B previews render on itself.
+
+The LLM adapter is never a LoRA target (its output is baked into the cached text). A full fine-tune, LoKr, OFT and
+DoRA (the file is kohya's plain LoRA layout), a trained text projection and a quantized text encoder are not available. fp8 files are refused (they train badly). LoRAs are saved in
+kohya's layout (`lora_unet_blocks_0_self_attn_q_proj.lora_down.weight`, with alpha), which ComfyUI loads. Anima is under
+the CircleStone Labs Non-Commercial License (NVIDIA's Open Model License beneath it): a LoRA trained on it is a
+derivative under the same licence, and images made with it may be used commercially. Not yet run on the real model.
 
 ## Qwen-Image 2.1
 

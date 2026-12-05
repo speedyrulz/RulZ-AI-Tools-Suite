@@ -658,7 +658,11 @@ class LocalRunner:
         import torch
 
         from . import lora
+        from .archs import get_arch
+        from .config import TrainConfig
 
+        tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+        get_arch(tc).check_lora_file(path, cfg=tc)  # (Anima: a LoRA of the 2.9B's 40 blocks on 28-block Base is refused)
         inj = self.renderer.injected
         if getattr(self, "pristine", None) is None:  # the slots as the Renderer built them: config rank, no weights
             self.pristine = lora.lora_state(inj)
@@ -762,13 +766,18 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
 
     tc = TrainConfig.from_dict({**trainer_cfg_dict(cfg), "device": device})
     arch = get_arch(tc)
+    if tc.sample_model_path:  # a release name (Anima's Turbo) becomes its file in the cache, as the Renderer will find it
+        from .comfy_files import resolve_downloads
+
+        tc = resolve_downloads(tc)
     # the negative Renderer.render asks for (Trainer.negative_prompt('probe') for stills): the config's, else the arch's
     wanted = list(prompts) + [tc.sample_negative or arch.default_negative]
-    if not any(not text_cache_path(tc, p).exists() for p in wanted):
+    rc = arch.sampling_text_cfg(tc)  # the renders read the cache of the model that renders them (Anima Turbo's own)
+    if not any(not text_cache_path(rc, p).exists() for p in wanted):
         return
     model_dir = arch.resolve_for_config(tc)
-    te, tok = arch.get_text_encoder(tc, model_dir)
-    cache_text([], tc, te, tok, extra_prompts=wanted, encode_batch_fn=arch.encode_prompts)
+    te, tok = arch.get_text_encoder(rc, model_dir)
+    cache_text([], rc, te, tok, extra_prompts=wanted, encode_batch_fn=arch.encode_prompts)
     unload_model(te)
     del te, tok
     free_cuda()
