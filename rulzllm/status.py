@@ -78,12 +78,15 @@ def stop_requested(job_dir: str | Path) -> bool:
 
 
 def _peak_vram_gb() -> float | None:
-    """Peak CUDA memory allocated by this process in GB, or None when CUDA is not in use."""
+    """Peak CUDA memory allocated by this process in GB on its fullest card (every card this process sees: a run on
+    two cards reports the higher of the two; the trainer's status rows `cards` have each card's own), or None when
+    CUDA is not in use. (These are the caching allocator's own counters: a card this process never used reads 0.)"""
     try:
         import torch
 
         if torch.cuda.is_available() and torch.cuda.is_initialized():
-            return round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
+            peak = max(torch.cuda.max_memory_allocated(i) for i in range(torch.cuda.device_count()))
+            return round(peak / 1024 ** 3, 2)
     except Exception:  # a driver problem must never stop the status file
         pass
     return None

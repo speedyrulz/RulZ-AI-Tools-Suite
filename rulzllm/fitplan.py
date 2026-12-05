@@ -2,7 +2,9 @@
 format, estimated from the model's config.json alone (M2 contract 3.2). No weights are read and no GPU work is done:
 a local model folder gives its config.json (and the safetensors headers or index for the parameter count); a Hugging
 Face repo gives config.json and model.safetensors.index.json (hf_hub_download, at model.revision). The cards come from
-`nvidia-smi --query-gpu=index,name,memory.total,memory.used --format=csv` (read only; none when it is absent).
+`nvidia-smi --query-gpu=index,name,memory.total,memory.used --format=csv` (read only; none when it is absent); the
+cards the run uses are the ones `gpus.devices` names, taken by nvidia-smi index (a card nvidia-smi does not list is
+a warning and counts as unknown: memory.vram_limit_gb, else a 16 GB card, stands in).
 
     plan = estimate(cfg)                  # the JSON below, as a dict
     python -m rulzllm.fitplan cfg.yaml    # prints it (and writes --out)
@@ -12,7 +14,22 @@ Face repo gives config.json and model.safetensors.index.json (hf_hub_download, a
      fits_one_card, parts: {...}}}, budget_gb, budget_source, fits (the config's base_format at its max_tokens),
      advice (None when it fits), suggestion: {base_format, max_tokens, fits, reason},
      cards: [{index, name, total_gb, used_gb, free_gb, fits: {bf16, int8, 4bit}}], confidence, warnings,
-     note: "estimate; Check fit on the GPU measures it"}
+     note: "estimate; Check fit on the GPU measures it",
+     mode (gpus.mode), devices, copies (2 in two_copies: pinned_ram_gb counts every copy),
+     per_card: [{index, name, free_gb, fits, card_gb_estimate, layers (split: "0-21", else null), + in split:
+                 n_layers, budget_gb}]  (the chosen cards, for the config's base_format),
+     assignment (split: card position per layer), ranges (split: ["0-21", "22-39"]), split_reason,
+     step_hint: {tokens_per_step, max_tokens, min_samples_per_step, suggested_tokens_per_step}}
+    per_format[...] also has fits_mode: whether that format fits in the config's mode. `fits` is the config's format
+    in the config's mode; one: devices[0] alone (fits_one_card).
+
+Modes (M3 contract section 4). one: devices[0] as always. two_copies: the whole-model estimate must fit EACH card's free
+memory (the pinned RAM is counted per copy; `config.two_copies_warning` goes into `warnings`). split: `split_for`
+(also what the trainer calls at run time with each card's measured free memory) puts the layers on the cards with
+rulzllm.multi.assign: per card its layers' weights and their LoRA/AdamW bytes, the worst layer's backward transient,
+the offload prefetch, the shared inputs and the allocator's slack; the primary adds the embeddings, the head and the
+loss head's transient (where that is larger than a layer's). The cut leaves both cards equally full, so both keep a
+similar headroom for kept layers. The coefficients are the single-card ones, unchanged.
 
 GiB throughout (named _gb like the rest of the trainer). What the estimate adds up (torch-allocated, the figure
 torch.cuda.max_memory_allocated reports in a training step):
@@ -54,9 +71,10 @@ slack (SLACK: M1 reserved 13.46 GiB for 12.63 allocated) against the card's free
 slack against memory.vram_limit_gb (the allocator's cap; the context is outside it). Without a visible card: against
 vram_limit_gb, else a 16 GB card's usable 15.0 GiB (REFERENCE_CARD_GB, M0's cap).
 
-`suggestion`: the config's base_format at its max_tokens when it fits; else int8, then 4bit at the same length; else the
-longest of 32k, 24k, 16k, 12k, 8k, 6k, 4k, 3k, 2k, 1k tokens at which one of them fits; else none (block swap or a
-smaller model). Labelled an estimate: `python -m rulzllm.train cfg.yaml --fit-check` measures it.
+`suggestion` ({base_format, max_tokens, mode, fits, reason}): the config's base_format at its max_tokens when it fits, in
+the config's gpus.mode; with two cards chosen, the other two-card modes next (two_copies, then split); then int8,
+then 4bit at the same length; else the longest of 32k, 24k, 16k, 12k, 8k, 6k, 4k, 3k, 2k, 1k tokens at which one of
+them fits; else none (block swap or a smaller model). Labelled an estimate: `python -m rulzllm.train cfg.yaml --fit-check` measures it.
 """
 from __future__ import annotations
 
@@ -348,6 +366,140 @@ def fits(peak_bytes: float, *, card_free_gb: float | None, limit_gb: float | Non
     return True
 
 
+# ------------------------------------------------------------------------------------------------ two cards
+def card_cap_bytes(free_gb: float | None, limit_gb: float | None, context_gb: float = CONTEXT_GB) -> float:
+    """What the allocator may hold on a card: memory.vram_limit_gb, and the free memory less the CUDA context; with
+    neither known a reference 16 GB card. The same rule `fits` applies."""
+    caps = []
+    if limit_gb is not None:
+        caps.append(float(limit_gb) * GiB)
+    if free_gb is not None:
+        caps.append((float(free_gb) - context_gb) * GiB)
+    if not caps:
+        caps.append((REFERENCE_CARD_GB - context_gb) * GiB)
+    return min(caps)
+
+
+def max_peak_bytes(cap_bytes: float) -> float:
+    """The largest estimated peak whose peak + slack stays within `cap_bytes` (the inverse of `slack`)."""
+    return min(cap_bytes - SLACK_MIN_GB * GiB, cap_bytes / (1.0 + SLACK_FRACTION))
+
+
+def _layer_weight(a: Arch, kind: str, base_format: str) -> float:
+    lins, experts = layer_linears(a, kind)
+    return sum(linear_bytes(x, base_format) for x in lins) + 2.0 * experts + 2 * (2 * a.hidden + 2 * a.head_dim)
+
+
+def _layer_lora_params(a: Arch, kind: str, cfg_lora) -> int:
+    rank, targets = int(cfg_lora.rank), cfg_lora.targets
+    return sum(rank * (x.fan_in + x.fan_out) for x in layer_linears(a, kind)[0] if _wrapped(x, targets))
+
+
+def split_for(cfg, config: dict, free_gb: list[float | None], *, base_format: str | None = None,
+              tokens: int | None = None, context_gb: float = CONTEXT_GB) -> dict:
+    """The Split-mode computation for given free memory per card position (GiB; None = unknown), from the model's
+    config.json dict. The trainer calls it at run time with each card's measured free memory, the Fit planner from
+    nvidia-smi: the same parts, so the plan and the run agree. memory.vram_limit_gb caps every card; `context_gb=0`
+    when the free memory was measured after the CUDA context existed. A manual cfg.gpus.split_plan is used when given
+    (its cuda:N names are nvidia-smi indices: cfg.gpus.devices maps them to positions), else assign.split_layers.
+
+        {"assignment": [card position per layer], "ranges": ["0-21", "22-39"], "fits": bool, "reason": str,
+         "per_card": [{"position", "layers" (range text), "n_layers", "estimate_gb" (peak + allocator slack),
+                       "budget_gb" (what the allocator may hold there), "fits", "fixed_gb", "layers_gb"}]}
+
+    Per card: its layers' weights and LoRA/AdamW bytes, the worst layer's backward transient, the offload prefetch,
+    the shared inputs and the allocator's slack; on the primary (position 0) also the embeddings, the head (and its
+    LoRA) and the loss head's transient where that is larger. A numeric keep_blocks counts on every card (at most its
+    layers). Raises nothing for "does not fit": fits is False and `reason` has the numbers (the assignment is then the
+    most even cut, or [] for a manual plan that is malformed)."""
+    from rulzllm.multi import assign
+
+    a = arch_of(config)
+    fmt = base_format or cfg.model.base_format
+    tokens = int(tokens or cfg.data.max_tokens)
+    return _split(a, cfg, fmt, tokens, list(free_gb), assign, context_gb=context_gb)
+
+
+def _split(a: Arch, cfg, fmt: str, tokens: int, frees: list[float | None], assign, *,
+           context_gb: float = CONTEXT_GB) -> dict:
+    mem, lcfg = cfg.memory, cfg.lora
+    k = len(frees)
+    limit = mem.vram_limit_gb
+    tile = int(mem.tile_mlp or 0)
+    offload = bool(mem.activation_offload)
+    kinds = sorted(set(a.kinds))
+    worst = max(layer_transient(a, kd, tokens, tile) for kd in kinds)
+    targets = lcfg.targets
+    head_lora = isinstance(targets, list) and "lm_head" in targets
+    head = head_transient(a, tokens, loss="chunked" if head_lora else str(mem.loss), ce_chunk=int(mem.ce_chunk))
+    emb = a.vocab * a.hidden * 2.0 * (1 if a.tied else 2)
+    pli = int(a.text.get("hidden_size_per_layer_input") or 0)
+    if pli:
+        emb += int(a.text.get("vocab_size_per_layer_input") or a.vocab) * a.layers * pli * 2.0
+    extra_lora = 0
+    if isinstance(targets, list):
+        extra_lora = sum(int(lcfg.rank) * (a.vocab + a.hidden) for nm in ("lm_head", "embed_tokens") if nm in targets)
+    layer_bytes = []
+    for kd in a.kinds:
+        layer_bytes.append(_layer_weight(a, kd, fmt) + _layer_lora_params(a, kd, lcfg) * float(LORA_BYTES)
+                           + (0.0 if offload else tokens * a.hidden * 2.0))  # checkpointed inputs stay on the card
+    common = shared_inputs(a, tokens) + (2 * tokens * a.hidden * 2.0 if offload else 0.0)
+    keep = None if mem.keep_blocks == "auto" else int(mem.keep_blocks)
+    kept_one = KEPT_FRACTION * worst  # a kept layer's saved activations
+    fixed = []  # without kept layers
+    for p in range(k):
+        if p == 0:  # the primary: embeddings, head (and its LoRA), and the loss head's transient where it is larger
+            fixed.append(common + max(worst, head) + emb + extra_lora * float(LORA_BYTES))
+        else:
+            fixed.append(common + worst)
+    caps = [card_cap_bytes(fr, limit, context_gb) for fr in frees]
+    # the cut stays conservative: it charges a numeric keep_blocks in full on every card, because it does not yet know
+    # how many layers a card gets; the per-card figures below charge min(keep_blocks, that card's layers)
+    budgets = [max_peak_bytes(c) - f - (keep or 0) * kept_one for c, f in zip(caps, fixed)]
+    n = a.layers
+    skip = ""
+    assignment: list[int] = []
+    if int(a.text.get("num_kv_shared_layers") or 0) > 0:
+        skip = "Split does not support models with KV-shared layers (num_kv_shared_layers > 0): use Two copies or one card"
+    elif n < k:
+        skip = f"{n} layers cannot go on {k} cards"
+    else:
+        plan = str(cfg.gpus.split_plan or "").strip()
+        try:
+            if plan:
+                assignment = assign.plan_assignment(plan, n, k, list(cfg.gpus.devices))
+            else:
+                assignment = assign.balanced_cut(layer_bytes, budgets)
+        except assign.SplitError as e:
+            skip = str(e)
+    used = [0.0] * k
+    counts = [0] * k
+    for b, p in zip(layer_bytes, assignment):
+        used[p] += b
+        counts[p] += 1
+    ranges = assign.format_ranges(assignment, k) if assignment else [""] * k
+    per_card = []
+    for p in range(k):
+        fixed[p] += min(keep, counts[p]) * kept_one if keep else 0.0
+        peak = fixed[p] + used[p]
+        need = peak + slack(peak)
+        per_card.append({"position": p, "layers": ranges[p], "n_layers": counts[p], "estimate_gb": _gb(need),
+                         "budget_gb": _gb(caps[p]), "fits": bool(assignment) and need <= caps[p],
+                         "fixed_gb": _gb(fixed[p]), "layers_gb": _gb(used[p])})
+    reason = skip
+    if not reason and assignment:
+        reason = assign.check_budgets(layer_bytes, [max_peak_bytes(c) - f for c, f in zip(caps, fixed)], assignment)
+        if reason:
+            reason = (f"{reason}; the cards give {', '.join(_gb_text(max_peak_bytes(c) - f) for c, f in zip(caps, fixed))} "
+                      f"for layers after their fixed parts")
+    ok = bool(assignment) and not reason and all(c["fits"] for c in per_card)
+    return {"assignment": assignment, "ranges": ranges, "per_card": per_card, "fits": ok, "reason": reason}
+
+
+def _gb_text(x: float) -> str:
+    return f"{x / GiB:.2f} GiB"
+
+
 # ------------------------------------------------------------------------------------------------ reading the model
 def _read_json(path: Path) -> dict:
     try:
@@ -455,40 +607,89 @@ def _ladder(max_tokens: int) -> list[int]:
     return [int(max_tokens)] + [t for t in TOKEN_LADDER if t < int(max_tokens)]
 
 
-def suggest(a: Arch, cfg, *, card_free_gb: float | None, limit_gb: float | None) -> dict:
+def _mode_fits(a: Arch, cfg, fmt: str, tokens: int, mode: str, frees: list[float | None]) -> bool:
+    """Whether the config's model at `fmt` and `tokens` fits the chosen cards in `mode`: one card (the first), a whole
+    copy on every card (two_copies), or the layers divided over the cards (split)."""
+    limit = cfg.memory.vram_limit_gb
+    if mode == "split" and len(frees) > 1:
+        from rulzllm.multi import assign
+
+        return _split(a, cfg, fmt, tokens, frees, assign)["fits"]
+    peak = per_format(a, cfg, fmt, tokens)["peak"]
+    return all(fits(peak, card_free_gb=f, limit_gb=limit) for f in (frees if mode == "two_copies" else frees[:1]))
+
+
+def _modes_allowed(cfg) -> list[str]:
+    """The config's mode first, then (with two cards chosen) the other two-card modes: two_copies before split."""
+    first = cfg.gpus.mode
+    if len(cfg.gpus.devices) < 2:
+        return [first]
+    other = [m for m in ("two_copies", "split") if m != first]
+    if int(cfg.memory.block_swap or 0) > 0:  # config refuses split with block_swap (M5): never suggest it
+        other = [m for m in other if m != "split"]
+    return [first] + other
+
+
+def suggest(a: Arch, cfg, *, frees: list[float | None], limit_gb: float | None = None) -> dict:
+    """The first (length, base format, mode) that fits: the config's length, then shorter ones; at each, the config's
+    base_format then int8 then 4bit; for each of those, the config's mode first and then (with two cards) two_copies,
+    then split."""
     order = [cfg.model.base_format] + [f for f in ("int8", "4bit") if f != cfg.model.base_format]
+    modes = _modes_allowed(cfg)
     for tokens in _ladder(cfg.data.max_tokens):
         for fmt in order:
-            if fits(per_format(a, cfg, fmt, tokens)["peak"], card_free_gb=card_free_gb, limit_gb=limit_gb):
-                if tokens == int(cfg.data.max_tokens) and fmt == cfg.model.base_format:
+            for mode in modes:
+                if not _mode_fits(a, cfg, fmt, tokens, mode, frees):
+                    continue
+                if tokens == int(cfg.data.max_tokens) and fmt == cfg.model.base_format and mode == modes[0]:
                     why = "the config fits as it is"
                 elif tokens == int(cfg.data.max_tokens):
-                    why = f"{cfg.model.base_format} does not fit at {tokens} tokens; {fmt} does"
+                    why = (f"{cfg.model.base_format} does not fit at {tokens} tokens; {fmt} does"
+                           if fmt != cfg.model.base_format else f"{fmt} fits at {tokens} tokens")
                 else:
                     why = f"nothing fits at {cfg.data.max_tokens} tokens; {fmt} fits at {tokens}"
-                return {"base_format": fmt, "max_tokens": tokens, "fits": True, "reason": why}
-    return {"base_format": None, "max_tokens": None, "fits": False,
+                if mode != modes[0]:
+                    why += f" with gpus.mode {mode} (not {modes[0]})"
+                return {"base_format": fmt, "max_tokens": tokens, "mode": mode, "fits": True, "reason": why}
+    return {"base_format": None, "max_tokens": None, "mode": None, "fits": False,
             "reason": f"no base format fits even at {_ladder(cfg.data.max_tokens)[-1]} tokens: try memory.block_swap "
                       f"or a smaller model"}
+
+
+def _select_cards(cfg, cards: list[dict]) -> tuple[list[dict | None], list[str]]:
+    """The nvidia-smi rows of cfg.gpus.devices, by index (None where the card is not listed), and the warnings."""
+    by_index = {int(c["index"]): c for c in cards}
+    sel = [by_index.get(int(d)) for d in cfg.gpus.devices]
+    warnings = []
+    for d, c in zip(cfg.gpus.devices, sel):
+        if c is None and (cards or cfg.gpus.mode != "one"):
+            warnings.append(f"gpus.devices lists card {d}, which nvidia-smi does not show: its memory is unknown, "
+                            f"so a 16 GB card ({REFERENCE_CARD_GB} GiB usable) or memory.vram_limit_gb stands in")
+    return sel, warnings
 
 
 def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | None, str] | None = None) -> dict:
     """The plan of a RunConfig (module docstring). `cards` (nvidia-smi's) and `model` (read_model's answer) are read
     when not given."""
+    from rulzllm import config as rcfg
+    from rulzllm.multi import assign
+
     config, ckpt_params, params_source = model if model is not None else read_model(cfg.model)
     a = arch_of(config)
     cards = query_cards() if cards is None else cards
     tokens = int(cfg.data.max_tokens)
     limit = cfg.memory.vram_limit_gb
-    first_free = cards[0]["free_gb"] if cards else None
+    mode = cfg.gpus.mode
+    sel, warnings = _select_cards(cfg, cards)
+    frees: list[float | None] = [c["free_gb"] if c else None for c in sel]
+    first, first_free = sel[0], frees[0]
     if limit is not None:
         budget = min(float(limit), first_free) if first_free is not None else float(limit)
-        source = "memory.vram_limit_gb" + (f" (card {cards[0]['index']} has {first_free} GiB free)" if cards else "")
-    elif cards:
-        budget, source = first_free, f"card {cards[0]['index']} ({cards[0]['name']}) free memory"
+        source = "memory.vram_limit_gb" + (f" (card {first['index']} has {first_free} GiB free)" if first else "")
+    elif first:
+        budget, source = first_free, f"card {first['index']} ({first['name']}) free memory"
     else:
         budget, source = REFERENCE_CARD_GB, f"a 16 GB card ({REFERENCE_CARD_GB} GiB usable): no card visible"
-    warnings: list[str] = []
     if a.family not in MEASURED:
         warnings.append(f"{a.family or 'this model family'} has no M0 measurement: Qwen3's coefficients are used")
     if a.moe:
@@ -498,16 +699,30 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
         warnings.append("per-layer input embeddings are counted; KV-shared and double-wide layers are not modelled")
     if str(cfg.memory.loss) != "liger":
         warnings.append("memory.loss chunked: its head memory is a rough guess (Liger's was measured)")
+    two_warn = rcfg.two_copies_warning(cfg)
+    if two_warn:
+        warnings.append(two_warn)
+    if mode == "split" and int(a.text.get("num_kv_shared_layers") or 0) > 0:
+        warnings.append("gpus.mode split refuses models with KV-shared layers (num_kv_shared_layers > 0)")
+    copies = 2 if mode == "two_copies" else 1
     out_formats = {}
     n_lora = 0
+    splits: dict[str, dict] = {}
     for fmt in FORMATS:
         r = per_format(a, cfg, fmt, tokens)
         n_lora = r["lora_params"]
         card_need = r["peak"] + slack(r["peak"]) + CONTEXT_GB * GiB
+        if mode == "split":
+            splits[fmt] = _split(a, cfg, fmt, tokens, frees, assign)
+            fits_mode = splits[fmt]["fits"]
+        elif mode == "two_copies":
+            fits_mode = all(fits(r["peak"], card_free_gb=f, limit_gb=limit) for f in frees)
+        else:
+            fits_mode = fits(r["peak"], card_free_gb=first_free, limit_gb=limit)
         out_formats[fmt] = {
             "weights_gb": _gb(r["weights"]), "peak_gb_estimate": _gb(r["peak"]),
-            "card_gb_estimate": _gb(card_need), "pinned_ram_gb": _gb(r["pinned"]),
-            "fits_one_card": fits(r["peak"], card_free_gb=first_free, limit_gb=limit),
+            "card_gb_estimate": _gb(card_need), "pinned_ram_gb": _gb(r["pinned"] * copies),
+            "fits_one_card": fits(r["peak"], card_free_gb=first_free, limit_gb=limit), "fits_mode": fits_mode,
             "parts": {k: _gb(v) for k, v in r["parts"].items()},
             "transient_layer_gb": _gb(r["transient_layer"]), "transient_head_gb": _gb(r["transient_head"]),
         }
@@ -515,30 +730,53 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
     for c in cards:
         card_rows.append({**c, "fits": {fmt: fits(per_format(a, cfg, fmt, tokens)["peak"], card_free_gb=c["free_gb"],
                                                   limit_gb=limit) for fmt in FORMATS}})
+    base = cfg.model.base_format
+    per_card, assignment, ranges = [], [], []
+    for p, (dev, c) in enumerate(zip(cfg.gpus.devices, sel)):
+        row = {"index": int(dev), "name": c["name"] if c else None, "free_gb": frees[p], "fits": None,
+               "card_gb_estimate": out_formats[base]["card_gb_estimate"], "layers": None}
+        if mode == "split":
+            sp = splits[base]["per_card"][p]
+            row.update(fits=sp["fits"], layers=sp["layers"], n_layers=sp["n_layers"], budget_gb=sp["budget_gb"],
+                       card_gb_estimate=round(sp["estimate_gb"] + CONTEXT_GB, 2))
+        else:
+            row["fits"] = fits(per_format(a, cfg, base, tokens)["peak"], card_free_gb=frees[p], limit_gb=limit)
+        per_card.append(row)
+    if mode == "split":
+        assignment, ranges = splits[base]["assignment"], splits[base]["ranges"]
     text_params = sum(sum(x.fan_in * x.fan_out for x in layer_linears(a, k)[0]) + layer_linears(a, k)[1]
                       for k in a.kinds) + a.vocab * a.hidden * (1 if a.tied else 2)
     pli = int(a.text.get("hidden_size_per_layer_input") or 0)
     if pli:
         text_params += int(a.text.get("vocab_size_per_layer_input") or a.vocab) * a.layers * pli
-    suggestion = suggest(a, cfg, card_free_gb=first_free, limit_gb=limit)
-    fits_now = out_formats[cfg.model.base_format]["fits_one_card"]
+    suggestion = suggest(a, cfg, frees=frees, limit_gb=limit)
+    fits_now = out_formats[base]["fits_mode"]
     if fits_now:
         advice = None
     elif suggestion["fits"]:
-        advice = (f"As configured it is not expected to fit; model.base_format {suggestion['base_format']} with "
-                  f"data.max_tokens {suggestion['max_tokens']} should.")
+        change = f"model.base_format {suggestion['base_format']} with data.max_tokens {suggestion['max_tokens']}"
+        if suggestion["mode"] != mode:
+            change += f" and gpus.mode {suggestion['mode']}"
+        advice = f"As configured it is not expected to fit; {change} should."
     else:
         advice = f"As configured it is not expected to fit; {suggestion['reason']}."
+    tps = int(cfg.train.tokens_per_step)
+    step_hint = {"tokens_per_step": tps, "max_tokens": tokens,
+                 "min_samples_per_step": max(1, tps // max(tokens, 1)),  # full-length samples that fit a step
+                 "suggested_tokens_per_step": 2 * tokens if mode == "two_copies" and tps < 2 * tokens else None}
     return {
         "ok": True, "model": str(cfg.model.path), "revision": getattr(cfg.model, "revision", None),
         "family": a.family, "model_type": a.model_type, "layers": a.layers, "hidden": a.hidden,
         "intermediate": a.intermediate, "vocab": a.vocab, "tied": a.tied, "layer_kinds": a.kind_counts(),
         "params_b": round((ckpt_params or text_params) / 1e9, 2), "params_source": params_source if ckpt_params
         else "config", "params_b_text": round(text_params / 1e9, 2),
-        "max_tokens": tokens, "tile_mlp": int(cfg.memory.tile_mlp or 0), "base_format": cfg.model.base_format,
+        "max_tokens": tokens, "tile_mlp": int(cfg.memory.tile_mlp or 0), "base_format": base,
         "lora_params": n_lora, "per_format": out_formats,
         "budget_gb": round(float(budget), 2), "budget_source": source,
         "fits": fits_now, "advice": advice, "suggestion": suggestion,
+        "mode": mode, "devices": [int(d) for d in cfg.gpus.devices], "copies": copies, "per_card": per_card,
+        "assignment": assignment, "ranges": ranges, "split_reason": splits[base]["reason"] if mode == "split" else "",
+        "step_hint": step_hint,
         "cards": card_rows, "confidence": "low" if warnings and (a.family not in MEASURED or a.moe) else "medium",
         "warnings": warnings, "note": NOTE,
     }

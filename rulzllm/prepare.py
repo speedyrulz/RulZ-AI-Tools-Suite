@@ -8,6 +8,7 @@ files are read: no model weights are loaded and no GPU is touched. The trainer u
     tokenizer = load_tokenizer(cfg.model)
     build = build_data(cfg, tokenizer)          # rulzllm.data.DatasetBuild
     summary(build)                              # the short form status.json and --check carry
+    step_shape(lengths, 32768, "two_copies")    # samples per step, from the real step plan (the data check adds it)
 """
 from __future__ import annotations
 
@@ -35,11 +36,36 @@ def build_data(cfg, tokenizer):
     return build_dataset(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens))
 
 
-def summary(build) -> dict:
+def step_shape(lengths: list[int], tokens_per_step: int, mode: str, *, seed: int = 0) -> dict:
+    """How many samples an optimizer step holds, from the real step plan of epoch 0 (rulzllm.data.batching.step_plan)
+    for samples of these input lengths: {steps, samples_per_step_mean, one_sample_steps, warning}. A step with one
+    sample leaves the second card idle in two_copies, so `warning` (text) is set only for mode two_copies when over
+    half the steps hold one sample, with the tokens_per_step that would give two or more (for a new run: it changes
+    the training). The single home of this figure: the data check, the Fit planner's hint and the WebUI read it."""
+    from types import SimpleNamespace
+
+    from rulzllm.data.batching import step_plan
+
+    samples = [SimpleNamespace(input_ids=range(int(n))) for n in lengths]
+    steps = step_plan(samples, tokens_per_step=int(tokens_per_step), seed=int(seed), epoch=0) if samples else []
+    one = sum(1 for s in steps if len(s) == 1)
+    mean = round(len(samples) / len(steps), 2) if steps else 0.0
+    warning = None
+    if mode == "two_copies" and steps and one * 2 > len(steps):
+        want = 2 * max(int(n) for n in lengths)
+        warning = (f"{one} of {len(steps)} steps hold one sample, so with two copies the second card waits during "
+                   f"them (about {mean} samples a step). For a new run, train.tokens_per_step {want} (two samples of "
+                   f"the longest length) lets both cards work; it changes the training, so it is your choice.")
+    return {"steps": len(steps), "samples_per_step_mean": mean, "one_sample_steps": one, "warning": warning}
+
+
+def summary(build, cfg=None) -> dict:
     """The data report in short (no histograms): totals, per-source counts and refusals, the held-out split, the
     fingerprint. What status.json's `data` and `--check` carry; the whole report is `python -m rulzllm.prepare`."""
     rep = build.report
     tot = rep.get("total", {})
+    shape = step_shape([len(s.input_ids) for s in build.train], cfg.train.tokens_per_step, cfg.gpus.mode,
+                       seed=cfg.train.seed) if cfg is not None else None
     keys = ("read", "kept", "samples", "cut", "middle_dropped", "dropped", "train", "held_out")
     held = rep.get("held_out", {})
     return {
@@ -55,6 +81,7 @@ def summary(build) -> dict:
         "held_out_split": {k: held.get(k) for k in ("every", "groups", "groups_held_out", "ids_unmatched")},
         "settings": rep.get("settings", {}),
         "fingerprint": build.fingerprint,
+        **({"step_shape": shape} if shape is not None else {}),
     }
 
 
@@ -73,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     except (rcfg.ConfigError, DataError, LoadError, OSError, ValueError) as e:
         print(f"prepare failed: {e}", file=sys.stderr)
         return 1
-    report = {**build.report, "fingerprint": build.fingerprint}
+    report = {**build.report, "fingerprint": build.fingerprint,
+              "step_shape": step_shape([len(s.input_ids) for s in build.train], cfg.train.tokens_per_step,
+                                       cfg.gpus.mode, seed=cfg.train.seed)}
     if a.out is not None:
         from rulzllm.common.atomic import writing
 

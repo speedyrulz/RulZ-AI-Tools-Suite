@@ -74,7 +74,7 @@ def test_qwen3_8b_int8_16k_estimate_is_within_10_percent_of_m1s_measured_peak():
     assert abs(est / 12.63 - 1) < 0.10, est
     assert abs(plan["per_format"]["int8"]["card_gb_estimate"] - 13.46 - 0.2) < 0.5  # reserved + the context
     assert plan["per_format"]["int8"]["fits_one_card"] is True and plan["per_format"]["bf16"]["fits_one_card"] is False
-    assert plan["suggestion"] == {"base_format": "int8", "max_tokens": 16384, "fits": True,
+    assert plan["suggestion"] == {"base_format": "int8", "max_tokens": 16384, "mode": "one", "fits": True,
                                   "reason": "the config fits as it is"}
     assert plan["layers"] == 36 and plan["hidden"] == 4096 and plan["params_b"] == 8.19
     assert plan["note"] == "estimate; Check fit on the GPU measures it" and plan["confidence"] == "medium"
@@ -138,7 +138,7 @@ def test_suggestion_switches_format_then_length():
     small = _plan(memory={"vram_limit_gb": 8.0})["suggestion"]
     assert small["fits"] is True and small["base_format"] == "4bit" and small["max_tokens"] < 16384
     none = _plan(QWEN36_27B)["suggestion"]
-    assert none == {"base_format": None, "max_tokens": None, "fits": False,
+    assert none == {"base_format": None, "max_tokens": None, "mode": None, "fits": False,
                     "reason": "no base format fits even at 1024 tokens: try memory.block_swap or a smaller model"}
 
 
@@ -259,3 +259,201 @@ def test_fitplan_does_not_import_torch(tmp_path):
                         json.dumps(QWEN3_8B)], capture_output=True, text=True, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-2000:]
     assert p.stdout.strip() == "False"
+
+
+# ---------------------------------------------------------------------------------------------- two cards (M3)
+QWEN3_14B = {"model_type": "qwen3", "hidden_size": 5120, "intermediate_size": 17408, "num_hidden_layers": 40,
+             "num_attention_heads": 40, "num_key_value_heads": 8, "head_dim": 128, "vocab_size": 151936,
+             "tie_word_embeddings": False, "torch_dtype": "bfloat16"}
+
+
+def _smi(*free):
+    """Fake nvidia-smi rows of 16 GiB cards with the given free GiB."""
+    return [{"index": i, "name": f"Card {i}", "total_gb": 16.0, "used_gb": round(16.0 - f, 2), "free_gb": f}
+            for i, f in enumerate(free)]
+
+
+def _gpus(mode, devices, **over):
+    return {"gpus": {"mode": mode, "devices": devices, **over}}
+
+
+def test_one_uses_devices_by_index_not_the_first_card_listed():
+    cards = _smi(3.0, 15.5)  # card 0 is busy; the run is on card 1
+    plan = _plan(cards=cards, **_gpus("one", [1]))
+    assert plan["mode"] == "one" and plan["fits"] is True and plan["per_card"][0]["index"] == 1
+    assert plan["budget_gb"] == 14.8 and "card 1" in plan["budget_source"]
+    assert plan["per_card"][0]["free_gb"] == 15.5 and plan["per_card"][0]["layers"] is None
+    busy = _plan(cards=cards, **_gpus("one", [0]))
+    assert busy["fits"] is False and busy["budget_gb"] == 3.0 and busy["suggestion"]["fits"] is False
+    assert [c["index"] for c in plan["cards"]] == [0, 1]  # every listed card stays in `cards`, as in 0.1.0
+
+
+def test_a_card_nvidia_smi_does_not_list_is_a_warning_and_unknown():
+    plan = _plan(cards=_smi(15.5), **_gpus("one", [3]))
+    assert any("card 3" in w and "does not show" in w for w in plan["warnings"])
+    assert plan["per_card"][0]["free_gb"] is None and plan["budget_gb"] == 14.8  # the vram limit stands in
+    two = _plan(cards=_smi(15.5), **_gpus("two_copies", [0, 1], balance="even"))
+    assert any("card 1" in w for w in two["warnings"]) and two["per_card"][1]["free_gb"] is None
+    assert not any("does not show" in w for w in _plan(cards=[], **_gpus("one", [0]))["warnings"])  # 0.1.0 as it was
+
+
+def test_two_copies_needs_every_card_and_counts_pinned_ram_per_copy():
+    one = _plan(cards=_smi(15.5, 15.5))["per_format"]["int8"]
+    both = _plan(cards=_smi(15.5, 15.5), **_gpus("two_copies", [0, 1]))
+    assert both["fits"] is True and both["copies"] == 2 and [c["fits"] for c in both["per_card"]] == [True, True]
+    assert both["per_format"]["int8"]["pinned_ram_gb"] == 2 * one["pinned_ram_gb"] == 9.0
+    assert both["per_format"]["int8"]["fits_mode"] is True and both["per_format"]["bf16"]["fits_mode"] is False
+    lopsided = _plan(cards=_smi(15.5, 9.0), **_gpus("two_copies", [0, 1]))  # the second card has too little free
+    assert lopsided["fits"] is False and [c["fits"] for c in lopsided["per_card"]] == [True, False]
+    assert lopsided["per_format"]["int8"]["fits_one_card"] is True  # devices[0] alone would
+    assert lopsided["suggestion"]["mode"] != "two_copies" or lopsided["suggestion"]["fits"] is False
+    assert lopsided["advice"].startswith("As configured it is not expected to fit")
+    assert any("most steps hold one sample" in w for w in both["warnings"])  # 16384 per step < 2 x 16384
+
+
+def test_two_copies_warning_goes_away_with_enough_tokens_per_step():
+    plan = _plan(cards=_smi(15.5, 15.5), train={"tokens_per_step": 32768}, **_gpus("two_copies", [0, 1]))
+    assert not any("hold one sample" in w for w in plan["warnings"])
+    assert plan["step_hint"] == {"tokens_per_step": 32768, "max_tokens": 16384, "min_samples_per_step": 2,
+                                 "suggested_tokens_per_step": None}
+    short = _plan(cards=_smi(15.5, 15.5), **_gpus("two_copies", [0, 1]))["step_hint"]
+    assert short["min_samples_per_step"] == 1 and short["suggested_tokens_per_step"] == 32768
+    assert not any("hold one sample" in w for w in _plan(cards=_smi(15.5, 15.5))["warnings"])
+
+
+def test_split_puts_a_14b_int8_at_16k_on_two_cards_where_one_does_not_fit():
+    one = _plan(QWEN3_14B, cards=_smi(15.5, 15.5))
+    assert one["fits"] is False and one["per_format"]["int8"]["fits_one_card"] is False
+    assert one["suggestion"]["mode"] == "one" and one["suggestion"]["max_tokens"] < 16384  # one card: shorter only
+    split = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), **_gpus("split", [0, 1]))
+    assert split["fits"] is True and split["mode"] == "split" and split["advice"] is None
+    assert split["suggestion"] == {"base_format": "int8", "max_tokens": 16384, "mode": "split", "fits": True,
+                                   "reason": "the config fits as it is"}
+    a, ranges = split["assignment"], split["ranges"]
+    assert len(a) == 40 and a == sorted(a) and set(a) == {0, 1} and ranges == [f"0-{a.count(0) - 1}", f"{a.count(0)}-39"]
+    assert a.count(0) < a.count(1)  # the primary also holds the embeddings, the head and the loss head
+    for row in split["per_card"]:
+        assert row["fits"] is True and row["card_gb_estimate"] < 14.8 + 0.2 + 1e-6
+    assert [r["layers"] for r in split["per_card"]] == ranges
+    # the two-card estimate for the same model in two_copies does not fit (each copy needs a whole card)
+    tc = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), **_gpus("two_copies", [0, 1]))
+    assert tc["fits"] is False and tc["suggestion"]["mode"] == "split"
+    assert "gpus.mode split" in tc["advice"] and "with gpus.mode split" in tc["suggestion"]["reason"]
+
+
+def test_split_follows_each_cards_free_memory():
+    even = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), **_gpus("split", [0, 1]))["assignment"]
+    skew = _plan(QWEN3_14B, cards=_smi(15.5, 13.0), memory={"vram_limit_gb": None},
+                 **_gpus("split", [0, 1]))
+    assert skew["fits"] is True and skew["assignment"].count(1) < even.count(1)  # the smaller card holds fewer layers
+    swapped = _plan(QWEN3_14B, cards=_smi(13.0, 15.5), memory={"vram_limit_gb": None}, **_gpus("split", [0, 1]))
+    assert swapped["assignment"].count(1) > skew["assignment"].count(1)
+    assert swapped["per_card"][0]["card_gb_estimate"] <= 13.0 + 1e-6
+
+
+def test_split_that_cannot_fit_says_so_with_numbers():
+    plan = _plan(QWEN3_14B, cards=_smi(9.0, 9.0), memory={"vram_limit_gb": None}, **_gpus("split", [0, 1]))
+    assert plan["fits"] is False and "do not fit" in plan["split_reason"] and "GiB" in plan["split_reason"]
+    assert [c["fits"] for c in plan["per_card"]] != [True, True] and len(plan["assignment"]) == 40  # best effort shown
+    assert plan["suggestion"]["fits"] is True and plan["suggestion"]["base_format"] in ("int8", "4bit")
+
+
+def test_split_with_a_manual_plan_and_the_refusals():
+    plan = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), **_gpus("split", [0, 1], split_plan="cuda:0=0-14;cuda:1=15-39"))
+    assert plan["ranges"] == ["0-14", "15-39"] and plan["fits"] is True
+    bad = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), **_gpus("split", [0, 1], split_plan="cuda:0=0-19"))
+    assert bad["fits"] is False and bad["assignment"] == [] and "unassigned" in bad["split_reason"]
+    shared = {**QWEN3_8B, "num_kv_shared_layers": 4}
+    refused = _plan(shared, cards=_smi(15.5, 15.5), **_gpus("split", [0, 1]))
+    assert refused["fits"] is False and "KV-shared" in refused["split_reason"]
+    assert any("KV-shared" in w for w in refused["warnings"])
+
+
+def test_split_for_agrees_with_the_estimate():
+    cards = _smi(15.5, 14.0)
+    cfg = _cfg(**_gpus("split", [0, 1]))
+    plan = fitplan.estimate(cfg, cards=cards, model=(QWEN3_14B, None, "config"))
+    sp = fitplan.split_for(cfg, QWEN3_14B, [15.5, 14.0])
+    assert sp["assignment"] == plan["assignment"] and sp["ranges"] == plan["ranges"] and sp["fits"] is True
+    assert sp["reason"] == "" and [c["position"] for c in sp["per_card"]] == [0, 1]
+    for row, p in zip(sp["per_card"], plan["per_card"]):
+        assert row["layers"] == p["layers"] and row["fits"] is p["fits"]
+        assert row["estimate_gb"] + fitplan.CONTEXT_GB == pytest.approx(p["card_gb_estimate"], abs=0.011)
+        assert row["budget_gb"] <= 14.8 and row["n_layers"] == p["n_layers"]
+        assert row["fixed_gb"] + row["layers_gb"] <= row["estimate_gb"]
+    assert set(sp) == {"assignment", "ranges", "per_card", "fits", "reason"}
+    # run time: the context already exists in the measured free memory
+    runtime = fitplan.split_for(cfg, QWEN3_14B, [15.5, 14.0], context_gb=0.0)
+    assert runtime["per_card"][0]["budget_gb"] == 14.8 and runtime["fits"] is True
+    # no room: no exception, fits False and the reason
+    full = fitplan.split_for(cfg, QWEN3_14B, [6.0, 6.0])
+    assert full["fits"] is False and "do not fit" in full["reason"] and len(full["assignment"]) == 40
+    # the cap applies to every card
+    capped = fitplan.split_for(_cfg(memory={"vram_limit_gb": 11.0}, **_gpus("split", [0, 1])), QWEN3_14B, [15.5, 15.5])
+    assert [r["budget_gb"] for r in capped["per_card"]] == [11.0, 11.0]
+
+
+def test_split_parts_add_up_to_the_whole_model_estimate():
+    cfg = _cfg(**_gpus("split", [0, 1]))
+    whole = fitplan.per_format(fitplan.arch_of(QWEN3_8B), cfg, "int8", 16384)
+    sp = fitplan.split_for(cfg, QWEN3_8B, [15.5, 15.5])
+    layers = sum(r["layers_gb"] for r in sp["per_card"]) * GiB
+    expect = whole["parts"]["layer_weights"] + whole["parts"]["lora_and_optimizer"]
+    assert abs(layers - expect) < 0.02 * GiB
+    one = sum(r["fixed_gb"] for r in sp["per_card"]) * GiB  # two cards each carry a transient, prefetch, shared inputs
+    assert one > whole["parts"]["embeddings_and_head"] + whole["parts"]["shared_inputs"]
+
+
+def test_the_one_card_numbers_and_the_0_1_0_fields_are_unchanged():
+    plan = _plan(cards=_smi(15.5))
+    assert plan["per_format"]["int8"]["peak_gb_estimate"] == pytest.approx(12.46, abs=0.1)
+    assert plan["mode"] == "one" and plan["copies"] == 1 and plan["assignment"] == [] and plan["ranges"] == []
+    assert plan["per_card"][0]["fits"] is True and plan["per_card"][0]["layers"] is None
+    for key in ("per_format", "fits", "advice", "suggestion", "cards", "budget_gb", "budget_source", "warnings"):
+        assert key in plan
+    assert plan["per_format"]["int8"]["fits_mode"] == plan["per_format"]["int8"]["fits_one_card"]
+
+
+def test_the_suggestion_mode_order_with_two_cards():
+    # int8 at 16k does not fit a card with 9 GiB free, but 4bit might; with two big cards the config's mode comes first
+    s = _plan(cards=_smi(15.5, 15.5), **_gpus("two_copies", [0, 1]))["suggestion"]
+    assert s["mode"] == "two_copies" and s["reason"] == "the config fits as it is"
+    s = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), **_gpus("two_copies", [0, 1]))["suggestion"]
+    assert s["mode"] == "split"  # two_copies fails, split is tried before shorter lengths or 4bit
+    s = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), **_gpus("split", [0, 1], balance="even"))["suggestion"]
+    assert s["mode"] == "split" and s["fits"] is True
+
+
+def test_split_is_never_suggested_with_block_swap():
+    """config refuses gpus.mode split with memory.block_swap > 0, so the suggestion must not offer it."""
+    plan = _plan(QWEN3_14B, cards=_smi(15.5, 15.5), memory={"block_swap": 2}, **_gpus("two_copies", [0, 1]))
+    assert plan["fits"] is False and plan["per_format"]["int8"]["fits_mode"] is False
+    assert plan["suggestion"]["mode"] != "split" and "split" not in plan["suggestion"]["reason"]
+    assert "split" not in (plan["advice"] or "")
+    assert fitplan._modes_allowed(_cfg(memory={"block_swap": 2}, **_gpus("two_copies", [0, 1]))) == ["two_copies"]
+    assert fitplan._modes_allowed(_cfg(**_gpus("two_copies", [0, 1]))) == ["two_copies", "split"]
+    assert fitplan._modes_allowed(_cfg(memory={"block_swap": 2})) == ["one"]
+
+
+def test_numeric_keep_blocks_counts_at_most_the_cards_layers():
+    plan = "cuda:0=0-1;cuda:1=2-39"  # the primary holds only two layers
+    cfg = lambda keep: _cfg(memory={"keep_blocks": keep}, **_gpus("split", [0, 1], split_plan=plan))  # noqa: E731
+    two, five = (fitplan.split_for(cfg(k), QWEN3_14B, [15.5, 15.5]) for k in (2, 5))
+    worst = fitplan.layer_transient(fitplan.arch_of(QWEN3_14B), "full_attention", 16384, 2048)
+    assert five["per_card"][0]["fixed_gb"] == two["per_card"][0]["fixed_gb"]  # min(5, 2) == 2 on card 0
+    gap = five["per_card"][1]["fixed_gb"] - two["per_card"][1]["fixed_gb"]
+    assert gap == pytest.approx(3 * fitplan.KEPT_FRACTION * worst / GiB, abs=0.02)  # 5 against 2 on card 1
+    auto = fitplan.split_for(_cfg(**_gpus("split", [0, 1], split_plan=plan)), QWEN3_14B, [15.5, 15.5])
+    assert two["per_card"][0]["fixed_gb"] - auto["per_card"][0]["fixed_gb"] == pytest.approx(
+        2 * fitplan.KEPT_FRACTION * worst / GiB, abs=0.02)
+    # a card's estimate and fit follow the charged count: this plan fits only because card 0 has two layers
+    tight = fitplan.split_for(_cfg(memory={"keep_blocks": 10, "vram_limit_gb": None}, **_gpus("split", [0, 1], split_plan=plan)),
+                              QWEN3_14B, [15.5, 15.5])
+    assert tight["per_card"][0]["estimate_gb"] < two["per_card"][0]["estimate_gb"] + 0.01
+
+
+def test_min_samples_per_step_counts_full_length_samples():
+    for tps, floor, suggested in ((16384, 1, 32768), (16385, 1, 32768), (32767, 1, 32768), (32768, 2, None),
+                                  (40000, 2, None), (8000, 1, 32768)):
+        hint = _plan(cards=_smi(15.5, 15.5), train={"tokens_per_step": tps}, **_gpus("two_copies", [0, 1]))["step_hint"]
+        assert hint["min_samples_per_step"] == floor and hint["suggested_tokens_per_step"] == suggested, tps
