@@ -415,7 +415,12 @@ def load_text_encoder_file(te_path: str | Path, dit_path: str | Path, device: st
     helper = resolve_helper_dir(tokenizer_path, models_dir)
     te = AnimaTextEncoder(qwen, adapter, load_qwen_tokenizer(helper), load_t5_tokenizer(helper),
                           asf.adapter_fingerprint(dit_path))
-    return _place(te, device)
+    te = _place(te, device)
+    if next(te.adapter.parameters()).device.type == "cpu":
+        # bf16 matmuls on the CPU die with an illegal instruction on some CPUs (seen on a GitHub Windows runner): the
+        # adapter (about 100M weights) runs in fp32 there, on the file's bf16 values; its output is rounded to bf16 as on a GPU
+        te.adapter.float()
+    return te
 
 
 @torch.no_grad()

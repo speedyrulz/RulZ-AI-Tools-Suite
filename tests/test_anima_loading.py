@@ -432,7 +432,9 @@ def test_the_whole_text_encoder_from_files(tmp_path, monkeypatch, tiny_ids):
     helper = _helper_dir(tmp_path)
     te = L.load_text_encoder_file(te_path, dit, "cpu", "int8", str(helper))
     assert te.fingerprint == SF.adapter_fingerprint(dit)
-    assert next(te.model.parameters()).dtype == torch.float32 and next(te.adapter.parameters()).dtype == torch.bfloat16
+    # on the CPU the adapter runs in fp32 (bf16 matmuls die on some CPUs), on the file's bf16 values
+    assert next(te.model.parameters()).dtype == torch.float32 and next(te.adapter.parameters()).dtype == torch.float32
+    assert torch.equal(te.adapter.out_proj.weight, te.adapter.out_proj.weight.bfloat16().float())
     assert not any(p.requires_grad for p in te.parameters())
     rows = L.encode_prompts(te, te.t5_tokenizer, ["red hair, blue eyes"])
     assert rows[0].shape == (6, 16) and torch.isfinite(rows[0].float()).all()
