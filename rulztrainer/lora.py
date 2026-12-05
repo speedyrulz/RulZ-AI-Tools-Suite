@@ -1194,6 +1194,42 @@ def read_metadata(path) -> dict:
         return f.metadata() or {}
 
 
+def recorded_config(path) -> dict | None:
+    """The run settings a RulZ AI Trainer LoRA file records (its rulztrainer_config metadata: the settings it trained
+    with, after the trainer's own choices such as a layout it picked), or None: another trainer's file, a file that
+    records none, or no file there (an expert pair's resume_from names the pair, not a file)."""
+    try:
+        raw = read_metadata(path).get("rulztrainer_config")
+        data = json.loads(raw) if raw else None
+    except Exception:  # noqa: BLE001 (missing, unreadable or not a safetensors file: nothing recorded)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+_MODULE_KEYS = (".lora_down.weight", ".lora_A.weight", ".lokr_w1", ".oft_blocks")
+
+
+def file_module_names(path) -> set[str]:
+    """The adapter modules a LoRA file holds, read from its header alone, each as its module name with the dots
+    turned to underscores: one form for every layout load_lora_weights reads (ComfyUI's diffusion_model.<module>,
+    PEFT's transformer.<module>, kohya's lora_unet_<module>), so a file holding a module in two layouts counts it
+    once."""
+    with safe_open(str(path), "pt") as f:
+        keys = list(f.keys())
+    names = set()
+    for key in keys:
+        end = next((e for e in _MODULE_KEYS if key.endswith(e)), None)
+        if end is None:
+            continue
+        stem = key[: -len(end)]
+        for prefix in (COMFY_PREFIX, PEFT_PREFIX, "lora_unet_"):
+            if stem.startswith(prefix):
+                stem = stem[len(prefix):]
+                break
+        names.add(stem.replace(".", "_"))
+    return names
+
+
 def read_peft_metadata(path) -> dict:
     """The PEFT LoraConfig stored in a diffusers-format LoRA file (prefixes stripped), or {}."""
     with safe_open(str(path), "pt") as f:
