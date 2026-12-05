@@ -1192,6 +1192,10 @@ class TrainConfig:
     finetune_resume: str = ""  # a delta file to continue a fine-tune from
     finetune_anchor: float = 0.01  # a fine-tune's weights decay toward the original model's (x lr per step; 0 = off).
     #                                 Replaces weight_decay, which would shrink the model's own weights toward zero
+    finetune_step_in_backward: bool = False  # adafactor only: each layer steps in the backward pass and its gradient
+    #                                 is freed there (optimizers/adafactor_backward.py, after ai-toolkit): about 7
+    #                                 bytes per weight instead of 10, so larger windows; no max_grad_norm clip and no
+    #                                 gradient accumulation. Untested on a GPU
     lora_save_dtype: str = "bf16"  # bf16 | fp16 | fp32 for the exported LoRA files
     lora_ema: float = 0.98  # weight average (EMA) decay per image for saves, samples and probes; 0 = off (see ema.py)
     save_state: bool = True  # also save optimizer/scheduler/RNG state (resumable), and the final state with it
@@ -1778,8 +1782,13 @@ class TrainConfig:
     @property
     def clip_norm(self) -> float:
         """The gradient norm clip in force: hull only measures the norm (a clip on factor gradients is gauge-dependent;
-        it clips per channel itself)."""
-        return 0.0 if self.optimizer.lower() == "hull" else self.max_grad_norm
+        it clips per channel itself), and none when a fine-tune steps in the backward pass (each layer has stepped
+        before the norm of all of them is known)."""
+        return 0.0 if self.optimizer.lower() == "hull" or self.steps_in_backward() else self.max_grad_norm
+
+    def steps_in_backward(self) -> bool:
+        """A fine-tune whose optimizer steps each layer inside the backward pass (finetune_step_in_backward)."""
+        return bool(self.finetune and self.finetune_step_in_backward)
 
     def validate_hull(self) -> None:
         if not self.hull_rho > 0:
@@ -2613,6 +2622,13 @@ class TrainConfig:
                              "match for the full checkpoint)")
         if self.finetune_rotate_epochs <= 0:
             raise ValueError("finetune_rotate_epochs must be above 0")
+        if self.finetune_step_in_backward:
+            if self.optimizer.lower() != "adafactor":
+                raise ValueError(f"finetune_step_in_backward is for optimizer adafactor, not {self.optimizer} (turn "
+                                 "it off, or train with adafactor)")
+            if int(self.gradient_accumulation) != 1:
+                raise ValueError("finetune_step_in_backward steps once per backward pass, so gradient_accumulation "
+                                 "must be 1 (raise batch_size instead, or turn it off)")
 
     def validate_schedule(self) -> None:
         """The learning-rate schedule's and Adam's numbers."""
