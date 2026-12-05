@@ -63,6 +63,7 @@ interval that holds its sigma (ai-toolkit's rule for PDD checkpoints); a samplin
 the step-size-weighted mean of the heads it spans (ComfyUI's _pdd_head)."""
 from __future__ import annotations
 
+import contextlib
 import math
 
 import numpy as np
@@ -265,6 +266,56 @@ def _axis(dim: int, sqrt_area: float) -> torch.Tensor:
     return torch.from_numpy(np.linspace(left, left + ratio, dim // PATCH, endpoint=False) * ROPE_SPATIAL_SCALE)
 
 
+# PyTorch's memory-efficient attention computes key / value addresses in int32: a view that spans more elements than
+# this reads wrapped memory (kohya-ss/musubi-tuner#1089; AkaneTendo25's musubi-tuner fork, af74039)
+SDPA_INT32_EXTENT = 2**31
+
+
+def view_extent(t: torch.Tensor) -> int:
+    """The indexing span of a view, the largest size x stride over its dimensions (an upper bound of the span the
+    attention kernel addresses, so it can only copy a little early)."""
+    if t.numel() == 0:
+        return 0
+    return max(size * stride for size, stride in zip(t.shape, t.stride()))
+
+
+def materialize_wide_view(t: torch.Tensor) -> torch.Tensor:
+    """`t`, copied when it is a strided view wider than the int32 range. The value rows reach attention as a view into
+    the fused qkv_proj output (row stride 3 x 7168), q and k fresh from their norms; past about 99.9k packed rows
+    (batch x sequence: a clip of about 14 s at 768 x 1344) the view spans more than 2^31 elements and the
+    memory-efficient kernel reads wrapped memory, so the clip trains and samples on garbage. Shorter sequences pay
+    nothing."""
+    if t.is_contiguous() or view_extent(t) <= SDPA_INT32_EXTENT:
+        return t
+    return t.contiguous()
+
+
+def placeholder_seed(model) -> int | None:
+    """The seed `model`'s next forward draws its silent-audio placeholder noise from (MiniMax H3 and P-H3 without
+    audio_states), or None for a model that draws none. Read before a forward that a reference pass is compared with,
+    and hand it to same_placeholder_noise for the reference."""
+    seed = getattr(model, "audio_noise_seed", None)
+    return None if seed is None else int(seed)
+
+
+@contextlib.contextmanager
+def same_placeholder_noise(model, seed: int | None):
+    """Forwards of `model` inside draw the silent-audio placeholder's noise from `seed` (placeholder_seed before the
+    forward to match), so a LoRA-off reference sees the audio rows the LoRA-on prediction saw: otherwise each forward
+    draws its own and the difference holds noise in the audio context that no LoRA can remove (AkaneTendo25's
+    musubi-tuner fork replays the student's RNG for the same reason, 138a92d). Afterwards the run's own sequence of
+    seeds carries on as if these forwards had drawn none. A no-op for a model without the placeholder or seed None."""
+    if seed is None or not hasattr(model, "audio_noise_seed"):
+        yield
+        return
+    after = model.audio_noise_seed
+    model.audio_noise_seed = int(seed)
+    try:
+        yield
+    finally:
+        model.audio_noise_seed = after
+
+
 def frame_grid(height: int, width: int) -> tuple[torch.Tensor, torch.Tensor]:
     """The (h, w) rotary coordinates [N, 2] of one latent frame of height x width latent cells, and its width axis."""
     sqrt_area = float(np.sqrt(height * width))
@@ -310,7 +361,7 @@ class Attention(nn.Module):
         q, k, v = self.qkv_proj(x).split(self.inner, dim=-1)
         q = self.q_norm(q.unflatten(-1, (self.heads, self.head_dim)))
         k = self.k_norm(k.unflatten(-1, (self.heads, self.head_dim)))
-        v = v.unflatten(-1, (self.heads, self.head_dim))
+        v = materialize_wide_view(v).unflatten(-1, (self.heads, self.head_dim))
         if cos is not None:
             q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
         q, k, v = q.transpose(1, 2), k.to(q.dtype).transpose(1, 2), v.to(q.dtype).transpose(1, 2)

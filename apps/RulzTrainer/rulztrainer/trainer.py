@@ -45,6 +45,7 @@ from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, d
                       batch_loss_mask,
                       scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
 from .archs import detect_arch, get_arch
+from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
 from .losses import apply_loss_mask, elementwise_loss
 from . import blockaudit, elementboost, regionsweep, regionwatch
@@ -1691,10 +1692,64 @@ class Trainer(RaceParallelMixin):
     # about half in the community's tests (johndopamine, davidsnow1; Fizgig skips blocks 0-19 for photos)
     H3_STILL_BLOCKS = "20-49"
 
+    def _resumed_layout(self, cfg: TrainConfig) -> dict | None:
+        """The LoRA layout of the run a resume continues, {"lora_targets": [...] or None, "lora_blocks": "..."}, as
+        that run recorded it: a training state's saved settings, or a LoRA file's rulztrainer_config. Those hold the
+        layout after the trainer's own choices (a stills-only MiniMax H3 run's blocks 20-49, still_lora_targets /
+        still_lora_blocks on a run without clips); config.yaml, written before them, holds what the run started from.
+        None when nothing is recorded."""
+        saved = None
+        if cfg.resume_state:
+            cached = getattr(self, "_resume_state_cache", None)  # (_preflight_resume read the state)
+            st = cached[1] if isinstance(cached, tuple) and len(cached) == 2 else None
+            saved = st.get("config") if isinstance(st, dict) else None
+        elif cfg.resume_from:
+            saved = lora_mod.recorded_config(cfg.resume_from)
+        if not isinstance(saved, dict) or "lora_blocks" not in saved:
+            return None
+        targets = saved.get("lora_targets")
+        return {"lora_blocks": str(saved.get("lora_blocks") or "").strip(),
+                "lora_targets": [str(t) for t in targets] if isinstance(targets, (list, tuple)) else None}
+
+    def _file_blocks(self, path) -> str:
+        """MiniMax H3: the blocks a LoRA file trains, from its module names, for a file that records no settings (another
+        trainer's): "" when it covers every block, else a lora_blocks value such as "20-49"."""
+        found = {int(m.group(1)) for name in lora_mod.file_module_names(path)
+                 for m in [re.match(r"blocks_(\d+)_", name)] if m}  # (token_refiner_blocks_N: the text refiner's)
+        n = int(getattr(self.arch, "n_blocks", 0) or 50)
+        if not found or found >= set(range(n)):
+            return ""
+        return lora_mod.format_blocks(found)
+
+    def _resume_layout(self, cfg: TrainConfig) -> None:
+        """A resume keeps the blocks of the LoRA it continues. With lora_blocks empty they come from the resumed run's
+        record (_resumed_layout): config.yaml, which the out-of-memory restart and a resume set up from it read, holds
+        the empty value the run started from, not the blocks the trainer picked (MiniMax H3's 20-49 on stills,
+        still_lora_blocks without clips). Without this a training state refused to load (fewer modules than the run
+        made) and a resume_from trained fresh layers in the blocks the LoRA had left out: H3's blocks 0-19, which carry
+        its motion. A lora_blocks that is set ("all" included) stays as given."""
+        if (not (cfg.resume_from or cfg.resume_state) or (cfg.lora_blocks or "").strip() or cfg.race or self.race_rows
+                or cfg.finetune):
+            return
+        layout = self._resumed_layout(cfg)
+        if layout is not None:
+            blocks, source = layout["lora_blocks"], "as it recorded"
+        elif cfg.resume_from and not cfg.resume_state and self.arch.name == "minimax_h3":
+            try:
+                blocks, source = self._file_blocks(cfg.resume_from), "from the file's layers"
+            except Exception:  # noqa: BLE001 (an expert pair's name, or no file: loading says what is wrong)
+                return
+        else:
+            return
+        if blocks and blocks.lower() not in ("all", "*"):
+            cfg.lora_blocks = blocks
+            log.info("Resumed run: training blocks %s, the resumed LoRA's own (%s; set lora_blocks to all to train "
+                     "every block)", blocks, source)
+
     def _h3_still_blocks(self, cfg: TrainConfig, clips: list) -> None:
         """A MiniMax H3 run with no clips and no lora_blocks trains blocks 20-49 (lora_blocks "all" keeps every
-        block). Not on a resume or a race, whose LoRA layout is already set, nor with still_lora_targets / blocks
-        (the stills' layers are already chosen)."""
+        block). Not on a resume, which keeps the blocks of the LoRA it continues (_resume_layout), or a race, whose
+        LoRA layout is already set, nor with still_lora_targets / blocks (the stills' layers are already chosen)."""
         if (self.arch.name != "minimax_h3" or clips or (cfg.lora_blocks or "").strip() or cfg.resume_from
                 or cfg.resume_state or cfg.race or self.race_rows or cfg.still_masking()):
             return
@@ -1718,9 +1773,16 @@ class Trainer(RaceParallelMixin):
                      self.arch.label)
         if clips:
             return
-        if cfg.resume_from or cfg.resume_state:
-            log.warning("still_lora_targets / still_lora_blocks on a resumed run with no clips: the resumed LoRA's "
-                        "layout stays (lora_targets / lora_blocks)")
+        if cfg.resume_from or cfg.resume_state:  # the LoRA it continues keeps its layout (blocks: _resume_layout)
+            layout = self._resumed_layout(cfg)
+            if layout is not None and layout["lora_targets"] is not None:
+                cfg.lora_targets = list(layout["lora_targets"])
+                log.info("still_lora_targets / still_lora_blocks on a resumed run with no clips: the resumed LoRA's "
+                         "layout stays: %s, blocks %s", ", ".join(cfg.resolved_lora_targets()),
+                         (cfg.lora_blocks or "").strip() or "all")
+            else:
+                log.warning("still_lora_targets / still_lora_blocks on a resumed run with no clips: the resumed LoRA "
+                            "records no layout, so lora_targets / lora_blocks stay as set")
             return
         if cfg.still_lora_targets:
             cfg.lora_targets = list(cfg.still_lora_targets)
@@ -1899,6 +1961,7 @@ class Trainer(RaceParallelMixin):
         # held-out photos, the look filter; their batches train on the plain loss (load_batch gives them no regions)
         clips = [it for it in items if it.frames > 1]
         items = [it for it in items if it.frames <= 1]
+        self._resume_layout(cfg)
         self._still_layout(cfg, clips)
         self._h3_still_blocks(cfg, clips)
         log.info("Dataset: %d images%s in %s", len({it.image for it in items}),
@@ -2317,6 +2380,7 @@ class Trainer(RaceParallelMixin):
                 sa = sigma.view(-1, 1, 1)
                 audio_in = ((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16)
                 audio_target = a_noise - a_lat
+            audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
             out = self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
                                 edit_batch=any(it.ref is not None for it in batch), audio=audio_in)
             pred_audio = None
@@ -2360,10 +2424,10 @@ class Trainer(RaceParallelMixin):
             per = sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
-            def lora_off_pred():
+            def lora_off_pred():  # (on the audio rows the prediction above saw)
                 lora_mod.set_multiplier(rinj, 0.0)
                 try:
-                    with torch.no_grad():
+                    with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
                         return self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
                                              edit_batch=any(it.ref is not None for it in batch)).float()
                 finally:  # an out-of-memory retry must not train with the LoRA switched off
@@ -3533,7 +3597,8 @@ class Trainer(RaceParallelMixin):
             self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
         n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
-            raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank/targets?")
+            raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank, targets and "
+                             "blocks (lora_targets / lora_blocks)?")
         cached = getattr(self, "_resume_state_cache", None)
         key = state_cache_key(state_dir)
         if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
@@ -4067,7 +4132,9 @@ class Trainer(RaceParallelMixin):
         """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
         if self.pair is None:
             self.arch.check_lora_file(path, cfg=self.cfg)  # (Anima: not a LoRA of the 2.9B's 40 blocks, none on the adapter)
-            return lora_mod.load_lora_weights(injected, path)
+            n = lora_mod.load_lora_weights(injected, path)
+            self._check_resume_cover(injected, path, n)
+            return n
         from . import ckptnames
         from .wan22.pair import split_adapter
 
@@ -4091,6 +4158,26 @@ class Trainer(RaceParallelMixin):
                 raise ValueError(f"resume_from: {file.name} matches none of the {e}-noise expert's LoRA modules")
             loaded += n
         return loaded
+
+    @staticmethod
+    def _check_resume_cover(injected, path, loaded: int) -> None:
+        """resume_from: a file that matches none of the run's LoRA modules is refused (a LoRA of another model, or
+        another network type: the run trained from zero before, saying only "Resumed 0 LoRA modules"); one that
+        covers part of the run's modules, or holds modules the run does not make, is said in the log with how
+        many."""
+        name = Path(str(path)).name
+        if loaded == 0:
+            raise ValueError(f"resume_from: {name} matches none of this run's {len(injected)} LoRA modules (a LoRA "
+                             "for another model, or of another network type?)")
+        live = sum(1 for m in injected.values() if getattr(m, "trainable", True))
+        held = len(lora_mod.file_module_names(path))
+        if held > loaded:
+            log.warning("resume_from: %d of the %d LoRA modules in %s match no layer of this run and are left out "
+                        "(this run's lora_targets / lora_blocks are narrower than the file's)", held - loaded, held,
+                        name)
+        if live > loaded:
+            log.warning("resume_from: %d of this run's %d LoRA modules are not in %s and train from zero (this run's "
+                        "lora_targets / lora_blocks are wider than the file's)", live - loaded, live, name)
 
     # ------------------------------------------------------------ selective checkpointing
 
@@ -5962,13 +6049,15 @@ class Trainer(RaceParallelMixin):
         noisy = ((1 - s) * lat + s * noise.to(rdev, torch.float32)).to(torch.bfloat16)
         t = sigma.to(rdev) * 1000.0
         emb, mask = emb.to(rdev), mask.to(rdev)
+        audio_seed = placeholder_seed(rmodel)  # MiniMax H3: the target's silent audio rows, the prediction's too
         lora_mod.set_multiplier(rinj, 0.0)
         try:
             with torch.no_grad():
                 target = rmodel(noisy, t, emb, mask).float()
         finally:
             lora_mod.set_multiplier(rinj, 1.0)
-        pred = rmodel(noisy, t, emb, mask).float()
+        with same_placeholder_noise(rmodel, audio_seed):
+            pred = rmodel(noisy, t, emb, mask).float()
         arch = getattr(self, "arch", None)
         if arch is not None and arch.weighted_dop:  # SDXL: the facade's velocity error is not the model's own loss
             per = (pred - target).pow(2).mean(dim=tuple(range(1, pred.ndim)))  # without its weight

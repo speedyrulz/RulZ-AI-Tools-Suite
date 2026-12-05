@@ -29,6 +29,7 @@ import torch
 
 from . import race as race_mod
 from .config import AUTOMAGIC, effective_optimizer
+from .h3.model import placeholder_seed, same_placeholder_noise
 from .multigpu import SpeedMeter, job_order, split_batches, step_seconds
 
 log = logging.getLogger("rulztrainer")
@@ -63,6 +64,7 @@ def forward_backward(job):
     target = noise - latents
     noisy_in = noisy.to(torch.bfloat16)
     audio_per = None
+    audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
     if sound is not None:  # noised to the batch's sigmas with its own noise, as the single-copy step does
         a_lat, a_noise = sound[0].to(rdev, torch.float32), sound[1].to(rdev, torch.float32)
         sa = sigma.view(-1, 1, 1)
@@ -91,7 +93,7 @@ def forward_backward(job):
     if regions is not None and cfg.region_weights and cfg.region_prior_weight > 0 and bool(regions.prior.any()):
         lora_mod.set_multiplier(rinj, 0.0)
         try:
-            with torch.no_grad():
+            with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
                 base_pred = rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
         finally:  # an out-of-memory retry must not train with the LoRA switched off
             lora_mod.set_multiplier(rinj, 1.0)
