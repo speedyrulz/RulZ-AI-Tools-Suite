@@ -1,4 +1,4 @@
-"""4.46.0 fixes found by reading AkaneTendo25's musubi-tuner fork (branch minimax-h3) beside this trainer:
+"""4.47.0 fixes found by reading AkaneTendo25's musubi-tuner fork (branch minimax-h3) beside this trainer:
 
 - a resumed run keeps the blocks of the LoRA it continues: a stills-only MiniMax H3 run trains blocks 20-49 by itself,
   which config.yaml (what the out-of-memory restart reads) does not hold, so its training state refused to load and a
@@ -66,7 +66,7 @@ def test_stills_only_h3_run_records_the_blocks_it_picked():
 
 
 def test_resume_state_keeps_the_blocks_the_run_picked():
-    """The out-of-memory restart: config.yaml's empty lora_blocks and a state saved with 20-49. Before 4.46.0 the run
+    """The out-of-memory restart: config.yaml's empty lora_blocks and a state saved with 20-49. Before 4.47.0 the run
     made all 50 blocks and load_state refused (State has 120 LoRA modules but the model has 200)."""
     cfg = TrainConfig(resume_state="state_000400")
     tr = _shell(state_config=TrainConfig(lora_blocks="20-49").to_dict())
@@ -126,7 +126,7 @@ def test_resume_layout_leaves_a_chosen_layout_alone(tmp_path):
 
 def test_stills_resume_without_clips_keeps_the_recorded_targets():
     """still_lora_targets on a run without clips made the feed-forward layers the LoRA; its resume makes them again
-    (before 4.46.0 it kept lora_targets as set, every default group)."""
+    (before 4.47.0 it kept lora_targets as set, every default group)."""
     record = TrainConfig(lora_targets=list(STILL_FFN_TARGETS), lora_blocks="1-3").to_dict()
     cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3", resume_state="state_000400", lora_targets=H3_TARGETS,
                       still_lora_targets=list(STILL_FFN_TARGETS), still_lora_blocks="1-3")
@@ -226,7 +226,7 @@ def test_same_placeholder_noise_replays_a_forward():
 
 
 def test_dop_pass_on_h3_compares_on_the_same_audio_rows():
-    """A LoRA that changes nothing has a DOP loss of exactly 0. Before 4.46.0 the LoRA-off target and the LoRA-on
+    """A LoRA that changes nothing has a DOP loss of exactly 0. Before 4.47.0 the LoRA-off target and the LoRA-on
     prediction drew their own audio noise, so the loss was the audio context's difference."""
     model = _tiny_h3(1)
     names = arch_by_name("minimax_h3").lora_module_names(model, H3_TARGETS, None)
