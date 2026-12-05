@@ -13,7 +13,9 @@ samples shared by assign_by_tokens on the balancer's speeds (balance auto: token
 each card backpropagates its samples' summed loss / N in its own thread, the replica's gradients are ADDED onto the
 primary's, clip / AdamW / schedule run on the primary, and its factors are copied to the replica. The logged loss is
 the sum of both cards' summed losses / N. A card's first pass of a kind (grad / no grad) and a pass with a token-count
-shape that card has not run yet run alone (Triton compiles), the rest run together. `split` (rulzllm.multi.split)
+shape class that card has not run yet run alone (Triton compiles per class: 1, divisible by 16 or neither; with
+kernels that autotune by length, linear attention or an int8 backward: every new exact length), the rest run
+together. `split` (rulzllm.multi.split)
 trains ONE model whose decoder layers are divided over the two cards: the first range on gpus.devices[0] (the primary,
 which also holds the embedding, the final norm, lm_head and the loss; a tied head stays with its embedding there), the
 rest on gpus.devices[1]; the ranges come from gpus.split_plan or from each card's free memory at start (the Fit
@@ -724,6 +726,23 @@ def plan_kept_blocks(cal: dict | None, capacity: int, *, reserve: int = CALIBRAT
                   "predicted_peak_gb": round(predicted_peak(cal, kept) / GiB, 2)}
 
 
+def split_cut_notes(cals: list[dict | None], labels: list[str]) -> list[str | None]:
+    """A split calibration's reason text per card for a card whose measurement was cut short because ANOTHER card
+    ran out in that pass (memory.calibrate_cards' `cut_at`), else None: plan_kept_blocks alone would say this card's
+    own kept layers ran out."""
+    out: list[str | None] = []
+    for p, cal in enumerate(cals):
+        k = (cal or {}).get("cut_at")
+        if k is None:
+            out.append(None)
+            continue
+        who = [f"{labels[q]} ran out of memory with {c['oom_at']} kept" for q, c in enumerate(cals)
+               if q != p and (c or {}).get("oom_at") is not None]  # (each card's own count: candidates cap them)
+        out.append(f"{' and '.join(who) or 'the other card ran out of memory'}; this card's {k}-kept figure was not "
+                   f"measured")
+    return out
+
+
 def accumulate(model, info, samples, device, *, n_step: int | None = None) -> tuple[torch.Tensor, int]:
     """Forward and backward of one optimizer step's samples, gradients accumulating on the LoRA factors.
 
@@ -874,6 +893,7 @@ class Trainer:
         self.assignment: list[int] | None = None  # split: the card position of every decoder layer
         self.split_plan: dict | None = None  # split: fitplan.split_for's figures for the assignment in use
         self.mover_transform: Callable | None = None  # split, tests: DeviceMover's transform (a cloning one)
+        self.fine_shapes: str | None = None  # two copies: why the serial-pass rule keys shapes finely (None: coarse)
         self.balancer = tcopies.Balancer(len(self.cards), cfg.gpus.balance) if self.mode == "two_copies" else None
         self.steps_run = 0  # steps this process ran (its first one is not timed for the balancer)
         self.on_step = on_step
@@ -1064,6 +1084,14 @@ class Trainer:
             self.copies.append(self._guard_oom([k], functools.partial(self._make_replica, k, model)))
         if len(self.copies) > 1:
             self.pool = tcopies.CardPool(self.devices, is_oom=is_oom)
+            self.fine_shapes = tcopies.autotunes_by_length(self.model)
+            if self.fine_shapes:
+                log.info("Serial passes: %s: a card runs alone for its first pass of a kind and on every new sample "
+                         "length (autotuned kernels)", self.fine_shapes)
+            else:
+                log.info("Serial passes: a card runs alone for its first pass of a kind and for each new token-count "
+                         "class (1, divisible by 16 or neither: Triton compiles per class; no kernel here autotunes "
+                         "by length)")
 
     def _make_replica(self, k: int, model) -> ModelCopy:
         """The replica on card `k`: its LoRA (drawn from the CPU generator alone, under fork_rng, so every generator
@@ -1447,8 +1475,11 @@ class Trainer:
         def measure() -> tuple[int, dict]:
             cals = calibrate_cards(self.model, int(cfg.data.max_tokens), self.devices, state=self.mem)
             free_cuda()
+            notes = split_cut_notes(cals, [c.label() for c in self.cards])
             for c in self.cards:
                 plans[c.pos] = plan_kept_blocks(cals[c.pos], self.capacity(c.pos))
+                if notes[c.pos]:  # cut short by the other card: say so (plan_kept_blocks would blame this card)
+                    plans[c.pos][1].update(reason=notes[c.pos], cut_at=cals[c.pos]["cut_at"])
             predicted = {p: k for p, (k, _) in plans.items()}
             measured = {p: min(ck.MEASURED_KEPT, int(f.get("candidates") or 0)) for p, (_, f) in plans.items()}
             if any(predicted[p] > measured[p] for p in predicted):
@@ -1715,7 +1746,7 @@ class Trainer:
             mine = [samples[i] for i in idx]
             if mine:
                 jobs.append(tcopies.CardJob(pos, functools.partial(self._card_pass, pos, mine, n_step),
-                                            tcopies.samples_keys(mine, tile)))
+                                            tcopies.samples_keys(mine, tile, fine=bool(self.fine_shapes))))
         outcomes = self.pool.run("grad", jobs)
         wall = self.pool.last_wall
         self._raise_failed(outcomes)
@@ -1974,7 +2005,7 @@ class Trainer:
         cuda = self.device.type == "cuda"
         params = self.lora.parameters()
         state_bytes = 2 * sum(p.numel() * 4 for p in params)
-        keys = tcopies.samples_keys([sample], int(self.cfg.memory.tile_mlp or 0))
+        keys = tcopies.samples_keys([sample], int(self.cfg.memory.tile_mlp or 0), fine=bool(self.fine_shapes))
         shrinks, warmed = 0, False
         while True:
             ran_out: list[int] = []
@@ -2118,7 +2149,7 @@ class Trainer:
             mine = [held[i] for i in idx]
             if mine:
                 jobs.append(tcopies.CardJob(pos, functools.partial(self._held_out_pass, pos, mine),
-                                            tcopies.samples_keys(mine, tile)))
+                                            tcopies.samples_keys(mine, tile, fine=bool(self.fine_shapes))))
         for c in self.copies:
             c.model.eval()
         try:

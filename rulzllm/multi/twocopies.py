@@ -13,13 +13,19 @@ the step on every card, counted before any forward; each card backpropagates its
 gradients are summed onto the primary's. The primary's gradient is then the one a single card gets for the whole
 step, however the samples were shared. Clip, AdamW and the schedule run on the primary only.
 
-Serial passes (contract section 0): Triton autotunes and JIT-compiles kernels on first use (Liger, the int8 kernels),
-and those are not known to be thread-safe. So a card's pass runs alone (the other card waits) the first time that card
-runs a pass of a kind ("grad": forward + backward; "nograd": held-out loss), and whenever its samples bring a
-token-count shape that card has not run in that kind yet (pass_keys: the power-of-two bucket the int8 autotune keys
-on, and whether the length is divisible by 16, which Triton specializes on, for every row count the kernels see).
-Triton keeps compiled kernels per device, so shapes are remembered per card: a superset of "per process". The rule
-applies to a card's whole share of a step (its job), not to single samples.
+Serial passes (contract section 0): Triton JIT-compiles kernels on first use (Liger, the int8 kernels, fla) and may
+autotune them, and neither is known to be thread-safe. So a card's pass runs alone (the other card waits) the first
+time that card runs a pass of a kind ("grad": forward + backward; "nograd": held-out loss), and whenever its samples
+bring a token-count shape class that card has not run in that kind yet (pass_keys, for every row count the kernels
+see: the sample length, the MLP tiles, the loss head's trained rows). A plain @triton.jit kernel compiles once per
+specialization class of its integer arguments, not per size: whether the value is 1 and whether it is divisible by 16
+(shape_key's coarse class, the default). Kernels that AUTOTUNE by length need the fine key, the exact count: every new
+sample length runs alone once. Their tuning keys are not all power-of-two buckets (flash-linear-attention's L2-norm
+kernels key on ceil(tokens x heads / 65536)), so nothing coarser is safe. They run in linear-attention (Gated DeltaNet)
+layers (fla), and the int8 gradient kernel when int8_backward is not "bf16" (autotunes_by_length tells from the loaded
+model). Triton keeps
+compiled kernels per device, so shapes are remembered per card: a superset of "per process". The rule applies to a
+card's whole share of a step (its job), not to single samples.
 
 Per-card state is kept by position in gpus.devices (0 = the primary), never keyed by torch.device: tests run two
 "cards" that are both the CPU.
@@ -111,32 +117,61 @@ def copy_lora(src, dst) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ serial passes
-def shape_key(m: int) -> tuple[int, bool]:
-    """What a Triton kernel launched over `m` rows is compiled or tuned for: the power-of-two bucket of m (the int8
-    gradient kernel's autotune key, quant.py) and whether m is divisible by 16 (Triton specializes integer arguments
-    on it)."""
+def shape_key(m: int, fine: bool = False) -> tuple:
+    """What a Triton kernel launched over `m` rows is compiled for: the specialization class of an integer argument,
+    (m == 1, m % 16 == 0) (a plain @triton.jit kernel compiles once per class, not per size). `fine`: the exact count,
+    (m,), for kernels that autotune by length: their tuning keys (the int8 gradient kernel's power-of-two M_KEY,
+    flash-linear-attention's ceil(tokens x heads / 65536)) can change inside any coarser bucket."""
     m = int(m)
-    return (1 << (m - 1).bit_length()) if m > 0 else 0, m % 16 == 0
+    if fine:
+        return (m,)
+    return (m == 1, m % 16 == 0)
 
 
-def pass_keys(n_tokens: int, n_trained: int, tile: int = 0) -> frozenset:
+def pass_keys(n_tokens: int, n_trained: int, tile: int = 0, *, fine: bool = False) -> frozenset:
     """The token-count shapes one sample's pass brings: its length (attention and every projection), the MLP's slices
-    with memory.tile_mlp (`tile` tokens and the remainder), and the loss head's rows (the trained tokens)."""
+    with memory.tile_mlp (`tile` tokens and the remainder), and the loss head's rows (the trained tokens); each as
+    shape_key's class (`fine`: the exact count)."""
     n_tokens, tile = int(n_tokens), int(tile or 0)
-    keys = {("tokens", *shape_key(n_tokens)), ("rows", *shape_key(n_trained))}
+    keys = {("tokens", *shape_key(n_tokens, fine)), ("rows", *shape_key(n_trained, fine))}
     if tile > 0 and n_tokens > tile:
-        keys.add(("tokens", *shape_key(tile)))
+        keys.add(("tokens", *shape_key(tile, fine)))
         if n_tokens % tile:
-            keys.add(("tokens", *shape_key(n_tokens % tile)))
+            keys.add(("tokens", *shape_key(n_tokens % tile, fine)))
     return frozenset(keys)
 
 
-def samples_keys(samples, tile: int = 0) -> frozenset:
+def samples_keys(samples, tile: int = 0, *, fine: bool = False) -> frozenset:
     """pass_keys over every sample of a card's share."""
     out: set = set()
     for s in samples:
-        out |= pass_keys(len(s.input_ids), int(s.n_trained), tile)
+        out |= pass_keys(len(s.input_ids), int(s.n_trained), tile, fine=fine)
     return frozenset(out)
+
+
+def autotunes_by_length(model) -> str | None:
+    """Why `model`'s step runs Triton kernels that autotune by token count (the serial-pass rule then keys every
+    exact length), or None (the coarse classes do): linear-attention layers (Qwen3.5 / 3.6 Gated DeltaNet:
+    flash-linear-attention's autotuned kernels), or a quantized Linear with an int8 backward other than "bf16" (the
+    int8 gradient kernel autotunes per bucket)."""
+    if model is None:
+        return None
+    config = getattr(model, "config", None)
+    tc = config.get_text_config() if hasattr(config, "get_text_config") else config
+    linear = "linear_attention" in (getattr(tc, "layer_types", None) or [])
+    int8 = None
+    for m in model.modules():
+        name = type(m).__name__
+        if "GatedDeltaNet" in name or "LinearAttention" in name:
+            linear = True
+        backward = getattr(m, "int8_backward", None)
+        if isinstance(backward, str) and backward != "bf16" and getattr(m, "int8_matmul", True):
+            int8 = backward
+    if linear:
+        return "linear-attention layers"
+    if int8:
+        return f"int8_backward {int8}"
+    return None
 
 
 @dataclass

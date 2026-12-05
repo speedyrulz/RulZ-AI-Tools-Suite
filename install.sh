@@ -73,6 +73,96 @@ if [ "$llama_ok" = 1 ] && "$PY" -m pip install -e llama.cpp/gguf-py; then
 else
     "$PY" -m pip install gguf
 fi
+
+# llama-perplexity: the GGUF logits check runs it. The converter checkout above has no binaries, so it is built (CPU
+# only, a few minutes) from the full source of the same pinned commit, in a temporary folder, and copied to
+# llama.cpp/build/bin, where the exporter looks. Best effort: needs git, cmake and a C++ compiler; any failure only
+# means the logits check cannot run (the message says what to do), never a failed install. Every step is checked by
+# hand, as in fetch_llama.
+PERPLEXITY_DEST=llama.cpp/build/bin
+build_perplexity() {
+    case "$(uname -s 2>/dev/null)" in
+        MINGW*|MSYS*|CYGWIN*)
+            echo 'llama-perplexity is not built under a Windows shell: run install.bat on Windows (LLM Suite has it).'
+            return 0 ;;
+    esac
+    local dest="$PERPLEXITY_DEST/llama-perplexity"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then  # whatever is there stays: never overwritten, never written through
+        if [ -f "$dest" ] && [ -x "$dest" ] && [ ! -L "$dest" ]; then
+            echo "llama-perplexity is already built ($dest)."
+            return 0
+        fi
+        if [ -L "$dest" ] && [ -x "$dest" ]; then
+            echo "$dest is a link to a program: left as it is (the logits check uses it)."
+            return 0
+        fi
+        echo "$dest is there but is not an executable file: left as it is, so llama-perplexity was not built."
+        return 1
+    fi
+    if [ ! -d llama.cpp/.git ]; then
+        echo 'No llama.cpp checkout from this installer here, so llama-perplexity was not built.'
+        return 1
+    fi
+    local tool
+    for tool in git cmake; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "$tool was not found, so llama-perplexity was not built."
+            return 1
+        fi
+    done
+    if [ -z "${CXX:-}" ] && ! command -v c++ >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1 \
+        && ! command -v clang++ >/dev/null 2>&1; then
+        echo 'No C++ compiler (c++, g++ or clang++) was found, so llama-perplexity was not built.'
+        return 1
+    fi
+    local src jobs
+    src="$(mktemp -d)" || return 1
+    PERPLEXITY_SRC="$src"  # (removed by perplexity_cleanup, also when the install is interrupted)
+    jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+    echo "Building llama.cpp's llama-perplexity (CPU, $jobs jobs) for the GGUF logits check; this takes a few minutes."
+    git init -q "$src/llama.cpp" || return 1
+    git -C "$src/llama.cpp" remote add origin "$LLAMA_URL" || return 1
+    git -C "$src/llama.cpp" fetch --depth 1 origin "$LLAMA_SHA" || return 1
+    git -C "$src/llama.cpp" checkout -q FETCH_HEAD || return 1
+    cmake -S "$src/llama.cpp" -B "$src/llama.cpp/build" -DGGML_CUDA=OFF -DLLAMA_CURL=OFF -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release || return 1
+    cmake --build "$src/llama.cpp/build" --target llama-perplexity -j "$jobs" || return 1
+    [ -f "$src/llama.cpp/build/bin/llama-perplexity" ] || return 1
+    mkdir -p "$PERPLEXITY_DEST" || return 1
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        echo "$dest appeared during the build: left as it is, the new llama-perplexity was not copied."
+        return 1
+    fi
+    cp "$src/llama.cpp/build/bin/llama-perplexity" "$dest" || return 1
+    chmod +x "$dest" || return 1
+    echo "Built $dest."
+    return 0
+}
+# The temporary source and build tree (some hundred MB) goes in every case: after the step, and on an exit or an
+# interruption during it (a trap, set only for this step; the traps that were set before are put back afterwards).
+# A removal that fails only prints a note.
+PERPLEXITY_SRC=
+perplexity_cleanup() {
+    if [ -n "$PERPLEXITY_SRC" ] && [ -e "$PERPLEXITY_SRC" ]; then
+        rm -rf "$PERPLEXITY_SRC" 2>/dev/null \
+            || echo "Note: could not remove the temporary folder $PERPLEXITY_SRC; delete it by hand."
+    fi
+    PERPLEXITY_SRC=
+    return 0
+}
+PERPLEXITY_OLD_TRAPS="$(trap -p EXIT INT TERM)"
+trap 'perplexity_cleanup' EXIT
+trap 'perplexity_cleanup; exit 130' INT
+trap 'perplexity_cleanup; exit 143' TERM
+if ! build_perplexity; then
+    echo 'The GGUF logits check needs llama.cpp'"'"'s llama-perplexity, which is not here: GGUF export still works,'
+    echo 'the check reports "llama-perplexity not found". To run it, build llama.cpp (cmake -B build, then'
+    echo 'cmake --build build --target llama-perplexity) and choose that llama.cpp folder on the Settings page'
+    echo '(export.llama_cpp_dir), or run ./install.sh again once git, cmake and a C++ compiler are installed.'
+fi
+perplexity_cleanup
+trap - EXIT INT TERM
+eval "$PERPLEXITY_OLD_TRAPS"
 "$PY" -c "import torch; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available(), '| GPUs:', torch.cuda.device_count())" \
     || fail "torch cannot be imported"
 echo 'Install complete. Run ./run_webui.sh to start.'

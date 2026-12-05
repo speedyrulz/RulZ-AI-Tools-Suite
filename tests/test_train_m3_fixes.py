@@ -343,3 +343,139 @@ def test_no_card_is_timed_in_a_pass_where_one_ran_alone(tmp_path, tiny_model_dir
     assert [t.balancer.timed(k) for k in (0, 1)] == [0, 0]  # card 1 ran after card 0's alone pass: not timed
     t._record_cards(res(False), [], cuda=False)
     assert [t.balancer.timed(k) for k in (0, 1)] == [1, 1]
+
+
+# ------------------------------------------------------------------------------------------------ rental check, item 1
+def test_coarse_shape_classes_keep_passes_together(tmp_path, tiny_model_dir, re_jsonl, monkeypatch):
+    """The rental's 20-step run ran 12 steps one card at a time (a new bucket or remainder almost every step). With
+    the coarse classes a card runs alone only for its first passes and a new class; the fine rule (kernels that
+    autotune by length) runs alone at least as often. Equal shares (balance even), so both runs share the same
+    samples per card."""
+    def alone_steps(fine_reason):
+        monkeypatch.setattr(tcopies, "autotunes_by_length", lambda model: fine_reason)
+        job = tmp_path / ("fine" if fine_reason else "coarse")
+        flags = []
+        res = train.run(two_cfg(job, tiny_model_dir, re_jsonl, gpus={"balance": "even"},
+                                train={"max_steps": 10, "eval_every": 0, "tokens_per_step": BIG}), devices=CPU2,
+                        on_step=lambda t, s: flags.append(any(c.last.get("alone") for c in t.cards)))
+        assert res["state"] == "done"
+        return sum(flags), (job / "train.log").read_text(encoding="utf-8")
+
+    coarse, log = alone_steps(None)
+    assert "Serial passes: a card runs alone for its first pass of a kind and for each new token-count class" in log
+    fine, log = alone_steps("a test reason")
+    assert ("Serial passes: a test reason: a card runs alone for its first pass of a kind and on every new sample "
+            "length (autotuned kernels)") in log
+    assert coarse <= 3 and coarse <= fine, (coarse, fine)
+
+
+# ------------------------------------------------------------------------------------------------ rental check, item 2
+def test_split_calibration_says_which_card_ran_out(tmp_path, tiny_model_dir, re_jsonl, monkeypatch):
+    """Card 1 ran out with three kept in the joint calibration pass, so card 0's three-kept figure was not measured:
+    card 0's reason says so (it used to read as if card 0 itself had run out), card 1's says it ran out. CUDA-only
+    parts faked."""
+    import rulzllm.model.memory as memory
+
+    gib = 1024 ** 3
+    assert train.split_cut_notes([{"cut_at": 3}, {"oom_at": 1}], ["GPU 0", "GPU 1"]) == [
+        "GPU 1 ran out of memory with 1 kept; this card's 3-kept figure was not measured", None]  # (own counts)
+    assert train.split_cut_notes([{"cut_at": 2}, {}], ["a", "b"]) == [
+        "the other card ran out of memory; this card's 2-kept figure was not measured", None]
+    assert train.split_cut_notes([None, {"kept": [1, 3]}], ["a", "b"]) == [None, None]
+
+    cfg = make_cfg(tmp_path / "job", tiny_model_dir, re_jsonl, gpus={"mode": "split", "devices": [0, 1]})
+    t = train.Trainer(cfg, cfg.output_dir, status=train._QuietStatus(), devices=CPU2, dtype=torch.float32,
+                      base={"skipped": "test"})
+    t.prepare_data(train.build_data(cfg, None))
+    t.load_model()
+    cal = {"sample_len": 1024, "kept": [1], "peak_reserved": {1: 4 * gib}, "peak_one": 4 * gib, "per_block": None}
+    # card 1 has one candidate layer, so it ran out at its count 1 in the three-kept pass; card 0 (four candidates)
+    # was cut at 3
+    fake = [{**cal, "n_candidates": 4, "oom_at": None, "cut_at": 3}, {**cal, "n_candidates": 1, "oom_at": 1}]
+    monkeypatch.setattr(memory, "calibrate_cards", lambda *a, **k: [dict(f) for f in fake])
+    monkeypatch.setattr(train.Trainer, "capacity", lambda self, pos=0: 15 * gib)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda *a, **k: None)
+    try:
+        t._calibrate_split()
+        c0, c1 = t.cards[0].calibration, t.cards[1].calibration
+        assert c0["reason"] == "card 1 (cpu) ran out of memory with 1 kept; this card's 3-kept figure was not measured"
+        assert c0["cut_at"] == 3 and c0["kept"] == 1 and c0["layers"] == "0"
+        assert c1["reason"] == "three kept ran out of memory while measuring" and c1["kept"] == 1
+        assert t.gpus_record()["calibration"][0]["reason"].startswith("card 1 (cpu) ran out")  # (trainer_state too)
+    finally:
+        t.release_model()
+
+
+# ------------------------------------------------------------------------------------------------ rental check, item 3
+def test_install_sh_builds_llama_perplexity_best_effort(tmp_path):
+    """install.sh's llama-perplexity step, run on its own in bash under set -eo pipefail with stand-in uname / git /
+    cmake / c++: it builds into llama.cpp/build/bin and removes its temporary tree; a failed build or no checkout only
+    prints what the logits check needs (the install goes on); a second run keeps the binary; anything else already at
+    the destination is left alone; a Windows shell skips the step; an interruption mid-build still removes the
+    temporary tree; the traps set before and the exit status are kept."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    from test_webui_misc import _real_bash
+
+    bash = _real_bash()
+    if not bash:
+        pytest.skip("no bash here")
+    text = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="ascii")
+    block = text[text.index("PERPLEXITY_DEST=llama.cpp/build/bin"):text.index('"$PY" -c "import torch')]
+    assert "-DGGML_CUDA=OFF" in block and "--target llama-perplexity" in block and "d141011c" not in block
+    stubs = (
+        "mkdir -p stubs\n"
+        "printf '#!/bin/sh\\nexit 0\\n' > stubs/git\n"
+        "printf '#!/bin/sh\\nexit 0\\n' > stubs/c++\n"
+        "printf '#!/bin/sh\\necho \"${FAKE_UNAME:-Linux}\"\\n' > stubs/uname\n"
+        "cat > stubs/cmake <<'X'\n#!/bin/sh\nif [ \"$1\" = \"--build\" ]; then\n"
+        "  echo \"$2\" > seen_build_dir.txt\n"
+        "  [ -n \"$STOP_BUILD\" ] && kill -TERM $PPID && exit 0\n"
+        "  [ -n \"$FAIL_BUILD\" ] && exit 1\n  mkdir -p \"$2/bin\"\n"
+        "  printf '#!/bin/sh\\nexit 0\\n' > \"$2/bin/llama-perplexity\"\nfi\nexit 0\nX\n"
+        "chmod +x stubs/*\nexport PATH=\"$PWD/stubs:$PATH\"\n")
+    script = ("set -eo pipefail\nLLAMA_SHA=d141011c25781519123be51019441cd710260cb2\n"
+              "LLAMA_URL=https://github.com/ggml-org/llama.cpp\n" + stubs +
+              "trap 'echo OLDTRAP' EXIT\n" + block +
+              'echo "SRC=$PERPLEXITY_SRC"\necho END\nexit 3\n')
+    (tmp_path / "step.sh").write_text(script, encoding="ascii", newline="\n")
+    dest = tmp_path / "llama.cpp/build/bin/llama-perplexity"
+
+    def run(code: int = 3, **env_extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("FAIL_BUILD", "STOP_BUILD", "FAKE_UNAME")}
+        p = subprocess.run([bash, "step.sh"], cwd=str(tmp_path), capture_output=True, text=True,
+                           env={**env, **env_extra}, timeout=120)
+        assert p.returncode == code, (p.returncode, p.stdout, p.stderr)
+        return p.stdout
+
+    def gone(posix_path: str) -> bool:  # (bash's /tmp is not a Windows path: ask bash)
+        p = subprocess.run([bash, "-c", f'[ -e "{posix_path}" ] && echo LEFT || echo GONE'], capture_output=True,
+                           text=True, timeout=60)
+        return p.stdout.strip() == "GONE"
+
+    out = run()  # no llama.cpp checkout yet
+    assert "No llama.cpp checkout" in out and "needs llama.cpp's llama-perplexity" in out and "END" in out
+    assert out.rstrip().endswith("OLDTRAP")  # the trap set before is back (and ran at exit); exit status kept
+    out = run(FAKE_UNAME="MINGW64_NT-10.0-26200")
+    assert "run install.bat on Windows" in out and "needs llama.cpp" not in out and "END" in out
+    (tmp_path / "llama.cpp" / ".git").mkdir(parents=True)
+    out = run(FAIL_BUILD="1")
+    assert "Building llama.cpp's llama-perplexity" in out and "needs llama.cpp's llama-perplexity" in out
+    assert not dest.exists() and gone((tmp_path / "seen_build_dir.txt").read_text().strip().rsplit("/", 2)[0])
+    out = run(code=143, STOP_BUILD="1")  # interrupted mid-build: the TERM trap removes the temporary tree
+    assert "Building" in out and "END" not in out and not dest.exists()
+    assert gone((tmp_path / "seen_build_dir.txt").read_text().strip().rsplit("/", 2)[0])
+    out = run()
+    assert f"Built {dest.relative_to(tmp_path).as_posix()}." in out and "END" in out
+    assert gone((tmp_path / "seen_build_dir.txt").read_text().strip().rsplit("/", 2)[0])
+    assert "SRC=\n" in out  # (emptied by the cleanup)
+    # (a stand-in binary: bash on Windows counts a file as executable by its #! line)
+    assert dest.read_text().startswith("#!/bin/sh")
+    out = run()
+    assert "already built" in out and "needs llama.cpp" not in out
+    dest.write_text("not a program", encoding="ascii")  # anything else at the destination is left alone
+    out = run()
+    assert "is there but is not an executable file: left as it is" in out and "needs llama.cpp" in out
+    assert dest.read_text() == "not a program" and "Building" not in out
