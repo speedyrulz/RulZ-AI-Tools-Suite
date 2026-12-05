@@ -24,6 +24,9 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
   bf16, with the Qwen3-4B text encoder; its own model entry ([details](#flux2-klein-4b)).
 - **Z-Image** (6.15B, Tongyi-MAI, Apache 2.0, not gated): LoRAs and full fine-tunes for Base and the 8-step Turbo, with
   a training adapter for Turbo; 12 GB cards with block swap ([details](#z-image)).
+- **Anima** (2B anime and illustration model, CircleStone Labs, non-commercial licence, not gated) and the community's
+  **Anima 2.9B**: LoRAs from 8 GB cards, previews on Anima Turbo, saved in kohya's format for ComfyUI; not yet run on
+  the real model ([details](#anima)).
 - **Ideogram 4** (9.3B): LoRAs on one 16 GB card from the fp8 release, plain captions (wrapped into JSON) or
   structured JSON ones, with a character setup taken from community reports; non-commercial license
   ([details](#ideogram-4)).
@@ -82,6 +85,11 @@ reaches the process that uses the GPU. With the fallback off, a run too large fo
 out-of-memory error instead of crawling: lower the memory it needs (`block_swap`, a smaller resolution or rank) and
 start it again. (From Fizgig's notes of 11 November 2026, where people went from 10-15 s a step back to about 2.5; not
 measured here.)
+
+The training log and the Monitor now warn when steps slow down: the cost of a step per latent element, compared
+with the fastest it has been in this run, at 1.6x and at 3x (each said once; a resolution step-up starts a new
+baseline). The message names this spill as the usual cause on Windows. It can also go to your notification channels
+(*A run on this PC is getting slower*, off until you tick it). Off in races. After Fizgig.
 
 **Old NVIDIA drivers.** A CUDA build of PyTorch newer than the driver supports installs without error and then sees
 no GPU. Without an index URL, both installers read the CUDA version the driver supports from `nvidia-smi`
@@ -863,6 +871,7 @@ the file was there):
 | FLUX.2 Klein 9B Base / distilled | BFL's [FLUX.2-klein-base-9b-fp8](https://huggingface.co/black-forest-labs/FLUX.2-klein-base-9b-fp8) and [-9b-fp8](https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8) (gated); bf16 in FLUX.2-klein-base-9B and -9B | fp8 8.9 GB, bf16 16.9 GB (read up to bf16, then quantized for your GPU) | [Comfy-Org/Flux-2-Klein-9B](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B) Qwen3-8B fp8 mixed 8.1 GB, bf16 15.3 GB | `flux2-vae` |
 | FLUX.2 Klein 4B Base / distilled | [Comfy-Org/Flux-2-Klein-4B](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B) (Apache 2.0, not gated) | bf16 7.75 GB (the only format; quantized for your GPU on load) | Qwen3-4B bf16 8.0 GB (its fp4 file is not read) | `flux2-vae` (the 9B's) |
 | Z-Image Base / Turbo | [Comfy-Org/z_image](https://huggingface.co/Comfy-Org/z_image) (`z_image_bf16`) and [Comfy-Org/z_image_turbo](https://huggingface.co/Comfy-Org/z_image_turbo) (`z_image_turbo_bf16`), Apache 2.0, not gated | bf16 12.3 GB (quantized for your GPU on load) | Qwen3-4B bf16 8 GB (`qwen_3_4b`, from Comfy-Org/z_image_turbo) | `ae` (the FLUX.1 VAE, not the FLUX.2 one) |
+| Anima Base (and Turbo for previews) | [circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima) (`split_files/`, CircleStone Labs Non-Commercial License, not gated); Anima 2.9B: [Gazingstars123/Anima-2.9B](https://huggingface.co/Gazingstars123/Anima-2.9B) | bf16 only: Base 3.99 GB (`anima-base-v1.0`), Turbo 3.99 GB (`anima-turbo-v1.2`, previews), 2.9B 5.57 GB (quantized for your GPU on load; fp8 files are refused) | Qwen3 0.6B bf16 1.14 GB (`qwen_3_06b_base`; it runs in fp32) | `qwen_image_vae` (the Krea 2 one) |
 | FLUX 3 Klein Base / distilled | [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy) (BFL's own, gated) | int8_convrot 5.8 GB, nvfp4 5.3 GB, bf16 11.1 GB (files; 5.1 / 4.8 / 9.7 GB loaded) | Qwen3-VL-4B int8_convrot 4.9 GB, bf16 8.9 GB | `flux2-vae` |
 | Ideogram 4 | [Comfy-Org/Ideogram-4](https://huggingface.co/Comfy-Org/Ideogram-4) | int8_convrot 9.6 GB, fp8_scaled 9.3 GB, nvfp4_mixed 5.5 GB (no bf16 release) | Qwen3-VL-8B: int8_convrot 9.4 GB and bf16 17.5 GB from Comfy-Org/Qwen-Image-2.1 (the same model), fp8_scaled 10.6 GB and nvfp4 6.3 GB from Comfy-Org/Ideogram-4 | `flux2-vae` |
 | MiniMax H3 FL2VA / Ref2VA | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | pruned_int8_convrot 21.0 GB, pruned_bf16 40.2 GB, int8_convrot 34.0 GB, bf16 66.3 GB | Qwen3-VL-32B (50 layers) int8_convrot 27.1 GB, nvfp4_awq 15.7 GB, bf16 51.5 GB | `minimax_h3_video_vae_fp16` (5.2 GB) + `minimax_h3_audio_vae_fp32` (0.6 GB) |
@@ -1205,7 +1214,8 @@ and a run cannot disagree. There are two kinds:
   (once, with a message naming it), a choice list loses the values the model refuses (for SDXL the optimizer list has
   no `keel_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
   with the reason. Today these are SDXL's (see [SDXL](#sdxl)) and clip frames above 1 on a model that is not a video
-  model (only MiniMax H3 and PAN 2 are).
+  model (only MiniMax H3 and PAN 2 are), and Anima's: no full fine-tune, no text projection, no quantized text encoder
+  (see [Anima](#anima)), where LoKr, OFT and DoRA are refused too (the LoRA file is kohya's plain layout).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -4319,6 +4329,79 @@ VAE (16 channels; the FLUX.2 VAE, also called `ae.safetensors`, is refused). LoR
 **Not run yet: a training run on real Z-Image weights, a GPU, the real Qwen3-4B encoder, the adapters, and a trained LoRA
 in ComfyUI.** The unit tests (CPU, tiny configs) cover the port against diffusers, the key layouts, the VAE scaling, the
 text encoding, the adapter, the LoRA keys and the form's recommendations.
+
+## Anima
+
+Anima is **CircleStone Labs'** 2B anime and illustration model (made with Comfy Org; a Cosmos-Predict2 DiT
+with an LLM adapter, the Qwen3 0.6B text encoder and the Qwen-Image VAE). Pick **Anima**
+([circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima), not gated) and train on Base: the model card says
+LoRAs should be trained on it. **Anima-2.9B** is the community's expansion of Base to 40 blocks (preview, by
+Gazingstars123, not affiliated with CircleStone Labs): the same family, read from
+[Gazingstars123/Anima-2.9B](https://huggingface.co/Gazingstars123/Anima-2.9B) (its text encoder and VAE are Anima's).
+The model reads danbooru tags or prose; the card's quality prefix is `masterpiece, best quality, score_7, safe,` and its
+negative prompt `worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic
+aberration` (the default negative for Base previews).
+
+**Licence.** Anima is under the CircleStone Labs Non-Commercial License, with NVIDIA's Open Model License beneath it:
+non-commercial use. A LoRA trained on it is a derivative under the same licence (every saved LoRA carries the licence's
+name, link and a notice in its metadata, which the model card dialog starts from), and images made with it may be used
+commercially. The wizard's card and the review say so. Anima 2.9B is a community model under the same licence.
+
+- **Files.** The `files` source takes `anima-base-v1.0.safetensors` (3.99 GB), `qwen_3_06b_base.safetensors` (1.14 GB) and
+  `qwen_image_vae.safetensors` (0.24 GB) from `circlestone-labs/Anima`: about 5.4 GB. The `hf` source reads the same three
+  files from a copy of the repo. Tokenizers (a few MB) come from `circlestone-labs/Anima-Base-v1.0-Diffusers`. The
+  2.9B's single file is 5.57 GB (about 7 GB with the text encoder and VAE). Only bf16 files are read: fp8 Anima files
+  train badly (community reports) and are refused, as is a GGUF.
+- **Previews on Anima Turbo.** The card says to generate on Turbo (`anima-turbo-v1.2.safetensors`, 3.99 GB, 10 steps at CFG
+  1, 8 to 12 per the card). The wizard sets `sample_model_path: circlestone-labs/Anima-Turbo` (downloaded, or the v1.2b
+  as `circlestone-labs/Anima-Turbo-v1.2b`, or a file of yours) and your Base LoRA is copied onto it for samples and
+  probes. Clear it to preview on Base (20 steps at CFG 4.5; Fizgig's number: the card says 30 to 50 steps at CFG 4 to 5).
+- **Why the preview text is cached separately.** The DiT does not read the Qwen3 features: an LLM adapter inside the file
+  turns them (and the caption's T5 token ids) into the context each cross-attention reads. The trainer caches that
+  adapter output, so a text cache is tagged by a fingerprint of the adapter's weights (`..._512_anima_wo_<fingerprint>`).
+  **Anima Turbo's adapter is not Base's**, so the sample and probe prompts are encoded a second time with Turbo's text
+  encoder (a short pass; a log line says so) and every render reads that cache (`Arch.sampling_text_cfg`); the training
+  captions keep Base's. Without a sampling model, or with one that has Base's adapter, nothing is cached twice. The cache
+  length is always 512 rows (`max_token_length` is set to 512 on Anima), and a DiT file that is not on the machine yet
+  gets a tag no fingerprint can equal (`_r<hash>`), so its caches are made again once the file is there.
+- **Anima 2.9B.** 40 blocks, read from the file; the Turbo checkpoint and the Turbo LoRA are 28-block files, so
+  `sample_model_path` set to Turbo with a 2.9B model is refused (*previews render on 2.9B itself*), and the wizard clears
+  it. A LoRA with blocks past the model's (a 2.9B LoRA on 28-block Base, in `resume_from`, `sample_lora` or the LoRA tester)
+  is refused with the block number: load it on 2.9B. A Base LoRA on 2.9B is not detected by its keys (its blocks are a
+  subset); the 12 added blocks sit between Base's, so it would not mean what it did.
+- **LoRA layers.** The default is Fizgig's: q, k, v and output of both the self- and the cross-attention, and the MLP's two
+  layers of every block (10 Linears a block, 280 on Base). `modulation` (the AdaLN layers) and `embed` (patch and timestep
+  embedders, the final layer) are extras and off. **The LLM adapter is never a target**: no group reaches it, a
+  `lora_targets` entry naming it is refused, and a LoRA file with adapter layers is refused (a LoRA there would train and
+  render against different contexts). A trained text projection is not offered (the adapter is the text side).
+- **File format.** LoRAs are saved in kohya's layout, as sd-scripts writes Anima LoRAs:
+  `lora_unet_blocks_0_self_attn_q_proj.lora_down.weight`, `.lora_up.weight` and `.alpha`. ComfyUI maps `lora_unet_blocks_N_...`
+  onto `diffusion_model.blocks.N....`. (`lora.py`'s kohya export and import, written for SDXL, take any module name now; a
+  model opts in with `kohya_plain_names` for sampling LoRAs.)
+- **Defaults** (Fizgig's Anima presets, whose values are the community's, not yet measured by him or here). Character and object: rank 16 with alpha 16, **Muon at 1e-4**,
+  about 50 epochs (1000 to 4000 steps), 1 MP, weight average 0.98. Style: rank 16 with **AdamW8bit at 5e-5**. Fizgig's
+  Anima Style preset uses CAME at 5e-5; no Wizard recipe uses CAME yet, so AdamW8bit stands in for it and the wizard's
+  reason says so. CAME can be picked by hand (`optimizer: came`). Training noise is logit-normal and unshifted (`timestep_sampling: reference`); the sampler's shift
+  of 3 is built in. The card's own rate is a light 2e-5 (Fizgig's Official preset: rank 32, 30 epochs).
+- **Memory.** Fizgig's peaks for a rank-16 LoRA at 1 MP with gradient checkpointing and previews, on its own code (not
+  measured on this port): Base bf16 8.9 GB, int8 7.3 GB, 4-bit 6.6 GB; Anima 2.9B 8.3, 6.0 and 5.0 GB (an L40S run). The
+  plan counts them as the weights on the GPU (bf16 4.4, int8 2.8, 4-bit 2.1 GB) plus the flat 4.5 GB step allowance, which
+  gives Fizgig's three Base figures; for the 2.9B it counts his planning figures (9.4, 7.7 and 6.9 GB: his planner puts the
+  2.9B above Anima, though his measurement was lower), as weights of 4.9, 3.2 and 2.4 GB plus the same allowance. `transformer_quant: auto` picks bf16 from 12 GB, int8 from 8 GB, else nvfp4. Only the blocks'
+  attention and MLP Linears are quantized; the modulation, embedders and adapter stay bf16. The text encoder (0.6B) runs in
+  fp32 and is unloaded after caching.
+- **Not supported.** A full fine-tune (refused: the extraction's kohya export and the generic path have not run on Anima),
+  `train_text_embedder`, LoKr, OFT and DoRA (the file is kohya's plain `lora_down` / `lora_up` layout, as for SDXL), a
+  quantized text encoder (`text_encoder_quant` other than `auto` or `none`), the Turbo-LoRA
+  previews Fizgig has (use the Turbo checkpoint as the sampling model instead). A kohya file also
+  means the LoRA tester runs Anima LoRAs on one device and without seed soups, as for SDXL.
+- **Latents.** The Qwen-Image VAE is read exactly as for Krea 2, so the two families share their latent caches
+  (`_qwenvae`).
+
+**Not run yet: a training run on real Anima or Anima 2.9B weights, a GPU, the real Qwen3 0.6B encoder with the real
+adapters, a render on Turbo, and a trained LoRA in ComfyUI.** The unit tests (CPU, tiny configs and the released files'
+real tensor names and shapes) cover the port against reference values, the loaders' refusals, the adapter fingerprint,
+the two text caches, the LoRA keys and the form's recommendations.
 
 ## FLUX 3 Klein
 

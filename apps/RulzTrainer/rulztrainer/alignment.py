@@ -165,7 +165,8 @@ def model_dim(model: nn.Module) -> int:
     for name in ("proj.q", "attn.to_q", "attention.to_q", "q_proj",  # q_proj: FLUX 3 Klein (BFL's names)
                  "img_attn.proj",  # FLUX.2 Klein: its first blocks are double, qkv is fused
                  "attention.qkv",  # Ideogram 4: fused, in = the width
-                 "attn.qkv_proj"):  # MiniMax H3: fused too
+                 "attn.qkv_proj",  # MiniMax H3: fused too
+                 "self_attn.q_proj"):  # Anima: the self-attention's q (its cross-attention reads the 1024-wide text)
         try:
             return int(block.get_submodule(name).in_features)
         except AttributeError:

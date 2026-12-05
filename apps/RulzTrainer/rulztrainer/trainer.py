@@ -49,6 +49,7 @@ from .idloss import effective_weight as idloss_weight
 from .losses import apply_loss_mask, elementwise_loss
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
+from .slowwatch import SlowWatch, counts_step, message as slow_message
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
 log = logging.getLogger("rulztrainer")
@@ -330,9 +331,24 @@ def _longest_text_path(items, pad_embeds) -> Path:
 
 
 def load_text_embeds(cfg: TrainConfig, prompt: str) -> torch.Tensor:
+    """The cached text features of a prompt a sample, probe or self-training render reads (never a training caption:
+    those are read through the items' own paths): from the cache of the model that renders it (Arch.sampling_text_cfg:
+    Anima Turbo's adapter is not Base's)."""
     from safetensors.torch import load_file
 
-    return load_file(str(text_cache_path(cfg, prompt)))["embeds"]
+    return load_file(str(text_cache_path(get_arch(cfg).sampling_text_cfg(cfg), prompt)))["embeds"]
+
+
+def policy_text_cfg(cfg: TrainConfig) -> TrainConfig:
+    """cfg for a render that runs on the model that trains (the reward stage's policy), not on the sampling model: with no
+    sampling model, load_text_embeds then reads the training model's text cache."""
+    if not cfg.sample_model_path:
+        return cfg
+    import copy
+
+    out = copy.copy(cfg)
+    out.sample_model_path = ""
+    return out
 
 
 def stage_key(stage) -> str:
@@ -1538,6 +1554,13 @@ class Trainer(RaceParallelMixin):
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
             for it in items) or any(
             not text_cache_path(cfg, p).exists() for p in prompts)
+        # a sampling model that reads text another way than the model that trains (Anima Turbo: its LLM adapter is not
+        # Base's) renders from a cache of its own: the same prompts again, encoded by its text encoder
+        sampling_cfg = getattr(self.arch, "sampling_text_cfg", None)  # (every Arch has it; a stand-in may not)
+        scfg = sampling_cfg(cfg) if sampling_cfg is not None else cfg
+        split = scfg is not cfg and text_cache_path(scfg, "") != text_cache_path(cfg, "")
+        if split and (cfg.recache or any(not text_cache_path(scfg, p).exists() for p in prompts)):
+            need_text = True
         ref_jobs = self._setup_reference_images(cfg)  # (MiniMax H3 Ref2VA: sample prompts read with their pictures)
         if ref_jobs and (cfg.recache or any(not path.exists() for _, _, path in ref_jobs)):
             from .h3.reference import ensure_vision_weights
@@ -1593,6 +1616,20 @@ class Trainer(RaceParallelMixin):
             del te, tok
             free_cuda()
             log.info("Text encoder unloaded after caching")
+            if split:
+                self.status.update(stage="loading the sampling model's text encoder")
+                log.info("Samples and probes render on %s, whose text cache is its own (%s, not %s): encoding their "
+                         "%d prompts again with its text encoder", cfg.sample_model_path,
+                         text_cache_path(scfg, "").name.split("_", 1)[-1], text_cache_path(cfg, "").name.split("_", 1)[-1],
+                         len(prompts))
+                te2, tok2 = self.arch.get_text_encoder(scfg, self.model_dir)
+                self.status.update(stage="caching text embeddings (sampling model)")
+                cache_text([], scfg, te2, tok2, extra_prompts=prompts,
+                           progress=lambda i, n: self.status.update(step=i, total=n),
+                           encode_batch_fn=self.arch.encode_prompts)
+                unload_model(te2)
+                del te2, tok2
+                free_cuda()
         self._reference_snapshot = {}  # (the pictures are in the cache files from here on)
 
     def _extra_text_encoders(self, te, tok, items, prompts, devices, load_seconds: float) -> list[tuple]:
@@ -2228,6 +2265,7 @@ class Trainer(RaceParallelMixin):
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
         self.recent_step_times = step_times  # (sweep_split sizes a sweep from them)
+        self.slowwatch = SlowWatch()  # steps getting slower than at their fastest (slowwatch.py)
         self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
@@ -2523,6 +2561,7 @@ class Trainer(RaceParallelMixin):
                     job = (self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1, n_total,
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
+            step_elements = sum(int(getattr(j[2], "numel", lambda: 0)()) for jobs in per_rep for j in jobs)  # latents trained
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -2552,8 +2591,10 @@ class Trainer(RaceParallelMixin):
                                 log.info("Data parallel: compilation settled, replicas now run in parallel "
                                          "(new shapes run uncompiled instead of recompiling)")
                 else:
+                    n_before = compile_count()
                     lists = [work_list(entries[0])]
-                timed = [(r, sec, tok) for r, lst in enumerate(lists) for _, sec, tok in lst]
+                    compiled_now = compile_count() != n_before  # (a compiling step is not the card's speed: slowwatch)
+                timed =[(r, sec, tok) for r, lst in enumerate(lists) for _, sec, tok in lst]
                 results = [res for lst in lists for res, _, _ in lst]
                 accum_loss += sum(r[0] for r in results)
                 step_id += [r[2] for r in results if r[2] is not None]
@@ -2671,6 +2712,7 @@ class Trainer(RaceParallelMixin):
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
             self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
+            self._slow_check(step, step_times[-1], step_elements, counts_step(compute_done, compiled_now))
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
@@ -3487,6 +3529,8 @@ class Trainer(RaceParallelMixin):
         state_dir = Path(path)
         if state_dir.is_file():
             state_dir = state_dir.parent
+        if getattr(self, "arch", None) is not None:  # (Anima: a state of the 2.9B's 40 blocks)
+            self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
         n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank/targets?")
@@ -4022,6 +4066,7 @@ class Trainer(RaceParallelMixin):
     def _load_resume_lora(self, injected, path) -> int:
         """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
         if self.pair is None:
+            self.arch.check_lora_file(path, cfg=self.cfg)  # (Anima: not a LoRA of the 2.9B's 40 blocks, none on the adapter)
             return lora_mod.load_lora_weights(injected, path)
         from . import ckptnames
         from .wan22.pair import split_adapter
@@ -4967,6 +5012,7 @@ class Trainer(RaceParallelMixin):
         for label, path, strength in (("Turbo LoRA", cfg.turbo_lora, cfg.turbo_lora_strength),
                                       ("Sampling LoRA", cfg.sample_lora, cfg.sample_lora_strength)):
             if path and path != "auto":  # auto: resolve_downloads picks the file (or none) before the model loads
+                self.arch.check_lora_file(path, model=model)
                 n = lora_mod.attach_extra_lora(model, path, strength,
                                                rename=getattr(self.arch, "lora_module_name", None),
                                                convert=getattr(self.arch, "extra_lora_converter", None))
@@ -5665,12 +5711,33 @@ class Trainer(RaceParallelMixin):
             return f"{side_to_mp(side):g} MP (stage {self.res_stage + 1}/{len(self.sides)})"
         return describe_sides(self.cfg)
 
+    def _slow_check(self, step: int, seconds: float, elements: int, counts: bool) -> None:
+        """Feed a finished step to the slowdown watch; on a new level, log it and tell the status. Off for races (their
+        configurations differ in speed, and parallel lanes share one lockstep time). Never stops a run."""
+        try:
+            watch = getattr(self, "slowwatch", None)
+            if watch is None or not counts or self.race_parallel or self.race is not None:
+                return
+            level = watch.feed(seconds, elements)
+            if level is None:
+                return
+            text = slow_message(watch.seconds_now, watch.ratio)
+            log.warning(text)
+            self.status.update(slowdown={"level": level, "ratio": round(watch.ratio, 2),
+                                         "seconds": round(watch.seconds_now, 2), "step": step, "message": text})
+        except Exception as e:  # noqa: BLE001
+            log.debug("slowdown watch skipped: %s", e)
+
     def _enter_stage(self, stage: int, step: int, initial: bool = False, carry_reg: bool = True) -> None:
         """Build the batcher for a resolution stage (all resolutions at once unless resolution_step_up). carry_reg:
         the regularisation pictures go on with the pass the queue before this one was in (a rebuild of the same
         run's queue); off for a race configuration's first queue, which the queue before it is not its own."""
         cfg = self.cfg
         self.res_stage = max(0, min(stage, len(self.sides) - 1))
+        if not initial and getattr(self, "slowwatch", None) is not None:
+            self.slowwatch.reset()  # a new resolution is a new baseline: the last stage's warning goes too
+            with contextlib.suppress(Exception):
+                self.status.update(slowdown=None)
         if cfg.resolution_step_up:
             items = items_for_side(self.all_items, self.sides[self.res_stage])
             if not items:
@@ -6488,7 +6555,7 @@ class Trainer(RaceParallelMixin):
         steps_t = cfg.reward_sample_steps or cfg.probe_steps
         dev = norm_device(self.device)
         skip = [cfg.sample_skip_layer] if self.arch.name == "moss_image" and cfg.sample_skip_layer >= 0 else None
-        neg_row = load_text_embeds(cfg, self.negative_prompt())
+        neg_row = load_text_embeds(policy_text_cfg(cfg), self.negative_prompt())  # (the policy is the model that trains)
         out_dir = self.job_dir / "reward"
         out_dir.mkdir(exist_ok=True)
         rng = random.Random(cfg.seed + 7)
@@ -6526,7 +6593,7 @@ class Trainer(RaceParallelMixin):
                 prompt = cfg.reward_prompts[(s - 1) % len(cfg.reward_prompts)]
                 size = cfg.reward_size or cfg.probe_size
                 w, h = probe_body_size(size) if RW.is_full_body(prompt) else (size, size)
-                pos_e, pos_m = self.arch.pad_embeds([load_text_embeds(cfg, prompt)] * group)
+                pos_e, pos_m = self.arch.pad_embeds([load_text_embeds(policy_text_cfg(cfg), prompt)] * group)
                 pos_e, pos_m = pos_e.to(dev), pos_m.to(dev)
                 neg_e = neg_m = None
                 if cfg.probe_cfg != 1.0:
@@ -7077,6 +7144,7 @@ class Trainer(RaceParallelMixin):
         from .lora import LoRALinear
 
         models = [m for m, _, _ in self.replicas] or [model]
+        self.arch.check_lora_file(path, model=model)
         sizes = {id(mod): (len(mod.extras), len(mod.extra_biases)) for m in models for mod in m.modules()
                  if isinstance(mod, LoRALinear)}
         diffs = {id(m): len(m.__dict__.get("_rz_param_diffs", [])) for m in models}  # the file's norm offsets too
@@ -8187,8 +8255,9 @@ class Trainer(RaceParallelMixin):
                 texts += [render_prompt(self, c.prompt, "probe") for c in promptcheck.extra_checks(cfg)]
                 negatives["probe"] = render_negative(self, "probe")
             embeds = {}
+            render_cfg = get_arch(cfg).sampling_text_cfg(cfg)  # (the cache of the model that renders: Anima Turbo's own)
             for t in dict.fromkeys(texts + list(negatives.values())):
-                path = text_cache_path(cfg, t)
+                path = text_cache_path(render_cfg, t)
                 if not path.is_file():
                     raise FileNotFoundError(f"no cached text embeds for {t[:40]!r}")
                 embeds[t] = path

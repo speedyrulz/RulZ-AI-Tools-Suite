@@ -205,6 +205,16 @@ CASES: tuple[Case, ...] = (
               "run passes on the checks every run gets (it trains, saves the LoRA and renders the 8-step sample); "
               "read train.log for the training adapter's 'matched N modules' line and the sample for whether Turbo "
               "still renders at 8 steps with the adapter off."),
+    Case("anima_turbo_previews", "A rank-16 LoRA on Anima Base with the previews rendered on Anima Turbo, the first run of "
+                                 "the Anima family on real weights (the sample prompts cached with Turbo's own LLM adapter, "
+                                 "10 steps at CFG 1)",
+         overrides={"network_type": "lora", "lora_rank": 16, "lora_alpha": 16.0, "dora": False, "finetune": False,
+                    "sample_model_path": "circlestone-labs/Anima-Turbo", "sample_steps": 10, "sample_cfg": 1.0},
+         families=("anima",),
+         note="Needs an Anima Base config (circlestone-labs/Anima, or its three single files). The run passes on the "
+              "checks every run gets (it trains, saves the LoRA and renders the 10-step sample on Turbo). Read train.log "
+              "for the two text caches (a second one for the sample prompts, tagged with Turbo's adapter) and look at "
+              "the sample: a Base LoRA should show on Turbo. Never run on the real model yet."),
     Case("wan22_5b_stills", "Wan 2.2 TI2V-5B short still-image LoRA run",
          overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora"},
          families=("wan22_5b",)),
