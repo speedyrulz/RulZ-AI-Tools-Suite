@@ -379,11 +379,14 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         for f in files:
             if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr") or _cfg_get(f["cfg"], "dora"):
                 raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA and LoKr files "
-                                f"(OFT and DoRA need one device); {f['id']} is not one")
+                                f"(LoHa, GLoRA, OFT and DoRA need one device); {f['id']} is not one")
 
     def file_kind(path: Path) -> str:
-        """"kohya" (lora_unet_ keys), "oft_dora", or "" (comfy / PEFT LoRA or LoKr): from the key names only."""
+        """"kohya" (lora_unet_ keys), "oft_dora", "glora", or "" (comfy / PEFT LoRA, LoKr or LoHa): from the key names
+        only."""
         from safetensors import safe_open
+
+        from . import lycoris_kinds as LY
 
         try:
             with safe_open(str(path), framework="pt") as f:
@@ -392,14 +395,18 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
             return ""
         if any(k.endswith((".oft_blocks", ".dora_scale")) for k in keys):
             return "oft_dora"
+        if "glora" in LY.file_entries(set(keys)).values():
+            return "glora"
         return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
 
     for sp in soups:
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])
             if kind:
-                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {'kohya' if kind == 'kohya' else 'OFT / DoRA'}"
-                                " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr files")
+                what = {"kohya": "kohya", "glora": "GLoRA"}.get(kind, "OFT / DoRA")
+                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {what}"
+                                " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr / "
+                                "LoHa files")
     if len(devices) >= 2:
         for f in files:
             if file_kind(f["lora_path"]) == "kohya":
