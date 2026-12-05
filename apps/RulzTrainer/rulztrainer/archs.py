@@ -173,6 +173,10 @@ class Arch:
         family never trains): raises ValueError. The default accepts every file; `model` is the transformer it is going
         onto when known, else the config's own model is read."""
 
+    def fetch_for_text_cache(self, cfg: TrainConfig) -> None:
+        """Make local whatever text_cache_path reads to name a cache file, so a path taken now is the one the renderer
+        reads once its model has loaded (Anima: the DiT files whose LLM adapter tags the cache). Default: nothing."""
+
     def distilled_sample_model(self, path: str) -> bool:
         """Does sample_model_path name a distilled (few-step, no guidance) model? By name: a turbo model."""
         return "turbo" in (path or "").lower()
@@ -2689,10 +2693,24 @@ class AnimaArch(Arch):
         import copy
 
         out = copy.copy(cfg)
+        if cfg.model_source != "files":  # the text encoder and VAE stay the repo copy's, as for training (a file name
+            out.text_encoder_file = ""   # left over from an earlier files-mode setup is not read there either)
+            out.vae_file = ""
         out.model_source = "files"
         out.transformer_file = str(self._loading.sampling_transformer_file(cfg.sample_model_path, cfg.models_dir)
                                    or cfg.sample_model_path)
         return out
+
+    def fetch_for_text_cache(self, cfg):
+        """Download the DiT files whose LLM adapter tags the text cache when they are not here yet (the model's, and a
+        named sampling model's such as circlestone-labs/Anima-Turbo): before they are, the tag is a stand-in that changes
+        once the renderer has loaded them."""
+        if self._loading.local_transformer_path(cfg) is None and cfg.model_path:
+            self._loading.resolve_for_config(cfg)
+        if cfg.sample_model_path and self._loading.sampling_transformer_file(cfg.sample_model_path, cfg.models_dir) is None:
+            named = self._loading.named_file(cfg.sample_model_path)
+            if named is not None:
+                self._loading._download(named[0], named[1], "the Anima sampling model")
 
     # ---- LoRA files
     def check_lora_file(self, path, model=None, cfg=None):
