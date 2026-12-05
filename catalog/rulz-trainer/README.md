@@ -3579,9 +3579,22 @@ Unmeasured here. Its parts:
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,
-   captioned stranger first: `an Indian man in his 30s on the left, and gweltman on the right, two people side by
-   side, two close-up portraits`. The text encoders are causal, so words before the trigger stay clean of it. They
-   train at `isolation_pair_weight` (2) times the loss and are never flipped (left and right are in the caption).
+   captioned stranger first: `an Indian man in his 30s on the left, and gweltman on the right, a split-screen
+   diptych of two separate close-up portraits`. The text encoders are causal, so words before the trigger stay clean
+   of it. They train at `isolation_pair_weight` (2) times the loss and are never flipped (left and right are in the
+   caption). Prompt two subjects together with their fused trigger words, as before.
+
+   Since this version the pairs follow Fizgig's fix of 24-25 November 2026 (no setting, on for every Isolation run).
+   Fizgig found that LoRAs learned the old pairs as what two people together look like and drew them split down
+   the middle. The new caption ending says the halves are two separate portraits: on Anima (two characters, 80
+   epochs, 42 renders each) the second character kept her own eyes and clothes, where with the old ending she often
+   took the first's. The stranger's background is also left out of the loss: each pair has a loss mask
+   (`pair_NN-mask.png`, beside `pair_NN.png`) that is the stranger's person mask on the stranger's half and all white
+   on the subject's half, so the stranger's own background no longer trains. The mask works with or without
+   `region_weights`, and the pair's weight keeps its meaning (the mask is scaled to mean 1 per picture). The strangers
+   set is pinned to a newer revision that has the 32 masks, so it is downloaded again once (32 small files more).
+   Existing side-by-sides rebuild once at the next start, so a run continued across the update trains on the new
+   pairs from that point.
 5. **What a subject is** (*Kind*, `kind:`). A person gets the fused trigger and the pairs. An animal or thing
    (`rexodog`) gets the fused trigger only. A style keeps its trigger as written and drops it from the trigger-free
    caption, so the look appears only when called.
