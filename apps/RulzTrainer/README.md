@@ -1029,6 +1029,25 @@ The same kernel for the exact `bf16` backward was measured too and not used: it 
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
 
+The fused kernel can also read a transposed copy of the weight (`RULZ_INT8_GRAD_KMAJOR`, `auto` by default). The
+backward sums over the weight's out features, but the stored weight is contiguous along its in features, so the int8
+tensor cores get that operand in the wrong order. RTX 30 and 40 cards (compute capability 8.x) have no 8-bit
+transposing load, so the kernel reads it one byte at a time. Compiled ahead of time for sm_89 (sm_86 is the same),
+one main-loop iteration of the first tile config (128 x 128 x 64) has 67 such byte loads and 455 instructions on the
+stored weight, and 3 and 365 on the copy; on the 128 x 128 x 128 tile, 131 -> 3 and 666 -> 426. OneTrainer measured
+the stored order about 30% slower on an RTX 4070 Ti SUPER and transposes from 1536 tokens. With `auto`, on compute
+capability 8.x and from 1536 rows per call (tokens times batch), each backward call first copies the weight with a
+tiled triton transpose and runs the kernel on the copy. The copy takes in x out bytes (about 100 MB for Krea 2's
+widest layer) and is freed when the call returns. torch's own `.t().contiguous()` was not used: it reads one byte per
+weight row in each warp. The output is bit-identical either way, because int32 sums are exact. This was checked on
+the CPU with triton's interpreter, for every tile config in both orders and for bf16, fp16 and fp32. Hopper and
+Blackwell keep the stored order. `1` copies on any GPU at any token count; `0` never copies. If the copy fails, one
+warning is logged and the stored order is used for the rest of the run; the fused kernel stays on. An out-of-memory
+error is passed on as usual. Not measured on a GPU yet: the 1536 threshold is OneTrainer's Ada figure.
+`scripts/bench_i8_grad.py --skip-int8 --skip-fp4` times both orders per Krea 2 shape and token count, copy included,
+and prints the token count from which the copy pays. The sm_120 (RTX 50) build shows the same byte loads (67 per
+iteration; 237 instructions vs 93 on the copy), so that A/B is worth running on an RTX 5090 too.
+
 ### nvfp4 compute: native FP4 on Blackwell (`nvfp4_matmul`)
 
 nvfp4 layers multiply on the **FP4 tensor cores** of Blackwell GPUs (RTX 50, compute capability 12.x; B200 10.x)

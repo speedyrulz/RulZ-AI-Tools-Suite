@@ -464,6 +464,10 @@ if os.environ.get("RULZ_W8A8_TRITON", "1") != "0":
 USE_TRITON = HAS_TRITON  # flipped off on the first launch failure (see _disable_triton)
 # The fused int8 backward GEMM has its own switch, so a failure there leaves the proven kernels on.
 USE_TRITON_INT8_GRAD = HAS_TRITON and os.environ.get("RULZ_INT8_GRAD_TRITON", "1") != "0"
+# Whether that GEMM reads a k-major copy of the weight (int8_grad_k_major): auto (RTX 30 / 40 at enough tokens), 1, 0.
+INT8_GRAD_KMAJOR = os.environ.get("RULZ_INT8_GRAD_KMAJOR", "auto").strip().lower() or "auto"
+INT8_GRAD_KMAJOR_MIN_M = 1536  # OneTrainer's threshold (Ada); below it the copy's 2*N*K bytes of traffic cost more
+USE_INT8_GRAD_KMAJOR = True  # flipped off on the first failure of the copy or the k-major launch
 
 if HAS_TRITON:
 
@@ -585,12 +589,14 @@ if HAS_TRITON:
         return out
 
     # Keyed on a power-of-two bucket of M (M_KEY), not on M: training sees many token counts and must not re-tune
-    # for each. The kernel itself is correct for any M whatever config is picked.
-    @triton.autotune(configs=_int8_grad_configs(), key=["M_KEY", "N", "K"])
+    # for each. The kernel itself is correct for any M whatever config is picked. sqk tells the two layouts of q apart
+    # (1: the stored [N, K] weight; N: its k-major [K, N] copy), so each layout gets its own pick.
+    @triton.autotune(configs=_int8_grad_configs(), key=["M_KEY", "N", "K", "sqk"])
     @triton.jit
-    def _i8_grad_mm_kernel(g_ptr, q_ptr, gs_ptr, o_ptr, M, N, K, M_KEY, sgm, sqn, som,
+    def _i8_grad_mm_kernel(g_ptr, q_ptr, gs_ptr, o_ptr, M, N, K, M_KEY, sgm, sqn, sqk, som,
                            BM: tl.constexpr, BK: tl.constexpr, BN: tl.constexpr, GROUP_M: tl.constexpr):
-        """o[M, K] = (g8[M, N] @ q[N, K]) (int32 accumulate) * gs[M], stored as o's dtype."""
+        """o[M, K] = (g8[M, N] @ q[N, K]) (int32 accumulate) * gs[M], stored as o's dtype. q is read through its two
+        strides: the stored weight (sqk 1, n-major for the int8 MMA) or its transposed copy (sqn 1, k-major)."""
         pid = tl.program_id(0)
         num_m = tl.cdiv(M, BM)
         num_k = tl.cdiv(K, BK)
@@ -607,7 +613,7 @@ if HAS_TRITON:
         for n0 in range(0, N, BN):
             n = n0 + rn
             g = tl.load(g_ptr + rm[:, None] * sgm + n[None, :], mask=(rm[:, None] < M) & (n[None, :] < N), other=0)
-            q = tl.load(q_ptr + n[:, None].to(tl.int64) * sqn + rk[None, :],
+            q = tl.load(q_ptr + n[:, None].to(tl.int64) * sqn + rk[None, :].to(tl.int64) * sqk,
                         mask=(n[:, None] < N) & (rk[None, :] < K), other=0)
             acc = tl.dot(g, q, acc, out_dtype=tl.int32)
         gs = tl.load(gs_ptr + rm, mask=rm < M, other=0.0)
@@ -616,8 +622,11 @@ if HAS_TRITON:
                  mask=(rm[:, None] < M) & (rk[None, :] < K))
 
     @torch.compiler.disable
-    def _int8_grad_mm_triton(g_i8: torch.Tensor, g_scale: torch.Tensor, qdata: torch.Tensor, dtype) -> torch.Tensor:
-        """(g_i8 [M, N] @ qdata [N, K]) in int32, times g_scale [M, 1], as one kernel; returns [M, K] in `dtype`."""
+    def _int8_grad_mm_triton(g_i8: torch.Tensor, g_scale: torch.Tensor, qdata: torch.Tensor, dtype,
+                             k_major: bool | None = None) -> torch.Tensor:
+        """(g_i8 [M, N] @ qdata [N, K]) in int32, times g_scale [M, 1], as one kernel; returns [M, K] in `dtype`.
+        k_major: read a transposed [K, N] copy of qdata (made per call) instead of qdata itself; None decides by the
+        GPU and M (int8_grad_k_major). Both layouts give the same bytes (the int32 sums are exact)."""
         if g_i8.stride(1) != 1:
             g_i8 = g_i8.contiguous()
         if qdata.stride(1) != 1:
@@ -633,11 +642,55 @@ if HAS_TRITON:
         if gs.numel() != m or gs.dtype != torch.float32:
             raise ValueError(f"g_scale must hold {m} fp32 values, got {tuple(g_scale.shape)} {g_scale.dtype}")
         gs = gs.contiguous()
+        if k_major is None:
+            k_major = int8_grad_k_major(m, g_i8.device)
+        if k_major and n > 0:
+            try:
+                q_t = _transpose_i8_triton(qdata)  # [K, N], freed when this call returns
+                return _int8_grad_mm_launch(g_i8, gs, q_t, out, m, n, k, 1, q_t.stride(0))
+            except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+                raise
+            except Exception as e:  # noqa: BLE001
+                _disable_int8_grad_kmajor(e)  # this call and the rest of the run read the weight as stored
+        return _int8_grad_mm_launch(g_i8, gs, qdata, out, m, n, k, qdata.stride(0), 1)
+
+    def _int8_grad_mm_launch(g_i8, gs, q, out, m, n, k, sqn, sqk) -> torch.Tensor:
         with _on_device(g_i8.device):
             grid = lambda meta: (triton.cdiv(m, meta["BM"]) * triton.cdiv(k, meta["BK"]),)  # noqa: E731
-            _i8_grad_mm_kernel[grid](g_i8, qdata, gs, out, m, n, k, triton.next_power_of_2(m),
-                                     g_i8.stride(0), qdata.stride(0), out.stride(0))
+            _i8_grad_mm_kernel[grid](g_i8, q, gs, out, m, n, k, triton.next_power_of_2(m),
+                                     g_i8.stride(0), sqn, sqk, out.stride(0))
         return out
+
+    # The int8 MMA wants its B operand contiguous along the reduction (k-major). The stored weight is [N, K] with K
+    # contiguous, and the backward reduces over N, so the grad GEMM reads it n-major; GPUs without an 8-bit transposing
+    # ldmatrix (Ampere, Ada) then reorder bytes in the main loop, which OneTrainer measured about 30% slower on an RTX
+    # 4070 Ti SUPER. A tiled copy through shared memory reads and writes whole 32-byte sectors (128-byte source rows,
+    # 64-byte destination rows), where torch's .t().contiguous() reads one byte per row of the source in every warp.
+    _T8_ROWS, _T8_COLS = 64, 128
+
+    @triton.jit
+    def _transpose_i8_kernel(src_ptr, dst_ptr, R, C, s_src, s_dst, BR: tl.constexpr, BC: tl.constexpr):
+        """dst[C, R] = src[R, C]^T for one-byte elements, one BR x BC tile per program."""
+        rr = tl.program_id(0) * BR + tl.arange(0, BR)
+        cc = tl.program_id(1) * BC + tl.arange(0, BC)
+        tile = tl.load(src_ptr + rr[:, None].to(tl.int64) * s_src + cc[None, :],
+                       mask=(rr[:, None] < R) & (cc[None, :] < C))
+        tl.store(dst_ptr + cc[:, None].to(tl.int64) * s_dst + rr[None, :], tl.trans(tile),
+                 mask=(cc[:, None] < C) & (rr[None, :] < R))
+
+    @torch.compiler.disable
+    def _transpose_i8_triton(src: torch.Tensor, rows: int = _T8_ROWS, cols: int = _T8_COLS,
+                             num_warps: int = 4) -> torch.Tensor:
+        """src [R, C] (contiguous along C, any one-byte dtype) -> a new contiguous [C, R] tensor."""
+        if src.stride(1) != 1:
+            src = src.contiguous()
+        r, c = src.shape
+        dst = torch.empty((c, r), dtype=src.dtype, device=src.device)
+        if r and c:
+            with _on_device(src.device):
+                _transpose_i8_kernel[(triton.cdiv(r, rows), triton.cdiv(c, cols))](
+                    src, dst, r, c, src.stride(0), dst.stride(0), BR=rows, BC=cols, num_warps=num_warps)
+        return dst
 
     @triton.jit
     def _rot_quant_act_kernel(x_ptr, h_ptr, q_ptr, s_ptr, M, K, stride_xm, stride_qm,
@@ -953,6 +1006,43 @@ def _disable_int8_grad_triton(exc: Exception) -> None:
         USE_TRITON_INT8_GRAD = False
         log.warning("triton int8 backward kernel failed (%s: %s); int8 backward uses torch._int_mm + rescale",
                     type(exc).__name__, exc)
+
+
+def _disable_int8_grad_kmajor(exc: Exception) -> None:
+    global USE_INT8_GRAD_KMAJOR
+    if USE_INT8_GRAD_KMAJOR:
+        USE_INT8_GRAD_KMAJOR = False
+        log.warning("int8 backward with a k-major weight copy failed (%s: %s); the fused kernel reads the weight as "
+                    "stored for the rest of the run", type(exc).__name__, exc)
+
+
+_CAPABILITY: dict = {}
+
+
+def _cuda_capability(device) -> tuple[int, int] | None:
+    """(major, minor) of a CUDA device, cached; None for anything else (CPU, ROCm)."""
+    device = torch.device(device)
+    if device.type != "cuda" or torch.version.hip is not None:
+        return None
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _CAPABILITY:
+        _CAPABILITY[index] = tuple(torch.cuda.get_device_capability(index))
+    return _CAPABILITY[index]
+
+
+def int8_grad_k_major(m: int, device) -> bool:
+    """Whether the fused int8 backward GEMM of M token rows reads a k-major copy of the weight (RULZ_INT8_GRAD_KMAJOR).
+    auto: on compute capability 8.x (RTX 30 / 40, A100), whose int8 MMA reorders the stored weight's bytes in the main
+    loop, from INT8_GRAD_KMAJOR_MIN_M rows on; Hopper and Blackwell read the weight as stored (not measured either way:
+    scripts/bench_i8_grad.py compares both). 1 always, 0 never."""
+    if not USE_INT8_GRAD_KMAJOR or INT8_GRAD_KMAJOR in ("0", "off", "false", "no"):
+        return False
+    if INT8_GRAD_KMAJOR in ("1", "on", "true", "yes"):
+        return True
+    if m < INT8_GRAD_KMAJOR_MIN_M:
+        return False
+    cap = _cuda_capability(device)
+    return cap is not None and cap[0] == 8
 
 
 def quantize_act_int8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
