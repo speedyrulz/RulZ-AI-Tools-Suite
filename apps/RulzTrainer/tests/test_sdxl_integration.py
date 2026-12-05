@@ -86,7 +86,8 @@ def test_base_hooks_leave_the_other_families_alone():
         assert not a.weighted_dop and a.linear_blocks
         # Wan 2.2 A14B's two experts refuse kept blocks and compile (one block list per expert, not one model)
         assert (a.supports_kept_blocks and a.supports_compile) != a.expert_pair
-        assert not a.reference_exact_curriculum and a.max_text_tokens is None
+        # (Anima's DiT takes 512 text rows, and trainer.py holds max_token_length to that, as SDXL's 77)
+        assert not a.reference_exact_curriculum and a.max_text_tokens == (512 if name == "anima" else None)
         for mode in ("none", "min_snr", "sigma_sqrt"):
             c = TrainConfig(loss_weighting=mode)
             assert torch.equal(a.loss_weight(c, sigma), loss_weight(c, sigma))
@@ -94,6 +95,8 @@ def test_base_hooks_leave_the_other_families_alone():
         if name == "ltx2":  # LTX-2.3 adds the loaded base file's licence text and version (its licence asks for it)
             meta = {k: v for k, v in meta.items() if k not in ("license", "model_version")}
         if name == "ltx25":  # LTX-2.5 names its licence (LTX-2.x Community License Agreement) in every saved LoRA
+            meta = {k: v for k, v in meta.items() if k not in ("license", "license_link", "license_notice")}
+        if name == "anima":  # Anima names its (non-commercial) licence the same way: the model card dialog starts from it
             meta = {k: v for k, v in meta.items() if k not in ("license", "license_link", "license_notice")}
         assert meta == {"modelspec.architecture": a.modelspec}
 

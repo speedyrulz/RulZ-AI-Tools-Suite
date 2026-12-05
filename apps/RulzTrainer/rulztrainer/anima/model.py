@@ -539,6 +539,7 @@ class AnimaTransformer(nn.Module):
         self.gradient_checkpointing = False
         self.is_distilled = False  # Turbo: the loaders set it from the file name (its keys are Base's)
         self.anima_shift = 3.0  # the sampler's flow shift (anima.sampler.SHIFT)
+        self.kohya_plain_names = True  # lora.attach_extra_lora reads kohya's lora_unet_blocks_0_... with no unet. in front
 
         self.x_embedder = PatchEmbed(PATCH, cfg["in_channels"] + 1, dim)  # + the padding-mask channel
         self.pos_embedder = VideoRopePosition3DEmb(

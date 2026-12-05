@@ -25,6 +25,7 @@ which is those same statistics.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import torch
@@ -50,6 +51,15 @@ HF_FILES = {  # cfg field -> the file inside a copy of REPO
     "transformer_file": "split_files/diffusion_models/anima-base-v1.0.safetensors",
     "text_encoder_file": "split_files/text_encoders/qwen_3_06b_base.safetensors",
     "vae_file": "split_files/vae/qwen_image_vae.safetensors",
+}
+# Named model files a path or repo id can stand for (case-insensitive; the DiT of the release, not a folder): the sampling
+# model Anima Turbo, the alternate Turbo v1.2b, Base, and the community 2.9B. load_any_transformer downloads them, and
+# comfy_files resolves a sample_model_path of one of these names to the local file before the run starts.
+NAMED_FILES = {
+    "circlestone-labs/anima": (REPO, "split_files/diffusion_models/anima-base-v1.0.safetensors"),
+    "circlestone-labs/anima-turbo": (REPO, "split_files/diffusion_models/anima-turbo-v1.2.safetensors"),
+    "circlestone-labs/anima-turbo-v1.2b": (REPO, "split_files/diffusion_models/anima-turbo-v1.2b.safetensors"),
+    "gazingstars123/anima-2.9b": ("Gazingstars123/Anima-2.9B", "Anima-2.9B-preview-v1.safetensors"),
 }
 QWEN_PAD = 151643
 T5_EOS = 1
@@ -153,7 +163,9 @@ def _find_dit(folder: Path) -> Path:
     """The DiT file of a folder: a split_files/diffusion_models/ copy of the Anima repo, a diffusion_models/ folder, or a
     folder holding the file."""
     for sub in ("split_files/diffusion_models", "diffusion_models", ""):
-        cands = sorted((folder / sub).glob("anima*.safetensors"))
+        where = folder / sub
+        cands = sorted(c for c in where.iterdir() if c.is_file() and c.name.lower().startswith("anima")
+                       and c.suffix.lower() == ".safetensors") if where.is_dir() else []
         base = [c for c in cands if "base" in c.name.lower()]
         if base or cands:
             return (base or cands)[0]
@@ -169,7 +181,72 @@ def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str
         return load_transformer_file(p, device, quant)
     if p.is_dir():
         return load_transformer_file(_find_dit(p), device, quant)
+    named = named_file(path)
+    if named is not None:
+        return load_transformer_file(_download(named[0], named[1], "the Anima DiT"), device, quant)
     return load_transformer_file(_download(path, HF_FILES["transformer_file"], "the Anima DiT"), device, quant)
+
+
+def named_file(name: str) -> tuple[str, str] | None:
+    """(repo, file) of a named release file (NAMED_FILES: Base, Turbo, Turbo v1.2b, 2.9B) that `name` spells, else None. A
+    local file or folder of the same name is not one."""
+    key = str(name or "").strip().replace("\\", "/").rstrip("/").lower()
+    return NAMED_FILES.get(key)
+
+
+def sampling_transformer_file(sample_model_path: str, models_dir: str = "models") -> Path | None:
+    """The DiT file a sampling model (sample_model_path) is: the file itself, the Anima file in a folder, or a named release
+    file that is already downloaded (nothing is fetched here). None when it is not on this machine."""
+    p = Path(str(sample_model_path)).expanduser()
+    try:
+        if p.is_file():
+            return p
+        if p.is_dir():
+            return _find_dit(p)
+    except (OSError, FileNotFoundError):
+        return None
+    named = named_file(sample_model_path)
+    if named is None:
+        return None
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        found = try_to_load_from_cache(named[0], named[1])
+    except Exception:  # noqa: BLE001
+        return None
+    return Path(found) if isinstance(found, (str, Path)) else None
+
+
+def block_count_of_config(cfg: TrainConfig) -> int:
+    """The training model's block count: its DiT file's header when that file is on this machine, else 28 (40 for a name
+    that says 2.9B)."""
+    path = local_transformer_path(cfg)
+    if path is not None:
+        try:
+            return asf.block_count_of_file(path)
+        except (OSError, ValueError):
+            pass
+    name = str(cfg.transformer_file or cfg.model_path or "").lower()
+    return 40 if re.search(r"2[._-]?9b", name) else M.ANIMA_CONFIG["num_blocks"]
+
+
+_BLOCK_KEY = re.compile(r"(?:^|[._])blocks[._](\d+)(?=[._])")
+
+
+def lora_keys_problem(keys, n_blocks: int) -> str | None:
+    """Why a LoRA file with these tensor names cannot go on an Anima model of `n_blocks` blocks, or None: any layer of the
+    LLM adapter (its output is baked into the cached text, so a LoRA there would do nothing in a render and train against a
+    context that is not the one it is used with), or blocks past the model's (a LoRA trained on Anima 2.9B has 40)."""
+    keys = list(keys)
+    if any("llm_adapter" in k for k in keys):
+        return ("it has layers of the LLM adapter (llm_adapter), which an Anima LoRA never touches: the adapter's output "
+                "is cached with the text, so a LoRA on it cannot work here")
+    top = max((int(m.group(1)) for k in keys for m in [_BLOCK_KEY.search(k)] if m), default=-1)
+    if top >= n_blocks:
+        made = "Anima 2.9B (40 blocks)" if top >= M.ANIMA_CONFIG["num_blocks"] else f"a model with {top + 1} blocks"
+        return (f"it has layers up to block {top}, but this Anima model has {n_blocks} blocks (0-{n_blocks - 1}): "
+                f"trained on {made}; load it on that model, not on this one")
+    return None
 
 
 def _download(repo_id: str, filename: str, label: str) -> Path:
@@ -193,7 +270,13 @@ def resolve_helper_dir(tokenizer_path: str = "", models_dir: str = "models") -> 
                                 f"{HELPER_REPO})")
     from ..downloads import ensure_hf_snapshot
 
-    return Path(ensure_hf_snapshot(HELPER_REPO, "the Anima tokenizers", allow_patterns=HELPER_PATTERNS))
+    snap = Path(ensure_hf_snapshot(HELPER_REPO, "the Anima tokenizers", allow_patterns=HELPER_PATTERNS))
+    if not ((snap / "t5_tokenizer" / "tokenizer.json").is_file() and (snap / "tokenizer").is_dir()):
+        # a snapshot cached by another run of this repo (the Qwen tokenizer alone, say): fetch the rest, a few MB
+        from huggingface_hub import snapshot_download
+
+        snap = Path(snapshot_download(HELPER_REPO, allow_patterns=HELPER_PATTERNS))
+    return snap
 
 
 def load_t5_tokenizer(helper_dir: Path):
@@ -362,15 +445,26 @@ def encode_prompt(text_encoder, tokenizer, prompt: str, max_length: int = MAX_TO
 
 def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
     """A local folder holding the repo's split_files/ layout for a repo id or path; downloads the three files the trainer
-    reads (about 5.7 GB) when it is a repo id."""
+    reads (about 5.7 GB) when it is a repo id. The community's Anima 2.9B (Gazingstars123/Anima-2.9B) holds only its DiT: it
+    goes into the same layout beside Anima's own text encoder and VAE (about 7.0 GB in all)."""
     p = Path(model_path).expanduser()
     if p.is_dir():
         return p.resolve()
     local = Path(models_dir) / model_path.replace("/", "__")
+    named = named_file(model_path)
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    if named is not None and named[0] != REPO:  # (2.9B: its DiT from its repo, the rest from Anima's)
+        wanted = [(named[0], named[1], local / "split_files" / "diffusion_models"),
+                  (REPO, HF_FILES["text_encoder_file"], local), (REPO, HF_FILES["vae_file"], local)]
+        if all((dest / (Path(f).name if dest.name == "diffusion_models" else f)).is_file() for _, f, dest in wanted):
+            return local.resolve()
+        log.info("Downloading %s to %s (the DiT, and Anima's text encoder and VAE)...", model_path, local)
+        for repo, filename, dest in wanted:
+            hf_hub_download(repo, filename, local_dir=str(dest))
+        return local.resolve()
     if all((local / rel).is_file() for rel in HF_FILES.values()):
         return local.resolve()
-    from huggingface_hub import snapshot_download
-
     log.info("Downloading %s to %s (the DiT, text encoder and VAE, about 5.7 GB)...", model_path, local)
     snapshot_download(model_path, local_dir=str(local), allow_patterns=list(HF_FILES.values()))
     return local.resolve()
@@ -385,6 +479,11 @@ def _file_for(cfg: TrainConfig, model_dir: Path | None, field: str, what: str) -
         raise ValueError(f"No {what} file is set and no Hugging Face model to take it from: set the file (model "
                          f"source 'files') or the {REPO} repo id / a folder with its split_files/")
     path = Path(model_dir) / HF_FILES[field]
+    if field == "transformer_file" and not path.is_file():  # (a folder with another DiT in it: the 2.9B's file)
+        try:
+            return _find_dit(Path(model_dir))
+        except FileNotFoundError:
+            pass
     if not path.is_file():
         raise FileNotFoundError(f"{path} does not exist: {model_dir} has no {HF_FILES[field]}")
     return path
@@ -421,3 +520,41 @@ def get_text_encoder(cfg: TrainConfig, model_dir: Path | None):
                                 _file_for(cfg, model_dir, "transformer_file", "diffusion model"),
                                 cfg.text_encoder_device, cfg.text_encoder_quant, cfg.tokenizer_path, cfg.models_dir)
     return te, te.t5_tokenizer
+
+
+# ---------------------------------------------------------------- the text cache's tag
+
+
+def local_transformer_path(cfg: TrainConfig) -> Path | None:
+    """The DiT file the config reads, if it is on this machine now (nothing is downloaded): the config's own file in
+    files mode, else the one in a local copy of the repo (a folder, or models/<repo>/ as resolve_model_dir lays it out).
+    None when there is none."""
+    if cfg.model_source == "files" and cfg.transformer_file:
+        p = Path(cfg.transformer_file).expanduser()
+        return p if p.is_file() else None
+    if not cfg.model_path:
+        return None
+    p = Path(cfg.model_path).expanduser()
+    for root in (p, Path(cfg.models_dir) / cfg.model_path.replace("/", "__")):
+        if root.is_dir():
+            try:
+                return _find_dit(root)
+            except FileNotFoundError:
+                pass
+    return None
+
+
+def text_cache_tag(cfg: TrainConfig) -> str:
+    """The text cache's tag for this config: `_` + the fingerprint of the LLM adapter in the config's DiT file (the cache
+    holds the adapter's output, so another adapter's rows must not be read: Anima Turbo's differs from Base's). A DiT
+    file that is not on this machine yet (a repo id that is downloaded at the start) or not readable gets `_r` + a hash
+    of the model path, a tag no fingerprint can equal; its caches are encoded again once the file is there."""
+    path = local_transformer_path(cfg)
+    if path is not None:
+        try:
+            return "_" + asf.adapter_fingerprint(path)
+        except (OSError, ValueError):
+            pass
+    import hashlib
+
+    return "_r" + hashlib.sha256(str(cfg.transformer_file or cfg.model_path or "").encode("utf-8")).hexdigest()[:11]

@@ -1015,14 +1015,12 @@ def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt
         if not getattr(m, "trainable", True):
             continue  # a race's switched-off layer (empty tensors)
         if fmt == "kohya":
-            if not name.startswith("unet."):
-                raise ValueError(f"Kohya SDXL export requires a unet. module name: {name}")
             if (m.kind != "lora" or set(m.adapter_params()) != {"lora_down", "lora_up"}
                     or getattr(m, "dora", False)):
-                raise ValueError(f"Kohya SDXL export supports only plain LoRA tensors: {name}")
+                raise ValueError(f"Kohya export supports only plain LoRA tensors: {name}")
             if (getattr(m, "scale", m.alpha / m.rank) != m.alpha / m.rank
                     or getattr(m, "multiplier", 1.0) != 1.0):
-                raise ValueError(f"Kohya SDXL export requires alpha/rank scaling and multiplier 1: {name}")
+                raise ValueError(f"Kohya export requires alpha/rank scaling and multiplier 1: {name}")
             key = "lora_unet_" + name.removeprefix("unet.").replace(".", "_")
             if f"{key}.alpha" in out:
                 raise ValueError(f"Ambiguous kohya module name: {name}")
@@ -1188,13 +1186,12 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
     kohya = any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
                 for k in state)
     kohya_names = {}
-    if kohya:
+    if kohya:  # (SDXL: the unet. layers; Anima and the like: the module names themselves, lora_unet_blocks_0_...)
         for name in injected:
-            if name.startswith("unet."):
-                key = "lora_unet_" + name.removeprefix("unet.").replace(".", "_")
-                if key in kohya_names:
-                    raise ValueError(f"Ambiguous kohya module names: {kohya_names[key]} and {name}")
-                kohya_names[key] = name
+            key = "lora_unet_" + name.removeprefix("unet.").replace(".", "_")
+            if key in kohya_names:
+                raise ValueError(f"Ambiguous kohya module names: {kohya_names[key]} and {name}")
+            kohya_names[key] = name
     peft = any(k.endswith(".lora_A.weight") for k in state)
     peft_meta = read_peft_metadata(path) if peft else {}
     folded = read_folded_alpha(path) if peft else None  # a folded file: lora_B carries alpha / rank
@@ -1245,8 +1242,7 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
                 (p + name for p in (PEFT_PREFIX, COMFY_PREFIX) if f"{p}{name}.lora_A.weight" in state), PEFT_PREFIX + name)
             down, up = state.get(f"{key}.lora_A.weight"), state.get(f"{key}.lora_B.weight")
         else:
-            key = ("lora_unet_" + name.removeprefix("unet.").replace(".", "_")
-                   if kohya and name.startswith("unet.") else COMFY_PREFIX + name)
+            key = ("lora_unet_" + name.removeprefix("unet.").replace(".", "_") if kohya else COMFY_PREFIX + name)
             down, up = state.get(f"{key}.lora_down.weight"), state.get(f"{key}.lora_up.weight")
         if down is None or up is None:
             continue
@@ -1367,8 +1363,11 @@ def _kohya_name_map(model: nn.Module) -> dict[str, str]:
     share is an error."""
     wrapped = {n for n, m in model.named_modules() if isinstance(m, LoRALinear)}
     out: dict[str, str] = {}
+    unet = any(n.startswith("unet.") for n, _ in model.named_modules())  # SDXL's facade; the others have no unet.
+    if not unet and not getattr(model, "kohya_plain_names", False):
+        return out  # (Anima sets kohya_plain_names: its layers are lora_unet_blocks_0_..., no unet. in front)
     for name, m in model.named_modules():
-        if not name.startswith("unet.") or not (isinstance(m, (nn.Conv2d, LoRALinear)) or _is_linear_like(m)):
+        if (unet and not name.startswith("unet.")) or not name or not (isinstance(m, (nn.Conv2d, LoRALinear)) or _is_linear_like(m)):
             continue
         parts = name.split(".")
         if any(".".join(parts[:i]) in wrapped for i in range(1, len(parts))):  # a wrapper's own inner layers

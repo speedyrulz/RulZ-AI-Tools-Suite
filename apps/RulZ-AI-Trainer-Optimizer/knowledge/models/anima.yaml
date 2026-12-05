@@ -1,0 +1,141 @@
+# Anima (CircleStone Labs): unmeasured character LoRA starting recipe, from Fizgig's Anima family and the model card.
+id: anima
+name: Anima
+kind: image
+updated: 2026-12-05
+summary: >-
+  Anima is CircleStone Labs' 2 billion parameter anime and illustration model (Cosmos-Predict2 DiT with an LLM
+  adapter, Qwen3 0.6B text features, Qwen-Image VAE). Train a LoRA on Anima Base (the model card says so); previews
+  render on Anima Turbo (10 steps, no guidance), where the card says to generate. The community's Anima 2.9B (40
+  blocks) is the same family with its own model path and previews on itself. The LLM adapter is never trained. The
+  licence is non-commercial. Every setting below is taken from Fizgig's Anima presets and the model card and has not
+  been measured in RulZ AI Trainer: nothing has been run on real Anima weights or a GPU here.
+model_preset: Anima
+model_path: circlestone-labs/Anima
+variants:
+  - id: base
+    label: Anima Base, previews on Anima Turbo (the model card's advice for generating)
+    model_path: circlestone-labs/Anima
+    base: {}
+  - id: base_previews
+    label: Anima Base, previews on Base itself (20 steps at CFG 4.5, slower)
+    model_path: circlestone-labs/Anima
+    base:
+      sample_model_path: {value: "", why: "Previews render on the Base that trains; unmeasured here.", confidence: GUESS, sources: [hf_anima_2026_12]}
+      sample_steps: {value: 20, why: "The community finds 16-20 steps enough at CFG 4.5 on Base (the card says 30-50); unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12, hf_anima_2026_12]}
+      sample_cfg: {value: 4.5, why: "Fizgig's Base CFG; the card says 4-5 with its negative prompt; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12, hf_anima_2026_12]}
+      probe_steps: {value: 20, why: "Match Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+      probe_cfg: {value: 4.5, why: "Match Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  - id: anima_29b
+    label: Anima 2.9B (community, 40 blocks; previews on itself, there is no 2.9B Turbo)
+    model_path: Gazingstars123/Anima-2.9B
+    base:
+      sample_model_path: {value: "", why: "Anima Turbo is a 28-block file and cannot carry a 40-block LoRA, so previews render on 2.9B itself.", confidence: DOC, sources: [fizgig_anima_2026_12]}
+      sample_steps: {value: 20, why: "Base-style previews; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+      sample_cfg: {value: 4.5, why: "Base-style previews with a negative prompt; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+      probe_steps: {value: 20, why: "Match the 2.9B previews; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+      probe_cfg: {value: 4.5, why: "Match the 2.9B previews; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+facts:
+  - text: "Anima is a 2 billion parameter text-to-image model by CircleStone Labs with Comfy Org, built on NVIDIA's Cosmos-Predict2 2B. It is trained on Danbooru-style tags, natural language captions and mixes of both, for anime and non-photorealistic art; it does not do realism well. Works from 512^2 to 1536^2 pixels. Versions: Base (train LoRAs on this), Aesthetic, and Turbo (CFG 1, 8 to 12 steps)."
+    confidence: DOC
+    sources: [hf_anima_2026_12]
+  - text: "Licence: CircleStone Labs Non-Commercial License, with NVIDIA's Open Model License beneath it. A LoRA trained on Anima is a derivative under the same licence; images generated with it may be used commercially (Fizgig's note on the licence). The model files are not gated."
+    confidence: DOC
+    sources: [hf_anima_2026_12, fizgig_anima_2026_12]
+  - text: "The DiT's text context comes from an LLM adapter that turns Qwen3 0.6B's last hidden states plus the caption's T5 token ids into one 1024-wide row per T5 token. The adapter is never trained (the card and the community: it degrades easily). RulZ AI Trainer caches the adapter's output, so its text cache is tagged by the adapter's weights, and Anima Turbo's adapter differs from Base's: the previews' prompts are cached again with Turbo's."
+    confidence: REP
+    sources: [fizgig_anima_2026_12, hf_anima_2026_12]
+  - text: "Training: rectified flow with logit-normal timesteps (unshifted) and an unweighted MSE loss (diffusion-pipe, sd-scripts, Fizgig); sampling uses a static shift of 3. noise_offset washes colours out and fp8 base files train badly (community reports), so the trainer reads the bf16 file and refuses fp8."
+    confidence: REP
+    sources: [fizgig_anima_2026_12]
+  - text: "Fizgig's presets: Character rank 16, Muon at 1e-4, 50 epochs; Style rank 16 at 5e-5 on CAME (not offered in this recipe); Official rank 32 at 2e-5, 30 epochs; all with EMA 0.98 at 1 MP. The community's character values are rank 8 to 16 at 1e-4 (sd-scripts guides, Hugging Face discussions), styles at 5e-5; the model card's own light-touch rate is 2e-5."
+    confidence: DISP
+    sources: [fizgig_anima_2026_12, hf_anima_2026_12]
+  - text: "Memory, Fizgig's measurements on its own code (rank 16 LoRA, 1 MP, gradient checkpointing, preview included): peak 8.9 GB in bf16, 7.3 GB in int8, 6.6 GB in 4-bit (training alone: 5.7, 4.0, 3.5 GB). Anima 2.9B: 8.3, 6.0, 5.0 GB on an L40S. Not measured on RulZ AI Trainer's port."
+    confidence: REP
+    sources: [fizgig_anima_2026_12]
+  - text: "Prompting: the card's recommended positive prefix is \"masterpiece, best quality, score_7, safe, \" and its recommended negative is \"worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration\"; tags are lowercase with spaces, and score tags are the only ones with underscores."
+    confidence: DOC
+    sources: [hf_anima_2026_12]
+  - text: "ComfyUI files: circlestone-labs/Anima has split_files/diffusion_models/anima-base-v1.0.safetensors, anima-turbo-v1.2.safetensors (and v1.2b), split_files/text_encoders/qwen_3_06b_base.safetensors and split_files/vae/qwen_image_vae.safetensors (the Qwen-Image VAE Krea 2 uses). Anima 2.9B (Gazingstars123/Anima-2.9B, Anima-2.9B-preview-v1.safetensors, 40 blocks) is a community expansion of Base, not affiliated with CircleStone Labs; a LoRA trained on it loads on 2.9B, not on Base."
+    confidence: DOC
+    sources: [hf_anima_2026_12, fizgig_anima_2026_12]
+base:
+  network_type: {value: lora, why: "A plain LoRA is the starting point of Fizgig's Anima presets; no other adapter type has been tried here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  lora_rank: {value: 16, why: "Fizgig's Anima Character and Style presets; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  lora_alpha: {value: 16.0, why: "Alpha equal to rank keeps the adapter's scale at 1; Fizgig's NETWORK_ALPHA equals the rank. Unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  optimizer: {value: muon, why: "Fizgig's Anima Character preset; the trainer's Muon takes AdamW's learning rates as they are. Unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  learning_rate: {value: 1.0e-4, why: "Fizgig's Anima Character rate; community character values are 1e-4 at rank 8 to 16. The card's light-touch 2e-5 is slower. Unmeasured here, lower it if samples look burnt.", confidence: GUESS, sources: [fizgig_anima_2026_12, hf_anima_2026_12]}
+  lr_scheduler: {value: constant, why: "A constant rate, as Fizgig's presets; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  timestep_sampling: {value: reference, why: "Logit-normal draws, unshifted, as diffusion-pipe, sd-scripts and Fizgig train Anima. timestep_shift stays 1. Unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  batch_size: {value: 1, why: "A conservative memory starting point; unmeasured here.", confidence: GUESS, sources: []}
+  resolutions: {value: [1.0], why: "Fizgig's Anima presets train at 1 MP, about the model's best size (the card: 512^2 to 1536^2); unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12, hf_anima_2026_12]}
+  caption_dropout: {value: 0.05, why: "The trainer's default; unmeasured on Anima.", confidence: GUESS, sources: []}
+  isolation: {value: false, why: "Start without isolation; its benefit on Anima is unmeasured here.", confidence: GUESS, sources: []}
+  turbo_lora: {value: "", why: "No sampling-speed LoRA is used: Anima Turbo is its own checkpoint, set as the sampling model.", confidence: GUESS, sources: [hf_anima_2026_12]}
+  training_adapter: {value: "", why: "Anima has no training adapter; the LLM adapter inside the model is never trained.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  sample_model_path: {value: "circlestone-labs/Anima-Turbo", why: "Previews render on Anima Turbo (downloaded), where the card says to generate and where Fizgig previews by default; the Base LoRA is copied onto it. Unmeasured here.", confidence: GUESS, sources: [hf_anima_2026_12, fizgig_anima_2026_12]}
+  sample_steps: {value: 10, why: "Anima Turbo is made for 8 to 12 steps (the card); unmeasured here.", confidence: GUESS, sources: [hf_anima_2026_12, fizgig_anima_2026_12]}
+  sample_cfg: {value: 1.0, why: "Turbo samples at CFG 1 (the card); unmeasured here.", confidence: GUESS, sources: [hf_anima_2026_12]}
+  probe_steps: {value: 10, why: "Match the Turbo previews; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  probe_cfg: {value: 1.0, why: "Match the Turbo previews; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+  probe_seeds: {value: 4, why: "Several seeds help compare checkpoints; unmeasured here.", confidence: GUESS, sources: []}
+steps:
+  epochs: 50
+  min: 1000
+  max: 4000
+  round_to: 50
+  why: "Fizgig's Anima Character preset runs 50 epochs (his character guides aim for 1000 to 1500 steps on 20 to 30 images); the range keeps tiny and large sets sensible. Crop augmentation and the minimum can raise the number of passes. Unmeasured here."
+  confidence: GUESS
+  sources: [fizgig_anima_2026_12]
+adjust:
+  - id: tiny_dataset
+    when: {images_max: 14}
+    set:
+      lora_rank: {value: 8, why: "A smaller adapter may overfit less on a very small set; the community's character rank is 8 to 16. Unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
+      lora_alpha: {value: 8.0, why: "Alpha equal to rank.", confidence: GUESS, sources: []}
+    note: "A small dataset and the minimum step count can mean many passes; inspect early checkpoints."
+  - id: goal_quick
+    when: {goal: quick}
+    set:
+      resolutions: {value: [0.5], why: "Half the pixels of 1 MP, so a smaller step; the card allows 512^2 and up. Unmeasured here.", confidence: GUESS, sources: [hf_anima_2026_12]}
+  - id: no_captions
+    when: {has_captions: false}
+    set:
+      caption_dropout: {value: 0.0, why: "There are few caption files to drop.", confidence: GUESS, sources: []}
+    note: "Anima reads danbooru tags or prose; write captions of the scene and what changes (the card's prefix is: masterpiece, best quality, score_7, safe,)."
+evaluate:
+  strength: "Start at 1.0; compare the same strength across checkpoints."
+  sampler: "Previews on Turbo take 10 steps at CFG 1; on Base 20 steps at CFG 4.5 with the card's negative prompt (worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration)."
+  steps: "Turbo: 10 (the card: 8 to 12). Base: 20 as an unmeasured starting point (the card: 30 to 50)."
+  cfg: "Turbo: 1. Base: 4.5 (the card: 4 to 5)."
+  notes:
+    - "A LoRA trained on Base also works on Aesthetic and Turbo (Fizgig); one trained on Anima 2.9B is for 2.9B and its merges."
+    - "Test a new prompt, a full-body shot and another character."
+flaws:
+  - symptom: out_of_memory
+    causes: ["Weights plus activations exceed the card; Fizgig's peaks (bf16 8.9 GB, int8 7.3 GB, 4-bit 6.6 GB at 1 MP, rank 16) are not measured on this port."]
+    fixes:
+      - set: {resolutions: {value: [0.5]}}
+        why: "Smaller buckets cut activation memory; the effect on Anima has not been measured here."
+        confidence: GUESS
+        sources: [fizgig_anima_2026_12]
+open_questions:
+  - "Which rank, learning rate, step budget and optimizer work best for Anima character and style LoRAs in RulZ AI Trainer? None has been measured here (Fizgig's Style preset uses CAME, which is not offered in this recipe)."
+  - "Does a Base LoRA preview the same on Turbo as on Base, and does Turbo's different LLM adapter matter for likeness?"
+  - "Actual training VRAM and speed on real weights, the file names of the downloads, and the LoRA keys in ComfyUI are unchecked here."
+sources:
+  hf_anima_2026_12:
+    kind: official
+    where: "Hugging Face: circlestone-labs/Anima (model card, licence, file list)"
+    date: "2026-12"
+    people: null
+    url: https://huggingface.co/circlestone-labs/Anima
+    note: "2B model; train LoRAs on Base; Turbo at CFG 1 and 8 to 12 steps; 30 to 50 steps and CFG 4 to 5 on Base; prompt prefix and negative; CircleStone Labs Non-Commercial License."
+  fizgig_anima_2026_12:
+    kind: community
+    where: "Fizgig (shootthesound/Fizgig) Anima and Anima 2.9B families: presets, memory figures, previews on Turbo, the LLM adapter"
+    date: "2026-12"
+    people: 1
+    url: https://github.com/shootthesound/Fizgig
+    note: "Character rank 16, Muon 1e-4, 50 epochs; Style 5e-5 on CAME; peaks bf16 8.9 / int8 7.3 / 4-bit 6.6 GB (2.9B: 8.3 / 6.0 / 5.0 GB); the adapter is never trained; fp8 bases train badly."
