@@ -68,6 +68,17 @@ def band_loss(pred: torch.Tensor, target: torch.Tensor, latents: torch.Tensor, n
     return filtered.pow(2)
 
 
+def apply_loss_mask(sq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """sq weighted by a loss mask [B, 1, h, w] (0..1; at a different grid it is averaged to sq's), each sample then
+    divided by its mask's mean so the weights keep mean 1 (a sample whose mask is all ones is unchanged; an all-black
+    mask gives 0). LoRA Isolation's side-by-side pictures: the stranger's own background stays out of the loss."""
+    mask = mask.to(device=sq.device, dtype=sq.dtype)
+    if mask.shape[-2:] != sq.shape[-2:]:
+        mask = torch.nn.functional.adaptive_avg_pool2d(mask, sq.shape[-2:])
+    mask = mask / mask.mean(dim=(1, 2, 3), keepdim=True).clamp_min(1e-6)
+    return sq * mask.reshape(mask.shape[0], 1, *([1] * (sq.ndim - 4)), *mask.shape[-2:])
+
+
 def elementwise_loss(loss_type: str, pred: torch.Tensor, target: torch.Tensor, latents: torch.Tensor,
                      noise: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
     """The training loss per latent element for loss_type ("mse" or "band")."""
