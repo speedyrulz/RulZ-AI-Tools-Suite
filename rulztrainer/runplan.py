@@ -197,7 +197,9 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
 #   keel / keel_fb / keel3 / keel3_fb with keel_lookahead: plus an fp32 anchor copy of the weights                             +4
 #   hull       fp32 momentum "m" per element (per-channel "v" left out)                                     4
 #   muon / normuon: fp32 momentum buffer (normuon's per-row second moment left out)                         4
-OPTIMIZER_STATE_BYTES = {"adamw": 8.0, "adamw8bit": 2.0, "adafactor": 0.0, "hull": 4.0, "muon": 4.0, "normuon": 4.0}
+#   came       fp32 first moment per element (the factored row / column statistics, a vanishing share, left out) 4
+OPTIMIZER_STATE_BYTES = {"adamw": 8.0, "adamw8bit": 2.0, "adafactor": 0.0, "hull": 4.0, "muon": 4.0, "normuon": 4.0,
+                         "came": 4.0}
 _AUTOMAGIC = ("automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb")
 WEIGHT_BYTES, GRAD_BYTES, EMA_BYTES = 4.0, 4.0, 4.0  # fp32 adapter weight, its gradient, the average's fp32 shadow
 

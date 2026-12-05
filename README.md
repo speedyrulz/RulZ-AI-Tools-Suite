@@ -1991,6 +1991,17 @@ already even), so a LoRA's `lora_down` is evened out per input feature and `lora
 block stays about as it was. OneTrainer's Muon has it on by default. Costs one more fp32 number per row next to the
 momentum. Never run in a real training here: race `normuon` against `muon` and `adamw8bit` before relying on it.
 
+**CAME (`optimizer: came`, for LoRA, LoKr and OFT; not yet tested on a real model in RulZ AI Trainer).** CAME
+(Luo et al. 2023, "Confidence-guided Adaptive Memory Efficient Optimization") is Adafactor's factored second moment
+plus a first moment, with each step scaled down where that first moment disagrees with the current update (the
+"confidence"). It keeps one fp32 number per weight and small row and column statistics, so its state is about
+Muon's (4 bytes per weight in the memory plan). It takes the learning rate as set, so the scheduler, warm-up and
+LoRA+ drive it as they drive AdamW. Its steps grow where the update holds steady, and on Fizgig's test they ran 4 to 30
+times larger than AdamW's at the same rate on a LoRA-shaped toy, so an AdamW-sized rate can overtrain: Fizgig uses
+5e-5, and RulZ AI Trainer warns above 1e-4. A full fine-tune refuses it (use `adafactor`). Source: the official
+implementation (github.com/yangluo7/CAME, MIT, copied unchanged into `rulztrainer/optimizers/came.py`). The Wizard
+never picks it: it is only a choice. Race it against `adamw8bit` before relying on it.
+
 ## Self-tuning optimizers: Automagic 3 and 4 (`optimizer: automagic3 | automagic4`)
 
 Both are ported from ai-toolkit (Ostris, MIT) and run unfused, so gradient clipping and accumulation still apply. The
@@ -5446,7 +5457,7 @@ the `keel_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quan
 auto, none, int8 or int8_convrot (so `nvfp4`), `compile_model: true`,
 `loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora, `dora`,
 `train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
-GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, muon, normuon) work.
+GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, muon, normuon, came) work.
 
 **int8 UNet** (since 3.26.0). `transformer_quant: int8` or `int8_convrot` trains the LoRA on a UNet whose transformer
 blocks hold int8 weights: the plain linear layers of their attention and feed-forward (640 wide and up; under
@@ -5517,7 +5528,7 @@ ComfyUI's `custom_nodes` and load `workflows/RulzTrainer Likeness Scoring.json`;
 |---|---|
 | Gradient checkpointing | on |
 | Batch size | 1 (use gradient accumulation instead) |
-| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested) |
+| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested), or `came` (Adafactor-style factored statistics plus a confidence-guided first moment; LoRA, LoKr and OFT only; steps run larger than AdamW's at the same rate, so use about 5e-5; untested on a real model) |
 | Resolution | 1024 |
 | Text encoder device | `auto` (spreads over all GPUs + CPU during caching only) |
 | Max caption tokens | 512 to 1024 unless you train on very long prompts |

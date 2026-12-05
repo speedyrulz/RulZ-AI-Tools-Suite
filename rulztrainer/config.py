@@ -36,7 +36,7 @@ MODEL_PRESETS = {
 ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b",
               "minimax_h3")
 OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel_fb", "keel3",
-              "keel3_fb", "hull", "muon", "normuon")
+              "keel3_fb", "hull", "muon", "normuon", "came")
 # Layer groups Muon's authors, Moonshot and OneTrainer keep on AdamW (embedders, modulation, text projection, final
 # layer): RulZ AI Trainer's muon / normuon orthogonalize them too and warn when they are trained.
 MUON_EDGE_TARGETS = ("embed", "modulation", "text_in")
@@ -1178,7 +1178,7 @@ class TrainConfig:
     batch_size: int = 1
     gradient_accumulation: int = 1
     learning_rate: float = 1e-4
-    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | automagic3 | automagic4 | keel (Automagic 4 for
+    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | came | automagic3 | automagic4 | keel (Automagic 4 for
     #                           character LoRAs: docs/keel-optimizer.md) | keel_fb (Keel for the face and the body
     #                           alike: the body share in the token gain, the magnitude vote in the consensus gate)
     #                           | keel3 / keel3_fb (the same two on Automagic 3's lr controller, the stabler one: its
@@ -2498,6 +2498,8 @@ class TrainConfig:
 
     def validate_finetune(self) -> None:
         """What a full fine-tune cannot combine with (finetune.py)."""
+        if self.optimizer.lower() == "came":
+            raise ValueError("optimizer came is for LoRA, LoKr and OFT runs, not a full fine-tune (its fp32 first moment costs 4 bytes per weight, and finetune.py plans no memory for it); use adafactor")
         if self.race:
             raise ValueError("finetune and race cannot be combined (race LoRA configurations, then fine-tune the "
                              "winner's settings)")
