@@ -203,9 +203,9 @@ def test_start_refusals(tmp_path, monkeypatch):
 
 def test_device_options_mark_busy_gpus():
     opts = webui.it_device_options([("cuda:0", "GPU 0: A"), ("cuda:1", "GPU 1: B")], {"cuda:1": "a LoRA test uses it"})
-    assert opts[0] == {"value": "cpu", "label": "CPU (slow)"}
-    assert opts[1] == {"value": "cuda:0", "label": "GPU 0: A"}
-    assert opts[2]["disable"] is True and "busy: a LoRA test uses it" in opts[2]["label"]
+    # {value: label}, as ui.select takes it (a list of dicts made every page fail to build: "Invalid value: cpu")
+    assert opts == {"cpu": "CPU (slow)", "cuda:0": "GPU 0: A", "cuda:1": "GPU 1: B (busy: a LoRA test uses it)"}
+    assert list(opts)[0] == "cpu" and webui.it_device_options([], {}) == {"cpu": "CPU (slow)"}
 
 
 def test_held_gpus_include_a_live_lora_test(tmp_path, monkeypatch):
