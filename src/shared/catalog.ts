@@ -104,7 +104,7 @@ export const CATALOG: CatalogApp[] = [
     id: 'llm-trainer',
     name: 'RulZ LLM Trainer',
     tagline: 'LoRA trainer for local LLMs on 16 GB GPUs, with a WebUI',
-    description: 'Train LoRA adapters for local language models on one 16 GB card, including long agent sessions exported from RulZ LLM Suite. Bases load in bf16, int8 or 4-bit, and finished adapters export as GGUF for RulZ LLM Suite. Two cards, DPO, full fine-tune and MoE models are planned.',
+    description: 'Train LoRA adapters for local language models on one or two 16 GB cards (Two copies for speed, or Split model for larger models such as 14B), including long agent sessions exported from RulZ LLM Suite. Bases load in bf16, int8 or 4-bit, and finished adapters export as GGUF for RulZ LLM Suite. MoE models, DPO and full fine-tuning are planned.',
     category: 'AI Training',
     repo: SUITE_REPO,
     path: 'apps/rulz-llm-trainer',
@@ -123,7 +123,7 @@ export const CATALOG: CatalogApp[] = [
       'Base models come from Hugging Face, for example Qwen3-8B (about 16 GB).',
       'Launch opens a console and the WebUI in your browser on port 7890. Closing the console stops it.'
     ],
-    highlights: ['LoRA on one 16 GB GPU', 'Long agent sessions from LLM Suite', 'bf16, int8 and 4-bit bases', 'GGUF adapters for LLM Suite']
+    highlights: ['One or two 16 GB GPUs', 'Two copies or Split model', 'Long agent sessions from LLM Suite', 'bf16, int8 and 4-bit bases', 'GGUF adapters for LLM Suite']
   },
   {
     id: 'trainer-optimizer',
