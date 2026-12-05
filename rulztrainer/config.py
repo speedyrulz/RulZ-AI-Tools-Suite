@@ -1065,6 +1065,8 @@ class TrainConfig:
     #   torch (PyTorch picks) | cudnn | flash | efficient | math
     sample_int8_attention: bool = False  # MiniMax-H3-Image int8 files only: samples, probes and LoRA tests render with the
     #   INT8 attention the file asks ComfyUI for (comfy-kitchen's kernel, optional package); training attention unchanged
+    sample_speed_boost: bool = False  # MiniMax-H3-Image only: the training samples' first steps (2 of 6) render at half
+    #   width and height, then grow to full size (h3/speed_boost.py); probes and LoRA tests always render at full size
 
     # --- dataset ---
     dataset_dir: str = "datasets/my_dataset"  # the dataset folder when `datasets` lists none (single-dataset configs)
@@ -1966,6 +1968,7 @@ class TrainConfig:
 
     def validate(self) -> None:
         self.sample_int8_attention = bool(self.sample_int8_attention)
+        self.sample_speed_boost = bool(self.sample_speed_boost)
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table
             value = str(getattr(self, key) or "").strip()
             if len(value) > 80:

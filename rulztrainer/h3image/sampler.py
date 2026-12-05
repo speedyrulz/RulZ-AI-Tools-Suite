@@ -15,6 +15,7 @@ import torch
 
 from .. import int8_attention
 from ..h3.model import H3_IMAGE_PDD_SIGMAS
+from ..h3.speed_boost import boost_steps, grow, half_size, shrink
 
 
 def h3image_sigmas(steps: int, grid=None) -> torch.Tensor:
@@ -35,10 +36,14 @@ def uses_distilled_schedule(model) -> bool:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=6, cfg=1.0, shift=None,
-           seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None) -> torch.Tensor:
+           seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None, boost=False) -> torch.Tensor:
     """Returns normalized latents [1, 24, H/16, W/16] (fp32), the trainer's layout. `shift` (the trainer's
     sample_shift) and `skip_layer` are accepted for the shared signature and ignored. Width and height are rounded
-    down to whole 32 px (each token covers 2 x 2 latent cells)."""
+    down to whole 32 px (each token covers 2 x 2 latent cells).
+
+    boost (sample_speed_boost, h3/speed_boost.py): the first boost_steps(n) steps run on a half-width, half-height
+    latent (the start noise shrunk), which is then grown to full size at that step's own noise level; off, nothing
+    below changes."""
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = max(2, height // 32 * 2), max(2, width // 32 * 2)
     latents = torch.randn((1, model.latent_channels, h, w), generator=gen).to(device)
@@ -50,10 +55,18 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)
     n = len(sigmas) - 1
+    small = boost_steps(n) if boost else 0
+    if small:
+        small_hw = half_size(h, w)
 
     def denoise(latents):
+        if small:  # the grow's noise comes from a generator made here, so a re-run (int8 fallback) repeats it
+            grow_gen = torch.Generator("cpu").manual_seed(int(seed) + 7)
+            latents = shrink(latents, *small_hw)
         for i in range(n):
             sigma, sigma_next = float(sigmas[i]), float(sigmas[i + 1])
+            if i == small and small:  # to full size: the grown latent sits at the raised level k * sigma
+                latents, sigma = grow(latents, h, w, sigma, grow_gen)
             step = {"sigma_next": sigma_next} if heads else {}
             t = sigma * 1000.0
             x = latents.to(torch.bfloat16)
