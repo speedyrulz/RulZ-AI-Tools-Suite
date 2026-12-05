@@ -10589,7 +10589,8 @@ EXPERIMENTS = [
      "control": "select", "options": {"adamw8bit": "adamw8bit (default)", "adamw": "adamw", "adafactor": "adafactor",
                                       "automagic3": "automagic3", "automagic4": "automagic4", "keel": "keel",
                                       "keel_fb": "keel_fb", "keel3": "keel3 (Keel on Automagic 3)",
-                                      "keel3_fb": "keel3_fb (face and body, on Automagic 3)", "muon": "muon", "normuon": "normuon (untested)"},
+                                      "keel3_fb": "keel3_fb (face and body, on Automagic 3)", "muon": "muon", "normuon": "normuon (untested)",
+                                      "came": "came (untested)"},
      "evidence": "mixed",
      "short": "Muon or a self-tuning optimizer instead of adamw8bit.",
      "what": "adamw8bit is AdamW with its state in 8 bits (adamw keeps it in full precision; adafactor is lighter). "
@@ -10610,13 +10611,15 @@ EXPERIMENTS = [
                "for sharper fine detail by eye; a study of Muon on LoRA factors for language models found no gain "
                "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
-               "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon has never run in a real "
-               "training here. keel3 and keel3_fb have never run on a real model.",
+               "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5). keel3 and keel3_fb have never run on a real model.",
      "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
              "little more than adamw8bit) and takes AdamW's learning rate as it is; normuon the same plus one "
-             "number per row."},
+             "number per row. came keeps one full-precision number per weight plus small row and column statistics (about "
+             "muon's size) and takes the learning rate as set, but its steps grow where the update holds steady, so "
+             "they run larger than AdamW's at the same rate: start near 5e-5, as Fizgig does."},
     {"key": "oft_scaled_lr", "group": "Adapter and optimizer", "title": "Scaled OFT learning rate", "off": False,
      "control": "switch", "evidence": "untested", "when": lambda wz: wz.w["network_type"].value == "oft",
      "short": "Every OFT block size steps about as far as a block of 32.",
@@ -20086,7 +20089,7 @@ def build_page(local: bool = True):
                             w["optimizer"] = ui.select(list(OPTIMIZERS), value="adamw8bit", label="Optimizer") \
                                 .classes("w-40") \
                                 .tooltip("adamw and adamw8bit (8-bit state, less memory) are the standard; adafactor is "
-                                         "what a fine-tune uses. automagic3, automagic4 and the keel family tune "
+                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic4 and the keel family tune "
                                          "their own learning rate; hull moves each layer by a share of its own weight.")
                             # a family rule can hang on the optimizer (SDXL's Keel face gain): check them again
                             w["optimizer"].on_value_change(
