@@ -666,6 +666,14 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
 
         return Adafactor(params, lr=lr, scale_parameter=False, relative_step=False,
                          warmup_init=False, weight_decay=wd)
+    if name == "came":  # LoRA+ groups (dicts with their own lr) pass through and keep their rates
+        from .optimizers.came import CAME
+
+        top = max([lr] + [float(g.get("lr", lr)) for g in params if isinstance(g, dict)])  # LoRA+ groups too
+        if top > 1e-4:
+            log.warning("came at learning rate %g: its steps run larger than AdamW's at the same rate (4 to 30 times on Fizgig's LoRA-shaped test), so an AdamW-sized rate can overtrain; Fizgig uses 5e-5", top)
+        log.info("came is untested on a real model in RulZ AI Trainer")
+        return CAME(params, lr=lr, weight_decay=wd)
     if name == "hull":
         from .optimizers.hull import Hull
 
