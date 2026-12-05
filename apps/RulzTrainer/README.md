@@ -2845,7 +2845,7 @@ too.
 The file format and the instance commands (`rulz_agent.py test-start | test-status | test-stop`, `rulz_remote.py
 pull --tests`) are in `docs/lora-test-contract.md`.
 
-## Intruder reduction (`python -m rulztrainer.intruders`, experimental, since 4.48.0)
+## Intruder reduction (`python -m rulztrainer.intruders`, experimental, since 4.51.0)
 
 A LoRA learns its subject, but in some layers it also adds whole new directions that nothing in the base model
 resembles. The paper behind this ("LoRA vs Full Fine-tuning: An Illusion of Equivalence", Shuttleworth et al., 2024)
