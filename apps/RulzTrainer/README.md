@@ -2869,7 +2869,8 @@ finds those directions in a finished LoRA and turns them down. Ported from PEFT 
 - **What it needs:** the run's `config.yaml` next to the LoRA (or `--config`). The base model is loaded from it the
   way the run loaded it (its quantization; `--quant` overrides), on the CPU, and each layer is checked on its own, so
   memory is the model plus a few hundred MB. On the CPU a big model takes hours; `--device cuda:N` runs the checks on
-  a GPU, only when you pick one.
+  a GPU, only when you pick one. If the run's base model files are no longer on this PC, the family's loader fetches
+  them again as a training run would (that can be many GB).
 - **What it refuses:** DoRA (no LoRA can hold its change), LoKr, OFT, BOFT, LoHa, GLoRA and other files that are not
   plain LoRAs, PEFT files whose alpha is not their rank (ComfyUI and diffusers read those at different strengths), and
   Wan 2.2 A14B LoRAs (two experts).
