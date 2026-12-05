@@ -3047,7 +3047,7 @@ class Form:
             transformer_quant=v("transformer_quant"), text_encoder_quant=v("text_encoder_quant"),
             gradient_checkpointing=bool(v("gradient_checkpointing")),
             checkpoint_keep_blocks=int(v("checkpoint_keep_blocks")),
-            int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"),
+            int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"), fused_lora=bool(v("fused_lora")),
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
             # (a hidden switch keeps its value: only with the FP4 backward picked, where it shows)
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
@@ -8802,6 +8802,7 @@ RACE_LABELS = {
     "dop_weight": "DOP weight (LoRA Isolation)", "dop_every": "DOP every N steps (LoRA Isolation)",
     "sdxl_prediction": "SDXL prediction", "sdxl_zero_terminal_snr": "SDXL zero terminal SNR",
     "int8_backward": "int8 backward", "nvfp4_backward": "nvfp4 backward (fp4 is faster on RTX 50)",
+    "fused_lora": "fused LoRA (int8 layers)",
 }
 
 
@@ -19666,6 +19667,13 @@ def build_page(local: bool = True):
                                              "(exact). int8: grad_out is also quantized per token and multiplied with "
                                              "the int8 weight (about 1% gradient error, saves the bf16 weight copy in "
                                              "backward).")
+                                w["fused_lora"] = ui.switch("Fused LoRA", value=d.fused_lora) \
+                                    .bind_visibility_from(w["int8_matmul"], "value", lambda x: bool(x)) \
+                                    .tooltip("Plain LoRA on int8 layers only (not DoRA, LoKr or OFT). Adds the LoRA "
+                                             "inside the int8 layer's own kernels: its up projection in the forward's "
+                                             "rescale pass, its input gradient in the backward's grad_x GEMM. Same "
+                                             "result up to rounding, a little less memory traffic per layer. Off: "
+                                             "the LoRA runs as separate matmuls. Untested on a GPU so far.")
                                 w["nvfp4_matmul"] = ui.select({True: "native FP4 (RTX 50 / Blackwell)",
                                                                False: "dequantize to bf16"},
                                                               value=d.nvfp4_matmul, label="nvfp4 layers compute") \
