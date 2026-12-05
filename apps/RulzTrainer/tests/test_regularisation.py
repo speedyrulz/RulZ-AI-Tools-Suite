@@ -112,6 +112,69 @@ def test_scan_refuses_pictures_without_a_caption_and_names_them(tmp_path):
     assert len(D.scan_reg(cfg)) == 9  # a family that reads the .txt captions: every picture has one
 
 
+def test_reg_caption_stands_in_for_a_missing_caption_and_is_counted(tmp_path, caplog):
+    subject = _folder(tmp_path, "subject", [(64, 64)])
+    reg = _folder(tmp_path, "reg", [(64, 64)] * 2)  # reg_0, reg_1 have their captions
+    for i in range(3):
+        Image.new("RGB", (64, 64)).save(reg / f"bare_{i}.png")
+    (reg / "bare_0.txt").write_text("  \n", encoding="utf-8")  # an empty caption file counts as none
+    cfg = TrainConfig(dataset_dir=str(subject), reg_dir=str(reg), reg_caption="  a woman ")
+    with caplog.at_level(logging.INFO, logger="rulztrainer"):
+        items = D.scan_reg(cfg)
+    by = {it.image.name: it.caption for it in items}
+    assert len(items) == 5 and by["bare_0.png"] == by["bare_1.png"] == by["bare_2.png"] == "a woman"  # stripped
+    assert by["reg_0.png"] == "a person, picture 0"  # a picture with a caption keeps it
+    assert "3 of 5 picture(s) have no caption of their own and use reg_caption: a woman" in caplog.text
+    assert all(it.text_path == D.text_cache_path(cfg, it.caption) for it in items)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="rulztrainer"):
+        D.scan_reg(dataclasses.replace(cfg, reg_dir=str(_folder(tmp_path, "full", [(64, 64)]))))  # none without one
+    assert "use reg_caption" not in caplog.text
+
+
+def test_reg_caption_empty_keeps_the_refusal_and_names_the_setting(tmp_path):
+    subject = _folder(tmp_path, "subject", [(64, 64)])
+    reg = _folder(tmp_path, "reg", [(64, 64)])
+    Image.new("RGB", (64, 64)).save(reg / "bare.png")
+    assert TrainConfig().reg_caption == ""
+    for empty in ("", "   "):
+        with pytest.raises(ValueError, match=r"1 regularisation picture\(s\).*no caption: bare.png.*reg_caption"):
+            D.scan_reg(TrainConfig(dataset_dir=str(subject), reg_dir=str(reg), reg_caption=empty))
+
+
+def test_reg_caption_is_wrapped_as_the_family_wraps_a_plain_caption(tmp_path):
+    from rulztrainer.archs import get_arch
+
+    subject = _folder(tmp_path, "subject", [(64, 64)])
+    reg = _folder(tmp_path, "reg", [(64, 64)], caption=None)
+    (reg / "reg_0.json").write_text("{}", encoding="utf-8")  # an empty JSON caption is none
+    cfg = TrainConfig(dataset_dir=str(subject), reg_dir=str(reg), reg_caption="a woman", model_arch="ideogram4")
+    (item,) = D.scan_reg(cfg)
+    # as a plain sentence read from a .txt file of the family: the same text the file's caption would have become
+    (reg / "reg_0.json").unlink()
+    (reg / "reg_0.txt").write_text("a woman", encoding="utf-8")
+    assert item.caption == D.read_caption(reg / "reg_0.png", cfg, "") == get_arch(cfg).add_trigger("a woman", "")
+    assert item.caption.startswith("{") and "a woman" in json.loads(item.caption)["high_level_description"]
+    plain = dataclasses.replace(cfg, model_arch="auto")
+    (reg / "reg_0.txt").unlink()
+    assert D.scan_reg(plain)[0].caption == "a woman"  # a family with plain captions: as it is
+
+
+def test_reg_caption_with_a_trigger_word_warns_once_naming_the_setting(tmp_path, caplog):
+    subject = _folder(tmp_path, "subject", [(64, 64)])
+    reg = _folder(tmp_path, "reg", [(64, 64)], caption=None)
+    for i in range(3):
+        Image.new("RGB", (64, 64)).save(reg / f"bare_{i}.png")
+    cfg = TrainConfig(dataset_dir=str(subject), reg_dir=str(reg), trigger_word="ohwx", reg_caption="ohwx, a woman")
+    with caplog.at_level(logging.WARNING, logger="rulztrainer"):
+        assert len(D.scan_reg(cfg)) == 4  # they still train: a warning, not a refusal
+    assert len(caplog.records) == 1 and "reg_caption" in caplog.text and "trigger word" in caplog.text  # once
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="rulztrainer"):
+        D.scan_reg(dataclasses.replace(cfg, reg_caption="a woman"))
+    assert "trigger" not in caplog.text
+
+
 def test_scan_missing_and_empty_folders(tmp_path):
     subject = _folder(tmp_path, "subject", [(64, 64)])
     with pytest.raises(FileNotFoundError, match="Regularisation folder not found"):

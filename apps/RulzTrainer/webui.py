@@ -3195,6 +3195,7 @@ class Form:
             isolation_pair_weight=float(v("isolation_pair_weight")), isolation_balance=bool(v("isolation_balance")),
             isolation_keep_optimizer=bool(v("isolation_keep_optimizer")),
             reg_dir=s("reg_dir"), reg_weight=num("reg_weight", float), reg_per_epoch=num("reg_per_epoch", int),
+            reg_caption=s("reg_caption"),
             look_warmup=bool(v("look_warmup")), look_warmup_start=float(v("look_warmup_start")),
             look_warmup_epochs=float(v("look_warmup_epochs")),
             region_weights=bool(v("region_weights")), face_loss_weight=float(v("face_loss_weight")),
@@ -11974,7 +11975,8 @@ class Wizard:
         with self.setting(None, "Sample prompts",
                           "One prompt per line, drawn at every sample step with a fixed seed, so the pictures compare "
                           "over time. Use your trigger word and vary the scene to see that the person, style or object "
-                          "carries over to new situations."):
+                          "carries over to new situations. End a line with --seed 77 to render that prompt on seed 77 "
+                          "every time."):
             self.bind(ui.textarea("Sample prompts (one per line)"), "sample_prompts").classes("w-full")
             ui.button("Suggest prompts", icon="lightbulb", on_click=self.suggest).props("flat")
         with self.setting("sample_every", "Preview pictures every",
@@ -20621,6 +20623,7 @@ def build_page(local: bool = True):
                                          "run with half the swing between checkpoints; 0.995 lagged behind.")
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
+                        hint("End a line with --seed 77 to render that prompt on seed 77 every time")
                         w["sample_start_images"] = ui.textarea(
                             "Sample start pictures (one path per line, matching sample prompts)").classes("w-full") \
                             .tooltip("Wan 2.2 I2V-A14B: the start picture for each sample prompt, by line; empty uses "
@@ -21465,11 +21468,17 @@ def build_page(local: bool = True):
                              "a dog), each with its own caption and without your trigger word. They train beside your "
                              "pictures at their own loss weight, so the model's idea of the kind stays broad while "
                              "the LoRA learns your subject. Every picture needs a caption: the run stops at its start "
-                             "when one has none. Sub-folders count; videos are left out. The folder must be apart "
-                             "from the dataset folders. Not with LoRA Isolation or a full fine-tune. Never run on a "
+                             "when one has none, unless you give a caption for pictures without one. Sub-folders "
+                             "count; videos are left out. The folder must be apart from the dataset folders. Not "
+                             "with LoRA Isolation or a full fine-tune. Never run on a "
                              "real model here (unit-tested only), and Fizgig published no measurements for it.")
                         with fields():
                             path_input(f, "reg_dir", "Regularisation folder (empty = off)", "dir", d.reg_dir)
+                            w["reg_caption"] = ui.input("Caption for pictures without one", value=d.reg_caption,
+                                                        placeholder="a woman").classes("w-[26rem] max-w-full") \
+                                .tooltip("For pictures without a caption file, e.g. a woman. Such a picture then "
+                                         "takes this caption instead of stopping the run. Empty = they stop the run, "
+                                         "as before. Do not use your trigger word in it.")
                             w["reg_weight"] = ui.number("Loss weight", value=d.reg_weight, min=0.01, step=0.1) \
                                 .classes("w-32").tooltip("How much a regularisation picture's loss counts against "
                                                          "one of yours (1 = the same). It does not change how often "
