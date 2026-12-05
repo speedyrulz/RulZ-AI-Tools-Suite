@@ -1087,6 +1087,9 @@ class TrainConfig:
     int8_matmul: bool = True  # int8/int8_convrot layers: W8A8 (int8 activations x int8 weight via torch._int_mm)
     int8_backward: str = "int8"  # int8 (default since 4.33.0: also quantizes grad_out, -13 to -18% step time on a 5090;
     #                                2026-12-02 Krea 2 likeness race: no loss seen, within noise) | bf16 (exact: grad = grad_out @ W in bf16)
+    fused_lora: bool = False  # plain LoRA on int8 W8A8 layers: its up projection added in the rescale pass and its
+    #                           input gradient in the backward GEMM (one rounding each, no extra [tokens, features]
+    #                           tensors); same result up to rounding; nothing for DoRA / LoKr / OFT or other layers
     nvfp4_matmul: bool = True  # nvfp4 layers on Blackwell GPUs (RTX 50): activations to NVFP4, FP4 tensor-core matmul
     #                            (W4A4, backward exact in bf16); off, or on older GPUs: weight dequantized to bf16
     nvfp4_backward: str = "bf16"  # native nvfp4 layers' grad_x: bf16 (exact) | fp4 (FP4 tensor cores, faster, approx.)
@@ -1194,6 +1197,10 @@ class TrainConfig:
     finetune_resume: str = ""  # a delta file to continue a fine-tune from
     finetune_anchor: float = 0.01  # a fine-tune's weights decay toward the original model's (x lr per step; 0 = off).
     #                                 Replaces weight_decay, which would shrink the model's own weights toward zero
+    finetune_step_in_backward: bool = False  # adafactor only: each layer steps in the backward pass and its gradient
+    #                                 is freed there (optimizers/adafactor_backward.py, after ai-toolkit): about 7
+    #                                 bytes per weight instead of 10, so larger windows; no max_grad_norm clip and no
+    #                                 gradient accumulation. Untested on a GPU
     lora_save_dtype: str = "bf16"  # bf16 | fp16 | fp32 for the exported LoRA files
     lora_ema: float = 0.98  # weight average (EMA) decay per image for saves, samples and probes; 0 = off (see ema.py)
     save_state: bool = True  # also save optimizer/scheduler/RNG state (resumable), and the final state with it
@@ -1782,8 +1789,13 @@ class TrainConfig:
     @property
     def clip_norm(self) -> float:
         """The gradient norm clip in force: hull only measures the norm (a clip on factor gradients is gauge-dependent;
-        it clips per channel itself)."""
-        return 0.0 if self.optimizer.lower() == "hull" else self.max_grad_norm
+        it clips per channel itself), and none when a fine-tune steps in the backward pass (each layer has stepped
+        before the norm of all of them is known)."""
+        return 0.0 if self.optimizer.lower() == "hull" or self.steps_in_backward() else self.max_grad_norm
+
+    def steps_in_backward(self) -> bool:
+        """A fine-tune whose optimizer steps each layer inside the backward pass (finetune_step_in_backward)."""
+        return bool(self.finetune and self.finetune_step_in_backward)
 
     def validate_hull(self) -> None:
         if not self.hull_rho > 0:
@@ -2083,6 +2095,8 @@ class TrainConfig:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
         if self.int8_backward not in ("bf16", "int8"):
             raise ValueError(f"int8_backward must be bf16 or int8, got {self.int8_backward!r}")
+        if not isinstance(self.fused_lora, bool):
+            raise ValueError(f"fused_lora must be true or false, got {self.fused_lora!r}")
         if self.nvfp4_backward not in ("bf16", "fp4"):
             raise ValueError(f"nvfp4_backward must be bf16 or fp4, got {self.nvfp4_backward!r}")
         if self.nvfp4_backward_cache:  # (with nvfp4_backward bf16 it does nothing: a race's bf16 rows, their winner.yaml)
@@ -2615,6 +2629,13 @@ class TrainConfig:
                              "match for the full checkpoint)")
         if self.finetune_rotate_epochs <= 0:
             raise ValueError("finetune_rotate_epochs must be above 0")
+        if self.finetune_step_in_backward:
+            if self.optimizer.lower() != "adafactor":
+                raise ValueError(f"finetune_step_in_backward is for optimizer adafactor, not {self.optimizer} (turn "
+                                 "it off, or train with adafactor)")
+            if int(self.gradient_accumulation) != 1:
+                raise ValueError("finetune_step_in_backward steps once per backward pass, so gradient_accumulation "
+                                 "must be 1 (raise batch_size instead, or turn it off)")
 
     def validate_schedule(self) -> None:
         """The learning-rate schedule's and Adam's numbers."""

@@ -41,7 +41,7 @@ def _rows(w, a: int, b: int):
     """Rows a..b of a weight (out_features), quantized or not."""
     if isinstance(w, Q.QuantWeight):
         if w.fmt == "nvfp4":
-            return Q.quantize_weight(w.dequantize(torch.float32)[a:b].contiguous(), "nvfp4")
+            return Q.requantize(w, "nvfp4", rows=(a, b))
         return Q.QuantWeight(w.fmt, w.qdata[a:b], w.scale[a:b], None, (b - a, w.orig_shape[1]), w.group)
     return w[a:b]
 
@@ -49,7 +49,7 @@ def _rows(w, a: int, b: int):
 def _cols(w, n: int):
     """The first n input columns of a weight; a quantized one is dequantized, cut and quantized again."""
     if isinstance(w, Q.QuantWeight):
-        return Q.quantize_weight(w.dequantize(torch.float32)[:, :n].contiguous(), w.fmt, w.group)
+        return Q.requantize(w, w.fmt, w.group, cols=n)
     return w[:, :n]
 
 

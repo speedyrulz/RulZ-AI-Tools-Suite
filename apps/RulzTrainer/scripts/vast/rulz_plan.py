@@ -12,7 +12,7 @@ PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", 
              "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
              "turbo_lora", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
              "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs"}
-NOT_PATHS = {"save_state", "compile_model", "face_model"}
+NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora"}
 _MODELS = PATH_KEYS - {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "face_refs", "body_refs"}
 _REPO_KEYS = {"model_path", "sample_model_path", "sam3_model"}
 _REFS = {"face_refs", "body_refs"}

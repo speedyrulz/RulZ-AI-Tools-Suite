@@ -161,7 +161,7 @@ def install_state(model: nn.Module, state: dict, quant: str, dtype=torch.bfloat1
             target = w.fmt if quant == "auto" else quant
             if target != w.fmt:
                 w = on_work(w)
-                w = w.dequantize(torch.float32) if target == "none" else Q.quantize_weight(w.dequantize(torch.float32), target)
+                w = w.dequantize(torch.float32) if target == "none" else Q.requantize(w, target)
                 w = from_work(w.to(dtype) if target == "none" else w)
         elif quant not in ("auto", "none") and Q.can_quantize(w, quant, min_dim)                 and (quant_filter is None or quant_filter(name)):
             w = from_work(Q.quantize_weight(on_work(w), quant))
