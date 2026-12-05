@@ -61,6 +61,7 @@ class Item:
     dop_caption: str | None = None  # LoRA Isolation: the trigger-free caption of its DOP pass (None: no DOP)
     dop_text_path: Path | None = None  # its cached text features
     pair_side: str = ""  # LoRA Isolation's side-by-side pairs: the subject's panel ("left" / "right"; never mirrored)
+    loss_mask: Path | None = None  # a pair's loss mask picture (white: trains; the stranger's background is black)
     frames: int = 1  # above 1: a video clip of that many frames (category "clip", `image` is the video file)
     latent_frames: int = 1  # its latent frames (the VAE packs several frames into one)
     reg: bool = False  # a picture of the regularisation dataset (scan_reg): trains whole and plain at reg_weight
@@ -1318,6 +1319,41 @@ def bucket_key(it: Item, ref: bool | None = None) -> tuple:
     return key + (True,) if getattr(it, "has_audio", False) else key
 
 
+_LOSS_MASKS: dict = {}
+
+
+def pooled_loss_mask(path: Path, bw: int, bh: int) -> torch.Tensor:
+    """A loss mask picture fitted to the bucket exactly as the picture is (ImageOps.fit, centred) and averaged into
+    16 px cells (regions.CELL): [1, bh // 16, bw // 16] float, 0..1."""
+    from .regions import CELL
+
+    key = (str(path), path.stat().st_mtime_ns, bw, bh)
+    got = _LOSS_MASKS.get(key)
+    if got is None:
+        with Image.open(path) as im:
+            m = ImageOps.fit(im.convert("L"), (bw, bh), method=Image.Resampling.BILINEAR, centering=(0.5, 0.5))
+        t = torch.from_numpy(np.asarray(m, dtype=np.float32).copy()) / 255.0
+        got = torch.nn.functional.avg_pool2d(t[None, None], CELL)[0]
+        if len(_LOSS_MASKS) > 512:
+            _LOSS_MASKS.clear()
+        _LOSS_MASKS[key] = got
+    return got
+
+
+def batch_loss_mask(batch: list[Item]) -> torch.Tensor | None:
+    """[B, 1, h, w] loss mask of a batch (ones for an item without one), None when no item has a mask. Only
+    LoRA Isolation's side-by-side pairs have one; they have no flipped latent, so nothing here is ever mirrored."""
+    if not any(getattr(it, "loss_mask", None) for it in batch):
+        return None
+    rows = []
+    for it in batch:
+        if getattr(it, "loss_mask", None):
+            rows.append(pooled_loss_mask(it.loss_mask, it.width, it.height))
+        else:
+            rows.append(torch.ones(1, it.height // 16, it.width // 16))
+    return torch.stack(rows)
+
+
 class LoadedBatch(tuple):
     """(latents, embeds, mask, regions), with the edit batch's reference latents (ref_latents), a batch with sound's
     audio latents [B, t, 128] (audio; None for a batch without sound) and an image-to-video family's first-frame
@@ -1328,6 +1364,7 @@ class LoadedBatch(tuple):
         result.ref_latents = ref_latents
         result.audio = audio
         result.condition = condition
+        result.loss_mask = None  # [B, 1, h, w] (load_batch: LoRA Isolation's pairs), None for a batch without one
         return result
 
 
@@ -1393,5 +1430,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
         regions = RegionBatch(torch.stack([m.weight for m in maps]), torch.stack([m.prior for m in maps]), maps,
                               [str(p) for p in paths])
     refs = torch.stack([load_file(str(it.ref_latent_path))["latent"] for it in batch]) if batch[0].ref else None
-    return LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
-                       torch.stack(conds) if conds else None)
+    out = LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
+                      torch.stack(conds) if conds else None)
+    out.loss_mask = batch_loss_mask(batch)
+    return out

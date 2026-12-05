@@ -16,8 +16,10 @@ and the subject's own likeness stayed (0.77 against 0.78). Its parts, all here:
    trigger it is a different token. Prompt with the joined word: "gweltman at a cafe".
 4. Side-by-side pairs: per person isolation_pairs 2:1 pictures, a training photo (a close-up around the face) next to
    one of 32 fixed generated strangers, side at random, captioned stranger first ("an Indian man in his 30s on the
-   left, and gweltman on the right, two people side by side, two close-up portraits": the text encoders are
-   causal, so words before the trigger stay clean of it), at isolation_pair_weight x the loss.
+   left, and gweltman on the right, a split-screen diptych of two separate close-up portraits": the text encoders are
+   causal, so words before the trigger stay clean of it), at isolation_pair_weight x the loss. The stranger's half
+   trains only where the stranger is (their person mask), so the stranger's own background stays out of the loss; the
+   subject's half trains whole.
 5. Balance: smaller subject datasets repeat so each subject trains about as often as the largest.
 6. What a subject is: a person gets the fused trigger and the pairs; an animal or thing the fused trigger only; a
    style keeps its trigger as written and drops it from the trigger-free caption, so the look only appears when
@@ -38,9 +40,9 @@ from pathlib import Path
 log = logging.getLogger("rulztrainer")
 
 STRANGERS_REPO = "ShootTheSound/fizgig-multi-person-strangers"
-STRANGERS_REVISION = "b690f7aaa2ac3deace92b8326d040d2ccfb1a8b8"
+STRANGERS_REVISION = "7efbfaaaecc0698d6c340d51c3ffbf349e982f5a"
 PANEL = 512  # each half of a 1024 x 512 pair
-TAIL = "two people side by side, two close-up portraits"
+TAIL = "a split-screen diptych of two separate close-up portraits"
 CLASS_WORDS = ("woman", "man", "girl", "boy", "lady", "guy", "person", "child", "kid", "baby", "teenager", "dog", "cat",
                "puppy", "kitten", "horse")
 PEOPLE_WORDS = ("woman", "man", "girl", "boy", "lady", "guy", "person", "child", "kid", "baby", "teenager")
@@ -160,31 +162,48 @@ def fusion_warning(tokenizer, subject: Subject) -> str | None:
 # ---------------------------------------------------------------- strangers and pairs
 
 
+def _mask_file(d: Path, meta: dict) -> Path:
+    return d / (Path(meta["file"]).stem + "-masklabel.png")
+
+
 def strangers(models_dir: str | Path = "models") -> list[tuple[Path, dict]]:
-    """[(image, {"description", "sex", ...}), ...]: the 32 strangers, downloaded once (about 28 MB) at the pinned
-    revision into <models_dir>/strangers__fizgig."""
+    """[(image, {"description", "sex", ..., "mask": person mask path or None}), ...]: the 32 strangers, downloaded once
+    (about 28 MB) at the pinned revision into <models_dir>/strangers__fizgig. A folder from another revision, or one
+    without its mask files (the revision before 24 Nov 2026 had none), is downloaded again."""
     from huggingface_hub import snapshot_download
 
     d = Path(models_dir) / "strangers__fizgig"
     mark = d / "revision.txt"
-    if not (mark.is_file() and mark.read_text(encoding="utf-8").strip() == STRANGERS_REVISION
-            and (d / "strangers.json").is_file()):
+    listing = d / "strangers.json"
+    current = False
+    if mark.is_file() and mark.read_text(encoding="utf-8").strip() == STRANGERS_REVISION and listing.is_file():
+        try:
+            current = all((d / p["file"]).is_file() and _mask_file(d, p).is_file()
+                          for p in json.loads(listing.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError):
+            current = False
+    if not current:
         log.info("LoRA Isolation: downloading the strangers (%s, CC BY 4.0)", STRANGERS_REPO)
         snapshot_download(STRANGERS_REPO, repo_type="dataset", revision=STRANGERS_REVISION, local_dir=str(d),
                           allow_patterns=["stranger_*.png", "strangers.json", "README.md"])
         mark.write_text(STRANGERS_REVISION + "\n", encoding="utf-8")
-    people = json.loads((d / "strangers.json").read_text(encoding="utf-8"))
-    return [(d / p["file"], p) for p in people if (d / p["file"]).is_file()]
+    people = json.loads(listing.read_text(encoding="utf-8"))
+    out = []
+    for p in people:
+        if (d / p["file"]).is_file():
+            m = _mask_file(d, p)
+            out.append((d / p["file"], {**p, "mask": m if m.is_file() else None}))
+    return out
 
 
-def _square(im, box=None, size: int = PANEL):
+def _square(im, box=None, size: int = PANEL, resample=None):
     from PIL import Image
 
     if box is None:
         w, h = im.size
         m = min(w, h)
         box = ((w - m) // 2, (h - m) // 2, (w - m) // 2 + m, (h - m) // 2 + m)
-    return im.crop(box).resize((size, size), Image.LANCZOS)
+    return im.crop(box).resize((size, size), resample or Image.LANCZOS)
 
 
 def face_box(rec: dict | None, scale: float = FACE_SCALE):
@@ -200,9 +219,37 @@ def face_box(rec: dict | None, scale: float = FACE_SCALE):
     return int(round(bx)), int(round(by)), int(round(bx + side)), int(round(by + side))
 
 
+def _mask_name(png: str | Path) -> str:
+    return Path(png).stem + "-mask.png"
+
+
+def _mask_panel(mask: Path | None, size: tuple[int, int], picture: Path):
+    """A stranger's person mask squared exactly like their picture (_square), 0..255: white where they are. No mask
+    file (or an unreadable one): a white panel, so the stranger trains whole, and a log line."""
+    from PIL import Image
+
+    if mask is not None:
+        try:
+            with Image.open(mask) as im:
+                m = im.convert("L")
+                if m.size != size:
+                    m = m.resize(size, Image.BILINEAR)
+                if m.getextrema()[1] <= 1:  # stored as 0 / 1 rather than 0 / 255
+                    m = m.point(lambda v: 255 if v else 0)
+                return _square(m, resample=Image.BILINEAR)
+        except (OSError, ValueError):
+            pass
+    log.warning("LoRA Isolation: no person mask for stranger %s: its background trains too", Path(picture).name)
+    return Image.new("L", (PANEL, PANEL), 255)
+
+
 def build_pairs(subject: Subject, photos: list[Path], out_dir: Path, people, n: int, seed: int,
-                analysis: dict | None = None) -> list[tuple[Path, str]]:
-    """The subject's n side-by-side pictures: [(png, caption)]. Rebuilt only when what they come from changes."""
+                analysis: dict | None = None) -> list[tuple[Path, str, Path]]:
+    """The subject's n side-by-side pictures: [(png, caption, mask png)]. Rebuilt only when what they come from changes.
+
+    The mask (pair_NN-mask.png, greyscale, the sheet's size) is the loss weight of the picture: the stranger's half is
+    the stranger's person mask squared like their picture (white where they are, black on their background; all white
+    when a stranger has no mask file), the subject's half is all white."""
     from PIL import Image, ImageOps
     from .pictures import to_rgb
 
@@ -212,12 +259,15 @@ def build_pairs(subject: Subject, photos: list[Path], out_dir: Path, people, n: 
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps = [[p.name, int(p.stat().st_mtime), p.stat().st_size] for p in photos]
     sig = {"photos": stamps, "fused": subject.fused, "n": n, "seed": seed, "revision": STRANGERS_REVISION,
-           "faces": bool(analysis)}
+           "faces": bool(analysis), "tail": TAIL, "masks": 1,
+           # which strangers had a mask: pairs built with a white stand-in rebuild once the mask is there
+           "masked": sorted(Path(p).name for p, meta in people if meta.get("mask"))}
     mark = out_dir / "pairs.json"
     try:
         old = json.loads(mark.read_text(encoding="utf-8"))
-        if old.get("sig") == sig and all((out_dir / f).is_file() for f, _ in old["pairs"]):
-            return [(out_dir / f, c) for f, c in old["pairs"]]
+        if old.get("sig") == sig and all((out_dir / f).is_file() and (out_dir / _mask_name(f)).is_file()
+                                         for f, _ in old["pairs"]):
+            return [(out_dir / f, c, out_dir / _mask_name(f)) for f, c in old["pairs"]]
     except (OSError, ValueError, KeyError):
         pass
     for f in out_dir.glob("pair_*.png"):
@@ -234,16 +284,21 @@ def build_pairs(subject: Subject, photos: list[Path], out_dir: Path, people, n: 
             im = to_rgb(ImageOps.exif_transpose(im))
             a = _square(im, face_box((analysis or {}).get(str(mine.resolve()))))
         with Image.open(path) as im:
-            b = _square(to_rgb(im))
+            im = to_rgb(im)
+            b = _square(im)
+            bm = _mask_panel(meta.get("mask"), im.size, path)
         sheet = Image.new("RGB", (2 * PANEL, PANEL))
         sheet.paste(a if left else b, (0, 0))
         sheet.paste(b if left else a, (PANEL, 0))
+        loss = Image.new("L", (2 * PANEL, PANEL), 255)  # the subject's half trains whole
+        loss.paste(bm, (PANEL, 0) if left else (0, 0))  # the stranger's half: the side the subject is not on
         name = f"pair_{k:02d}.png"
         sheet.save(out_dir / name)
+        loss.save(out_dir / _mask_name(name))
         me, them = ("left", "right") if left else ("right", "left")
         pairs.append((name, f"{meta['description']} on the {them}, and {subject.fused} on the {me}, {TAIL}"))
     mark.write_text(json.dumps({"sig": sig, "pairs": pairs}, indent=1), encoding="utf-8")
-    return [(out_dir / f, c) for f, c in pairs]
+    return [(out_dir / f, c, out_dir / _mask_name(f)) for f, c in pairs]
 
 
 def pair_side(caption: str, fused: str) -> str:
