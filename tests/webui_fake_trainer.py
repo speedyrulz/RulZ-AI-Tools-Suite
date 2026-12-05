@@ -86,6 +86,12 @@ elif mode == "wait":
             write("stopped", start + 4, stop_reason="STOP file")
             break
         time.sleep(0.05)
+elif mode == "replay":  # a file the real code wrote, handed to the page: replay <src> fit|report|plan
+    src, kind = Path(sys.argv[3]), sys.argv[4]
+    if kind == "plan":
+        print(src.read_text(encoding="utf-8"), flush=True)
+    else:
+        (job / f"{kind}.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
 elif mode == "refuse":
     print("resume refused: the data fingerprint changed since the checkpoint was written", file=sys.stderr)
     sys.exit(1)

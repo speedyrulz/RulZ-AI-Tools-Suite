@@ -125,7 +125,7 @@ def card_table(status: dict | None) -> list[dict[str, str]]:
     last step gave it (tokens and samples), how long that took, how long it waited for the other card, its peak
     memory against its own limit, and its kept layers. A missing field shows "-"."""
     rows = []
-    for c in cards_of(status):
+    for pos, c in enumerate(cards_of(status)):
         tps = c.get("tokens_per_s")
         tokens, samples = c.get("step_tokens"), c.get("step_samples")
         last = "-"
@@ -135,7 +135,7 @@ def card_table(status: dict | None) -> list[dict[str, str]]:
                 last += f", {int(samples)} sample" + ("" if int(samples) == 1 else "s")
         name = str(c.get("name") or "")
         rows.append({
-            "Card": card_label(c) + (f" {name}" if name else ""),
+            "Card": card_label(c, pos) + (f" {name}" if name else ""),
             "Role": ROLE_TEXT.get(str(c.get("role")), str(c.get("role") or "-")),
             "Layers": str(c.get("layers") or "all"),
             "Tokens per second": f"{float(tps):.0f}" if isinstance(tps, (int, float)) else "-",
@@ -169,18 +169,19 @@ def balance_lines(status: dict | None) -> list[str]:
     parts = []
     if shares is not None:
         top = 0 if shares[0] >= shares[1] else 1
-        parts.append(f"{card_label(cards[top])} takes {shares[top] * 100:.0f}% of the tokens")
-    waits = [(float(c["waited_seconds"]), c) for c in cards if isinstance(c.get("waited_seconds"), (int, float))]
+        parts.append(f"{card_label(cards[top], top)} takes {shares[top] * 100:.0f}% of the tokens")
+    waits = [(float(c["waited_seconds"]), i) for i, c in enumerate(cards)
+             if isinstance(c.get("waited_seconds"), (int, float))]
     if waits:
         longest, who = max(waits, key=lambda w: w[0])
-        parts.append(f"{card_label(who)} waits {longest:.1f} s a step" if longest >= 0.05 else "neither card waits")
+        parts.append(f"{card_label(cards[who], who)} waits {longest:.1f} s a step" if longest >= 0.05 else "neither card waits")
     lines = ["; ".join(parts)] if parts else []
     bal = st.get("balance") if isinstance(st.get("balance"), dict) else {}
     speeds = bal.get("speeds")
     if (st.get("gpus") or {}).get("balance") == "even":
         lines.append("Balance is even: both cards are given equal shares.")
     elif isinstance(speeds, list) and len(speeds) >= 2 and all(isinstance(x, (int, float)) for x in speeds[:2]):
-        text = ", ".join(f"{card_label(c)} {float(x):,.0f} tokens/s" for c, x in zip(cards, speeds))
+        text = ", ".join(f"{card_label(c, i)} {float(x):,.0f} tokens/s" for i, (c, x) in enumerate(zip(cards, speeds)))
         when = f" (decided at step {int(bal['decided_at'])})" if isinstance(bal.get("decided_at"), (int, float)) else ""
         lines.append(f"Shares follow the measured speeds: {text}{when}.")
     return lines
