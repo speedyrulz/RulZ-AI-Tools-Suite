@@ -4,6 +4,7 @@ Linear shapes of Krea 2's DiT blocks. Needs a CUDA GPU and triton; refuses other
     venv\\Scripts\\python.exe scripts\\bench_i8_grad.py [--device cuda:0] [--tokens 1024,2048,3072,4096,4157]
                                                        [--quick] [--skip-int8] [--skip-fp4] [--top 5] [--sweep-k-major]
                                                        [--skip-layout] [--layout-tokens 256,512,1024,1536,2048,4096]
+                                                       [--prefetch-ab]
     (only the weight layout A/B: --skip-int8 --skip-fp4)
 
 int8 part, per shape (M tokens x N out x K in, grad_x [M, K] = g8 [M, N] @ q [N, K]), on the weight as stored ([N, K],
@@ -18,6 +19,12 @@ layout part (RULZ_INT8_GRAD_KMAJOR), per shape and --layout-tokens M: the GEMM o
   path the trainer runs (the triton transpose, then the GEMM on the copy), each through its own autotuned pick; the
   copy alone (and torch's .t().contiguous() beside it), the GEMM on the copy without it, the outputs checked bit for
   bit; then per shape the M from which the k-major path stays faster, and one step's totals against the default's pick.
+  Every config is compiled as the trainer compiles it (with or without triton's prefetch pass: see --prefetch-ab).
+--prefetch-ab, per shape: today's configs compiled with triton's prefetch pass and without it (the trainer leaves it out
+  on triton 3.8+, quant.install_prefetch_skip; RULZ_TRITON_PREFETCH=1 keeps it), the fastest of each (what the
+  autotuner would pick), each config's two outputs checked bit for bit, and one step's total both ways. Runs whatever
+  --skip-int8 says; RTX 30 / 40 (sm_8x) are the GPUs it is for: elsewhere triton does not run the pass. It times the
+  weight as stored.
 fp4 part, per Krea 2 weight (out x in): W^T requantized as the fp4 backward needs it, today's unfused path (dequantize,
   transpose, quantize) against the fused kernel (with its scale pass, and with the scale kept), bit-equality checked,
   plus a small tile sweep of the fused kernel; on a GPU with FP4 tensor cores also the whole fp4 grad_x, old vs new,
@@ -106,7 +113,7 @@ def bench_int8(Q, torch, triton, device, tokens, quick: bool, top: int, k_major:
             def run(c):
                 grid = (triton.cdiv(m, c["BM"]) * triton.cdiv(k, c["BK"]),)
                 raw[grid](g_i8, q_op, gs, out, m, n, k, triton.next_power_of_2(m), g_i8.stride(0), sqn, sqk,
-                          out.stride(0), **c)
+                          out.stride(0), NO_PREFETCH=Q.INT8_GRAD_NO_PREFETCH, **c)
 
             results, wrong, failed = [], [], 0
 
@@ -227,6 +234,77 @@ def bench_layout(Q, torch, device, tokens) -> None:
                         else "SOME RESULTS DIFFER (see above)"))
 
 
+def bench_prefetch_ab(Q, torch, triton, device, tokens) -> None:
+    """Today's int8 grad configs compiled with triton's prefetch pass and without it, in this process: the hook is
+    switched with quant.install_prefetch_skip(force=True) / remove_prefetch_skip(), and NO_PREFETCH (part of the
+    kernel's cache key) follows it, so each setting compiles its own binary."""
+    from triton.testing import do_bench
+
+    raw = getattr(Q._i8_grad_mm_kernel, "fn", None)
+    if raw is None:
+        print("\nThis triton's autotuner has no .fn: cannot launch single configs; prefetch A/B skipped.")
+        return
+    print(f"\n== int8 backward GEMM, triton's prefetch pass on / off "
+          f"(the trainer at import: {Q.PREFETCH_SKIP_STATE}) ==")
+    state = Q.install_prefetch_skip(force=True)
+    if state != "installed":
+        print(f"The pass cannot be left out on this triton ({state}); prefetch A/B skipped.")
+        Q.install_prefetch_skip()
+        return
+    configs = [dict(c.kwargs, num_warps=c.num_warps, num_stages=c.num_stages) for c in Q._int8_grad_configs()]
+    totals = {}
+    all_same = True
+    try:
+        for m in tokens:
+            for (n, k), count in KREA2_LAYERS.items():
+                torch.manual_seed(0)
+                g = torch.randn(m, n, device=device, dtype=torch.bfloat16)
+                g_i8, g_scale = Q.quantize_act_int8(g)
+                q = torch.randint(-127, 128, (n, k), dtype=torch.int8, device=device)
+                gs = g_scale.reshape(-1).contiguous()
+                out = torch.empty((m, k), dtype=torch.bfloat16, device=device)
+                best, outs = {}, {}
+                for no_prefetch in (False, True):
+                    if no_prefetch:
+                        Q.install_prefetch_skip(force=True)
+                    else:
+                        Q.remove_prefetch_skip()
+
+                    def run(c, no_prefetch=no_prefetch):
+                        grid = (triton.cdiv(m, c["BM"]) * triton.cdiv(k, c["BK"]),)
+                        raw[grid](g_i8, q, gs, out, m, n, k, triton.next_power_of_2(m), g_i8.stride(0), q.stride(0),
+                                  1, out.stride(0), NO_PREFETCH=no_prefetch, **c)
+
+                    times = []
+                    for c in configs:
+                        try:
+                            out.zero_()
+                            run(c)
+                            torch.cuda.synchronize(device)
+                        except Exception:  # noqa: BLE001  (a tile this GPU cannot hold)
+                            continue
+                        outs[(no_prefetch, _cfg_key(c))] = out.clone()
+                        times.append((do_bench(lambda c=c: run(c)), c))
+                    best[no_prefetch] = min(times, key=lambda r: r[0]) if times else (float("nan"), {})
+                differ = [key for (npf, key), o in outs.items()
+                          if not npf and (True, key) in outs and not torch.equal(o, outs[(True, key)])]
+                all_same &= not differ
+                (t_on, c_on), (t_off, c_off) = best[False], best[True]
+                for npf, t in ((False, t_on), (True, t_off)):
+                    totals[(m, npf)] = totals.get((m, npf), 0.0) + t * count * KREA2_BLOCKS
+                print(f"M={m:5d} N={n:5d} K={k:5d}: with the pass {t_on:7.3f} ms ({_cfg_key(c_on) if c_on else '-'})"
+                      f" | without {t_off:7.3f} ms ({_cfg_key(c_off) if c_off else '-'}) {t_on / t_off:5.2f}x"
+                      f" | {'bit-identical' if not differ else 'DIFFERS: ' + ', '.join(differ)}")
+    finally:
+        Q.install_prefetch_skip()  # back to what the trainer does at import (RULZ_TRITON_PREFETCH included)
+    print("\nOne step's int8 grad_x GEMMs (every Krea 2 block layer once, fastest of today's configs):")
+    for m in tokens:
+        on, off = totals[(m, False)], totals[(m, True)]
+        print(f"  M={m:5d}: with the pass {on:8.1f} ms, without {off:8.1f} ms (saves {on - off:.1f} ms)")
+    print("prefetch A/B: " + ("every config's output bit-identical both ways" if all_same
+                              else "SOME OUTPUTS DIFFER (see above)"))
+
+
 def _same_wt(torch, a, b) -> bool:
     return (torch.equal(a[0], b[0]) and torch.equal(a[1].view(torch.uint8), b[1].view(torch.uint8))
             and torch.equal(a[2], b[2]))
@@ -311,6 +389,8 @@ def main(argv=None) -> int:
     ap.add_argument("--skip-int8", action="store_true")
     ap.add_argument("--skip-layout", action="store_true")
     ap.add_argument("--skip-fp4", action="store_true")
+    ap.add_argument("--prefetch-ab", action="store_true",
+                    help="also time today's int8 configs with and without triton's prefetch pass (RTX 30 / 40)")
     args = ap.parse_args(argv)
 
     import torch
@@ -329,11 +409,14 @@ def main(argv=None) -> int:
     device = torch.device(args.device)
     torch.cuda.set_device(device)
     tokens = [int(t) for t in args.tokens.split(",") if t.strip()]
-    print(f"{torch.cuda.get_device_name(device)}, torch {torch.__version__}, triton {triton.__version__}")
+    print(f"{torch.cuda.get_device_name(device)}, torch {torch.__version__}, triton {triton.__version__}, "
+          f"prefetch pass: {Q.PREFETCH_SKIP_STATE}")
     if not args.skip_int8:
         bench_int8(Q, torch, triton, device, tokens, args.quick, args.top, args.sweep_k_major)
     if not args.skip_layout:
         bench_layout(Q, torch, device, [int(t) for t in args.layout_tokens.split(",") if t.strip()])
+    if args.prefetch_ab:
+        bench_prefetch_ab(Q, torch, triton, device, tokens)
     if not args.skip_fp4:
         bench_fp4(Q, torch, device, tokens)
     return 0

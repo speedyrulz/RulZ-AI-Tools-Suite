@@ -69,7 +69,8 @@ for cfg in Q._i8_grad_mm_kernel.configs:
     grid = (-(-m // meta["BM"]) * -(-k // meta["BK"]),)
     for qq, sqn, sqk in ((q, q.stride(0), 1), (q_t, 1, q_t.stride(0))):
         out = torch.full((m, k), float("nan"), dtype=torch.bfloat16)
-        raw[grid](g_i8, qq, gs, out, m, n, k, 64, g_i8.stride(0), sqn, sqk, out.stride(0), **meta,
+        raw[grid](g_i8, qq, gs, out, m, n, k, 64, g_i8.stride(0), sqn, sqk, out.stride(0),
+                  NO_PREFETCH=Q.INT8_GRAD_NO_PREFETCH, **meta,
                   num_warps=cfg.num_warps, num_stages=cfg.num_stages)
         assert torch.equal(out, reference(g_i8, g_scale, q, torch.bfloat16)), (meta, sqn, sqk)
         checked += 1
