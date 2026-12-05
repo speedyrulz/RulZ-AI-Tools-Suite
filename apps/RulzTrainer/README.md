@@ -86,6 +86,11 @@ out-of-memory error instead of crawling: lower the memory it needs (`block_swap`
 start it again. (From Fizgig's notes of 11 November 2026, where people went from 10-15 s a step back to about 2.5; not
 measured here.)
 
+The training log and the Monitor now warn when steps slow down: the cost of a step per latent element, compared
+with the fastest it has been in this run, at 1.6x and at 3x (each said once; a resolution step-up starts a new
+baseline). The message names this spill as the usual cause on Windows. It can also go to your notification channels
+(*A run on this PC is getting slower*, off until you tick it). Off in races. After Fizgig.
+
 **Old NVIDIA drivers.** A CUDA build of PyTorch newer than the driver supports installs without error and then sees
 no GPU. Without an index URL, both installers read the CUDA version the driver supports from `nvidia-smi`
 (`scripts/torch_index.py`) and install the newest of cu130, cu128 and cu126 it runs, never newer than their default,
