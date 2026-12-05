@@ -181,6 +181,7 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
                 "p_h3_image": ("h3", "MiniMaxH3Transformer"), "minimax_h3_image": ("h3", "MiniMaxH3Transformer"),
                 "pan2": ("pan2", "PAN2Transformer"), "sdxl": ("sdxl", "SdxlUNet"),
                 "zimage": ("zimage", "ZImageTransformer"), "wan22_5b": ("wan22", "Wan22Transformer"),
+                "anima": ("anima", "AnimaTransformer"),  # (the 28-block model; the 2.9B's 40 blocks count as 28: the flat allowance)
                 "ltx2": ("ltx2", "LtxTransformer"),
                 "ltx25": ("ltx2", "LtxTransformer", LTX25_CONFIG),
                 # Wan 2.2 A14B: one expert's class (an adapter per trained expert: expert_count)
