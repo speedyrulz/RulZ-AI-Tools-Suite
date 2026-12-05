@@ -107,6 +107,9 @@ if exist "llama.cpp" rmdir /s /q llama.cpp
 if %errorlevel% neq 0 goto :fail
 
 :done
+echo The GGUF logits check runs llama.cpp's llama-perplexity.exe: LLM Suite's llama.cpp engine folder has it and is
+echo found by itself. Without LLM Suite, choose a llama.cpp folder that has it on the Settings page
+echo (export.llama_cpp_dir); GGUF export works without it, only the check reports it missing.
 "%PY%" -c "import torch; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available(), '| GPUs:', torch.cuda.device_count())"
 if %errorlevel% neq 0 goto :fail
 echo Install complete. Run run_webui.bat to start.

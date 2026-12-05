@@ -2,6 +2,7 @@
 serial-pass rule of the card pool, the balancer. CPU only."""
 from __future__ import annotations
 
+import functools
 import gc
 import random
 import threading
@@ -110,12 +111,58 @@ def test_copy_lora_in_place():
 
 # ------------------------------------------------------------------------------------------------ shapes
 def test_shape_keys():
-    assert tc.shape_key(1) == (1, False) and tc.shape_key(16) == (16, True) and tc.shape_key(17) == (32, False)
-    assert tc.shape_key(8192) == (8192, True) and tc.shape_key(8193) == (16384, False) and tc.shape_key(0) == (0, True)
-    keys = tc.pass_keys(5000, 1200, tile=2048)
-    assert keys == {("tokens", 8192, False), ("tokens", 2048, True), ("tokens", 1024, False), ("rows", 2048, True)}
-    assert tc.pass_keys(1000, 999, tile=2048) == {("tokens", 1024, False), ("rows", 1024, False)}
-    assert tc.pass_keys(4096, 10, tile=2048) == {("tokens", 4096, True), ("tokens", 2048, True), ("rows", 16, False)}
+    """The coarse key (default) is the class a plain @triton.jit kernel specializes an integer on: (== 1, % 16 == 0);
+    the fine key (kernels that autotune by length) is the exact count."""
+    assert tc.shape_key(1) == (True, False) and tc.shape_key(16) == (False, True) and tc.shape_key(17) == (False, False)
+    assert tc.shape_key(8192) == tc.shape_key(16) and tc.shape_key(8193) == tc.shape_key(17)
+    f = functools.partial(tc.shape_key, fine=True)
+    assert f(1) == (1,) and f(16) == (16,) and f(17) == (17,) and f(8193) == (8193,)
+    assert tc.pass_keys(5000, 1200, tile=2048) == {("tokens", False, False), ("tokens", False, True),
+                                                   ("rows", False, True)}
+    assert tc.pass_keys(5000, 1200, tile=2048, fine=True) == {("tokens", 5000), ("tokens", 2048), ("tokens", 904),
+                                                              ("rows", 1200)}
+    assert tc.pass_keys(1000, 999, tile=2048, fine=True) == {("tokens", 1000), ("rows", 999)}
+    # flash-linear-attention's L2-norm kernels tune on ceil(tokens x heads / 65536): with 8 heads 20,001 and 25,001
+    # tokens tune differently (NB 3 and 4) inside one power-of-two bucket (32768); the exact length tells them apart
+    assert -(-20001 * 8 // 65536) != -(-25001 * 8 // 65536)
+    assert tc.pass_keys(20001, 10, fine=True) != tc.pass_keys(25001, 10, fine=True)
+
+
+def test_rental_lengths_fall_into_a_few_classes():
+    """The RE data's lengths (7.7k-16.4k tokens a sample) make the old rule run a pass alone for nearly every new
+    sample (a new bucket or remainder each time); the coarse classes are a small fixed set, seen within a step or
+    two."""
+    from types import SimpleNamespace
+
+    samples = [SimpleNamespace(input_ids=[0] * n, n_trained=t)
+               for n, t in ((9941, 3127), (15308, 4211), (16384, 5000), (7701, 2048), (12345, 1))]
+    coarse = tc.samples_keys(samples, tile=2048)
+    allowed = {(kind, one, div) for kind in ("tokens", "rows") for one in (False, True) for div in (False, True)}
+    assert coarse <= allowed and len(coarse) <= 5
+    assert tc.samples_keys(samples[:3], tile=2048) <= {("tokens", False, False), ("tokens", False, True),
+                                                       ("rows", False, False), ("rows", False, True)}
+    assert len(tc.samples_keys(samples, tile=2048, fine=True)) > 2 * len(coarse)
+
+
+def test_autotunes_by_length(tiny_tokenizer):
+    """The fine key only where a kernel autotunes by length: linear-attention (Gated DeltaNet) layers, or a quantized
+    Linear with an int8 backward other than bf16; a plain Qwen3 keys coarsely."""
+    from torch import nn
+
+    from test_model_common import tiny_model, tiny_qwen36
+
+    vocab = len(tiny_tokenizer)
+    assert tc.autotunes_by_length(tiny_model(vocab)) is None and tc.autotunes_by_length(None) is None
+    assert "linear-attention" in tc.autotunes_by_length(tiny_qwen36(vocab, moe=False))
+
+    class Int8Linear(nn.Module):
+        int8_backward, int8_matmul = "int8", True
+
+    model = tiny_model(vocab)
+    model.model.layers[0].mlp.add_module("q", Int8Linear())
+    assert "int8_backward int8" in tc.autotunes_by_length(model)
+    model.model.layers[0].mlp.q.int8_backward = "bf16"
+    assert tc.autotunes_by_length(model) is None
 
 
 # ------------------------------------------------------------------------------------------------ the card pool
