@@ -263,7 +263,24 @@ _WAN22_14B = [
           ignored=True),
 ]
 
+# Anima (rulztrainer.anima): a LoRA on the blocks. Not in this release: a full fine-tune (the generic path is untested on
+# the model, and the extracted LoRA's kohya export has not been run on it), the text projection (its LLM adapter is the
+# text side, and it is never trained: its output is cached with every caption), and a quantized text encoder (the 0.6B
+# Qwen3 stays fp32, as ComfyUI runs it).
+_ANIMA = [
+    _only("finetune", "a full fine-tune is not yet supported for Anima: train a LoRA", False),
+    _only("train_text_embedder", "Anima has no text projection inside the DiT: its text side is the LLM adapter, which is "
+                                 "never trained (its output is cached with every caption)", False),
+    _only("text_encoder_quant", "Anima's 0.6B Qwen3 text encoder stays fp32 (the cached features depend on it); use auto "
+                                "or none", "auto", "none"),
+    # the file is kohya's plain lora_down / lora_up layout (lora.export_state_dict refuses the rest when it saves)
+    _only("network_type", "Anima's LoRA file is kohya's plain lora_down / lora_up layout, as sd-scripts writes it; use "
+                          "lora", "lora"),
+    _only("dora", "Anima's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
+]
+
 _TABLES: dict[str, list[Rule]] = {
+    "anima": _ANIMA,
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
                                                    "which no shift moves", False, ignored=True)],

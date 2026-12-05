@@ -330,9 +330,24 @@ def _longest_text_path(items, pad_embeds) -> Path:
 
 
 def load_text_embeds(cfg: TrainConfig, prompt: str) -> torch.Tensor:
+    """The cached text features of a prompt a sample, probe or self-training render reads (never a training caption:
+    those are read through the items' own paths): from the cache of the model that renders it (Arch.sampling_text_cfg:
+    Anima Turbo's adapter is not Base's)."""
     from safetensors.torch import load_file
 
-    return load_file(str(text_cache_path(cfg, prompt)))["embeds"]
+    return load_file(str(text_cache_path(get_arch(cfg).sampling_text_cfg(cfg), prompt)))["embeds"]
+
+
+def policy_text_cfg(cfg: TrainConfig) -> TrainConfig:
+    """cfg for a render that runs on the model that trains (the reward stage's policy), not on the sampling model: with no
+    sampling model, load_text_embeds then reads the training model's text cache."""
+    if not cfg.sample_model_path:
+        return cfg
+    import copy
+
+    out = copy.copy(cfg)
+    out.sample_model_path = ""
+    return out
 
 
 def stage_key(stage) -> str:
@@ -1538,6 +1553,13 @@ class Trainer(RaceParallelMixin):
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
             for it in items) or any(
             not text_cache_path(cfg, p).exists() for p in prompts)
+        # a sampling model that reads text another way than the model that trains (Anima Turbo: its LLM adapter is not
+        # Base's) renders from a cache of its own: the same prompts again, encoded by its text encoder
+        sampling_cfg = getattr(self.arch, "sampling_text_cfg", None)  # (every Arch has it; a stand-in may not)
+        scfg = sampling_cfg(cfg) if sampling_cfg is not None else cfg
+        split = scfg is not cfg and text_cache_path(scfg, "") != text_cache_path(cfg, "")
+        if split and (cfg.recache or any(not text_cache_path(scfg, p).exists() for p in prompts)):
+            need_text = True
         ref_jobs = self._setup_reference_images(cfg)  # (MiniMax H3 Ref2VA: sample prompts read with their pictures)
         if ref_jobs and (cfg.recache or any(not path.exists() for _, _, path in ref_jobs)):
             from .h3.reference import ensure_vision_weights
@@ -1593,6 +1615,20 @@ class Trainer(RaceParallelMixin):
             del te, tok
             free_cuda()
             log.info("Text encoder unloaded after caching")
+            if split:
+                self.status.update(stage="loading the sampling model's text encoder")
+                log.info("Samples and probes render on %s, whose text cache is its own (%s, not %s): encoding their "
+                         "%d prompts again with its text encoder", cfg.sample_model_path,
+                         text_cache_path(scfg, "").name.split("_", 1)[-1], text_cache_path(cfg, "").name.split("_", 1)[-1],
+                         len(prompts))
+                te2, tok2 = self.arch.get_text_encoder(scfg, self.model_dir)
+                self.status.update(stage="caching text embeddings (sampling model)")
+                cache_text([], scfg, te2, tok2, extra_prompts=prompts,
+                           progress=lambda i, n: self.status.update(step=i, total=n),
+                           encode_batch_fn=self.arch.encode_prompts)
+                unload_model(te2)
+                del te2, tok2
+                free_cuda()
         self._reference_snapshot = {}  # (the pictures are in the cache files from here on)
 
     def _extra_text_encoders(self, te, tok, items, prompts, devices, load_seconds: float) -> list[tuple]:
@@ -3487,6 +3523,8 @@ class Trainer(RaceParallelMixin):
         state_dir = Path(path)
         if state_dir.is_file():
             state_dir = state_dir.parent
+        if getattr(self, "arch", None) is not None:  # (Anima: a state of the 2.9B's 40 blocks)
+            self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
         n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank/targets?")
@@ -4022,6 +4060,7 @@ class Trainer(RaceParallelMixin):
     def _load_resume_lora(self, injected, path) -> int:
         """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
         if self.pair is None:
+            self.arch.check_lora_file(path, cfg=self.cfg)  # (Anima: not a LoRA of the 2.9B's 40 blocks, none on the adapter)
             return lora_mod.load_lora_weights(injected, path)
         from . import ckptnames
         from .wan22.pair import split_adapter
@@ -4967,6 +5006,7 @@ class Trainer(RaceParallelMixin):
         for label, path, strength in (("Turbo LoRA", cfg.turbo_lora, cfg.turbo_lora_strength),
                                       ("Sampling LoRA", cfg.sample_lora, cfg.sample_lora_strength)):
             if path and path != "auto":  # auto: resolve_downloads picks the file (or none) before the model loads
+                self.arch.check_lora_file(path, model=model)
                 n = lora_mod.attach_extra_lora(model, path, strength,
                                                rename=getattr(self.arch, "lora_module_name", None),
                                                convert=getattr(self.arch, "extra_lora_converter", None))
@@ -6488,7 +6528,7 @@ class Trainer(RaceParallelMixin):
         steps_t = cfg.reward_sample_steps or cfg.probe_steps
         dev = norm_device(self.device)
         skip = [cfg.sample_skip_layer] if self.arch.name == "moss_image" and cfg.sample_skip_layer >= 0 else None
-        neg_row = load_text_embeds(cfg, self.negative_prompt())
+        neg_row = load_text_embeds(policy_text_cfg(cfg), self.negative_prompt())  # (the policy is the model that trains)
         out_dir = self.job_dir / "reward"
         out_dir.mkdir(exist_ok=True)
         rng = random.Random(cfg.seed + 7)
@@ -6526,7 +6566,7 @@ class Trainer(RaceParallelMixin):
                 prompt = cfg.reward_prompts[(s - 1) % len(cfg.reward_prompts)]
                 size = cfg.reward_size or cfg.probe_size
                 w, h = probe_body_size(size) if RW.is_full_body(prompt) else (size, size)
-                pos_e, pos_m = self.arch.pad_embeds([load_text_embeds(cfg, prompt)] * group)
+                pos_e, pos_m = self.arch.pad_embeds([load_text_embeds(policy_text_cfg(cfg), prompt)] * group)
                 pos_e, pos_m = pos_e.to(dev), pos_m.to(dev)
                 neg_e = neg_m = None
                 if cfg.probe_cfg != 1.0:
@@ -7077,6 +7117,7 @@ class Trainer(RaceParallelMixin):
         from .lora import LoRALinear
 
         models = [m for m, _, _ in self.replicas] or [model]
+        self.arch.check_lora_file(path, model=model)
         sizes = {id(mod): (len(mod.extras), len(mod.extra_biases)) for m in models for mod in m.modules()
                  if isinstance(mod, LoRALinear)}
         diffs = {id(m): len(m.__dict__.get("_rz_param_diffs", [])) for m in models}  # the file's norm offsets too
@@ -8187,8 +8228,9 @@ class Trainer(RaceParallelMixin):
                 texts += [render_prompt(self, c.prompt, "probe") for c in promptcheck.extra_checks(cfg)]
                 negatives["probe"] = render_negative(self, "probe")
             embeds = {}
+            render_cfg = get_arch(cfg).sampling_text_cfg(cfg)  # (the cache of the model that renders: Anima Turbo's own)
             for t in dict.fromkeys(texts + list(negatives.values())):
-                path = text_cache_path(cfg, t)
+                path = text_cache_path(render_cfg, t)
                 if not path.is_file():
                     raise FileNotFoundError(f"no cached text embeds for {t[:40]!r}")
                 embeds[t] = path

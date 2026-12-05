@@ -30,6 +30,8 @@ MODEL_PRESETS = {
     "FLUX-2-Klein-4B": "black-forest-labs/FLUX.2-klein-4B",
     "Z-Image-Turbo": "Tongyi-MAI/Z-Image-Turbo",  # Apache 2.0, not gated
     "Z-Image": "Tongyi-MAI/Z-Image",
+    "Anima": "circlestone-labs/Anima",  # CircleStone Labs Non-Commercial License; the repo holds split single files, not a diffusers folder
+    "Anima-2.9B": "Gazingstars123/Anima-2.9B",  # community: Anima Base expanded to 40 blocks (not affiliated with CircleStone Labs)
     "MiniMax-H3-FL2VA": "MiniMaxAI/MiniMax-H3",  # one repository holds both: transformer/ (FL2VA), transformer_ref/
     "MiniMax-H3-Ref2VA": "MiniMaxAI/MiniMax-H3#ref2va",
 }
@@ -272,6 +274,11 @@ def family_named_in(text: str) -> str | None:
     # in a folder named "zimage" stays Klein
     if re.search(r"(?<![a-z0-9])z[-_ ]?image", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
         return "zimage"
+    # circlestone-labs/Anima, anima-base-v1.0.safetensors, Gazingstars123/Anima-2.9B, anima-turbo-v1.2: the word "anima"
+    # in the last path part, not followed by a letter (animagine, animal, animate), so a name that holds another family's
+    # word before this one is not Anima
+    if re.search(r"(?<![a-z0-9])anima(?![a-z])", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
+        return "anima"
     if any(s in hint for s in ("flux-3", "flux3", "flux_3", "flux.3")):
         return "flux3_klein"
     if any(s in hint for s in ("flux-2", "flux2", "flux_2", "flux.2")):
@@ -878,6 +885,30 @@ def resolve_zimage_variant(variant: str, name: str) -> str:
     if v in ("base", "turbo"):
         return v
     return "turbo" if zimage_name_is_turbo(name) else "base"
+
+
+# Anima (CircleStone Labs, rulztrainer.anima): a 2B Cosmos-Predict2 DiT with an LLM adapter, Qwen3 0.6B text features and the
+# Qwen-Image VAE, trained as a LoRA on Anima Base (the model card's advice; Turbo is for previews, the community's Anima
+# 2.9B is the same family with 40 blocks, read from the file). Non-commercial licence (CircleStone Labs Non-Commercial
+# License, NVIDIA's Open Model License beneath it): a LoRA is a derivative, generated images may be used commercially.
+# Default targets are Fizgig's: the self-attention, cross-attention and MLP of every block; the LLM adapter is never a
+# target (its output is cached with the text). Full sampling is Fizgig's Base setting, 20 steps at CFG 4.5 (the card: 30-50
+# steps, CFG 4-5; the community settles on 16-20 at 4.5); Anima Turbo as the sampling model takes 10 steps at CFG 1 (the card:
+# CFG 1, 8-12 steps). Previews render on Turbo by default in Fizgig; here sample_model_path sets it.
+ARCH_NAMES += ("anima",)
+ARCH_DEFAULT_TARGETS["anima"] = _CORE_TARGETS
+ARCH_FULL_SAMPLE["anima"] = (20, 4.5)
+ANIMA_TURBO_SAMPLE = (10, 1.0)  # Anima Turbo as the sampling model: steps, CFG
+COMFY_REPOS["anima"] = "circlestone-labs/Anima"  # the repo holds the Base DiT, the text encoder and the VAE as single files
+COMFY_DIFFUSION_FILES["circlestone-labs/Anima"] = {
+    "bf16": ("circlestone-labs/Anima", "split_files/diffusion_models/anima-base-v1.0.safetensors")}
+COMFY_DIFFUSION_FILES["Gazingstars123/Anima-2.9B"] = {  # (community; its text encoder and VAE are Anima's)
+    "bf16": ("Gazingstars123/Anima-2.9B", "Anima-2.9B-preview-v1.safetensors")}
+COMFY_DIFFUSION_QUANTS["anima"] = ("bf16",)  # fp8 Anima files train badly (anima.single_file refuses them); quantized on load
+COMFY_TEXT_ENCODER_FILES["anima"] = {"bf16": "split_files/text_encoders/qwen_3_06b_base.safetensors"}
+COMFY_TEXT_ENCODER_QUANTS["anima"] = ("bf16",)
+COMFY_VAE_FILES["anima"] = "split_files/vae/qwen_image_vae.safetensors"
+COMFY_DEFAULT_QUANT["anima"] = "bf16"  # the default (int8_convrot) names no Anima file
 
 
 # SDXL (Stability AI's UNet, rulztrainer.sdxl): LoRA on the UNet only, as OneTrainer, ai-toolkit and Fizgig train it. Its
@@ -1999,6 +2030,8 @@ class TrainConfig:
             raise ValueError(msg)  # every family's table (capabilities.py), the same one the WebUI greys out
         if self.family() == "zimage":
             self.validate_zimage()
+        if self.family() == "anima":
+            self.validate_anima()
         if self.family() == "sdxl":
             self.validate_sdxl()
         if self.family() in ("ltx2", "ltx25"):
@@ -2304,6 +2337,59 @@ class TrainConfig:
             log.warning("training_adapter %s is set on Z-Image Base: the Turbo training adapters de-distill Turbo and "
                         "do not belong on Base, which trains without one; set training_adapter to auto (none for "
                         "Base) unless you mean it", adapter)
+
+    def validate_anima(self) -> None:
+        """What an Anima run refuses: a LoRA target on the LLM adapter (its output is cached with the text, so a LoRA there
+        could not work), an fp8 base file, a Turbo sampling model on Anima 2.9B (Turbo is a 28-block file: previews render on
+        2.9B itself). The settings the family cannot do are the table in capabilities.py (fine-tune, text projection,
+        text encoder quantization)."""
+        from .anima import loading as anima_loading
+        from .anima import single_file as anima_sf
+
+        bad = [t for t in (self.lora_targets or []) if re.search(r"adapter|llm", str(t), re.I)]
+        if bad:
+            raise ValueError(f"lora_targets {bad}: the LLM adapter is never a LoRA target. Its output is cached with every "
+                             "caption, so a LoRA on it would train against one context and render with another (the model "
+                             "card: the adapter degrades easily). Use the block groups (q, k, v, o, ffn_up_gate, ffn_down)")
+        path = anima_loading.local_transformer_path(self)
+        blocks = None
+        if path is not None:
+            try:
+                header = anima_sf.read_header(path)
+                anima_sf.refuse_fp8(header, path.name)
+                blocks = anima_sf.block_count_of_file(path)
+            except OSError:
+                pass  # (unreadable now: the loader says so when it reads the file)
+        if self.sample_model_path:
+            sample_file = anima_loading.sampling_transformer_file(self.sample_model_path, self.models_dir)
+            if (sample_file is None and anima_loading.named_file(self.sample_model_path) is None
+                    and re.fullmatch(r"[\w.-]+/[\w.-]+", str(self.sample_model_path).strip())):
+                raise ValueError(f"sample_model_path {self.sample_model_path!r}: an Anima sampling model is a .safetensors "
+                                 "file, a folder holding one, or a named release (circlestone-labs/Anima-Turbo, "
+                                 "circlestone-labs/Anima-Turbo-v1.2b, circlestone-labs/Anima, Gazingstars123/Anima-2.9B): "
+                                 "its LLM adapter must be read to cache the preview prompts, and another repo id is not "
+                                 "downloaded for that. Download the file and give its path")
+            sample_blocks = None
+            if sample_file is not None:
+                try:
+                    header = anima_sf.read_header(sample_file)
+                except (OSError, ValueError):
+                    header = None  # (unreadable now: the sampler says so when it loads the file)
+                if header is not None:
+                    anima_sf.refuse_fp8(header, sample_file.name)  # (an fp8 Turbo would only fail at the first preview)
+                    try:
+                        sample_blocks = anima_sf.block_count_of_file(sample_file)
+                    except (OSError, ValueError):
+                        pass
+            if sample_blocks is None:  # not on this machine yet: the name (the 2.9B has no Turbo or Turbo LoRA)
+                sample_blocks = 40 if re.search(r"2[._-]?9b", str(self.sample_model_path).lower()) else 28
+            train_blocks = blocks if blocks is not None else (
+                40 if re.search(r"2[._-]?9b", anima_loading.model_name_of_config(self).lower()) else 28)
+            if sample_blocks != train_blocks:
+                raise ValueError(f"sample_model_path {self.sample_model_path!r} has {sample_blocks} blocks and the model "
+                                 f"trained has {train_blocks}: Anima Turbo is a 28-block file, so a LoRA trained on "
+                                 "Anima 2.9B (40 blocks) cannot render on it. Previews render on 2.9B itself: clear "
+                                 "sample_model_path")
 
     def validate_wan22_14b(self) -> None:
         """Wan 2.2 A14B (T2V and I2V): which expert(s) train, how often the pair alternates, and the single files (a pair
