@@ -1385,7 +1385,10 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
 
 ## Samples and monitoring
 
-`sample_seed` is the seed of the first prompt; with `sample_walk_seed` each further prompt uses seed + 1.
+`sample_seed` is the seed of the first prompt; with `sample_walk_seed` each further prompt uses seed + 1. A prompt line
+that ends in `--seed 77` (also `--seed=77` or kohya's `--d 77`) renders on seed 77 at every sample point instead, so a
+prompt with the trigger word and the same prompt without it can share a seed; the other prompts keep the seeds they had.
+Any other flag at the end of a line is dropped, and a `--` inside the sentence that no letter follows stays in the prompt.
 `sample_before_training` renders a sample set at step 0 for comparison. The log reports each prompt and the
 Monitor page shows the sampling step.
 
@@ -3661,6 +3664,7 @@ compared a LoRA with and without one, so treat it as something to try, not as a 
 |---|---|---|
 | `reg_dir` | empty (off) | The folder, its sub-folders included. |
 | `reg_weight` | 1.0 | Loss weight of its pictures. 1 trains them as firmly as the subject's; lower makes them a lighter anchor. |
+| `reg_caption` | empty | The caption of a regularisation picture that has none (no file, an empty file, or an empty JSON caption), for a bulk folder of one kind of picture, e.g. `a woman`. Wrapped as the model's family wraps a caption read from a file. Empty keeps the stop at the start. Use no trigger word in it (the log warns once if you do). The log says how many pictures used it. After Fizgig (2 Dec 2026). |
 | `reg_per_epoch` | -1 | How many of them an epoch trains on: -1 as many as the subject's pictures (repeats and crops counted), 0 all of them, N that many. Never more than the folder holds. Each size bucket keeps the whole part of its share; the places left over are drawn again each epoch (since 4.7.0), so a bucket worth less than one picture still trains, in proportion. Before 4.7.0 such a bucket never trained. |
 
 - **The pictures.** Real pictures, not ones the model made (those teach it its own mistakes). Every picture needs a
