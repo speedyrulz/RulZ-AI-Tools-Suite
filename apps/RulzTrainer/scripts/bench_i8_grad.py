@@ -2,14 +2,22 @@
 Linear shapes of Krea 2's DiT blocks. Needs a CUDA GPU and triton; refuses otherwise. Changes nothing in the trainer.
 
     venv\\Scripts\\python.exe scripts\\bench_i8_grad.py [--device cuda:0] [--tokens 1024,2048,3072,4096,4157]
-                                                       [--quick] [--skip-int8] [--skip-fp4] [--top 5]
+                                                       [--quick] [--skip-int8] [--skip-fp4] [--top 5] [--sweep-k-major]
+                                                       [--skip-layout] [--layout-tokens 256,512,1024,1536,2048,4096]
+    (only the weight layout A/B: --skip-int8 --skip-fp4)
 
-int8 part, per shape (M tokens x N out x K in, grad_x [M, K] = g8 [M, N] @ q [N, K]):
-  - today's autotuned pick (the configs in quant._int8_grad_configs, keyed on next_power_of_2(M), N, K) and its time;
+int8 part, per shape (M tokens x N out x K in, grad_x [M, K] = g8 [M, N] @ q [N, K]), on the weight as stored ([N, K],
+n-major for the MMA), or with --sweep-k-major on its transposed [K, N] copy (the autotuner keeps a pick per layout):
+  - today's autotuned pick (the configs in quant._int8_grad_configs, keyed on next_power_of_2(M), N, K and the layout)
+    and its time;
   - every config of a wider set (BM/BK/BN tiles incl. 64x256 and 256x64, 4/8 warps, 2-5 stages, GROUP_M 8; then
     GROUP_M 4 and 16 for the best few), each checked bit for bit against today's output (a config that differs is
     reported and never ranked);
   - the best config, its gain, and the total ms over one training step's backward (every block's layers once).
+layout part (RULZ_INT8_GRAD_KMAJOR), per shape and --layout-tokens M: the GEMM on the stored weight against the k-major
+  path the trainer runs (the triton transpose, then the GEMM on the copy), each through its own autotuned pick; the
+  copy alone (and torch's .t().contiguous() beside it), the GEMM on the copy without it, the outputs checked bit for
+  bit; then per shape the M from which the k-major path stays faster, and one step's totals against the default's pick.
 fp4 part, per Krea 2 weight (out x in): W^T requantized as the fp4 backward needs it, today's unfused path (dequantize,
   transpose, quantize) against the fused kernel (with its scale pass, and with the scale kept), bit-equality checked,
   plus a small tile sweep of the fused kernel; on a GPU with FP4 tensor cores also the whole fp4 grad_x, old vs new,
@@ -61,7 +69,7 @@ def _autotune_pick(kernel, key) -> dict | None:
         return None
 
 
-def bench_int8(Q, torch, triton, device, tokens, quick: bool, top: int) -> None:
+def bench_int8(Q, torch, triton, device, tokens, quick: bool, top: int, k_major: bool = False) -> None:
     from triton.testing import do_bench
 
     kernel = Q._i8_grad_mm_kernel
@@ -69,7 +77,8 @@ def bench_int8(Q, torch, triton, device, tokens, quick: bool, top: int) -> None:
     if raw is None:
         print("This triton's autotuner has no .fn: cannot launch single configs; int8 sweep skipped.")
         return
-    print("\n== int8 backward GEMM (_i8_grad_mm_kernel), bf16 grad ==")
+    print(f"\n== int8 backward GEMM (_i8_grad_mm_kernel), bf16 grad, "
+          f"{'k-major copy of the weight' if k_major else 'weight as stored'} ==")
     totals_today, totals_best = {}, {}
     winners: dict[tuple, dict] = {}
     for m in tokens:
@@ -78,16 +87,25 @@ def bench_int8(Q, torch, triton, device, tokens, quick: bool, top: int) -> None:
             g = torch.randn(m, n, device=device, dtype=torch.bfloat16)
             g_i8, g_scale = Q.quantize_act_int8(g)
             q = torch.randint(-127, 128, (n, k), dtype=torch.int8, device=device)
-            ref = Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16)  # autotunes on first call
+            if k_major:  # the [K, N] copy, read with N's stride 1 (the layout the trainer's k-major path launches)
+                q_op = Q._transpose_i8_triton(q)
+                sqn, sqk = 1, q_op.stride(0)
+            else:
+                q_op, sqn, sqk = q, q.stride(0), 1
+            # autotunes this layout on first call
+            ref = Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16, k_major=k_major)
+            if k_major and not Q.USE_INT8_GRAD_KMAJOR:
+                print("The k-major path failed (see the warning above); int8 sweep stopped.")
+                return
             # through the wrapper (allocation and Python included); replaced below by the pick's raw launch time
-            t_today = do_bench(lambda: Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16))
-            pick = _autotune_pick(kernel, (triton.next_power_of_2(m), n, k)) or {}
+            t_today = do_bench(lambda: Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16, k_major=k_major))
+            pick = _autotune_pick(kernel, (triton.next_power_of_2(m), n, k, sqk)) or {}
             gs = g_scale.reshape(-1).contiguous()
             out = torch.empty((m, k), dtype=torch.bfloat16, device=device)
 
             def run(c):
                 grid = (triton.cdiv(m, c["BM"]) * triton.cdiv(k, c["BK"]),)
-                raw[grid](g_i8, q, gs, out, m, n, k, triton.next_power_of_2(m), g_i8.stride(0), q.stride(0),
+                raw[grid](g_i8, q_op, gs, out, m, n, k, triton.next_power_of_2(m), g_i8.stride(0), sqn, sqk,
                           out.stride(0), **c)
 
             results, wrong, failed = [], [], 0
@@ -141,6 +159,72 @@ def bench_int8(Q, torch, triton, device, tokens, quick: bool, top: int) -> None:
     print("\nBest config per shape (for quant._int8_grad_configs):")
     for (m, n, k), c in winners.items():
         print(f"  M={m} N={n} K={k}: {_cfg_key(c) if c else '-'}")
+
+
+def bench_layout(Q, torch, device, tokens) -> None:
+    """The int8 grad GEMM on the weight as stored vs on its k-major copy (RULZ_INT8_GRAD_KMAJOR), copy included."""
+    from triton.testing import do_bench
+
+    if not hasattr(Q, "_transpose_i8_triton"):
+        print("\nlayout part skipped: quant has no k-major copy (triton did not import there)")
+        return
+    cap = torch.cuda.get_device_capability(device)
+    print(f"\n== int8 backward GEMM: weight as stored vs k-major copy, bf16 grad (compute capability {cap[0]}.{cap[1]};"
+          f" the default copies on 8.x from M >= {Q.INT8_GRAD_KMAJOR_MIN_M}) ==")
+    print("ms per call. stored: the GEMM on the [N, K] weight. k-major: the triton transpose plus the GEMM on the "
+          "[K, N] copy, what the trainer runs. copy: the transpose alone (torch's .t().contiguous() beside it). "
+          "GEMM only: on a copy made beforehand.")
+    all_ok = True
+    totals: dict[int, list] = {}  # M -> [stored, k-major, the default's pick] in ms over one step
+    per_shape: dict[tuple, list] = {}  # (N, K) -> [(M, stored ms, k-major ms)]
+    for m in tokens:
+        for (n, k), count in KREA2_LAYERS.items():
+            torch.manual_seed(0)
+            g_i8, g_scale = Q.quantize_act_int8(torch.randn(m, n, device=device, dtype=torch.bfloat16))
+            q = torch.randint(-128, 128, (n, k), dtype=torch.int8, device=device)
+            gs = g_scale.reshape(-1).contiguous()
+            out = torch.empty((m, k), dtype=torch.bfloat16, device=device)
+            stored = Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16, k_major=False)  # each layout autotunes
+            kmaj = Q._int8_grad_mm_triton(g_i8, g_scale, q, torch.bfloat16, k_major=True)  # on its first call
+            if not Q.USE_INT8_GRAD_KMAJOR:
+                print("The k-major path failed (see the warning above); layout part stopped.")
+                return
+            q_t = Q._transpose_i8_triton(q)
+            ok = torch.equal(stored, kmaj) and torch.equal(q_t, q.t().contiguous())
+            all_ok &= ok
+
+            def k_major_path():
+                qt = Q._transpose_i8_triton(q)
+                Q._int8_grad_mm_launch(g_i8, gs, qt, out, m, n, k, 1, qt.stride(0))
+
+            t_s = do_bench(lambda: Q._int8_grad_mm_launch(g_i8, gs, q, out, m, n, k, q.stride(0), 1))
+            t_k = do_bench(k_major_path)
+            t_copy = do_bench(lambda: Q._transpose_i8_triton(q))
+            t_torch = do_bench(lambda: q.t().contiguous())
+            t_gemm = do_bench(lambda: Q._int8_grad_mm_launch(g_i8, gs, q_t, out, m, n, k, 1, q_t.stride(0)))
+            default = Q.int8_grad_k_major(m, device)
+            tot = totals.setdefault(m, [0.0, 0.0, 0.0])
+            for i, t in enumerate((t_s, t_k, t_k if default else t_s)):
+                tot[i] += t * count * KREA2_BLOCKS
+            per_shape.setdefault((n, k), []).append((m, t_s, t_k))
+            print(f"M={m:5d} N={n:5d} K={k:5d}: stored {t_s:7.3f} | k-major {t_k:7.3f} {t_s / t_k:5.2f}x | copy "
+                  f"{t_copy:6.3f} (torch {t_torch:6.3f}) | GEMM only {t_gemm:7.3f} | default: "
+                  f"{'k-major' if default else 'stored'} | {'bit-identical' if ok else 'DIFFERS'}")
+    print("\nOne step's int8 grad_x GEMMs (every Krea 2 block layer once), ms:")
+    for m, (t_s, t_k, t_d) in totals.items():
+        print(f"  M={m:5d}: stored {t_s:8.1f}, k-major {t_k:8.1f} ({t_s / t_k:.2f}x), the default here {t_d:8.1f}")
+    print("Per shape, the k-major path (copy included) is faster from:")
+    for (n, k), rows in per_shape.items():
+        rows.sort()
+        start = None  # the smallest M from which every larger M in the list is faster k-major
+        for m, t_s, t_k in reversed(rows):
+            if t_k >= t_s:
+                break
+            start = m
+        print(f"  N={n:5d} K={k:5d}: {f'M >= {start}' if start is not None else 'never, in the M values tried'}")
+    print("(the default's threshold is quant.INT8_GRAD_KMAJOR_MIN_M; RULZ_INT8_GRAD_KMAJOR=1 or 0 forces a layout)")
+    print("layout: " + ("every k-major result bit-identical to the stored layout's" if all_ok
+                        else "SOME RESULTS DIFFER (see above)"))
 
 
 def _same_wt(torch, a, b) -> bool:
@@ -221,7 +305,11 @@ def main(argv=None) -> int:
     ap.add_argument("--tokens", default="1024,2048,3072,4096,4157", help="M values (tokens per step), comma-separated")
     ap.add_argument("--quick", action="store_true", help="fewer pipeline stages in the int8 sweep (3, 4)")
     ap.add_argument("--top", type=int, default=5, help="best configs also tried with GROUP_M 4 and 16")
+    ap.add_argument("--sweep-k-major", action="store_true", help="sweep the int8 configs on the k-major weight copy")
+    ap.add_argument("--layout-tokens", default="256,512,1024,1536,2048,4096,4157",
+                    help="M values for the stored vs k-major weight A/B, comma-separated")
     ap.add_argument("--skip-int8", action="store_true")
+    ap.add_argument("--skip-layout", action="store_true")
     ap.add_argument("--skip-fp4", action="store_true")
     args = ap.parse_args(argv)
 
@@ -243,7 +331,9 @@ def main(argv=None) -> int:
     tokens = [int(t) for t in args.tokens.split(",") if t.strip()]
     print(f"{torch.cuda.get_device_name(device)}, torch {torch.__version__}, triton {triton.__version__}")
     if not args.skip_int8:
-        bench_int8(Q, torch, triton, device, tokens, args.quick, args.top)
+        bench_int8(Q, torch, triton, device, tokens, args.quick, args.top, args.sweep_k_major)
+    if not args.skip_layout:
+        bench_layout(Q, torch, device, [int(t) for t in args.layout_tokens.split(",") if t.strip()])
     if not args.skip_fp4:
         bench_fp4(Q, torch, device, tokens)
     return 0
