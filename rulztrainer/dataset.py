@@ -529,7 +529,8 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     items: list[Item] = []
     uncaptioned: list[Path] = []
     triggered: list[Path] = []
-    n_images = n_videos = 0
+    n_images = n_videos = n_fallback = 0
+    fallback = str(cfg.reg_caption or "").strip()  # for a picture with no caption of its own
     control_dirs = [(root / s.control_dir).resolve() for s in cfg.dataset_specs()
                     if s.control_dir and Path(s.path).resolve() == root.resolve()
                     and (root / s.control_dir).resolve() != root.resolve()
@@ -555,13 +556,17 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
             except ValueError:
                 pass  # not JSON after all: read as the plain caption it is
         if not raw:
-            uncaptioned.append(p)
-            continue
-        caption = read_caption(p, cfg, "")
+            if not fallback:
+                uncaptioned.append(p)
+                continue
+            caption = arch.add_trigger(fallback, "")  # as a plain caption read from a .txt file is wrapped
+            n_fallback += 1
+        else:
+            caption = read_caption(p, cfg, "")
+            if any(t in caption.lower() for t in triggers):
+                triggered.append(p)
         colour = file_colour_tag(p)
         n_images += 1
-        if any(t in caption.lower() for t in triggers):
-            triggered.append(p)
         seen: set[tuple[int, int]] = set()
         for side in sides:
             bw, bh = bucket_size(w, h, cfg, side)
@@ -578,12 +583,19 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     if uncaptioned:
         raise ValueError(f"{len(uncaptioned)} regularisation picture(s) in {root} have no caption: {_named(uncaptioned)}. "
                          "Every regularisation picture needs a caption that describes it (and does not use the "
-                         "trigger word); caption them, or move them out of the folder")
+                         "trigger word); caption them, move them out of the folder, or set reg_caption to one caption "
+                         "for all of them, e.g. \"a woman\"")
     if not n_images:
         raise ValueError(f"No images found in the regularisation folder {root}")
     if triggered:
         log.warning("Regularisation: %d caption(s) use a trigger word of this run (%s): those pictures teach the "
                     "trigger what they show. Take the word out of their captions", len(triggered), _named(triggered))
+    if n_fallback and any(t in fallback.lower() for t in triggers):
+        log.warning("Regularisation: reg_caption (%r) uses a trigger word of this run, and %d picture(s) take it: they "
+                    "teach the trigger what they show. Take the word out of reg_caption", fallback, n_fallback)
+    if n_fallback:
+        log.info("Regularisation: %d of %d picture(s) have no caption of their own and use reg_caption: %s",
+                 n_fallback, n_images, fallback)
     if n_videos:
         log.info("Regularisation folder %s: %d video file(s) left out (its pictures only)", root, n_videos)
     return items

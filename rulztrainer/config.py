@@ -1115,6 +1115,8 @@ class TrainConfig:
     reg_weight: float = 1.0  # loss weight of its pictures: 1 trains them as firmly as the subject's, lower is a lighter anchor
     reg_per_epoch: int = -1  # how many of them an epoch trains on, a different handful each epoch: -1 = as many as the
     #                          subject's pictures (half of every epoch), 0 = all of them, N = that many
+    reg_caption: str = ""  # the caption of a regularisation picture that has none (e.g. "a woman"); empty = such a
+    #                        picture is refused, as before. After Fizgig (2 Dec 2026)
 
     # --- lora ---
     lora_rank: int = 16
