@@ -252,6 +252,42 @@ def test_sampling_text_cfg_swaps_the_transformer_file_only_with_a_sample_model(t
     assert arch_by_name("krea2").sampling_text_cfg(cfg_t) is cfg_t  # (every other family: the config itself)
 
 
+def test_sampling_text_cfg_keeps_a_repo_runs_text_encoder(tmp_path):
+    # a repo-mode run reads the text encoder from the repo copy: a file name left over from an earlier files-mode setup
+    # must not become the Turbo pass's encoder
+    cfg = C.TrainConfig(model_source="hf", model_path=REPO, model_arch="anima", models_dir=str(tmp_path / "models"),
+                        text_encoder_file=str(tmp_path / "old_qwen.safetensors"), vae_file=str(tmp_path / "old_vae.st"),
+                        sample_model_path=str(tmp_path / "anima-turbo-v1.2.safetensors"))
+    s = arch_by_name("anima").sampling_text_cfg(cfg)
+    assert s.model_source == "files" and s.text_encoder_file == "" and s.vae_file == ""
+    assert cfg.text_encoder_file.endswith("old_qwen.safetensors")  # (the training config is untouched)
+    files = files_cfg(tmp_path, tmp_path / "base.safetensors", text_encoder_file="qwen.safetensors",
+                      sample_model_path=str(tmp_path / "anima-turbo-v1.2.safetensors"))
+    assert arch_by_name("anima").sampling_text_cfg(files).text_encoder_file == "qwen.safetensors"  # files mode: kept
+
+
+def test_the_render_helper_fetches_the_dits_before_naming_the_embeds(monkeypatch, tmp_path):
+    # before the DiT is here the cache tag is a stand-in; the Renderer reads the fingerprint's name once it has loaded
+    # the model, so the helper downloads the DiT files first (the run's and a named Turbo)
+    from rulztrainer import renderhelper
+
+    calls = []
+    monkeypatch.setattr(AL, "resolve_for_config", lambda cfg: calls.append(("model", cfg.model_path)))
+    monkeypatch.setattr(AL, "_download", lambda repo, f, label: calls.append(("dl", repo, f)))
+    monkeypatch.setattr(AL, "sampling_transformer_file", lambda p, d="models": None)
+    cfg = C.TrainConfig(model_path=REPO, model_arch="anima", models_dir=str(tmp_path / "models"),
+                        sample_model_path="circlestone-labs/Anima-Turbo")
+    renderhelper.fetch_text_cache_inputs(cfg.to_dict())
+    assert calls == [("model", REPO), ("dl", REPO, "split_files/diffusion_models/anima-turbo-v1.2.safetensors")]
+    calls.clear()
+    dit = write_dit(tmp_path / "models" / "circlestone-labs__Anima" / "split_files" / "diffusion_models"
+                    / "anima-base-v1.0.safetensors", tiny())
+    renderhelper.fetch_text_cache_inputs({**cfg.to_dict(), "sample_model_path": ""})
+    assert calls == [] and AL.local_transformer_path(cfg) == dit  # already here: nothing fetched
+    renderhelper.fetch_text_cache_inputs(C.TrainConfig(model_arch="krea2", model_path="x/y").to_dict())  # others: no-op
+    assert calls == []
+
+
 def test_renders_read_the_sampling_models_cache(tmp_path):
     """load_text_embeds (samples, probes, reward and self-training renders) and the render helper read the cache of the
     adapter that renders; the training captions' paths keep the training model's."""

@@ -356,6 +356,16 @@ def local_embed_path(cfg_dict: dict, prompt: str) -> Path:
     return text_cache_path(get_arch(cfg).sampling_text_cfg(cfg), prompt)  # (what the Renderer's load_text_embeds reads)
 
 
+def fetch_text_cache_inputs(cfg_dict: dict) -> None:
+    """Download what names the text cache files under this config (Arch.fetch_for_text_cache) before the embeds are put
+    there: otherwise the names taken now could differ from the ones the Renderer reads after loading its model."""
+    from .archs import get_arch
+    from .config import TrainConfig
+
+    cfg = TrainConfig.from_dict(cfg_dict)
+    get_arch(cfg).fetch_for_text_cache(cfg)
+
+
 def override_text_problem(before: dict, after: dict) -> str | None:
     """None, or why the helper's own sampling model (--sample-model) cannot render the run's prompts: the embeds come from
     the instance encoded for the run's sampling model, and a model that reads text another way (Anima Turbo's LLM adapter
@@ -716,7 +726,9 @@ class Helper:
             cfg[field] = self._resolve_file(field, info, models, override)
         cfg.update(cache_dir=str(work / "cache"), device=self.devices[0] if self.use_pool else self.o.device,
                    models_dir=str(models))
+        fetch_text_cache_inputs(cfg)  # (Anima: the embeds' file names come from the DiT files, which the load downloads)
         if override:
+            fetch_text_cache_inputs({**cfg, "sample_model_path": self.o.sample_model})
             run_cfg = dict(cfg)
             cfg["sample_model_path"] = self.o.sample_model
             cfg["sample_model_quant"] = self.o.sample_quant or "auto"
