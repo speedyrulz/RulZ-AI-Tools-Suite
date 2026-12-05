@@ -807,7 +807,8 @@ OPTIMIZERS = ('adamw',
  'keel3_fb',
  'hull',
  'muon',
- 'normuon')
+ 'normuon',
+ 'came')
 
 TIMESTEP_SAMPLING = ('logit_normal',
  'sigmoid',

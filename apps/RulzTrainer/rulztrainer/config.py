@@ -38,7 +38,7 @@ MODEL_PRESETS = {
 ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b",
               "minimax_h3")
 OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel_fb", "keel3",
-              "keel3_fb", "hull", "muon", "normuon")
+              "keel3_fb", "hull", "muon", "normuon", "came")
 # Layer groups Muon's authors, Moonshot and OneTrainer keep on AdamW (embedders, modulation, text projection, final
 # layer): RulZ AI Trainer's muon / normuon orthogonalize them too and warn when they are trained.
 MUON_EDGE_TARGETS = ("embed", "modulation", "text_in")
@@ -1096,6 +1096,8 @@ class TrainConfig:
     #   torch (PyTorch picks) | cudnn | flash | efficient | math
     sample_int8_attention: bool = False  # MiniMax-H3-Image int8 files only: samples, probes and LoRA tests render with the
     #   INT8 attention the file asks ComfyUI for (comfy-kitchen's kernel, optional package); training attention unchanged
+    sample_speed_boost: bool = False  # MiniMax-H3-Image only: the training samples' first steps (2 of 6) render at half
+    #   width and height, then grow to full size (h3/speed_boost.py); probes and LoRA tests always render at full size
 
     # --- dataset ---
     dataset_dir: str = "datasets/my_dataset"  # the dataset folder when `datasets` lists none (single-dataset configs)
@@ -1209,7 +1211,7 @@ class TrainConfig:
     batch_size: int = 1
     gradient_accumulation: int = 1
     learning_rate: float = 1e-4
-    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | automagic3 | automagic4 | keel (Automagic 4 for
+    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | came | automagic3 | automagic4 | keel (Automagic 4 for
     #                           character LoRAs: docs/keel-optimizer.md) | keel_fb (Keel for the face and the body
     #                           alike: the body share in the token gain, the magnitude vote in the consensus gate)
     #                           | keel3 / keel3_fb (the same two on Automagic 3's lr controller, the stabler one: its
@@ -1995,6 +1997,7 @@ class TrainConfig:
 
     def validate(self) -> None:
         self.sample_int8_attention = bool(self.sample_int8_attention)
+        self.sample_speed_boost = bool(self.sample_speed_boost)
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table
             value = str(getattr(self, key) or "").strip()
             if len(value) > 80:
@@ -2571,6 +2574,8 @@ class TrainConfig:
 
     def validate_finetune(self) -> None:
         """What a full fine-tune cannot combine with (finetune.py)."""
+        if self.optimizer.lower() == "came":
+            raise ValueError("optimizer came is for LoRA, LoKr and OFT runs, not a full fine-tune (its fp32 first moment costs 4 bytes per weight, and finetune.py plans no memory for it); use adafactor")
         if self.race:
             raise ValueError("finetune and race cannot be combined (race LoRA configurations, then fine-tune the "
                              "winner's settings)")
