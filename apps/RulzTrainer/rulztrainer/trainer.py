@@ -31,6 +31,7 @@ from . import hra as hra_mod
 from . import history
 from . import int8_attention
 from . import lora as lora_mod
+from . import lora_merge
 from . import profiling
 from . import psoft as psoft_mod
 from . import race as race_mod
@@ -1920,6 +1921,9 @@ class Trainer(RaceParallelMixin):
         for note in expert_pair_settings(cfg):  # Wan 2.2 A14B: the weight average and the render helper off
             log.info("%s", note)
         cfg.validate()
+        for i, row in enumerate(lora_merge.rows(cfg), 1):  # (a malformed row raises): before any download
+            if not Path(row["path"]).expanduser().is_file():
+                raise FileNotFoundError(f"merge_loras row {i}: file not found: {row['path']}")
         from .runplan import check_state_paths
 
         check_state_paths(cfg)  # (validate() lets a state not written yet pass: a queued run waits for it)
@@ -1966,6 +1970,7 @@ class Trainer(RaceParallelMixin):
                      self.arch.max_text_tokens, self.arch.label, self.arch.max_text_tokens)
             cfg.max_token_length = self.arch.max_text_tokens
         log.info("Model architecture: %s", self.arch.label)
+        self._merge_preflight(cfg)  # merge_loras: refused here, before anything is cached or loaded
         attention.set_backend(cfg.attention_backend, cfg.device)
         log.info("Attention backend: %s%s", attention.backend_name(),
                  " (auto: cuDNN on a Blackwell GPU)" if cfg.attention_backend == "auto"
@@ -2022,6 +2027,7 @@ class Trainer(RaceParallelMixin):
         self.status.update(stage="loading transformer", step=0, total=cfg.steps)
         # block swap: loaded in RAM, the swapped blocks' frozen weights stay there and the rest moves to the GPU
         model = self.arch.get_transformer(cfg, self.model_dir, device="cpu" if cfg.block_swap > 0 else None)
+        self._merge_loaded(model, "the training model")
         model.gradient_checkpointing = cfg.gradient_checkpointing  # (an expert pair passes it to both experts)
         self.pair = model if getattr(self.arch, "expert_pair", False) else None
         if self.pair is not None:
@@ -2116,6 +2122,7 @@ class Trainer(RaceParallelMixin):
             for dev in self.devices[1:]:
                 self.status.update(stage=f"loading model replica on {dev}")
                 m = self.arch.get_transformer(cfg, self.model_dir, device=dev)
+                lora_merge.require_merged(m, cfg, f"the model replica on {dev}", self._merged_ident())
                 m.gradient_checkpointing = cfg.gradient_checkpointing
                 Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
                 Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
@@ -3348,7 +3355,8 @@ class Trainer(RaceParallelMixin):
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_steps": str(step), **arch_metadata(self.arch), **kohya_training_keys(cfg),
                 "rulztrainer_config": json.dumps(public_config(cfg)),
-                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}", "ss_blocks": cfg.lora_blocks or "all"}
+                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}", "ss_blocks": cfg.lora_blocks or "all",
+                **self._merge_meta()}  # (the merged LoRAs: the LoRAs and the deltas file name them)
         first = None
         t0 = time.time()
         for k, rank in enumerate(ranks):
@@ -3489,6 +3497,7 @@ class Trainer(RaceParallelMixin):
                 "ts_strata": getattr(self, "ts_strata", None) and self.ts_strata.state_dict(),
                 "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
                 "config": self.cfg.to_dict(), "effective_optimizer": effective_optimizer(self.cfg)[0],
+                "merge_loras": self._merged_ident(),  # what the base had merged in (a resume needs the same)
                 "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
                 "dp_counts": self.balancer.counts if self.balancer is not None else None,
                 "controller": controller.resume_state() if controller is not None else None,
@@ -3687,10 +3696,62 @@ class Trainer(RaceParallelMixin):
             log.warning("torch.compile failed (%s); running without compile", e)
             return False
 
+    def _merge_preflight(self, cfg) -> None:
+        """merge_loras' checks (lora_merge.preflight: file headers only) once the family is known, before anything is
+        cached or loaded: an error stops the run; a warning is logged and shown (status merge_notice); what the model
+        will have merged into it is logged (status merged_loras)."""
+        if not lora_merge.rows(cfg):
+            return
+        problems = lora_merge.preflight(cfg, self.arch)
+        errors = [m for level, m in problems if level == "error"]
+        if errors:
+            raise ValueError("merge_loras: " + "; ".join(errors))
+        notes = [m for level, m in problems if level == "warning"]
+        for m in notes:
+            lora_merge.warn_once(m)
+        merged = lora_merge.describe(lora_merge.identity(cfg))
+        log.info("Merged into the %s as it loads (before any quantization; in while training, sampling and probing, "
+                 "never part of the saved LoRA, whose metadata names them): %s", self.arch.label, merged)
+        self.status.update(merged_loras=merged, **({"merge_notice": " ".join(notes)} if notes else {}))
+
+    def _merge_loaded(self, model, what: str) -> None:
+        """After the training model loads: refuse one loaded without the config's merge (lora_merge.require_merged),
+        and show the merge's own warnings (layers a file does not fit, text-encoder entries) in the status."""
+        lora_merge.require_merged(model, self.cfg, what)
+        self._merge_ident = lora_merge.stamp(model)  # what was merged, as it loaded: every save and later load uses it
+        notes = lora_merge.notes(model)
+        if notes:
+            old = self.status.data.get("merge_notice") or ""
+            self.status.update(merge_notice=" ".join([old] * bool(old) + [n for n in notes if n not in old]))
+
+    def _merged_ident(self) -> list[dict]:
+        """The training model's merge (its stamp, taken as it loaded: a merged file moved or replaced while the run
+        trains changes nothing saved); before the load, or for a model loaded without one, the files as they are now."""
+        got = getattr(self, "_merge_ident", None)
+        return got if got is not None else lora_merge.identity(self.cfg)
+
+    def _merge_meta(self) -> dict:
+        """lora_merge.metadata of the training model's merge (_merged_ident); {} when nothing is merged."""
+        return lora_merge.metadata(self.cfg, self._merged_ident()) if lora_merge.rows(self.cfg) else {}
+
+    def _merge_resume_check(self, cfg, saved, what: str) -> None:
+        """A training state (resume_state) or fine-tune (finetune_resume) continues only on the same merge: the same
+        files (by content), strengths and experts, in the same order (saved: what it recorded, None = nothing)."""
+        if not lora_merge.rows(cfg) and not saved:
+            return
+        now = lora_merge.identity(cfg)
+        if not lora_merge.same(saved or [], now):  # (resume_force does not apply: other base weights, not a risk)
+            raise ValueError(f"This {what} was trained on a model with other LoRAs merged into it (merge_loras: "
+                             f"{lora_merge.describe(saved or [])}; this run: {lora_merge.describe(now)}). Continue it "
+                             "with the same merge_loras list (files, strengths, experts, order), or start a new run")
+
     def _preflight_resume(self, cfg) -> None:
         """Before the model is loaded: read the training state safely and refuse one that is a different model,
         network, rank or target set, unless resume_force is on (those become warnings). A different transformer
         file or quantization only warns. The loaded dict is kept for load_state so the file is unpickled once."""
+        if getattr(cfg, "finetune", False) and getattr(cfg, "finetune_resume", "") \
+                and Path(cfg.finetune_resume).is_file():  # (its header: the merge its deltas were trained on)
+            self._merge_resume_check(cfg, lora_merge.recorded_in(cfg.finetune_resume), "fine-tune delta")
         if not getattr(cfg, "resume_state", ""):
             self._resume_state_cache = None
             return
@@ -3698,6 +3759,7 @@ class Trainer(RaceParallelMixin):
 
         st = load_train_state(cfg.resume_state)
         self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+        self._merge_resume_check(cfg, st.get("merge_loras") if isinstance(st, dict) else None, "training state")
         saved = st.get("config") if isinstance(st, dict) else None
         refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg,
                                               pulled=read_pulled_marker(state_folder(cfg.resume_state)) is not None)
@@ -4144,7 +4206,7 @@ class Trainer(RaceParallelMixin):
         """save_lora, once per file: an expert pair writes each trained expert's adapter, its names as one expert's
         (ComfyUI's and the Lightning LoRA's: diffusion_model.blocks.N...), into <stem>_high_noise / _low_noise with
         its expert and the boundary in the metadata. Returns the files written."""
-        metadata = {**metadata, **self._lora_init_meta()}
+        metadata = {**metadata, **self._lora_init_meta(), **self._merge_meta()}  # (merge_loras: named)
         if self.pair is None:
             lora_mod.save_lora(injected, path, metadata=metadata, dtype=dtype, fmt=self.arch.lora_format)
             return [Path(path)]
@@ -4398,8 +4460,24 @@ class Trainer(RaceParallelMixin):
         log.info("Expert pair resumed at step %d: the %s-noise expert, %d step(s) into its stretch", step,
                  now["expert"], now["in_stretch"])
 
+    def _merge_resume_from_note(self, path) -> None:
+        """resume_from: a LoRA trained on a model with other LoRAs merged into it (its rulztrainer_merged_loras) than
+        this run merges is a warning (it continues, on other base weights)."""
+        files = [Path(path)] if Path(path).is_file() else sorted(Path(path).parent.glob(Path(path).stem + "*.safetensors"))
+        if not files:
+            return
+        saved = lora_merge.recorded_in(files[0])
+        now = self._merged_ident()
+        if saved is not None and not lora_merge.same(saved, now):
+            text = (f"resume_from {files[0].name} was trained with merge_loras {lora_merge.describe(saved)}; this run "
+                    f"merges {lora_merge.describe(now)}: it continues on other base weights")
+            log.warning("%s", text)
+            old = self.status.data.get("resume_notice") or ""
+            self.status.update(resume_notice=(old + " " + text).strip())
+
     def _load_resume_lora(self, injected, path) -> int:
         """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
+        self._merge_resume_from_note(path)
         if any(m.kind in lora_mod.CONVERTED_KINDS for m in injected.values()):
             raise ValueError(f"resume_from {Path(str(path)).name}: a {self.cfg.network_type} run cannot continue from a "
                              "LoRA file, which holds only the converted change, not the layers' own parameters. Use "
@@ -5098,7 +5176,7 @@ class Trainer(RaceParallelMixin):
                 "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "boft": v.constraint,
                                          "hra": float(v.rank)}.get(v.kind, v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
-                "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg)}
+                "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
             with self._averaged():
                 lora_mod.save_lora(v.state["injected"], path, metadata=meta, dtype=cfg.lora_save_dtype,
@@ -5447,7 +5525,11 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if self.sample_model is None:
             log.info("Loading sampling model %s (quant=%s)", cfg.sample_model_path, cfg.sample_model_quant)
-            m = self.arch.load_any_transformer(cfg.sample_model_path, "cpu", cfg.sample_model_quant, cfg.models_dir)
+            # (merge_loras merged into it too, by the training model's rules: a file that fits none of it raises a
+            # ValueError, which fails the render that asked for this model; one that fits only some of it warns)
+            m = lora_merge.load_sample(self.arch, cfg, cfg.sample_model_path, "cpu", cfg.sample_model_quant,
+                                       cfg.models_dir)
+            lora_merge.require_merged(m, cfg, "the sampling model", self._merged_ident())
             blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(m.layers))
             inj = lora_mod.inject_lora(m, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,
@@ -5496,9 +5578,9 @@ class Trainer(RaceParallelMixin):
         for m, _ in train_models:
             m.to("cpu")
         free_cuda()
-        base = self._get_sample_model()  # on the CPU, with the current LoRA weights
-        copies = []
-        try:
+        base, copies = None, []
+        try:  # (a sampling model that cannot load still puts the training copies back below)
+            base = self._get_sample_model()  # on the CPU, with the current LoRA weights
             for d in devices[1:]:
                 self.status.update(stage=f"copying sampling model to {d} (step {step})")
                 copies.append(clone_to(base, d))
@@ -5509,7 +5591,8 @@ class Trainer(RaceParallelMixin):
         finally:
             slots = None
             copies.clear()
-            base.to("cpu")
+            if base is not None:
+                base.to("cpu")
             self._park_vae()
             free_cuda()
             for m, d in train_models:
@@ -8683,6 +8766,7 @@ class Trainer(RaceParallelMixin):
             log.info("Remote render: per-person likeness probes render here, never on a helper (v1)%s",
                      "; samples may still go to one" if samples else "")
         why = ("a race switches configurations at each probe" if self.race_rows is not None else
+               "merge_loras: a helper has no copy of the LoRAs merged into this model" if lora_merge.rows(cfg) else
                "a fine-tune has no LoRA to copy" if self.ft is not None else
                f"multi_gpu {cfg.multi_gpu} uses both GPUs already" if cfg.multi_gpu != "off" else
                "no samples or probes are due while training" if not (samples or probes) else "")

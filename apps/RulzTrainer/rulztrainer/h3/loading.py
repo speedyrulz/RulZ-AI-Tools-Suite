@@ -39,6 +39,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from .. import lora_merge
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
@@ -163,7 +164,8 @@ def build_transformer(reader, device, quant: str = "auto", dtype=torch.bfloat16,
         elif prune and k.endswith(".adaln_proj.linear.bias"):
             v = v.float()  # with its fp32 pruned weight (a bf16 source's bias would otherwise install in bf16)
         elif (stream_fmt and hsf.QUANT_FILTER(k) and k.endswith(".weight") and isinstance(v, torch.Tensor)
-              and v.dtype != torch.float32 and Q.can_quantize(v, stream_fmt)):
+              and v.dtype != torch.float32 and Q.can_quantize(v, stream_fmt) and not lora_merge.defers(k)):
+            # (a layer merge_loras may change stays float: install_state merges it, then quantizes it once)
             on = v.to(work) if work is not None else v
             qw = Q.quantize_weight(on, stream_fmt)
             v = qw if work is None or target.get("keep_on_work_device") else sf._qw_to(qw, "cpu")

@@ -12,13 +12,16 @@ PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", 
              "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path",
              "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from",
              "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs",
-             "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images"}
+             "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images", "merge_loras"}
 NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora", "holdout_images", "training_maps_images",
              "selftrain_images"}
 # the pictures a run reads (likeness references, the sample clips' first / last frames and reference pictures): sent as
 # a dataset's files, the rest of the path settings as model files
 _REFS = {"face_refs", "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images"}
 _MODELS = PATH_KEYS - {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir"} - _REFS
+# settings whose list items are rows ({"path", "strength", "expert"} for merge_loras): only the row's `path` names a
+# file (rewritten in place; the rest of the row is kept), and such a file is the person's own, never a standard download
+_ROWS = {"merge_loras": "path"}
 _REPO_KEYS = {"model_path", "sample_model_path", "sam3_model"}
 # settings whose list items each hold up to a few paths separated by ";" (one sample prompt's reference pictures,
 # h3.reference.parse_reference_entry); an item is read by its index, so an empty one stays in place
@@ -123,7 +126,10 @@ def _standard(config, key, path, lexical=False):
     pair: one of them is the standard file only when the other is its standard partner too (both reset; the trainer
     refuses a pair with one of them empty). lexical: the config came from an instance (Fleet.plan "refuse"), so no
     file it names is looked at on this computer: the model family is told by the names (never a file's header), and an
-    Anima run with a sampling model set has no standard file (the planner would look that model up)."""
+    Anima run with a sampling model set has no standard file (the planner would look that model up). A merge LoRA
+    (_ROWS) is the person's own file: never a standard download."""
+    if key in _ROWS:
+        return None
     try:
         from rulztrainer.config import TrainConfig
         from rulztrainer.comfy_files import planned_downloads
@@ -216,8 +222,9 @@ def _file_settings(row, prefix=(), effective=None, unused=None, skip=()):
     """(location, key, value, effective config) of each file setting of one settings row that the run reads: the
     model files and the reference files (_MODELS | _REFS), a list setting item by item (location ends in the index),
     an item of several paths (_JOINED, separated by ";") path by path (the location then ends in the path's place in
-    the item), empty values and "auto" / "none" left out. The keys the run does not read for its model_source are
-    skipped (`unused`, else the effective config's own), and so are the keys in `skip`."""
+    the item), a row item (_ROWS, merge_loras) by its path (the location then ends in "path"; an item that is not a
+    row with a text path is left out), empty values and "auto" / "none" left out. The keys the run does not read for
+    its model_source are skipped (`unused`, else the effective config's own), and so are the keys in `skip`."""
     effective = effective or row
     unused = _unused(effective) if unused is None else unused
     for key in sorted((_REFS | _MODELS) - unused - set(skip)):  # (the other model source's files are not read by the run)
@@ -226,6 +233,10 @@ def _file_settings(row, prefix=(), effective=None, unused=None, skip=()):
         value = row[key]
         for index, val in enumerate(value if isinstance(value, list) else [value]):
             at = prefix + (key,) + ((index,) if isinstance(value, list) else ())
+            if key in _ROWS:
+                if not isinstance(val, dict) or not isinstance(val.get(_ROWS[key]), str):
+                    continue
+                at, val = at + (_ROWS[key],), val[_ROWS[key]]
             if key in _JOINED and isinstance(val, str):
                 for place, text in enumerate(val.split(";")):
                     text = text.strip()
@@ -337,7 +348,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
                     continue
                 if key in _REPO_KEYS and not _absolute(val) and _repo(val):
                     continue
-                blocker(key, val, "missing file or folder")
+                blocker(key, val, "missing merge LoRA file" if key == "merge_loras" else "missing file or folder")
                 continue
             (references if key in _REFS else model_requests).append((p, loc, key, readers))
         for key, new in (("output_dir", "output"), ("models_dir", "models")):

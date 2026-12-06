@@ -4334,6 +4334,36 @@ levels). Previews and probes of all three decode on a bf16 copy of the fp32 VAE,
 8-bit level from the fp32 decode (PSNR 53-56 dB), at +1.3 GB instead of +2.0 GB (Krea 2) and +2.55 GB instead of
 +3.76 GB (Flux2) at 1 MP, and 25-40% faster. Training latents are still encoded in fp32.
 
+## Merge LoRAs into the model (`merge_loras`, new in 4.68.0)
+
+Train a new LoRA on top of a model that already has other LoRAs in it (a style LoRA, a body LoRA, a distillation LoRA of
+your own) without first making a merged checkpoint.
+
+- **What it does.** Each listed LoRA is added to the model's own weights as the model loads, before it is quantized,
+  in list order, each at its own strength. Nothing is written to disk. It is on for training, for samples and for the
+  likeness probes, on this PC and on vast.ai alike, for every model family.
+- **How to use it.** Train tab, Model section, "Merge LoRAs into the model": press "Add a LoRA", pick the file, set the
+  strength (-10 to 10, default 1.0), and use the arrows to reorder or the cross to remove a row. For Wan 2.2 A14B each
+  row also picks the high-noise expert, the low-noise one or both. In a config file:
+  `merge_loras: [{path: style.safetensors, strength: 0.8}, {path: body.safetensors}]` (`expert` is `both`, `high` or
+  `low`; the last two only for Wan 2.2 A14B).
+- **What is saved.** Only the new training: the LoRA file does not hold the merged LoRAs, and its metadata names them
+  (file name, size, hash, strength). Use the new LoRA in ComfyUI with the same LoRAs loaded first at the same strengths.
+- **What is refused.** A LoRA that matches no layer of the model (a partial fit only warns; the same rule holds for a
+  separate sampling model, `sample_model_path`), OFT, BOFT, OFT + LoRA and GLoRA files, and Tucker-decomposed LoKr,
+  LoHa or LoCon files (none of these is a plain added weight). A file that is missing or is not a LoRA stops Start,
+  Add to queue and Send before anything loads. The parts of a LoRA for the text encoder are not merged.
+- **Resume.** Resuming a training state or a fine-tune with a different merge (other files, strengths, experts or
+  order) is refused. Files are compared by content, so a file that Send renamed on the instance still matches.
+- **vast.ai.** Send uploads the merge files with the run's other model files and points the sent config at them; a
+  file that is missing on this PC blocks the send. Remote render (samples drawn on a helper instance) is off while
+  LoRAs are merged, because the helper has no copy of them.
+- **Limits.** SDXL LoRAs that use the original SDXL layer names (`input_blocks`, `middle_block`, `output_blocks`; most
+  SDXL LoRAs made with kohya's sd-scripts) match no layer of the trainer's SDXL model and are refused. A file whose
+  metadata does not name its model family is only checked against the model when the model loads, which on vast.ai is
+  after the upload.
+- **Status.** Never run on real weights yet.
+
 ## Dataset page
 
 Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word alone rather than the empty prompt
@@ -4357,6 +4387,11 @@ dataset to open it:
   sub-folders kept; files the dataset already has are left alone.
 - The grid shows every picture with its caption, saved to the `.txt` file as you type, and the *Face ref* / *Body ref*
   ticks; *Train on this dataset* ticks the dataset for training.
+- *Delete dataset* (since 4.67.0) deletes an opened dataset that lives in `datasets/`, after a confirmation that shows
+  its images, captions and size. On Windows the folder goes to the Recycle Bin; Windows still deletes it for good when
+  it is bigger than the Recycle Bin's size limit or on a network drive. Linux, Docker and vast.ai have no Recycle Bin:
+  there it is deleted for good, and the confirmation says so. It is refused while a run (going or queued) trains on
+  the dataset. Folders added from elsewhere only have *Remove from list*, and Hugging Face zip datasets keep *Forget*.
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
