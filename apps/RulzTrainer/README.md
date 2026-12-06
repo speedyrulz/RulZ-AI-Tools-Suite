@@ -3757,7 +3757,7 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   samples and probes render it is computed once per layer per round (a probe: 14-15 s, as LoKr's). ComfyUI's own
   loader (a 2026-10-20 build) read every key of the three race files above and merged them without errors.
 
-## OFT + LoRA (`network_type: oftlora`)
+## OFT + LoRA (`network_type: oftlora`) and the other combined adapters
 
 New in 4.65.0: an OFT rotation and a plain LoRA trained together on the same layers. **Never run on real weights here: there are no
 likeness numbers yet.**
@@ -3775,7 +3775,8 @@ likeness numbers yet.**
 - **The saved file is one safetensors file with two halves.** Every key starts with `rz_oft.` (the keys a plain OFT file
   would hold) or `rz_lora.` (the keys a plain LoRA file would hold, in the run's `lora_format`); there are no other keys.
   The metadata has `rulztrainer_network` = `oftlora` and `rulztrainer_oftlora_layout` = `1`. The kohya format is refused.
-- **Where it loads.** Only through the **RulZ OFT + LoRA Loader** node from ComfyUI-RulZnodes **1.17.0 or later**, which has
+- **Where it loads.** Only through the **RulZ OFT + LoRA + LoKr Loader** node (called RulZ OFT + LoRA Loader in ComfyUI-RulZnodes
+  1.17.0, which reads OFT + LoRA files) from ComfyUI-RulZnodes **1.17.0 or later**, which has
   separate OFT and LoRA strengths; put it first after the model loader. Stock LoRA loaders load nothing from the file and
   log "lora key not loaded" warnings (ComfyUI keeps one alpha per layer and only the last adapter, which is why the halves
   carry prefixes). diffusers cannot load it. Checked on CPU against ComfyUI's own `load_lora` and `calculate_weight`: the
@@ -3787,6 +3788,48 @@ likeness numbers yet.**
   optimizer, soups, post-hoc EMA and the intruder tool (the in-training weight average, `lora_ema`, works as it does
   for OFT and LoRA); also using the file as a sampling-only LoRA or
   training adapter, and loading a plain LoRA or OFT file into an OFT + LoRA run or the reverse.
+- **Not tested on real weights.**
+
+### OFT + LoKr, LoRA + LoKr and OFT + LoRA + LoKr
+
+Three more combined kinds, built on the same code as OFT + LoRA (one table of parts in `combined.py`). **Never run on real
+weights: there are no likeness numbers yet.** Each trains its parts together on the same layers and saves ONE file:
+
+| `network_type` | parts | forward |
+| --- | --- | --- |
+| `oftlokr` | OFT + LoKr | `y + m (R - I)^T (y - bias) + m kron(w1, w2) x` |
+| `loralokr` | LoRA + LoKr | `y + m (alpha / rank) up(down(x)) + m kron(w1, w2) x` |
+| `oftloralokr` | OFT + LoRA + LoKr | all three parts |
+
+- **What they train.** The OFT part rotates the frozen layer's output as above; the added parts (a LoRA, a LoKr) are not
+  rotated. The LoKr part is a plain LoKr's (`lokr_factor`), always at scale 1: `alpha` and `lora_alpha` do not touch it
+  (OFT + LoKr has no LoRA part, so `lora_rank` and `lora_alpha` do nothing for it).
+- **Settings.** `network_type` with the parts' own settings: `oft_block_size`, `oft_constraint`, `oft_scaled_lr` and
+  `oftlora_oft_lr_ratio` for an OFT part; `lora_rank`, `lora_alpha` and `lora_plus_ratio` for a LoRA part; `lokr_factor` for
+  a LoKr part. New: `combined_lokr_lr_ratio` (default 1): the LoKr tensors learn at `learning_rate x ratio`, in an optimizer
+  group of their own when the ratio is not 1. Automagic, Keel and Hull set their own rates and ignore both ratios (with a
+  warning each); prodigyplus refuses a ratio other than 1. DoRA, a full fine-tune and the `hull` optimizer are refused, as
+  for OFT + LoRA; weight noise acts on the LoRA and LoKr tensors, never the rotation. The WebUI shows each setting for the
+  kinds that use it.
+- **The saved file** is one safetensors file, layout 2: every key starts with `rz2_oft.`, `rz2_lora.` or `rz2_lokr.` (the keys
+  a plain file of that part would hold, in the run's `lora_format`; no other keys). The metadata has `rulztrainer_network` =
+  the kind and `rulztrainer_oftlora_layout` = `2`. OFT + LoRA files stay layout 1 with `rz_oft.` / `rz_lora.` exactly as
+  4.65.0 wrote them, and a reader of one layout refuses the other. Readers find the kind from the key prefixes, never from the
+  metadata, and refuse an unknown prefix, keys of both layouts, a key without a prefix, a wrong set of parts or a metadata
+  layout other than 1 or 2. The kohya format is refused.
+- **Where they load.** Only through the **RulZ OFT + LoRA + LoKr Loader** node, ComfyUI-RulZnodes **1.18.0 or later** for the
+  LoKr kinds, with a strength per part (put it first after the model loader: the OFT part rotates whatever patches came
+  before it). Stock loaders load nothing from the file; diffusers cannot load it. Checked on CPU against ComfyUI's own
+  `convert_lora`, `load_lora` and `calculate_weight` (each part's prefix removed, applied OFT, then LoRA, then LoKr, at
+  strengths 1, 0.5 and 0.25): the result equals the merged weight `W' = W + m_oft (R - I)^T W + m_lora s up @ down + m_lokr
+  kron(w1, w2)` to within 1e-6 in fp32 (comfy, folded, comfy_ab and peft layouts, with and without the constraint) and the
+  Trainer's own forward at strengths 1, 1, 1 to within 1e-6; a bf16 file differs by bf16's rounding of the weight (below
+  1e-2). `load_lora` on the unstripped file patches nothing.
+- **Resume** compares the parts a kind has (rank only with a LoRA part, factor only with a LoKr part, block size only with
+  an OFT part; the constraint may change, as for OFT). The LoRA tester, probes and races (LoRA, LoKr, OFT and all four combined kinds side by side) read the
+  file back exactly.
+- **Refused:** the same list as OFT + LoRA (kohya export, soups, post-hoc EMA, the intruder tool, sampling-only or training
+  adapter use, loading a file of another kind).
 - **Not tested on real weights.**
 
 ## HRA (`network_type: hra`)

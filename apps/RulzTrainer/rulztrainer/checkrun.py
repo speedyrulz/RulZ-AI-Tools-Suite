@@ -181,8 +181,31 @@ CASES: tuple[Case, ...] = (
                     "finetune": False, "lora_plus_ratio": 0.0},
          expect={"log": [r"OFT \+ LoRA block \d+, rank 16, alpha [\d.]+: \d+ modules"]},
          compare="baseline",
-         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA Loader node "
-              "(ComfyUI-RulZnodes 1.17.0 or later); stock LoRA loaders load nothing from it."),
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(called RulZ OFT + LoRA Loader before ComfyUI-RulZnodes 1.18.0; 1.17.0 or later reads it); stock LoRA "
+              "loaders load nothing from it."),
+    Case("oftlokr", "OFT + LoKr (network_type oftlokr): an OFT rotation and a LoKr trained together, saved as one file",
+         overrides={"network_type": "oftlokr", "lokr_factor": 8, "dora": False, "lora_dropout": 0.0, "optimizer": "adamw",
+                    "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"OFT \+ LoKr block \d+, factor 8: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(ComfyUI-RulZnodes 1.18.0 or later); stock LoRA loaders load nothing from it."),
+    Case("loralokr", "LoRA + LoKr (network_type loralokr): a LoRA and a LoKr trained together, saved as one file",
+         overrides={"network_type": "loralokr", "lora_rank": 16, "lokr_factor": 8, "dora": False, "lora_dropout": 0.0,
+                    "optimizer": "adamw", "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"LoRA \+ LoKr rank 16, alpha [\d.]+, factor 8: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(ComfyUI-RulZnodes 1.18.0 or later); stock LoRA loaders load nothing from it."),
+    Case("oftloralokr", "OFT + LoRA + LoKr (network_type oftloralokr): a rotation, a LoRA and a LoKr trained together, "
+                        "saved as one file",
+         overrides={"network_type": "oftloralokr", "lora_rank": 16, "lokr_factor": 8, "dora": False,
+                    "lora_dropout": 0.0, "optimizer": "adamw", "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"OFT \+ LoRA \+ LoKr block \d+, rank 16, alpha [\d.]+, factor 8: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(ComfyUI-RulZnodes 1.18.0 or later); stock LoRA loaders load nothing from it."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,
