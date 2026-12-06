@@ -149,10 +149,9 @@ def test_a_tree_done_answer_that_is_not_one_is_refused(folder):
 
 
 def test_an_instance_that_keeps_asking_for_the_same_folder_is_stopped(tmp_path, monkeypatch):
-    """Two subfolders, so two copies a pass: the first gets through (which clears the drop count) and the second
-    drops (so no pass is clean and the 'keeps coming up incomplete' count never starts), and every file is said to
-    be missing after every pass. Without the cap this would go on for ever; stopped once twice the folder and a
-    piece got through."""
+    """Two subfolders, so two copies a pass: the first gets through and the second drops (so no pass is clean and
+    the 'keeps coming up incomplete' count never starts), and every file is said to be missing after every pass.
+    Stopped once twice the folder and a piece got through (here before the drops run out)."""
     monkeypatch.setattr(rr, "STATE", tmp_path / "state")
     root = tmp_path / "set"
     for rel in ("a/x.png", "b/y.png"):
@@ -191,3 +190,53 @@ def test_a_copy_of_empty_files_does_not_clear_the_drop_count(tmp_path, monkeypat
     with pytest.raises(files.FilesError) as e:
         tree(remote, root, sender)
     assert e.value.kind == "ssh" and len(calls) <= 2 * (files.MAX_FAILURES + 1)
+
+
+def test_a_one_byte_copy_through_each_pass_does_not_clear_the_drop_count(tmp_path, monkeypatch):
+    """As above with a 1-byte file and the default piece (64 MiB): the byte cap (twice the folder and a piece) would
+    let this go on for years, so a copy that gets through must not clear the drop count. Only fewer files missing
+    than ever before does: the drops run out within MAX_FAILURES and a pass or two."""
+    monkeypatch.setattr(rr, "STATE", tmp_path / "state")
+    root = tmp_path / "set"
+    (root / "a").mkdir(parents=True)
+    (root / "b").mkdir()
+    (root / "a" / "x.txt").write_bytes(b"1")
+    (root / "b" / "y.png").write_bytes(b"x" * 600)
+    calls = []
+
+    def sender(remote, items, where, **kw):
+        calls.append(where)
+        if where.endswith("/b"):
+            raise SystemExit("dropped")
+    remote = Scripted(lambda args, n: (0, {"done": False, "missing": ["a/x.txt", "b/y.png"]}))
+    with pytest.raises(files.FilesError) as e:
+        files.upload_tree(remote, root, sleep=lambda s: None, home=tmp_path / "home", sender=sender)
+    assert e.value.kind == "ssh" and len(calls) <= 2 * (files.MAX_FAILURES + 2)
+
+
+def test_drops_with_real_progress_still_go_on_past_max_failures_in_all(tmp_path, monkeypatch):
+    """An honest instance on a bad connection: each pass one copy gets through and the next drops, and the instance
+    says truthfully which files are still missing (one fewer each pass). More drops than MAX_FAILURES in all, never
+    that many without progress: the folder arrives."""
+    monkeypatch.setattr(rr, "STATE", tmp_path / "state")
+    root = tmp_path / "set"
+    names = [f"f{i:02d}/x.png" for i in range(files.MAX_FAILURES + 3)]
+    for rel in names:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"x" * 10)
+    arrived, calls = set(), []
+
+    def sender(remote, items, where, **kw):
+        calls.append(where)
+        if len(calls) % 2 == 0:
+            raise SystemExit("dropped")
+        arrived.add(where.rsplit("/", 1)[-1] + "/x.png")
+
+    def respond(args, n):
+        if args[0] == "file-state":
+            missing = [r for r in names if r not in arrived]
+            return 0, {"done": not missing, "missing": missing}
+        return 0, {"state": "done"}
+    out = files.upload_tree(Scripted(respond), root, sleep=lambda s: None, home=tmp_path / "home", sender=sender)
+    drops = len(calls) // 2
+    assert out["files"] == len(names) and arrived == set(names) and drops > files.MAX_FAILURES

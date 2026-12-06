@@ -5941,8 +5941,12 @@ def network_path_text(value) -> bool:
     """rulz_fleet.network_path's rule, here so the History tab need not load the fleet: a Windows network or device
     path (\\\\host\\share\\x, //host/share/x, \\\\?\\..., \\\\.\\...), told by its text alone. A run's record may come
     from an instance, which writes what it likes; such a path from it is never looked up on this computer (on Windows
-    that can reach the host over SMB and hand it the person's credentials)."""
-    return isinstance(value, str) and len(value) >= 2 and value[0] in "\\/" and value[1] in "\\/"
+    that can reach the host over SMB and hand it the person's credentials). Judged after the surrounding spaces: the
+    Train form strips them, so " \\\\host\\share\\out" is a network path there."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
 
 
 def checked_job_name(job) -> str:
@@ -5981,16 +5985,22 @@ def instance_record(rec) -> bool:
     return isinstance(rec, dict) and isinstance(rec.get("source"), dict) and rec["source"].get("kind") == "vast"
 
 
+# Settings that name a folder the trainer reads and writes but no upload or zip-dataset guard walks (so they are not in
+# HF_RUN_PATH_KEYS / rulz_plan.PATH_KEYS): compile_cache (compiled kernels, rulztrainer/compiling.py; "auto" and
+# "off" are words, any other value a folder).
+RECORD_FOLDER_KEYS = ("compile_cache",)
+
+
 def record_network_paths(config) -> list[str]:
     """'setting (path)' for each path a run's settings name that is a network path by its text (network_path_text):
-    every path setting (HF_RUN_PATH_KEYS: merge LoRA rows and ";"-joined items included), the datasets and their
-    control folders, and the same in each race configuration. Looks nothing up."""
+    every path setting (HF_RUN_PATH_KEYS: merge LoRA rows and ";"-joined items included, and RECORD_FOLDER_KEYS),
+    the datasets and their control folders, and the same in each race configuration. Looks nothing up."""
     found: list[str] = []
 
     def walk(row, prefix=""):
         if not isinstance(row, dict):
             return
-        for key in HF_RUN_PATH_KEYS:
+        for key in HF_RUN_PATH_KEYS + RECORD_FOLDER_KEYS:
             found.extend(f"{prefix}{key} ({p})" for p in _hf_path_values(row.get(key), key in HF_JOINED_PATH_KEYS)
                          if network_path_text(p))
         datasets = row.get("datasets")
@@ -6049,6 +6059,20 @@ def continue_pc_config(record: dict, send: dict | None = None) -> dict:
     return data
 
 
+def continue_pc_network_paths(record: dict, send: dict | None = None) -> list[str]:
+    """record_network_paths of the settings Continue on this PC fills the form with, when they come from the Fleet's
+    record (the instance wrote them, so a network path in them is never looked up here); [] when sends.json's
+    config_in gives them (this computer wrote it). The record's resume_state is not checked when a pulled state
+    replaces it (continue_pc_config: a folder this computer downloaded). Looks nothing up."""
+    send = send if isinstance(send, dict) else None
+    config_in = send.get("config_in") if send else None
+    config = (record or {}).get("config")
+    if (isinstance(config_in, dict) and config_in) or not isinstance(config, dict):
+        return []
+    replaced = _newest_pulled(record) is not None
+    return record_network_paths({k: v for k, v in config.items() if not (replaced and k == "resume_state")})
+
+
 def send_entry_for_job(job: str) -> dict | None:
     """The newest sends.json entry for this job that kept the config as sent from this PC, or None."""
     if not job:
@@ -6102,9 +6126,16 @@ def continue_on_this_pc(record: dict, train_form, goto) -> None:
     if train_form is None or goto is None:
         ui.notify("The Train tab is not available from here.", type="warning")
         return
-    data = continue_pc_config(record, send_entry_for_job(str(record.get("job") or "")))
+    send = send_entry_for_job(str(record.get("job") or ""))
+    data = continue_pc_config(record, send)
     if not data:
         ui.notify("This run has no settings on record.", type="warning")
+        return
+    far = continue_pc_network_paths(record, send)
+    if far:  # (the instance wrote these settings: a network path in them is never looked up here, nor put in the form)
+        ui.notify(f"Could not open the settings: they name a network path ({'; '.join(far)}), which this computer "
+                  "never looks up for a vast.ai run's record: pick the files on the Train tab and continue from there",
+                  type="negative", multi_line=True)
         return
     before, before_base = train_form.snapshot(), copy.deepcopy(getattr(train_form, "_base", None))
 

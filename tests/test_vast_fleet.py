@@ -2298,9 +2298,12 @@ SENTINEL = "QQZ"  # in every path a test's settings name: a look at one of them 
 @pytest.fixture
 def no_config_lookups(monkeypatch):
     """Any filesystem call on a path from the settings fails the test (each such string holds SENTINEL): on Windows a
-    mapped drive (Z:\\...) is another computer's share, and on Linux an automounted folder (/net/host/...) is too."""
+    mapped drive (Z:\\...) is another computer's share, and on Linux an automounted folder (/net/host/...) is too.
+    Returns the list of the looks made (each also raises), so a look that some code swallows still shows."""
     import builtins
     import os
+
+    seen = []
 
     def guard(name, real):
         def checked(*args, **kw):
@@ -2310,6 +2313,7 @@ def no_config_lookups(monkeypatch):
                 except TypeError:
                     text = ""
                 if SENTINEL in str(text):
+                    seen.append(f"{name}: {text}")
                     raise AssertionError(f"{name} looked at {text}, a path from the settings")
             return real(*args, **kw)
         return checked
@@ -2322,16 +2326,26 @@ def no_config_lookups(monkeypatch):
         for name in names:
             monkeypatch.setattr(mod, name, guard(f"{mod.__name__}.{name}", getattr(mod, name)))
     monkeypatch.setattr(builtins, "open", guard("open", builtins.open))
+    try:
+        import safetensors
+
+        monkeypatch.setattr(safetensors, "safe_open", guard("safe_open", safetensors.safe_open))
+    except ImportError:
+        pass
+    return seen
 
 
 def hostile_record(push_root):
     """A record an instance wrote: paths its own (/workspace/...), an automounted share (/net/host/...), relative ones,
     one inside the folder the person sends, one inside a zip dataset that is here, in the base, a list, a race row,
-    datasets[].path and reg_dir."""
+    datasets[].path, reg_dir, and items of several paths (";": one piece in the folder sent, one elsewhere, one in
+    the zip dataset's folder)."""
     s = SENTINEL
     return {"steps": 1, "model_source": "files", "transformer_file": f"/net/host/{s}/t.safetensors",
             "sample_lora": f"/workspace/{s}/s.safetensors", "vae_file": f"models/{s}/vae.safetensors",
             "face_refs": [f"/net/{s}/face.png", f"datasets/anna/{s}.png", str(push_root / f"{s}face.png")],
+            "sample_reference_images": [f"{push_root / f'{s}r1.png'}; /workspace/{s}/r2.png", "",
+                                        f"/net/{s}/r3.png;datasets/anna/{s}r4.png"],
             "datasets": [{"path": f"/net/{s}/ds"}, {"path": f"datasets/{s}"}], "reg_dir": f"/net/{s}/reg",
             "race": True, "race_configs": [{"name": "a", "turbo_lora": f"/net/{s}/turbo.safetensors",
                                             "body_refs": [f"/workspace/{s}/body.png"]}, {"name": "b"}]}
@@ -2348,7 +2362,10 @@ def test_a_records_paths_are_never_looked_up_under_refuse_and_keep(world, zips, 
     push_root.mkdir(parents=True)
     config = hostile_record(push_root)
     entry = world.fleet.plan("q", config, push=[push_root], local=local)[0]
-    want = dict(config, face_refs=config["face_refs"][:2] + [f"datasets/anna/{SENTINEL}face.png"])
+    s = SENTINEL
+    want = dict(config, face_refs=config["face_refs"][:2] + [f"datasets/anna/{s}face.png"],
+                sample_reference_images=[f"datasets/anna/{s}r1.png; /workspace/{s}/r2.png", "",
+                                         f"/net/{s}/r3.png;datasets/anna/{s}r4.png"])
     assert entry["config"] == want and "files" not in entry and entry["push"] == [str(push_root)]
     if local == "refuse":
         typed = world.fleet.plan("q", config, sets=[f"turbo_lora={lora}"], push=[push_root], local=local)[0]
@@ -2553,7 +2570,8 @@ def test_a_start_answer_that_is_not_an_object_is_no_state_and_no_stuck_entry(wor
 
 
 @pytest.mark.parametrize("snap", [[], "x", {"queue": ["x"]}, {"queue": {"waiting": "x"}},
-                                  {"queue": {"recent": [1]}}], ids=repr)
+                                  {"queue": {"recent": [1]}}, {"now": 10**400, "queue": {"recent": []}}],
+                         ids=lambda s: repr(s)[:40])
 def test_a_look_this_computer_cannot_read_never_settles_an_uncertain_start(world, snap):
     """Whether a start whose answer was lost got there is asked with a look (snapshot), which the instance writes: a
     look of the wrong shape says neither yes nor no (landed: None, the run stays that instance's until it can be
@@ -2625,3 +2643,79 @@ def test_a_standard_file_read_only_by_a_race_row_is_told_by_that_rows_settings(w
               "race_configs": [{"name": "a", "model_source": "files"}, {"name": "b"}]}
     entry = world.fleet.plan("q", config, local="upload")[0]
     assert entry["config"]["transformer_file"] == "" and "files" not in entry
+
+
+# ---------------------------------------------------------------- round 5: the standard-download check looks nothing up
+
+
+@pytest.mark.parametrize("model", ["network", "drive"])
+@pytest.mark.parametrize("arch", [False, 0, [], {}, None, ""], ids=repr)
+def test_the_standard_check_of_a_record_never_reads_its_model_file_whatever_model_arch_holds(world, no_config_lookups,
+                                                                                            arch, model):
+    """A record may hold model_arch false, 0, [] or {} (JSON): the family is still told by the names, so the planner
+    never opens transformer_file to read it (a drive path: only the name rule keeps it from being read; a network
+    path is never handed to the planner in any case); the drive sample_lora (asked first: its key sorts before) is
+    refused by its text."""
+    s = SENTINEL
+    model_file = {"network": f"\\\\host\\{s}\\t.safetensors", "drive": f"Z:/{s}/t.safetensors"}[model]
+    config = {"steps": 1, "model_source": "files", "model_arch": arch,
+              "transformer_file": model_file, "sample_lora": f"Z:/{s}/x.safetensors"}
+    with pytest.raises(Refused, match="sample_lora names"):
+        world.fleet.plan("q", config, local="refuse")
+    assert no_config_lookups == []
+
+
+def test_the_standard_check_of_the_persons_settings_never_reads_a_network_model_file(world, tmp_path,
+                                                                                    no_config_lookups):
+    """Settings the person picked (upload): a local reference file is asked about first (whether it is a standard
+    download), and the planner it asks never gets the network transformer_file to read; that one is refused by its
+    text, never looked up."""
+    face = tmp_path / "face.png"
+    face.write_bytes(b"png")
+    config = {"steps": 1, "model_source": "files", "model_arch": "auto", "face_refs": [str(face)],
+              "transformer_file": f"\\\\host\\{SENTINEL}\\t.safetensors"}
+    with pytest.raises(Refused, match="network paths are not uploaded"):
+        world.fleet.plan("q", config, local="upload")
+    assert no_config_lookups == []
+
+
+# ---------------------------------------------------------------- round 5: items of several paths (";")
+
+
+def test_an_item_of_several_pictures_is_pointed_at_the_folder_sent_piece_by_piece(tmp_path):
+    push = tmp_path / "sets" / "anna"
+    push.mkdir(parents=True)
+    (push / "r1.png").write_bytes(b"1")
+    other = tmp_path / "elsewhere" / "r2.png"
+    config = {"sample_reference_images": [f"{push / 'r1.png'}; {other}", "", f"{other};{push / 'r1.png'}"],
+              "face_refs": [str(push / "r1.png")]}
+    for lexical in (False, True):
+        out = fleet_module.point_at_pushed(config, [push], lexical=lexical)
+        assert out["sample_reference_images"] == [f"datasets/anna/r1.png; {other}", "",
+                                                  f"{other};datasets/anna/r1.png"]
+        assert out["face_refs"] == ["datasets/anna/r1.png"]
+    # (only an item of that setting is several paths: a ";" elsewhere is part of one path, a file named "r1.png;x")
+    plain = {"sample_lora": f"{push / 'r1.png'};x"}
+    assert fleet_module.point_at_pushed(plain, [push])["sample_lora"] == "datasets/anna/r1.png;x"
+    outside = {"sample_lora": f"{other};{push / 'r1.png'}"}
+    assert fleet_module.point_at_pushed(outside, [push])["sample_lora"] == outside["sample_lora"]
+
+
+def test_an_item_of_several_pictures_is_moved_with_its_dataset_piece_by_piece():
+    config = {"sample_reference_images": ["datasets/anna/r1.png; datasets/anna/r2.png", "", "x.png;datasets/anna"],
+              "race_configs": [{"name": "a", "sample_reference_images": ["datasets/anna/r3.png;datasets/bea/r.png"]}]}
+    out = fleet_module.repoint_dataset(config, "anna", "anna_0123456789ab")
+    assert out["sample_reference_images"] == [
+        "datasets/anna_0123456789ab/r1.png;datasets/anna_0123456789ab/r2.png", "", "x.png;datasets/anna_0123456789ab"]
+    assert out["race_configs"][0]["sample_reference_images"] == ["datasets/anna_0123456789ab/r3.png;datasets/bea/r.png"]
+
+
+def test_a_zip_dataset_named_in_the_second_piece_of_an_item_is_found(world, zips, tmp_path):
+    first = tmp_path / "pics" / "a.png"
+    for lexical in (False, True):
+        config = {"steps": 1, "sample_reference_images": [f"{first};{zips / 'bea' / '1.png'}"]}
+        refusals, _ = fleet_module.hf_zip_check(config, [], lexical=lexical)
+        assert any("bea is a Hugging Face zip dataset" in r for r in refusals)
+        _, names = fleet_module.hf_zip_check({"sample_reference_images": ["x.png; datasets/bea/1.png"]}, [],
+                                             lexical=lexical)
+        assert names == ["bea"]
