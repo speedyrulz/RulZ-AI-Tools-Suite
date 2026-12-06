@@ -60,7 +60,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "learning_rate", "optimizer", "weight_decay", "lr_alpha_scale", "lr_scheduler", "warmup_steps",
         "weight_noise", "weight_noise_mode", "weight_noise_bound_norm",
         "warmup_fraction", "lr_min_factor", "lr_cycles", "adam_beta1",
-        "adam_beta2", "adam_eps", "max_grad_norm", "lora_plus_ratio", "lora_ema", "automagic_min_lr",
+        "adam_beta2", "adam_eps", "max_grad_norm", "lora_plus_ratio", "oftlora_oft_lr_ratio", "lora_ema", "automagic_min_lr",
         "automagic_max_lr", "automagic_lr_reset", "automagic_lr_reset_to", "automagic_polarity_history",
         "automagic_clip_threshold", "automagic_groups", "automagic_sensitivity_quantile", "automagic_vote",
         "automagic_max_lr_change", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
@@ -103,7 +103,8 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
 }
 ALLOWED = {k for keys in RACE_KEYS.values() for k in keys}
 # what a relay (race_follow) cannot change: the winner's weights must fit every configuration's LoRA as they are
-SHAPE_KEYS = tuple(k for k in RACE_KEYS["LoRA rank & layers"] if k != "lora_dropout")
+SHAPE_KEYS = tuple(k for k in RACE_KEYS["LoRA rank & layers"] if k != "lora_dropout")  # (oftlora_oft_lr_ratio, a rate,
+#                                                                                         sits under LR & optimizer)
 REGION_KEYS = ("face_loss_weight", "body_loss_weight", "background_loss_weight", "face_margin", "region_feather_cells",
                "hull_regions", "hull_ring_cells")
 NAME_RE = re.compile(r"[A-Za-z0-9_.+-]{1,40}")
@@ -681,7 +682,7 @@ class Variant:
         self.kind, self.factor = str(getattr(cfg, "network_type", "lora")), int(getattr(cfg, "lokr_factor", 8))
         self.block, self.constraint = int(getattr(cfg, "oft_block_size", 32)), float(getattr(cfg, "oft_constraint", 0))
         self.stages = int(getattr(cfg, "boft_stages", 2))
-        self.dora = bool(getattr(cfg, "dora", False)) and self.kind not in ("oft", "boft", "hra")  # (DoRA: LoRA, LoKr,
+        self.dora = bool(getattr(cfg, "dora", False)) and self.kind not in ("oft", "boft", "hra", "oftlora")  # (DoRA: LoRA, LoKr,
         #                                                                                               LoHa and GLoRA)
         self.weights: dict[str, dict[str, torch.Tensor]] = {}  # {module: {part: CPU fp32 tensor}} while parked
         self.started = False  # optimizer, scheduler and the rest are built on its first turn
@@ -718,7 +719,7 @@ class Variant:
 
     def init_lora(self, wrappers: dict, seed: int) -> None:
         """Fresh adapter weights as LoRALinear.init_parts makes them (a LoRA / LoKr: the first factor
-        kaiming-uniform, the second zero; OFT and BOFT: zero; DoRA's magnitude: the layer's own norm). Seeded per module name,
+        kaiming-uniform, the second zero; OFT and BOFT: zero; OFT + LoRA: both; DoRA's magnitude: the layer's own norm). Seeded per module name,
         so every configuration with the same shapes starts from the same weights."""
         self.wrappers = wrappers
         for name in self.names:
@@ -754,7 +755,7 @@ class Variant:
                 mark_block_stack(parts["oft_blocks"])  # (Muon: a stack of matrices, not a convolution weight)
             self.weights[name] = parts
             view = self._ns(parts, name, multiplier=1.0)
-            if self.kind == "lora":
+            if self.kind in ("lora", "oftlora"):  # (OFT + LoRA: its LoRA half's pair, for Keel's pairs and the groups)
                 view.lora_down, view.lora_up = (SimpleNamespace(weight=parts["lora_down"]),
                                                 SimpleNamespace(weight=parts["lora_up"]))
             self.master[name] = view

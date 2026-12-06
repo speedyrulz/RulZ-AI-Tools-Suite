@@ -184,10 +184,12 @@ def adapter_words(row: dict) -> str:
         name = f"OFT b{row.get('oft_block_size')}"
     elif kind == "boft":
         name = f"BOFT b{row.get('oft_block_size')} x{row.get('boft_stages', 2)}"
+    elif kind == "oftlora":
+        name = f"OFT b{row.get('oft_block_size')} + LoRA r{row.get('lora_rank')}"
     else:
         names = {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA', 'psoft': 'PSOFT', 'hra': 'HRA'}
         name = f"{names.get(kind, 'LoRA')} r{row.get('lora_rank')}"
-    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "delora", "psoft", "hra") else "") + (
+    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "oftlora", "delora", "psoft", "hra") else "") + (
         " (race)" if row.get("race") else "")
 
 

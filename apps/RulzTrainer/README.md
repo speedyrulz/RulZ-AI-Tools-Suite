@@ -3745,6 +3745,38 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   samples and probes render it is computed once per layer per round (a probe: 14-15 s, as LoKr's). ComfyUI's own
   loader (a 2026-10-20 build) read every key of the three race files above and merged them without errors.
 
+## OFT + LoRA (`network_type: oftlora`)
+
+New in 4.65.0: an OFT rotation and a plain LoRA trained together on the same layers. **Never run on real weights here: there are no
+likeness numbers yet.**
+
+- **What it trains.** For every targeted layer, the frozen layer's output y is rotated by OFT's blocks and a LoRA is added
+  on top: `out = y + m * (R - I)^T (y - bias) + m * (alpha / rank) * up(down(x))` per block of output channels, where m is the
+  strength. The
+  rotation is plain OFT's (the bias is left out of it); the LoRA is not rotated and the fused LoRA path is not used.
+- **Settings.** `network_type: oftlora` with OFT's `oft_block_size`, `oft_constraint` and `oft_scaled_lr`, and the LoRA's
+  `lora_rank`, `lora_alpha` and `lora_plus_ratio` (LoRA+ lifts only the LoRA's up matrices). New:
+  `oftlora_oft_lr_ratio` (default 1): the rotation blocks learn at `learning_rate x ratio` (times OFT's scale for
+  their block size when `oft_scaled_lr` is on). Automagic and Keel set their own rates and ignore it with a warning.
+  `lr_alpha_scale` does nothing for this kind (one rate trains both halves). Weight noise acts on the LoRA half only.
+  Races can put LoRA, OFT and OFT + LoRA rows side by side.
+- **The saved file is one safetensors file with two halves.** Every key starts with `rz_oft.` (the keys a plain OFT file
+  would hold) or `rz_lora.` (the keys a plain LoRA file would hold, in the run's `lora_format`); there are no other keys.
+  The metadata has `rulztrainer_network` = `oftlora` and `rulztrainer_oftlora_layout` = `1`. The kohya format is refused.
+- **Where it loads.** Only through the **RulZ OFT + LoRA Loader** node from ComfyUI-RulZnodes **1.17.0 or later**, which has
+  separate OFT and LoRA strengths; put it first after the model loader. Stock LoRA loaders load nothing from the file and
+  log "lora key not loaded" warnings (ComfyUI keeps one alpha per layer and only the last adapter, which is why the halves
+  carry prefixes). diffusers cannot load it. Checked on CPU against ComfyUI's own `load_lora` and `calculate_weight`: the
+  two halves, applied OFT first and then LoRA, give the trainer's merged weight to within 1e-6 (fp32) in the comfy,
+  folded, comfy_ab and peft layouts, with and without the constraint, at strengths 1 and 0.5.
+- **Resume, the LoRA tester and probes** read the file back exactly (a run resumes from its state folder's
+  `lora.safetensors`). The tester finds the kind by the key prefixes.
+- **Refused with OFT + LoRA** (the config or the tool says why): DoRA, kohya export, a full fine-tune, the `hull`
+  optimizer, soups, post-hoc EMA and the intruder tool (the in-training weight average, `lora_ema`, works as it does
+  for OFT and LoRA); also using the file as a sampling-only LoRA or
+  training adapter, and loading a plain LoRA or OFT file into an OFT + LoRA run or the reverse.
+- **Not tested on real weights.**
+
 ## HRA (`network_type: hra`)
 
 New in 4.60.0: another adapter to race against LoRA, LoKr and OFT. **Never run on real weights here: there are no likeness numbers

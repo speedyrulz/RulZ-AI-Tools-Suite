@@ -683,6 +683,29 @@ def test_local_runner_loads_a_file_blanks_stale_layers_and_sets_the_strength(tmp
     assert set(seen[1][0].values()) == {1.0}  # 1.0 is the plain render
 
 
+@pytest.mark.parametrize("rotation", ["oft", "oftlora"])
+def test_local_runner_reads_a_dora_file_after_a_rotation_run_built_the_slots(tmp_path, rotation):
+    """The slots of an OFT / OFT + LoRA contestant's config go back to the next contestant's own kind: a DoRA LoRA (a
+    file the plain-LoRA route does not read) is not loaded into rotation layers."""
+    import torch.nn as nn
+
+    slots = {n: LoRALinear(nn.Linear(IN, OUT), RANK, 2.0, kind=rotation, block=8) for n in NAMES}
+    r = T.LocalRunner.__new__(T.LocalRunner)
+    r.renderer, r.gpus, r.payload = SimpleNamespace(injected=slots), ["x"], b""
+    torch.manual_seed(3)
+    src = {n: LoRALinear(nn.Linear(IN, OUT), RANK, 2.0, dora=True) for n in NAMES}
+    for m in src.values():
+        with torch.no_grad():
+            m.lora_up.weight.normal_()
+            m.dora_scale.mul_(1.5)
+    save_lora(src, tmp_path / "dora.safetensors", dtype=torch.float32)
+    r.use(tmp_path / "dora.safetensors", {"network_type": "lora", "dora": True, "lora_rank": RANK})
+    for n, m in slots.items():
+        assert (m.kind, m.dora) == ("lora", True)
+        assert torch.allclose(m.lora_up.weight, src[n].lora_up.weight)
+        assert torch.allclose(m.dora_scale, src[n].dora_scale)
+
+
 def test_local_runner_refuses_a_file_that_fits_no_layer(tmp_path):
     slots = tiny_slots()
     r = T.LocalRunner.__new__(T.LocalRunner)
