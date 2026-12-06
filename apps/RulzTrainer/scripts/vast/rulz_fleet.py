@@ -114,6 +114,17 @@ class Refused(Exception):
     """A request that can't be carried out; its message is the answer."""
 
 
+STATE_FILES = ("train_state.pt", "lora.safetensors")  # a complete training state; a PSOFT run's also has the optional one
+STATE_OPTIONAL = ("adapter_native.safetensors",)  # (its rotation and basis: a PSOFT state does not resume without it)
+
+
+def state_names_ok(names) -> bool:
+    """Whether these file names make up one training state: the two files every state has, each once, and
+    the optional ones a PSOFT state adds."""
+    names = list(names)
+    return len(names) == len(set(names)) and set(STATE_FILES) <= set(names) <= {*STATE_FILES, *STATE_OPTIONAL}
+
+
 WINDOWS = os.name == "nt"
 
 
@@ -1120,9 +1131,9 @@ class Fleet:
                 if remote.listing_problem(files, under=rec["job"]):
                     raise Refused("Invalid training state listing.")
                 paths = [f["path"].replace("\\", "/").split("/") for f in files]
-                if (len(paths) != 2 or any(len(p) != 3 for p in paths) or
+                if (any(len(p) != 3 for p in paths) or
                         len({p[1] for p in paths}) != 1 or not re.fullmatch(r"state_\d+", paths[0][1]) or
-                        {p[2] for p in paths} != {"train_state.pt", "lora.safetensors"}):
+                        not state_names_ok([p[2] for p in paths])):
                     raise Refused("Invalid training state listing.")
                 state = str(listing["base"]).rstrip("/") + "/" + "/".join(paths[0][:2])
             else:
@@ -1148,7 +1159,9 @@ class Fleet:
                             marker_file = Path(tmp) / "pulled.json"
                             marker_file.write_text(json.dumps(marker or {"v": 1, "run": key}), encoding="utf-8")
                             rulz_files.upload_file(target, marker_file, f"{state}/pulled.json")
-                            for name in ("lora.safetensors", "train_state.pt"):
+                            for name in ("lora.safetensors", "adapter_native.safetensors", "train_state.pt"):
+                                if name == "adapter_native.safetensors" and not (folder / name).is_file():
+                                    continue  # (only a PSOFT run's state has it)
                                 rulz_files.upload_file(target, folder / name, f"{state}/{name}")
                     except rulz_files.FilesError as e:
                         raise Refused(str(e)) from e
@@ -1701,9 +1714,9 @@ class Fleet:
                 soft = True
                 raise ValueError("no complete training state is available")
             parts = [Path(f["path"].replace("\\", "/")).parts for f in files]
-            if (len(files) != 2 or any(len(p) != 3 for p in parts) or
+            if (any(len(p) != 3 for p in parts) or
                     len({p[1] for p in parts}) != 1 or not re.fullmatch(r"state_\d+", parts[0][1]) or
-                    {p[2] for p in parts} != {"train_state.pt", "lora.safetensors"} or
+                    not state_names_ok([p[2] for p in parts]) or
                     any(not isinstance(f.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) for f in files)):
                 raise ValueError("invalid training state listing")
             step = int(parts[0][1][6:])

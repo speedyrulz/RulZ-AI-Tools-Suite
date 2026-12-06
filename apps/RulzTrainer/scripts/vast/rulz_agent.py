@@ -531,8 +531,10 @@ def cmd_files(args) -> int:
                 states.append((int(folder.name[6:]), state, lora))
         if states:
             _, state, lora = max(states, key=lambda item: item[0])
-            state_files.update((state, lora))
-            picked += [state, lora]
+            native = state.parent / "adapter_native.safetensors"  # a PSOFT state's rotation and basis (optional)
+            group = [state, lora] + ([native] if native.is_file() and not native.is_symlink() else [])
+            state_files.update(group)
+            picked += group
     loras = sorted(d.glob("*.safetensors"))
     if what & {"loras", "all"}:
         picked += [p for p in loras if tag is None or tag in p.name]

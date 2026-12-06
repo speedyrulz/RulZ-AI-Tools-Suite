@@ -216,6 +216,10 @@ def validate(cfg) -> None:
         raise ValueError("race needs likeness probes: set probe_every > 0 and face_refs and/or body_refs")
     if cfg.resolution_step_up:
         raise ValueError("race and resolution_step_up cannot be combined")
+    if str(cfg.network_type) == "psoft" or any(str(_value(str(r.get("network_type", "")))) == "psoft"
+                                               for r in rows if isinstance(r, dict)):
+        raise ValueError("PSOFT does not run in a race (its basis comes from a SVD of each layer, which a race's "
+                         "configurations cannot share): race PSOFT as separate runs")
     if cfg.resume_state or cfg.resume_from:
         raise ValueError("a race starts fresh: clear resume_state / resume_from (resume a raced run from its "
                          "winner's config, <job>_winner.yaml)")

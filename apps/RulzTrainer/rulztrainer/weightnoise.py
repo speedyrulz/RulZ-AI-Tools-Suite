@@ -21,8 +21,10 @@ from __future__ import annotations
 import torch
 
 MODES = ("relative", "absolute")
-NOISE_KINDS = ("lora", "lokr")  # the adapter kinds whose tensors are plain weights
-SKIPPED_PARTS = ("dora_scale",)  # a magnitude vector (about the base weight's column norms), not a weight update
+NOISE_KINDS = ("lora", "lokr", "psoft")  # the adapter kinds whose tensors are plain weights (PSOFT: its rotation)
+# magnitude vectors, not weight updates: DoRA's (about the base weight's column norms) and PSOFT's (start at 1: relative
+# noise on them would move every layer's rotated subspace from step 1)
+SKIPPED_PARTS = ("dora_scale", "psoft_vb", "psoft_va")
 
 
 def noise_seed(seed: int, step: int) -> int:
