@@ -307,7 +307,7 @@ def test_the_native_state_round_trips_exactly(tmp_path):
 
 
 def test_delora_and_hra_native_writers_leave_each_other_alone(tmp_path):
-    """Both write adapter_native.safetensors into a state folder (the trainer calls both): each must write nothing for
+    """All write adapter_native.safetensors into a state folder (the trainer calls each): each must write nothing for
     the other kind, or one would overwrite the other's file."""
     from rulztrainer import delora as delora_mod
 
@@ -316,6 +316,11 @@ def test_delora_and_hra_native_writers_leave_each_other_alone(tmp_path):
     other = tmp_path / "other.safetensors"
     assert delora_mod.save_native(h, other) == 0 and not other.exists()
     assert hra.save_native(d, other) == 0 and not other.exists()
+    from rulztrainer import psoft as psoft_mod  # (PSOFT's native file has the same name too)
+
+    p = {"x": L.LoRALinear(nn.Linear(16, 32), 8, 8.0, kind="psoft")}
+    assert not psoft_mod.save_native(h, other) and not other.exists()
+    assert hra.save_native(p, other) == 0 and not other.exists()
     path = tmp_path / hra.NATIVE_FILE
     assert hra.save_native(h, path) == 1
     delora_mod.save_native(h, path)  # (what save_state does next for a DeLoRA run: nothing here)
