@@ -16729,16 +16729,20 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 config = {**config, **tags}  # the Fleet path carries them inside the config
                 try:
                     cfg, _ = config_from_dict(config)
-                    job = free_job_name(job, busy, cfg.output_dir, cfg.resume_state)
+                    out, resume = cfg.output_dir, cfg.resume_state
+                    if fl is not None:  # an instance may have written them: a network path is never looked up
+                        import rulz_fleet  # here (SMB), and fl.plan refuses one it would read
+
+                        out, resume = ("" if rulz_fleet.network_path(v) else v for v in (out, resume))
+                    job = free_job_name(job, busy, out, resume)
                     config = {**config, "job_name": job}
                     cfg.job_name = job
                     if fl is None:
                         ok, msg = queue_run(validated_config(cfg))
                     else:
-                        import rulz_fleet
-
                         def enqueue(job=job, config=config):
-                            entries = fl.plan(job, config)
+                            # a past run's settings: paths of this computer in them are refused, never uploaded
+                            entries = fl.plan(job, config, local="refuse")
                             rulz_fleet.check_entries(fl, entries)
                             fl.enqueue(entries=entries)
 
@@ -18434,6 +18438,50 @@ async def confirm_clear_queue(detail: str) -> bool:
     return bool(go)
 
 
+def fleet_upload_lines(rows: list[dict]) -> tuple[list[str], str]:
+    """The upload confirm dialog's text for rulz_fleet.uploads_of's rows: one line per file or folder (its full path
+    and size) and the total line."""
+    lines = [f"{r['path']} · {'folder, ' if r.get('kind') == 'folder' else ''}{storage.human_size(r.get('size') or 0)}"
+             for r in rows]
+    n = len(rows)
+    total = f"{n} item{'s' if n != 1 else ''}, {storage.human_size(sum(r.get('size') or 0 for r in rows))} in all"
+    return lines, total
+
+
+async def confirm_fleet_uploads(rows: list[dict]) -> bool:
+    """Ask before a run that uploads files of this computer to an instance is queued (the style of the Clear queue
+    dialog): each path in full with its size, and the total; True on Upload and queue."""
+    lines, total = fleet_upload_lines(rows)
+    with ui.dialog() as dlg, ui.card().classes("w-[40rem] max-w-full"):
+        ui.label("Upload these from this computer?").classes("text-base font-medium")
+        ui.label("The run's settings name these files and folders of this computer. They go to the instance when the "
+                 "run starts (a file it has already is not sent again).").classes("rz-hint")
+        with ui.column().classes("w-full gap-1 max-h-72 overflow-auto"):
+            for line in lines:
+                ui.label(line).classes("text-sm break-all")
+        ui.label(total).classes("text-sm font-medium")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+            ui.button("Upload and queue", icon="upload", on_click=lambda: dlg.submit(True)).props("flat")
+    go = await dlg
+    dlg.delete()
+    return bool(go)
+
+
+async def fleet_queue_add_flow(plan, confirm, commit):
+    """Add a run to the Fleet queue in three steps. plan() -> (entries, uploads) plans it and writes nothing (None:
+    it was refused and said why); confirm(uploads) -> bool asks about the files of this computer it would upload,
+    only when there are any; commit(entries, uploads) runs the instance's checks and queues exactly those entries.
+    Returns commit's answer, None when planning failed, False when the person said no (nothing queued)."""
+    planned = await plan()
+    if not planned:
+        return None
+    entries, uploads = planned
+    if uploads and not await confirm(uploads):
+        return False
+    return await commit(entries, uploads)
+
+
 def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None, *, train_form=None, goto=None,
                     vast=None):
     """Fleet: every vast.ai instance's run on one page, a queue whose next run goes to the first idle instance,
@@ -19104,7 +19152,9 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         hint("The settings are read on the instance: a dataset must be in its datasets folder (name a local folder "
              "to send first and the settings' paths into it are pointed there), and model files left empty are "
              "downloaded there. Files picked on this computer (a sampling LoRA, a turbo LoRA, a model file) are "
-             "uploaded to the instance when the run starts, unless it has them already.")
+             "uploaded to the instance when the run starts, unless it has them already, once you confirm the list. A "
+             "past run's settings were written by the instance, so files of this computer named in them are refused, "
+             "never uploaded: type them under Changes.")
         with ui.row().classes("w-full items-center gap-3"):
             q_split = ui.switch("Split a race over the instances")
             q_parts = ui.number("Parts (0: one per instance)", value=0, min=0, max=32, precision=0).classes("w-56")
@@ -19130,15 +19180,19 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             raise rulz_fleet.Refused("Pick a past run whose settings are on record.")
         return rec["config"], ""
 
-    def queue_plan(job: str, config: dict, sets: list[str], instance, push: list[str], split: int):
-        entries = fl.plan(job, config, sets=sets, instance=instance or None, push=push, split=split)
+    def queue_plan(job: str, config: dict, sets: list[str], instance, push: list[str], split: int, local: str):
+        """The entries and what they would upload from this computer (rulz_fleet.uploads_of); nothing written."""
+        entries = fl.plan(job, config, sets=sets, instance=instance or None, push=push, split=split, local=local)
+        return entries, rulz_fleet.uploads_of(entries, push)
+
+    def queue_commit(entries: list[dict], uploads: list[dict]):
+        """The instance's checks, then the queue: the entries the person saw, never planned again."""
         checks = rulz_fleet.check_entries(fl, entries)
         fl.enqueue(entries=entries)
         notes = [c.get("note") for c in checks if c.get("note")]
-        sent = {f["path"]: f.get("size") or 0 for e in entries for f in e.get("files") or []}  # (each file once)
-        if sent:
-            notes.append(f"uploads {len(sent)} file{'s' if len(sent) != 1 else ''} from this computer "
-                         f"({storage.human_size(sum(sent.values()))}) to the instance before it starts")
+        if uploads:
+            notes.append(f"uploads {len(uploads)} item{'s' if len(uploads) != 1 else ''} from this computer "
+                         f"({storage.human_size(sum(u['size'] for u in uploads))}) to the instance before it starts")
         return notes
 
     async def queue_add():
@@ -19153,13 +19207,21 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         if q_split.value:
             split = int(q_parts.value or 0) or len([i for i in fl.read()["instances"].values()
                                                     if i.get("enabled", True) and not i.get("gone")])
+        job, sets = (q_job.value or name or "").strip(), (q_sets.value or "").split()
+        push = [q_push.value] if q_push.value else []
+        # the Train tab's settings and a config file are the person's own (uploaded once they confirm the list); a
+        # past run's were written by the instance, so paths of this computer in them are refused (Changes still go)
+        local = "refuse" if q_source.value == "run" else "upload"
         q_add.disable()
         try:
-            notes = await act(queue_plan, (q_job.value or name or "").strip(), config, (q_sets.value or "").split(),
-                              q_instance.value, [q_push.value] if q_push.value else [], split)
+            notes = await fleet_queue_add_flow(
+                lambda: act(queue_plan, job, config, sets, q_instance.value, push, split, local),
+                confirm_fleet_uploads, lambda entries, uploads: act(queue_commit, entries, uploads))
         finally:
             q_add.enable()
-        if notes is not None:
+        if notes is False:
+            ui.notify("Nothing was queued.", type="info")
+        elif notes is not None:
             ui.notify("Added to the fleet queue" + (": " + "; ".join(notes) if notes and notes is not True else ""),
                       type="positive", multi_line=True)
 
@@ -25221,9 +25283,14 @@ the last likeness probe and a small chart.
 instance that finishes takes the next one. The settings come from the Train tab, a config file or a past run; a
 local dataset folder can be sent first. **Split a race over the instances** deals a race's configurations over the
 instances, one part each; the parts are compared by best likeness under Past runs (a relay cannot be split). Model and
-reference files picked on this computer (a sampling LoRA, a turbo LoRA, a model file) are uploaded to the instance
-when the run starts, and a file it already has is not sent again; a file changed since you queued the run is refused.
-Relative paths are read on the instance.
+reference files of this computer named in the Train tab's settings, in a config file or typed under Changes (a
+sampling LoRA, a turbo LoRA, a model file), and those settings' regularisation folder, are uploaded to the instance
+when the run starts, after you confirm the list of paths and sizes; a file it already has is not sent again, and a
+file changed since you queued the run is refused. A past run's settings were written by the instance, so they never
+upload files of this computer: a path of this computer in them is refused (pick the file on the Train tab, or type it
+under Changes). A drive, the home folder or a folder holding it is never uploaded, and a network path (a file on a
+shared folder of another computer) is refused without being looked up: copy the file to this computer first. Relative
+paths are read on the instance.
 
 **Automatic downloads**: logs, probe images, sample images, training maps, the best LoRA and every LoRA each have
 their own rule: never, when the run ends, or while it runs. **Watches** raise an event when a number goes above or

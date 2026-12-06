@@ -8,6 +8,7 @@ Fleet tab and for an AI assistant with a shell alike.
     python scripts/vast/rulz_fleet.py status                    # every instance, its run, the queue, the watches
     python scripts/vast/rulz_fleet.py queue add --job t1 --from my_lora --set steps=300
     python scripts/vast/rulz_fleet.py queue add --job race1 --config race.yaml --split   # one part per instance
+    python scripts/vast/rulz_fleet.py queue add --job t2 --config run.yaml --upload-local-files  # names files here
     python scripts/vast/rulz_fleet.py download probes=during loras=end --every 300
     python scripts/vast/rulz_fleet.py watch add avg_loss above 0.5 --note "diverging?"
     python scripts/vast/rulz_fleet.py daemon                    # the loop that does the work (or keep the WebUI open)
@@ -155,8 +156,8 @@ def move_to_recycle_bin(path) -> bool:
     return True
 
 
-def folder_mb(path) -> float:
-    """The size of a folder's files in MB (one decimal)."""
+def folder_bytes(path) -> int:
+    """The size of a folder's files in bytes (a file that cannot be read counts as nothing)."""
     total = 0
     for here, _, names in os.walk(path):
         for name in names:
@@ -164,7 +165,92 @@ def folder_mb(path) -> float:
                 total += os.path.getsize(os.path.join(here, name))
             except OSError:
                 pass
-    return round(total / 1e6, 1)
+    return total
+
+
+def folder_mb(path) -> float:
+    """The size of a folder's files in MB (one decimal)."""
+    return round(folder_bytes(path) / 1e6, 1)
+
+
+def home_folder() -> Path | None:
+    """This computer's home folder (the person's own), None when it cannot be told."""
+    try:
+        return Path.home().resolve()
+    except (RuntimeError, OSError, KeyError):
+        return None
+
+
+def folder_guard(path, label: str = "") -> None:
+    """Refused for a folder that is never uploaded whole to an instance: a drive or filesystem root, the home folder,
+    or a folder that holds the home folder. Asked before such a folder is hashed or sent."""
+    try:
+        p = Path(path).resolve()
+    except (OSError, ValueError):
+        p = Path(os.path.abspath(path))
+    home = home_folder()
+    if p.parent == p or str(p) == p.anchor:
+        reason = "a drive or the root of a filesystem"
+    elif home is not None and p == home:
+        reason = "your home folder"
+    elif home is not None and p in home.parents:
+        reason = "a folder that holds your home folder"
+    else:
+        return
+    raise Refused(f"{label + ': ' if label else ''}{path} is {reason}, and a folder like that is never uploaded to an "
+                  "instance: name the folder that holds only the files the run needs.")
+
+
+def network_path(value) -> bool:
+    """A Windows network or device path, told by its text alone: \\\\host\\share\\x, //host/share/x, \\\\?\\..., \\\\.\\...
+    Such a string from the settings is never looked up or resolved here: on Windows that can reach the host over SMB
+    and hand it the person's credentials, and an instance can write one into a run's record."""
+    return isinstance(value, str) and len(value) >= 2 and value[0] in "\\/" and value[1] in "\\/"
+
+
+def refuse_network(label: str, value) -> Refused:
+    return Refused(f"{label}: {value}: network paths are not uploaded; copy the file to this computer first.")
+
+
+LOCAL_MODES = ("upload", "refuse", "keep")  # Fleet.plan's `local`: what the config's own paths on this computer do
+PAST_RUN_NOTE = ("These settings come from a past run's record, which the instance wrote, so {what} of this computer "
+                 "named in them {verb} not uploaded")
+
+
+def refuse_local(label: str, key: str, value) -> Refused:
+    """The refusal for a setting of a past run's record that names a file of this computer (Fleet.plan local="refuse")."""
+    return Refused(f"{label} names {value} on this computer. " + PAST_RUN_NOTE.format(what="files", verb="are")
+                   + f": pick the file on the Train tab and queue from there, or type {key}=<its path> under Changes "
+                   "(--set with the command line).")
+
+
+def uploads_of(entries: list[dict], push=()) -> list[dict]:
+    """What queuing these entries uploads from this computer beyond the folders the person named to send (`push`): the
+    files and folders of each entry's `files` (optional ones too) and each pushed folder the settings named (the
+    regularisation folder), each once: [{"path", "size" (bytes), "kind" ("file" or "folder")}]. Folder sizes are
+    counted here, so call it off a page's thread."""
+    given = set()
+    for p in push or ():
+        try:
+            given.add(Path(p).resolve())
+        except (OSError, ValueError):
+            given.add(Path(p))
+    rows, seen = [], set()
+    for entry in entries:
+        for rec in entry.get("files") or []:
+            if rec["path"] not in seen:
+                seen.add(rec["path"])
+                rows.append({"path": rec["path"], "size": int(rec.get("size") or 0), "kind": rec.get("kind") or "file"})
+        for p in entry.get("push") or []:
+            try:
+                there = Path(p).resolve()
+            except (OSError, ValueError):
+                there = Path(p)
+            if there in given or str(p) in seen:
+                continue
+            seen.add(str(p))
+            rows.append({"path": str(p), "size": folder_bytes(p), "kind": "folder"})
+    return rows
 
 
 def try_lock(path: Path):
@@ -282,8 +368,8 @@ def point_at_pushed(config, push) -> dict:
             return {k: swap(v) for k, v in value.items()}
         if isinstance(value, list):
             return [swap(v) for v in value]
-        if not isinstance(value, str) or not value or len(value) > 400 or "\n" in value:
-            return value
+        if not isinstance(value, str) or not value or len(value) > 400 or "\n" in value or network_path(value):
+            return value  # (a network path is never resolved: it stays, and staging refuses it)
         try:
             path = Path(value).resolve()
         except (OSError, ValueError):
@@ -302,15 +388,18 @@ def with_reg_folder(config, push) -> list:
     """The folders to send with a run, its regularisation folder (reg_dir) added: one named by its full path on this
     computer cannot be read on an instance, so it goes to datasets/<name> like a dataset, and point_at_pushed then
     reads it there. Left as it is: a relative reg_dir (a folder the instance has), one that is no folder here, and
-    one that is, or lies inside, a folder already being sent."""
+    one that is, or lies inside, a folder already being sent. Only for settings whose folders may go up (Fleet.plan
+    local="upload"); a drive root or the home folder never does (folder_guard)."""
     push = list(push)
     reg = config.get("reg_dir") if isinstance(config, dict) else None
-    if not isinstance(reg, str) or not reg or not Path(reg).is_absolute() or not Path(reg).is_dir():
-        return push
+    if (not isinstance(reg, str) or not reg or network_path(reg) or not Path(reg).is_absolute()
+            or not Path(reg).is_dir()):
+        return push  # (a network path is never looked up: Fleet.plan refuses it)
     path = Path(reg).resolve()
     roots = [Path(p).resolve() for p in push]
     if any(path == root or root in path.parents for root in roots):
         return push
+    folder_guard(reg, "reg_dir")
     same = [str(p) for p, root in zip(push, roots) if root.name.lower() == path.name.lower()]
     if same:
         raise Refused(f"The regularisation folder {reg} has the same name as a folder being sent ({same[0]}): both "
@@ -352,6 +441,8 @@ def hf_zip_check(config, push) -> tuple[list[str], list[str]]:
     rank = {"relative": 0, "absolute": 1, "pushed": 2}
 
     def note(value, sent):
+        if not sent and network_path(value):
+            return  # (a network path in the settings is never resolved: staging refuses it)
         try:
             path = Path(value)
             relative = not path.is_absolute()
@@ -1168,8 +1259,10 @@ class Fleet:
                     lock.unlink(missing_ok=True)
         except (SystemExit, remote.Unreachable, OSError, ValueError) as e:
             raise Refused(str(e) or "The instance could not be reached.") from e
+        # "keep": the record's paths go as they are, as the run read them (a stale drive path it never read must not
+        # stop a continue), and nothing of this computer is uploaded for them; resume_state is the instance's own
         entries = self.plan(rec["job"], config, sets=[f"resume_state={state}"], instance=iid,
-                            download=rec.get("download"), label=rec.get("label", ""))
+                            download=rec.get("download"), label=rec.get("label", ""), local="keep")
         entries[0].update(continued_from=key, continues=rec.get("continues", 0) + 1)
         if "auto_continue" in rec:
             entries[0]["auto_continue"] = rec["auto_continue"]
@@ -1191,7 +1284,7 @@ class Fleet:
         """Where the hashes of local files are cached: next to this fleet's folder, as Send to vast.ai keeps them."""
         return self.home.parent if self._home_given else None
 
-    def stage_files(self, config: dict, sets: list[str]) -> tuple[dict, list[str], list[dict], dict]:
+    def stage_files(self, config: dict, sets: list[str], local: str = "refuse") -> tuple[dict, list[str], list[dict], dict]:
         """(config, sets, files, owners) with every model or reference file named by its place on this computer made readable
         on an instance. The instance cannot read C:/Users/me/x.safetensors: a file that is that setting's standard
         download becomes "auto" (or "", as Send to vast.ai does; the instance downloads it itself), any other file or
@@ -1200,11 +1293,21 @@ class Fleet:
         race row, and the KEY=VALUE changes (`sets`). Left as they are: relative paths (read on the instance), paths
         that are not on this computer's disk and have no drive (an instance's own), "auto", empty values, repo ids, and
         a value that already is a models/sent place; that one is listed with "optional" when this computer knows the
-        file it came from (a past run, queued again for another instance, needs the file there). A path with a drive
-        that is not on this computer is refused. Settings of the run's pushed folders are already datasets/...
+        file it came from (sent_files: a past run, queued again for another instance, needs the file there). A path
+        with a drive that is not on this computer is refused. Settings of the run's pushed folders are already
+        datasets/... A drive root or the home folder is never staged (folder_guard).
+        local (Fleet.plan's) says what the config's own paths of this computer do: "upload" stages them as above;
+        "refuse" (the settings come from a past run's record, which the instance wrote) refuses any of them, and any
+        path with a drive or a share, before it is read or hashed, a standard download still becoming "auto"; "keep"
+        leaves them as they are. The changes are the person's own, so they are staged in "upload" and "refuse"; under
+        "keep" (a continue, whose resume_state the instance named) they are left as they are too. A models/sent place
+        is looked up in every mode.
         The changes go over the config on the instance (and the race rows over those), so a base setting a change
         replaces is not looked at, and a change of model_source decides which model files the run reads. owners:
-        {dest: {"base" or the index of a race row}}, which settings name each file (a split race's parts)."""
+        {dest: {"base" or the index of a race row}}, which settings name each file (a split race's parts). Writes
+        nothing: the fleet's state learns where a file came from only once it is uploaded (push_files)."""
+        if local not in LOCAL_MODES:
+            raise Refused(f"Not a way to treat files of this computer: {local!r}")
         mod = self.files_module()
         failure = (OSError, getattr(mod, "FilesError", OSError))
         found: dict[str, dict] = {}  # dest -> record
@@ -1227,13 +1330,18 @@ class Fleet:
                 rec.pop("optional", None)
                 rec["path"] = path  # (a known sent place met first named another file of that content)
 
-        def stage(value, key: str, effective: dict, label: str, owner="base"):
-            new = stage_one(value, key, effective, label)
+        def stage(value, key: str, effective: dict, label: str, owner="base", mode="upload"):
+            new = stage_one(value, key, effective, label, mode)
             if isinstance(new, str) and new in found:
                 owners.setdefault(new, set()).add(owner)
             return new
 
-        def stage_one(value, key: str, effective: dict, label: str):
+        def standard(effective: dict, key: str, path: Path):
+            if rulz_plan._standard(effective, key, path):
+                return "auto" if key in ("turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter") else ""
+            return None
+
+        def stage_one(value, key: str, effective: dict, label: str, mode: str):
             if not isinstance(value, str) or not value or value in ("auto", "none"):
                 return value
             if rulz_plan.REMOTE_RE.fullmatch(value):
@@ -1241,18 +1349,41 @@ class Fleet:
                 if known is None:
                     known = self.read().get("sent_files") or {}
                 local = known.get(value)
-                if local and Path(local).exists():
+                if local and not network_path(local) and Path(local).exists():
                     try:
+                        if Path(local).is_dir():
+                            folder_guard(local, label)
                         target = target_of(local)
-                    except failure:
+                    except (Refused, *failure):
                         return value  # (the instance may have it all the same)
                     if target["dest"] == value:
                         record(local, target, True)
                 return value
+            if mode == "keep":
+                return value
+            if network_path(value):  # by its text alone, in every mode that uploads (never looked up: SMB)
+                raise refuse_network(label, value)
             path = Path(value)
+            if mode == "refuse":
+                # the instance wrote it: a path with a drive or a share is answered by its text alone (never looked
+                # up, a share would be asked over the network), one of this computer's disk is never read
+                if PureWindowsPath(value).drive:
+                    instead = standard(effective, key, path)
+                    if instead is not None:
+                        return instead
+                    raise refuse_local(label, key, value)
+                if rulz_plan._absolute(value) and path.exists():
+                    instead = standard(effective, key, path)
+                    if instead is not None:
+                        return instead
+                    raise refuse_local(label, key, value)
+                return value
             if rulz_plan._absolute(value) and path.exists():
-                if rulz_plan._standard(effective, key, path):
-                    return "auto" if key in ("turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter") else ""
+                instead = standard(effective, key, path)
+                if instead is not None:
+                    return instead
+                if path.is_dir():
+                    folder_guard(value, label)
                 try:
                     target = target_of(str(path.resolve()))
                 except failure as e:
@@ -1279,7 +1410,7 @@ class Fleet:
                 except ValueError:
                     overrides[key] = text
         for loc, key, value, effective in rulz_plan.local_files(config, overrides):
-            new = stage(value, key, effective, name_of(loc), loc[1] if loc[0] == "race_configs" else "base")
+            new = stage(value, key, effective, name_of(loc), loc[1] if loc[0] == "race_configs" else "base", local)
             if new != value:
                 obj = config
                 for part in loc[:-1]:
@@ -1296,33 +1427,38 @@ class Fleet:
             except ValueError:
                 value, was_json = text, False
             items = value if isinstance(value, list) else [value]
-            new = [stage(v, key, effective, f"{key} (Changes)") for v in items]
+            new = [stage(v, key, effective, f"{key} (Changes)", mode="keep" if local == "keep" else "upload")
+                   for v in items]
             if new != items:
                 value = new if isinstance(value, list) else new[0]
                 sets[i] = f"{key}=" + (json.dumps(value) if was_json else value)
-        files = list(found.values())
-        mine = {r["dest"]: r["path"] for r in files if not r.get("optional")}
-        if mine:
-            with self.edit() as st:
-                sent = st["sent_files"]
-                for dest, path in mine.items():
-                    sent.pop(dest, None)
-                    sent[dest] = path
-                for old in list(sent)[:-SENT_FILES_KEPT]:
-                    sent.pop(old)
-        return config, sets, files, owners
+        return config, sets, list(found.values()), owners
+
+    def remember_sent(self, dest: str, path: str) -> None:
+        """Note where a file now on an instance at dest (models/sent/...) came from on this computer, the newest kept:
+        a past run naming that place, queued for another instance, takes the file along (stage_files)."""
+        with self.edit() as st:
+            sent = st["sent_files"]
+            sent.pop(dest, None)
+            sent[dest] = str(path)
+            for old in list(sent)[:-SENT_FILES_KEPT]:
+                sent.pop(old)
 
     def push_files(self, target, entry: dict) -> None:
         """Upload the local files a queued run names (entry["files"]) to the instance before it starts, unless the
         instance has them: rulz_files.upload_file / upload_tree ask it and resume. A file that is gone or no longer
         hashes to the place it was queued with (changed since) is refused, never uploaded under a stale digest; an
         "optional" one (known to this computer from an earlier run) is then simply skipped, the instance may have it.
+        Each file uploaded (or found there already) is remembered in the state's sent_files (remember_sent), and only
+        then. A drive root or the home folder is refused (folder_guard).
         Raises remote.Unreachable (the connection dropped: tried again later) or Refused (this instance refuses)."""
         mod = self.files_module()
         home = self.digest_home()
         for rec in entry.get("files") or []:
             path, dest = rec["path"], rec["dest"]
             try:
+                if Path(path).is_dir():
+                    folder_guard(path)
                 now = mod.target_for(path, home=home)
             except (OSError, mod.FilesError) as e:
                 if rec.get("optional"):
@@ -1346,12 +1482,22 @@ class Fleet:
                 raise Refused(f"{Path(path).name}: {e.message}") from e
             except OSError as e:
                 raise Refused(f"{Path(path).name} cannot be read: {e}") from e
+            self.remember_sent(dest, path)
 
     def plan(self, job: str, config: dict, sets=(), preset: str = "", instance=None, push=(), download=None,
              overwrite: bool = False, split: int = 0, label: str = "", entry_id: str = "",
-             send: str = "") -> list[dict]:
-        """The queue entries a run makes, nothing queued yet: one, or with split one per part of a race (its
-        configurations dealt over that many instances; the parts are kept together as a group)."""
+             send: str = "", local: str = "refuse") -> list[dict]:
+        """The queue entries a run makes, nothing queued yet and nothing written: one, or with split one per part of a
+        race (its configurations dealt over that many instances; the parts are kept together as a group).
+        local: what the config's own paths of this computer (its file settings, race rows and reg_dir) do.
+        "upload": staged to go up when the run starts (stage_files, with_reg_folder), for settings the person picked
+        here (the Train tab, a config file) and only once they confirmed the list (uploads_of). "refuse" (the default):
+        the settings come from a past run's record, which the instance wrote, so one naming a path of this computer
+        (or any drive or share) is refused. "keep": left exactly as they are (a continue). The KEY=VALUE changes
+        (`sets`) are the person's own and staged unless "keep". A run from Send to vast.ai (`send`) comes with its
+        files sent and its paths rewritten already: none of this applies to it."""
+        if local not in LOCAL_MODES:
+            raise Refused(f"Not a way to treat files of this computer: {local!r}")
         if not job or Path(job).name != job:
             raise Refused(f"Not a job name: {job!r}")
         if not isinstance(config, dict) or not config:
@@ -1368,10 +1514,26 @@ class Fleet:
             raise Refused(f"Not found here: {', '.join(missing)}")
         if entry_id and (split or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", entry_id)):
             raise Refused(f"Not an entry id for one run: {entry_id!r}")
-        push = with_reg_folder(config, push)
-        pointed, sets, files, owners = point_at_pushed(config, push), list(sets), [], {}
-        if not send:  # (a run from Send to vast.ai comes with its files already sent and its paths rewritten)
-            pointed, sets, files, owners = self.stage_files(pointed, sets)
+        for p in push:
+            if Path(p).is_dir():
+                folder_guard(p)
+        if send:  # (a run from Send to vast.ai comes with its files already sent and its paths rewritten)
+            push = with_reg_folder(config, push)
+            pointed, sets, files, owners = point_at_pushed(config, push), list(sets), [], {}
+        else:
+            reg = config.get("reg_dir")
+            if local != "keep" and network_path(reg):
+                raise refuse_network("reg_dir", reg)
+            push = with_reg_folder(config, push) if local == "upload" else list(push)
+            pointed = point_at_pushed(config, push)
+            reg = pointed.get("reg_dir")
+            if local == "refuse" and isinstance(reg, str) and reg and (  # (a drive or share: by its text alone)
+                    PureWindowsPath(reg).drive or (rulz_plan._absolute(reg) and Path(reg).exists())):
+                raise Refused(f"reg_dir names {reg} on this computer. "
+                              + PAST_RUN_NOTE.format(what="folders", verb="are")
+                              + ": pick the folder on the Train tab and queue from there, or name it as the dataset "
+                              "folder to send first (--push with the command line).")
+            pointed, sets, files, owners = self.stage_files(pointed, list(sets), local)
         base = {"config": pointed, "set": sets, "preset": preset or "", "push": [str(Path(p)) for p in push],
                 "instance": int(instance) if instance else None, "download": modes, "overwrite": bool(overwrite),
                 "label": label or "", "added": self.now(), **({"send": send} if send else {}),
@@ -2864,10 +3026,17 @@ def cmd_queue(fleet: Fleet, args) -> int:
         if split == -1:  # --split alone: one part per instance in the fleet
             split = len([i for i in fleet.read()["instances"].values() if i.get("enabled", True) and not i.get("gone")])
         download = dict(item.split("=", 1) for item in args.download if "=" in item)
+        # a config file is the person's own; a past run's settings were written by the instance (refused, see plan)
         wanted = {"job": args.job, "config": config, "sets": args.set, "preset": args.preset,
                   "instance": args.instance, "push": args.push, "download": download, "overwrite": args.overwrite,
-                  "split": split, "label": args.label}
+                  "split": split, "label": args.label, "local": "upload" if args.config else "refuse"}
         entries = fleet.plan(**wanted)
+        uploads = uploads_of(entries, args.push)
+        if uploads and not args.upload_local_files:
+            raise Refused("This run would upload these from this computer to the instance:\n" + "\n".join(
+                f"  {u['path']} ({u['kind']}, {storage.human_size(u['size'])})" for u in uploads)
+                + f"\n  {storage.human_size(sum(u['size'] for u in uploads))} in all. Add --upload-local-files to send "
+                "them; nothing was queued.")
         plans = None if args.no_check else check_entries(fleet, entries)
         fleet.enqueue(entries=entries)
         show({"queued": [{"id": e["id"], "job": e["job"], "race_rows": e["race_rows"] or None, "group": e["group"]}
@@ -3107,6 +3276,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--overwrite", action="store_true", help="add: replace an earlier run's folder of that name")
     p.add_argument("--label", default="")
     p.add_argument("--no-check", action="store_true", help="add: skip the trainer's checks on an instance")
+    p.add_argument("--upload-local-files", action="store_true",
+                   help="add: upload the files of this computer the run names (in a --config file's settings, typed "
+                        "with --set, or a models/sent file sent from here before) and the config's regularisation "
+                        "folder; without it a run that would upload any is refused with the list. Paths of this "
+                        "computer in a past run's settings (--from) are refused, never uploaded")
     p = command("runs", cmd_runs, "every run on record, newest first")
     p.add_argument("--last", type=int, default=30)
     p.add_argument("--state", choices=("running", "done", "error", "ended", "lost"))
