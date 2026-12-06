@@ -1536,7 +1536,8 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
         if down is None or up is None:
             continue
         if down.shape != m.lora_down.weight.shape or up.shape != m.lora_up.weight.shape:
-            raise ValueError(f"Rank mismatch for {name}: file has rank {down.shape[0]}, config has {m.rank}")
+            raise ValueError(f"Rank mismatch for {name}: file has rank {down.shape[0]}, config has {m.rank} "
+                             "(a LoRA from an EVA run has per-layer ranks: resume it with lora_init: eva)")
         if folded is not None:  # back to the unscaled factor at the alpha it trained with (scale 1 if none recorded)
             alpha = float(folded.get(name, m.rank))
             up = up.float() / (alpha / m.rank)
@@ -1566,6 +1567,58 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
         log.info("DoRA: %d layers had no dora_scale in %s; their magnitude starts at the loaded weights' norm",
                  len(dora_fresh), Path(str(path)).name)
     return loaded
+
+
+@torch.no_grad()
+def resize_lora(m: LoRALinear, rank: int, alpha: float, down: torch.Tensor | None = None,
+                up: torch.Tensor | None = None) -> None:
+    """Give a LoRA-kind wrapper another rank in place: its two Parameters keep their identity and take new data (zeros
+    unless `down` [rank, in] / `up` [out, rank] are given, copied), on their own devices in fp32; rank, alpha and scale
+    (alpha / rank) are set together. A LoRA from an EVA run has a rank per layer (eva.py); this is how a wrapper made
+    at the config's rank takes it."""
+    rank = int(rank)
+    shapes = m.adapter_shapes("lora", rank=rank)
+    for param, given, part in ((m.lora_down.weight, down, "lora_down"), (m.lora_up.weight, up, "lora_up")):
+        shape = shapes[part]
+        param.data = (torch.zeros(shape, dtype=torch.float32, device=param.device) if given is None
+                      else given.detach().to(param.device, torch.float32).reshape(shape).clone())
+        param.grad = None
+    m.lora_down.out_features, m.lora_up.in_features = rank, rank  # (nn.Linear's own record of its shape)
+    m.rank, m.alpha = rank, float(alpha)
+    m.scale = m.alpha / m.rank if m.kind == "lora" else 1.0
+
+
+def fit_ranks_to_file(injected: dict[str, LoRALinear], path) -> int:
+    """Resize the LoRA wrappers to the ranks a file holds, before load_lora_weights (which refuses another rank): a LoRA
+    from an EVA run has a rank per layer. Each module's rank is the first dimension of its lora_down / lora_A tensor,
+    read from the file's header (every layout load_lora_weights reads: comfy, peft, folded, comfy_ab, kohya). The
+    module's alpha is the file's own when it has one (comfy, kohya), else the wrapper's alpha x file rank / wrapper
+    rank, so alpha / rank (the scale) stays what the wrapper had; the loader then sets a folded file's recorded alphas.
+    Modules the file lacks, and other kinds than LoRA, are left alone. Returns the modules resized."""
+    resized = 0
+    with safe_open(str(path), "pt") as f:
+        keys = set(f.keys())
+        kohya = any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
+                    for k in keys)
+        unet = any(n.startswith("unet.") for n in injected)
+        for name, m in injected.items():
+            if m.kind != "lora" or not getattr(m, "trainable", True):
+                continue
+            stems = ["lora_unet_" + name.removeprefix("unet.").replace(".", "_")] if kohya and (
+                not unet or name.startswith("unet.")) else []
+            stems += [p + name for p in (COMFY_PREFIX, PEFT_PREFIX, "")]
+            hit = next(((s, part) for s in stems for part in ("lora_down.weight", "lora_A.weight")
+                        if f"{s}.{part}" in keys), None)
+            if hit is None:
+                continue
+            stem, part = hit
+            rank = int(f.get_slice(f"{stem}.{part}").get_shape()[0])
+            if rank == m.rank:
+                continue
+            alpha = float(f.get_tensor(f"{stem}.alpha")) if f"{stem}.alpha" in keys else m.alpha * rank / m.rank
+            resize_lora(m, rank, alpha)
+            resized += 1
+    return resized
 
 
 # ---------------------------------------------------------------- extra (sampling-only) LoRAs
