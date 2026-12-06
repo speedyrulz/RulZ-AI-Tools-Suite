@@ -505,3 +505,94 @@ def test_remove_summary_names_the_megabytes_and_the_failures():
     text = webui.fleet_remove_summary(done[:1], ["x · instance 1: still going"])
     assert text.startswith("1 run removed") and "Not removed: x · instance 1: still going" in text
     assert "no Recycle Bin" in webui.fleet_remove_summary([{"mb": 3.0, "folder": "a", "binned": False}], [])
+
+
+def test_a_cards_machine_mark_comes_from_the_shared_machine_list():
+    rows = [{"id": 7, "machine_id": 100}, {"id": "8", "machine_id": 200}, {"id": 9, "machine_id": 300},
+            {"id": 10, "machine_id": None}, {"machine_id": 400}]
+    marks = webui.fleet_machine_marks(rows, ignored={200}, favorites={100})
+    assert marks == {7: {"machine_id": 100, "mark": "favorite"}, 8: {"machine_id": 200, "mark": "ignored"},
+                     9: {"machine_id": 300, "mark": ""}}  # an instance whose machine vast.ai does not name: no entry
+    assert webui.FLEET_MACHINE_BADGES["favorite"] == "Favorite machine"
+    assert webui.fleet_machine_menu_text("") == ("Favorite this machine…", "Ignore this machine…")
+    assert webui.fleet_machine_menu_text("favorite") == ("Remove the machine's favorite", "Ignore this machine…")
+    assert webui.fleet_machine_menu_text("ignored") == ("Favorite this machine…", "Stop ignoring this machine")
+
+
+class _FakeVast:
+    """The VastUI calls a Fleet card's machine items make, recorded (the dialogs and the list file are vastui's)."""
+
+    def __init__(self, ignored=(), favorites=(), listed=None, fails=False):
+        self.marks, self.listed, self.fails, self.calls = (set(ignored), set(favorites)), listed, fails, []
+
+    def market_instance(self, iid):
+        self.calls.append(("market_instance", iid))
+        if self.fails:
+            raise RuntimeError("no key")
+        return self.listed
+
+    def machine_marks(self):
+        return self.marks
+
+    async def favorite_machine(self, mid, gpu="", host_id=None, dph=None):
+        self.calls.append(("favorite", mid, gpu, host_id, dph))
+        return True
+
+    async def unfavorite_machine(self, mid):
+        self.calls.append(("unfavorite", mid))
+        return True
+
+    async def ignore_machine(self, mid, gpu="", host_id=None):
+        self.calls.append(("ignore", mid, gpu, host_id))
+        return True
+
+    async def unignore_machine(self, mid):
+        self.calls.append(("unignore", mid))
+        return True
+
+
+def _mark(vast, iid, kind, rows):
+    import asyncio
+
+    async def io(fn, *args):
+        return fn(*args)
+
+    warned = []
+    done = asyncio.run(webui.fleet_mark_machine(vast, iid, kind, rows, warned.append, io=io))
+    return done, warned
+
+
+def test_favorite_and_ignore_on_a_fleet_card_mark_the_instances_machine():
+    row = {"id": 7, "machine_id": 100, "gpu_name": "RTX 5090", "num_gpus": 2, "host_id": 55, "dph_total": 1.25}
+    vast = _FakeVast()
+    assert _mark(vast, 7, "favorite", [row]) == (True, [])
+    assert vast.calls == [("favorite", 100, "2x RTX 5090", 55, 1.25)]  # from the snapshot: vast.ai is not asked
+    vast = _FakeVast()
+    assert _mark(vast, 7, "ignore", [row])[0] and vast.calls == [("ignore", 100, "2x RTX 5090", 55)]
+    vast = _FakeVast(favorites={100})  # on the list already: the item takes it off
+    _mark(vast, 7, "favorite", [row])
+    assert vast.calls == [("unfavorite", 100)]
+    vast = _FakeVast(ignored={100})
+    _mark(vast, 7, "ignore", [row])
+    assert vast.calls == [("unignore", 100)]
+
+
+def test_a_card_whose_machine_the_snapshot_lacks_asks_vast_once_or_says_why_not():
+    vast = _FakeVast(listed={"id": 7, "machine_id": 100, "gpu_name": "A100", "num_gpus": 1})
+    assert _mark(vast, 7, "ignore", [{"id": 7, "machine_id": None}])[0]
+    assert vast.calls == [("market_instance", 7), ("ignore", 100, "1x A100", None)]
+    done, warned = _mark(_FakeVast(listed=None), 7, "favorite", [])
+    assert not done and "not on your account" in warned[0]
+    done, warned = _mark(_FakeVast(listed={"id": 7, "machine_id": None}), 7, "favorite", [])
+    assert not done and warned == ["vast.ai does not say which machine instance 7 runs on."]
+    done, warned = _mark(_FakeVast(fails=True), 7, "ignore", [])
+    assert not done and len(warned) == 1
+
+
+def test_the_fleet_tab_gets_the_pages_vast_panel_for_its_machine_items():
+    import inspect
+
+    src = inspect.getsource(webui.build_fleet_tab)
+    assert 'mark_machine(i, "favorite")' in src and 'mark_machine(i, "ignore")' in src
+    assert "paint_machine_marks(force=force or drew)" in src
+    assert "goto=goto, vast=vast_ui)" in inspect.getsource(webui.build_page)
