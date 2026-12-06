@@ -3627,7 +3627,7 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
 
 ## HRA (`network_type: hra`)
 
-A fourth adapter to race against LoRA, LoKr and OFT. **Never run on real weights here: there are no likeness numbers
+New in 4.55.0: a fourth adapter to race against LoRA, LoKr and OFT. **Never run on real weights here: there are no likeness numbers
 yet.** HRA (Householder reflection adaptation; Yuan et al. 2024, "Bridging the gap between low-rank and orthogonal
 adaptation via Householder reflection adaptation") ported from Hugging Face PEFT's `tuners/hra` (Apache-2.0).
 
