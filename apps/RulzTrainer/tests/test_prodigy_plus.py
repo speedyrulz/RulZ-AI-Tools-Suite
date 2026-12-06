@@ -92,7 +92,10 @@ def test_args_name_only_what_the_trainer_does_not_own():
             parse_prodigyplus_args(bad)
         with pytest.raises(ValueError, match=why):
             cfg_of(prodigyplus_args=bad).validate()
-    for bad in ("d0=0", "eps=-1", "betas=1.5,0.9", "betas=0.9"):
+    # (use_schedulefree=False would save the raw weights; betas=0,x divides by zero in eval(); beta3 and schedulefree_c
+    # are the optimizer's own checks, now at validate instead of after the model has loaded)
+    for bad in ("d0=0", "eps=-1", "betas=1.5,0.9", "betas=0.9", "use_schedulefree=False", "betas=0,0.99", "beta3=2",
+                "schedulefree_c=-1"):
         with pytest.raises(ValueError, match="prodigyplus_args"):
             cfg_of(prodigyplus_args=bad).validate()
 

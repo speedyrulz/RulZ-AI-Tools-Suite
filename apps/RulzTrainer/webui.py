@@ -6659,7 +6659,7 @@ def hf_save_password(name: str, text: str) -> str:
 # often), so a download replacing that folder would pull the file from under the run.
 HF_RUN_PATH_KEYS = ("output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
                     "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
-                    "turbo_lora", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
+                    "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
                     "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs")
 
 
