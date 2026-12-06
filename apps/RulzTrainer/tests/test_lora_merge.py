@@ -933,6 +933,52 @@ def test_an_ambiguous_kohya_norm_stem_is_an_error(tmp_path):
     assert torch.allclose(m.unet.n.weight, torch.full((8,), 2.0))
 
 
+class LayerNormClash(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.x_a = nn.Linear(8, 8)  # unet.x_a -> kohya x_a
+        self.x = nn.Module()
+        self.x.a = nn.LayerNorm(8)  # unet.x.a -> kohya x_a too
+        self.n = nn.LayerNorm(8)
+        self.lin = nn.Linear(8, 8)
+
+
+def _layer_norm_clash():
+    torch.manual_seed(5)
+    m = nn.Module()
+    m.unet = LayerNormClash()  # SDXL's unet. facade
+    with torch.no_grad():
+        for p in m.parameters():
+            p.add_(torch.randn(p.shape) * 0.1)
+    return m
+
+
+@pytest.mark.parametrize("kind,shape", [("b_norm", (8,)), ("diff_b", (8,)), ("w_norm", (8, 8)), ("diff", (8, 8))])
+def test_a_kohya_norm_offset_on_a_stem_a_layer_shares_is_an_error(tmp_path, kind, shape):
+    """A Linear unet.x_a and a norm unet.x.a are both kohya's x_a: a weight or bias offset for x_a is refused, even one
+    whose shape fits the Linear (it is not merged into the Linear); a LoRA on x_a (a layer's change) still lands on
+    the Linear, and offsets on names nothing else shares (the norm n, the Linear lin) land."""
+    g = torch.Generator().manual_seed(73)
+    save_file({f"lora_unet_x_a.{kind}": torch.randn(*shape, generator=g)}, str(tmp_path / "amb.safetensors"))
+    with pytest.raises(ValueError, match="Ambiguous kohya module names: unet.x_a and unet.x.a"):
+        M.load_merged(FakeArch(), cfg_of(row(tmp_path / "amb.safetensors")), _layer_norm_clash)
+    down, up = torch.randn(2, 8, generator=g), torch.randn(8, 2, generator=g)
+    wn, bn, lb = torch.randn(8, generator=g), torch.randn(8, generator=g), torch.randn(8, generator=g)
+    save_file({"lora_unet_x_a.lora_down.weight": down, "lora_unet_x_a.lora_up.weight": up,
+               "lora_unet_x_a.alpha": torch.tensor(2.0), "lora_unet_n.w_norm": wn, "lora_unet_n.b_norm": bn,
+               "lora_unet_lin.diff_b": lb}, str(tmp_path / "ok.safetensors"))
+    base = _layer_norm_clash().unet
+    top = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "ok.safetensors", 0.5)), _layer_norm_clash)
+    assert not M.notes(top)  # (every entry landed)
+    m = top.unet
+    assert torch.allclose(m.x_a.weight, base.x_a.weight + 0.5 * (up @ down), atol=1e-6)  # alpha 2 / rank 2
+    assert torch.allclose(m.n.weight, base.n.weight + 0.5 * wn, atol=1e-6)
+    assert torch.allclose(m.n.bias, base.n.bias + 0.5 * bn, atol=1e-6)
+    assert torch.allclose(m.lin.bias, base.lin.bias + 0.5 * lb, atol=1e-6)
+    for p in ("x.a.weight", "x.a.bias", "x_a.bias", "lin.weight"):
+        assert torch.equal(m.get_parameter(p), base.get_parameter(p)), p
+
+
 # ---------------------------------------------------------------- nothing quantized again for nothing
 
 
@@ -1068,9 +1114,18 @@ def test_conv_dora_input_axis_is_per_input_channel(tmp_path):
     assert torch.allclose(got.wide.weight, want_wide, atol=1e-5)
 
 
+def comfy_lokr(w1, w2, shape):
+    """ComfyUI 0.45.0's LoKr change, unscaled (comfy/weight_adapter/lokr.py calculate_weight, written out): w1 gets
+    two kernel dims only when w2 is 4-D, then torch.kron(w1, w2).reshape(weight.shape)."""
+    if len(w2.shape) == 4:
+        w1 = w1.unsqueeze(2).unsqueeze(2)
+    return torch.kron(w1, w2).reshape(shape)
+
+
 def test_conv_lokr_with_a_decomposed_second_factor(tmp_path):
     """LyCORIS' non-Tucker conv LoKr: w1 [2, 2], w2 = w2_a @ w2_b kept 2-D ([out2, in2 x kh x kw]): ComfyUI's
-    kron(w1, w2).reshape(weight.shape); a 4-D w2_b ([r, in2, kh, kw], some tools) is read too."""
+    kron(w1, w2).reshape(weight.shape); a 4-D w2_b ([r, in2, kh, kw], some tools) is read too: w2 is then the 4-D
+    product, which ComfyUI's formula takes with w1 [2, 2, 1, 1]."""
     g = torch.Generator().manual_seed(43)
     base = _convs()
     w = base.wide.weight.detach()  # [8, 4, 3, 3]
@@ -1081,10 +1136,10 @@ def test_conv_lokr_with_a_decomposed_second_factor(tmp_path):
     save_file({"diffusion_model.wide.lokr_w1": w1, "diffusion_model.wide.lokr_w2_a": w2a,
                "diffusion_model.wide.lokr_w2_b": w2b.reshape(3, 2, 3, 3), "diffusion_model.wide.alpha":
                torch.tensor(1.5)}, str(tmp_path / "four.safetensors"))
-    comfy = torch.kron(w1, w2a @ w2b).reshape(w.shape) * (1.5 / 3)
+    comfy = comfy_lokr(w1, w2a @ w2b, w.shape) * (1.5 / 3)  # alpha / w2_b's rank
     got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "flat.safetensors")), _convs)
     assert torch.allclose(got.wide.weight, w + comfy, atol=1e-5)
-    four = torch.kron(w1[:, :, None, None], (w2a @ w2b).reshape(4, 2, 3, 3)) * (1.5 / 3)
+    four = comfy_lokr(w1, (w2a @ w2b).reshape(4, 2, 3, 3), w.shape) * (1.5 / 3)
     got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "four.safetensors")), _convs)
     assert torch.allclose(got.wide.weight, w + four, atol=1e-5)
     from safetensors.torch import load_file
@@ -1106,7 +1161,9 @@ def test_lora_and_lokr_on_conv1d_and_conv3d(tmp_path):
                "diffusion_model.c1.lora_down.weight": d1, "diffusion_model.c1.lora_up.weight": u1},
               str(tmp_path / "lora.safetensors"))
     k1, k2 = torch.randn(2, 2, generator=g), torch.randn(3, 2, 1, 2, 2, generator=g)
-    save_file({"diffusion_model.patch_embedding.lokr_w1": k1, "diffusion_model.patch_embedding.lokr_w2": k2},
+    kc = torch.randn(3, 2, 3, generator=g)  # a Conv1d's full w2 [out2, in2, k]
+    save_file({"diffusion_model.patch_embedding.lokr_w1": k1, "diffusion_model.patch_embedding.lokr_w2": k2,
+               "diffusion_model.c1.lokr_w1": k1.clone(), "diffusion_model.c1.lokr_w2": kc},
               str(tmp_path / "lokr.safetensors"))
     got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "lora.safetensors", 0.7)), _convs)
     assert not M.notes(got)
@@ -1115,7 +1172,14 @@ def test_lora_and_lokr_on_conv1d_and_conv3d(tmp_path):
     assert torch.allclose(got.c1.weight, w1d + 0.7 * (u1.flatten(1) @ d1.flatten(1)).reshape(w1d.shape), atol=1e-5)
     assert isinstance(got.patch_embedding, nn.Conv3d) and isinstance(got.c1, nn.Conv1d)
     got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "lokr.safetensors")), _convs)
-    assert torch.allclose(got.patch_embedding.weight, w3 + torch.kron(k1[:, :, None, None, None], k2), atol=1e-5)
+    assert not M.notes(got)
+    # ComfyUI's formula: a 5-D / 3-D w2 leaves w1 2-D (kron pads it with leading 1s), then the product is reshaped to
+    # the weight; not the kernel-aligned kron(w1 [2, 2, 1, ...], w2)
+    want3, want1 = comfy_lokr(k1, k2, w3.shape), comfy_lokr(k1, kc, w1d.shape)
+    assert not torch.allclose(want3, torch.kron(k1[:, :, None, None, None], k2), atol=1e-3)
+    assert not torch.allclose(want1, torch.kron(k1[:, :, None], kc), atol=1e-3)
+    assert torch.allclose(got.patch_embedding.weight, w3 + want3, atol=1e-5)
+    assert torch.allclose(got.c1.weight, w1d + want1, atol=1e-5)
 
     class Patched(nn.Module):  # the families' load: a meta model filled by install_state (its Linear quantized)
         def __init__(self):
@@ -1137,6 +1201,26 @@ def test_lora_and_lokr_on_conv1d_and_conv3d(tmp_path):
     assert torch.allclose(got.patch_embedding.weight,
                           w3 + 0.7 * 0.5 * (u3.flatten(1) @ d3.flatten(1)).reshape(w3.shape), atol=1e-5)
     assert any("1 of its 2 entries" in n and "c1" in n for n in M.notes(got))  # (no Conv1d in this one)
+
+
+def test_a_1x1_conv_lokr_on_a_linear_merges_as_comfyui_reshapes_it(tmp_path):
+    """A LoKr whose w2 is a 1x1 conv's [o2, i2, 1, 1] on a Linear (layers.0.ff [2D, D], not square): ComfyUI gives w1
+    two kernel dims, takes kron ([2D, D, 1, 1]) and reshapes it to the Linear's [2D, D]; w1 decomposed, so alpha / its
+    rank scales it."""
+    state = base_state()
+    g = torch.Generator().manual_seed(67)
+    w = state["layers.0.ff.weight"]  # [2D, D]
+    w1a, w1b = torch.randn(2, 2, generator=g), torch.randn(2, 2, generator=g)
+    w2 = torch.randn(D, D // 2, 1, 1, generator=g) * 0.3
+    save_file({"diffusion_model.layers.0.ff.lokr_w1_a": w1a, "diffusion_model.layers.0.ff.lokr_w1_b": w1b,
+               "diffusion_model.layers.0.ff.lokr_w2": w2, "diffusion_model.layers.0.ff.alpha": torch.tensor(3.0)},
+              str(tmp_path / "k.safetensors"))
+    assert not _errors(cfg_of(row(tmp_path / "k.safetensors")))
+    got = load([row(tmp_path / "k.safetensors", 0.8)], state)
+    assert not M.notes(got)
+    want = w + 0.8 * (3.0 / 2) * comfy_lokr(w1a @ w1b, w2, w.shape)  # alpha / dim, dim = w1_b.shape[0]
+    assert torch.allclose(got.layers[0].ff.weight, want, atol=1e-5)
+    assert torch.equal(got.layers[0].q.weight, state["layers.0.q.weight"])
 
 
 def test_a_1d_dora_on_lokr_is_decided_by_the_layer(tmp_path):
