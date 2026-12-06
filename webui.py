@@ -19103,7 +19103,8 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             q_push = path_field("Dataset folder to send first (optional)", "dir", "", "w-96")
         hint("The settings are read on the instance: a dataset must be in its datasets folder (name a local folder "
              "to send first and the settings' paths into it are pointed there), and model files left empty are "
-             "downloaded there.")
+             "downloaded there. Files picked on this computer (a sampling LoRA, a turbo LoRA, a model file) are "
+             "uploaded to the instance when the run starts, unless it has them already.")
         with ui.row().classes("w-full items-center gap-3"):
             q_split = ui.switch("Split a race over the instances")
             q_parts = ui.number("Parts (0: one per instance)", value=0, min=0, max=32, precision=0).classes("w-56")
@@ -19133,7 +19134,12 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         entries = fl.plan(job, config, sets=sets, instance=instance or None, push=push, split=split)
         checks = rulz_fleet.check_entries(fl, entries)
         fl.enqueue(entries=entries)
-        return [c.get("note") for c in checks if c.get("note")]
+        notes = [c.get("note") for c in checks if c.get("note")]
+        sent = {f["path"]: f.get("size") or 0 for e in entries for f in e.get("files") or []}  # (each file once)
+        if sent:
+            notes.append(f"uploads {len(sent)} file{'s' if len(sent) != 1 else ''} from this computer "
+                         f"({storage.human_size(sum(sent.values()))}) to the instance before it starts")
+        return notes
 
     async def queue_add():
         try:
@@ -25214,7 +25220,10 @@ the last likeness probe and a small chart.
 **Fleet queue**: a run added here goes to the first instance with nothing running and nothing waiting, and an
 instance that finishes takes the next one. The settings come from the Train tab, a config file or a past run; a
 local dataset folder can be sent first. **Split a race over the instances** deals a race's configurations over the
-instances, one part each; the parts are compared by best likeness under Past runs (a relay cannot be split).
+instances, one part each; the parts are compared by best likeness under Past runs (a relay cannot be split). Model and
+reference files picked on this computer (a sampling LoRA, a turbo LoRA, a model file) are uploaded to the instance
+when the run starts, and a file it already has is not sent again; a file changed since you queued the run is refused.
+Relative paths are read on the instance.
 
 **Automatic downloads**: logs, probe images, sample images, training maps, the best LoRA and every LoRA each have
 their own rule: never, when the run ends, or while it runs. **Watches** raise an event when a number goes above or

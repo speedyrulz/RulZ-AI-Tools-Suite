@@ -126,6 +126,56 @@ def _standard(config, key, path):
     return None
 
 
+def _unused(effective):
+    """The model keys a run with this effective config does not read (those of the other model_source)."""
+    return {"model_path"} if effective.get("model_source", "files") == "files" else {
+        "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path"}
+
+
+def _base_unused(config, overrides=None):
+    """The keys of the base config that no run reads: unused by the base's effective config (config with the
+    overrides over it) and by every race row's (the row merged over that). A row may switch model_source and so read
+    what the base alone does not."""
+    base = {**config, **(overrides or {})}
+    unused = _unused(base)
+    for row in config.get("race_configs") or []:
+        if isinstance(row, dict):
+            unused = unused & _unused({**base, **row})
+    return unused
+
+
+def _file_settings(row, prefix=(), effective=None, unused=None, skip=()):
+    """(location, key, value, effective config) of each file setting of one settings row that the run reads: the
+    model files and the reference files (_MODELS | _REFS), a list setting item by item (location ends in the index),
+    empty values and "auto" / "none" left out. The keys the run does not read for its model_source are skipped
+    (`unused`, else the effective config's own), and so are the keys in `skip`."""
+    effective = effective or row
+    unused = _unused(effective) if unused is None else unused
+    for key in sorted((_REFS | _MODELS) - unused - set(skip)):  # (the other model source's files are not read by the run)
+        if key not in row:
+            continue
+        value = row[key]
+        for index, val in enumerate(value if isinstance(value, list) else [value]):
+            if not val or val in ("auto", "none"):
+                continue
+            yield prefix + (key,) + ((index,) if isinstance(value, list) else ()), key, val, effective
+
+
+def local_files(config: dict, overrides: dict | None = None) -> list:
+    """Every file setting of a config and of each of its race_configs rows, as plan_send walks them: a list of
+    (location, key, value, effective config) with the location a tuple into the config (("race_configs", 1,
+    "sample_lora"), ("soup_files", 0)) and the effective config the row merged over the config (and over overrides,
+    the KEY=VALUE changes put over the base config on the instance). A base key is left out when no run reads it (the
+    base's and every row's model_source say so) or when overrides replace it."""
+    overrides = overrides or {}
+    base = {**config, **overrides}
+    found = list(_file_settings(config, (), base, _base_unused(config, overrides), overrides))
+    for i, row in enumerate(config.get("race_configs") or []):
+        if isinstance(row, dict):
+            found += _file_settings(row, ("race_configs", i), {**base, **row})
+    return found
+
+
 def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None) -> SendPlan:
     """datasets_root: where the WebUI keeps its datasets and the Hugging Face zip sources (default root/datasets). A
     dataset folder that came from a source goes as kind "hf_zip" (the instance downloads the zip; nothing uploads),
@@ -158,6 +208,8 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     def blocker(key, value, reason):
         plan.blockers.append({"key": key, "path": value, "reason": reason})
 
+    base_unused = _base_unused(config)
+
     def gather(row, prefix=(), effective=None):
         effective = effective or row
         def dataset(value, loc, required=False):
@@ -181,28 +233,18 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             dataset(row["dataset_dir"], prefix + ("dataset_dir",), True)
         if row.get("reg_dir"):
             dataset(row["reg_dir"], prefix + ("reg_dir",))
-        source = effective.get("model_source", "files")
-        unused = {"model_path"} if source == "files" else {"transformer_file", "text_encoder_file", "vae_file",
-                                                            "tokenizer_path"}
-        for key in _REFS | _MODELS:
-            if key not in row or key in unused:  # (the other model source's files are not read by the run)
+        for loc, key, val, _ in _file_settings(row, prefix, effective, None if prefix else base_unused):
+            p = location(val)
+            if not p.exists():
+                hf = hf_of(p) if key in _REFS else None
+                if hf is not None:  # inside a zip dataset that is not on this PC
+                    hf_refs.append((p, loc, key, effective, hf))
+                    continue
+                if key in _REPO_KEYS and not _absolute(val) and _repo(val):
+                    continue
+                blocker(key, val, "missing file or folder")
                 continue
-            value = row[key]
-            for index, val in enumerate(value if isinstance(value, list) else [value]):
-                loc = prefix + (key,) + ((index,) if isinstance(value, list) else ())
-                if not val or val in ("auto", "none"):
-                    continue
-                p = location(val)
-                if not p.exists():
-                    hf = hf_of(p) if key in _REFS else None
-                    if hf is not None:  # inside a zip dataset that is not on this PC
-                        hf_refs.append((p, loc, key, effective, hf))
-                        continue
-                    if key in _REPO_KEYS and not _absolute(val) and _repo(val):
-                        continue
-                    blocker(key, val, "missing file or folder")
-                    continue
-                (references if key in _REFS else model_requests).append((p, loc, key, effective))
+            (references if key in _REFS else model_requests).append((p, loc, key, effective))
         for key, new in (("output_dir", "output"), ("models_dir", "models")):
             if key in row and row[key] != new:
                 plan.changes.append({"key": key, "path": list(prefix + (key,)), "old": row[key], "new": new, "reason": "instance folder"})

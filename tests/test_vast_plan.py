@@ -217,3 +217,39 @@ def test_the_planner_and_source_containing_agree_on_what_a_zip_dataset_holds(zip
     assert hfzip.source_containing(str(other), zipset / "datasets") is None
     plan = plan_send({"dataset_dir": str(other)}, zipset)
     assert [(d["name"], d["kind"]) for d in plan.datasets] == [("annabel", "folder")]
+
+
+def test_local_files_walks_the_settings_and_the_race_rows_the_way_a_send_does(tmp_path):
+    from rulz_plan import local_files
+    config = {"model_source": "files", "model_path": "skipped", "transformer_file": "t.safetensors",
+              "sample_lora": "auto", "turbo_lora": "", "soup_files": ["a", "b"], "dataset_dir": "not a model",
+              "race_configs": [{"name": "r1", "sample_lora": "x"}, {"name": "r2", "model_source": "folder",
+                                                                  "model_path": "m", "transformer_file": "u"},
+                               {"name": "r3"}]}
+    found = local_files(config)
+    assert [(loc, key, value) for loc, key, value, _ in found] == [
+        (("model_path",), "model_path", "skipped"),  # (row r2 reads the files of the folder source: it is not unused)
+        (("soup_files", 0), "soup_files", "a"), (("soup_files", 1), "soup_files", "b"),
+        (("transformer_file",), "transformer_file", "t.safetensors"),
+        (("race_configs", 0, "sample_lora"), "sample_lora", "x"),
+        (("race_configs", 1, "model_path"), "model_path", "m")]
+    assert found[-1][3]["model_source"] == "folder" and found[-1][3]["transformer_file"] == "u"  # the merged row
+
+
+def test_a_race_row_that_switches_model_source_reads_the_base_models_a_send_uploads(tmp_path):
+    models = tmp_path / "models_here"
+    models.mkdir()
+    (models / "m.safetensors").write_bytes(b"m")
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    (dataset / "a.jpg").write_bytes(b"a")
+    config = {"dataset_dir": str(dataset), "model_source": "files", "model_path": str(models), "race": True,
+              "race_configs": [{"name": "a", "model_source": "folder"}, {"name": "b"}]}
+    plan = plan_send(config, tmp_path)
+    assert [f["keys"] for f in plan.files] == [["model_path"]]
+    from rulz_plan import local_files
+    assert [k for _, k, _, _ in local_files(config)] == ["model_path"]
+    assert local_files({**config, "race_configs": [{"name": "b"}]}) == []
+    assert [k for _, k, _, _ in local_files({**config, "race_configs": [{"name": "b"}]},
+                                            {"model_source": "folder"})] == ["model_path"]
+    assert local_files(config, {"model_path": "elsewhere"}) == []
