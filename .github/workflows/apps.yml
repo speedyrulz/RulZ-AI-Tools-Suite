@@ -93,8 +93,9 @@ jobs:
 
   # RulZ AI Trainer's tests run on Windows in the build job, where the Hugging Face zip unpacking's Linux route (the
   # system unzip through a pseudo-terminal, which a vast.ai instance takes) cannot run. This runs those tests on
-  # Linux with unzip; RULZ_REQUIRE_REAL_UNZIP makes them fail instead of skipping that route. Nothing needs this job,
-  # so a release does not wait for it.
+  # Linux with unzip; RULZ_REQUIRE_REAL_UNZIP makes them fail instead of skipping that route. The same goes for what
+  # a vast.ai instance runs to bring the WebUI up (provision.sh, install.sh, the supervisor wrapper, the port check):
+  # bash scripts and Linux socket behaviour. Nothing needs this job, so a release does not wait for it.
   trainer-unzip-linux:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer')
@@ -115,6 +116,10 @@ jobs:
           command -v unzip || { sudo apt-get update && sudo apt-get install -y unzip; }
           python -m pip install --quiet pytest pyzipper py7zr psutil
           python -m pytest -q -p no:cacheprovider tests/test_hfzip.py
+      - name: Run the vast.ai template's scripts on Linux
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_vast_template.py
 
   build:
     needs: plan

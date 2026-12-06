@@ -40,6 +40,7 @@ from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FR
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
+from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
@@ -27008,17 +27009,6 @@ restrictions; saved LoRAs carry the licence text in their metadata.
 """
 
 
-def _free_port(host: str, start: int, tries: int = 10) -> int:
-    for port in range(start, start + tries):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind((host, port))
-                return port
-            except OSError:
-                print(f"Port {port} is busy, trying {port + 1}...")
-    raise SystemExit(f"No free port in range {start}-{start + tries - 1}")
-
-
 def _tailscale_exe() -> str | None:
     exe = shutil.which("tailscale")
     if exe is None and sys.platform == "win32":
@@ -27095,8 +27085,11 @@ if __name__ in {"__main__", "__mp_main__"}:
     ap.add_argument("--tailscale", action="store_true", default=os.environ.get("RULZ_TAILSCALE") == "1",
                     help="also serve the UI over HTTPS to your Tailscale devices (tailscale serve); "
                          "RULZ_TAILSCALE=1 does the same")
+    ap.add_argument("--strict-port", action="store_true",
+                    help="listen on --port or not at all (wait for it, then end with an error) instead of moving to "
+                         "the next free port: for a WebUI behind a reverse proxy, such as vast.ai's Instance Portal")
     a = ap.parse_args()
-    port = _free_port(a.host, a.port)
+    port = _free_port(a.host, a.port, strict=a.strict_port)
     setup_theme()
     if a.tailscale:
         try:
