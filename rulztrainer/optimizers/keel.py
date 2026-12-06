@@ -140,8 +140,8 @@ round. The regions are normalised apart because the body covers many more tokens
 pooled share by area alone. optimizer: keel_fb is Keel with body_weight (keel_body_weight, 1) and the magnitude
 vote: the same code, raceable as its own row.
 
-Pairs: build_optimizer passes the (lora_down, lora_up) pairs of the injected LoRA layers; LoKr, LoHa, GLoRA, OFT
-and a fine-tune have none, and the step is then Automagic 4's. A race switching a wrapper to LoKr leaves its LoRA
+Pairs: build_optimizer passes the (lora_down, lora_up) pairs of the injected LoRA layers; LoKr, LoHa, GLoRA, OFT,
+BOFT and a fine-tune have none, and the step is then Automagic 4's. A race switching a wrapper to LoKr leaves its LoRA
 tensors empty, which the step skips.
 """
 
@@ -410,7 +410,7 @@ class _KeelMixin:
         self._mixed_warned = False
         self._noted: set = set()  # one-time notes already logged
         if self.gauge and not self.pairs:
-            log.info("Keel: no LoRA pairs (a LoKr / LoHa / GLoRA / OFT adapter or a fine-tune): the gauge preconditioner has nothing "
+            log.info("Keel: no LoRA pairs (a LoKr / LoHa / GLoRA / OFT / BOFT adapter or a fine-tune): the gauge preconditioner has nothing "
                      "to do and the step is %s's", self._BASE_NAME)
         elif self.gauge:
             log.info("Keel: gauge preconditioner on %d LoRA pairs (eps %g)%s", len(self.pairs), self.gauge_eps,
@@ -978,7 +978,7 @@ class _KeelMixin:
                 p.copy_(torch.lerp(p.detach().to(torch.float32), a, pull))
                 s = shadow.get(p)
                 if s is not None:
-                    s.lerp_(a, pull)
+                    s.lerp_(a.to(s.device), pull)  # (the average may be in system memory: LoraEMA ema_on_cpu)
                 lr = st.get("lr")
                 if isinstance(lr, torch.Tensor):
                     if self.lookahead_lr_to > 0.0:

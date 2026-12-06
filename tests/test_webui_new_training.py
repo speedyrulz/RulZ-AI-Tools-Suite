@@ -1,0 +1,197 @@
+"""Picking a different dataset on the Train tab starts a new training: the last run's regularisation folder, Isolation
+and face / body references go back to the defaults (with a note). Only a person's click in the picker does it: adding a
+second folder, re-ticking the same one, restoring the saved form, Reset, the wizard and a loaded config do not."""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+webui = pytest.importorskip("webui")
+from rulztrainer.config import TrainConfig  # noqa: E402
+
+
+class _Box:
+    def __init__(self, value=None):
+        self.value = value
+
+
+class _Tick(_Box):
+    """The tick of a row: setting it runs the picker's changed(), as NiceGUI's on_value_change does."""
+
+    def __init__(self, picker):
+        super().__init__(False)
+        self._picker = picker
+        self._ready = False
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "value" and getattr(self, "_ready", False):
+            self._picker.changed()
+
+
+def _picker(*paths):
+    p = object.__new__(webui.DatasetPicker)
+    p.rows, p.on_change, p.listeners, p.tick_listeners, p.user_listeners = {}, None, [], [], []
+    p._show_edit = False
+    p._now, p._run, p._gap_anchor = set(), set(), set()
+    p.events = []
+    p.user_listeners.append(lambda prev, now: p.events.append((prev, list(now))))
+    for path in paths:
+        key = p.key(path)
+        tick = _Tick(p)
+        p.rows[key] = {"path": path, "use": tick, "res": _Box([]), "rep": _Box(1), "trig": _Box(""), "cls": _Box(""),
+                       "kind": _Box("auto"), "wt": _Box(1.0), "smp": _Box(0), "ctrl": _Box("")}
+        tick._ready = True
+    return p
+
+
+def click(p, path, on=True):
+    """A person's click: the element's own handler sets the value (and runs changed()), then the browser event."""
+    key = p.key(path)
+    p.rows[key]["use"].value = on
+    p._user_ticked(key, on)
+
+
+def _widgets(**over):
+    d = TrainConfig()
+    w = {k: _Box(getattr(d, k)) for k in webui.SUBJECT_REG_KEYS + webui.SUBJECT_ISOLATION_KEYS}
+    w["face_refs"], w["body_refs"] = _Box(""), _Box("")
+    for k, v in over.items():
+        w[k].value = v
+    return w
+
+
+def test_replacing_the_folder_is_a_new_training():
+    p = _picker("data/anna", "data/bob")
+    p.rows[p.key("data/anna")]["use"].value = True  # (set by the program: the saved form came back)
+    assert p.events == []
+    click(p, "data/anna", False)  # unticking everything changes nothing
+    assert p.events == []
+    click(p, "data/bob")
+    assert len(p.events) == 1
+    prev, now = p.events[0]
+    assert prev == {p.key("data/anna")} and now == ["data/bob"]
+
+
+def test_adding_a_second_folder_is_not_a_new_training():
+    p = _picker("data/anna", "data/bob")
+    click(p, "data/anna")
+    click(p, "data/bob")  # next to anna
+    click(p, "data/anna", False)  # then only bob is left: still no new training
+    assert p.events == []
+
+
+def test_reticking_the_same_folder_is_not_a_new_training():
+    p = _picker("data/anna", "data/bob")
+    click(p, "data/anna")
+    click(p, "data/anna", False)
+    click(p, "data/anna")
+    assert p.events == []
+    click(p, "data/bob")  # (anna is still picked)
+    click(p, "data/anna", False)
+    click(p, "data/bob", False)
+    click(p, "data/anna")  # bob was part of that run: anna is one of its folders
+    assert p.events == []
+
+
+def test_the_first_pick_of_a_fresh_page_is_not_a_new_training():
+    p = _picker("data/anna")
+    click(p, "data/anna")
+    assert p.events == []
+
+
+def test_values_set_by_the_program_never_fire_even_when_they_replace_the_folder():
+    """restore_page, Reset, the wizard, a loaded config and 'start again' set the picker's value or selected: no
+    browser event, so _user_ticked is never called."""
+    p = _picker("data/anna", "data/bob")
+    p.rows[p.key("data/anna")]["use"].value = True
+    p.rows[p.key("data/anna")]["use"].value = False
+    p.rows[p.key("data/bob")]["use"].value = True
+    assert p.events == []
+    p.rows[p.key("data/bob")]["use"].value = False
+    p.rows[p.key("data/anna")]["use"].value = True
+    assert p.events == []
+
+
+def test_other_changes_to_a_row_between_the_click_and_the_event_do_not_confuse_it():
+    p = _picker("data/anna", "data/bob")
+    click(p, "data/anna")
+    click(p, "data/anna", False)
+    key = p.key("data/bob")
+    p.rows[key]["use"].value = True
+    p.changed()  # (a tick listener setting the kind runs changed() again)
+    p.changed()
+    p._user_ticked(key, True)
+    assert len(p.events) == 1
+
+
+# ---- what is cleared
+
+def test_a_new_training_clears_the_regularisation_isolation_and_references_outside_the_new_folder(tmp_path):
+    new = tmp_path / "bob"
+    old = tmp_path / "anna"
+    for folder in (new, old):
+        folder.mkdir()
+    w = _widgets(reg_dir="D:/reg/women", reg_caption="a woman", reg_weight=0.5, reg_per_epoch=20, isolation=True,
+                 isolation_class="woman", dop_weight=3.0, isolation_pairs=4,
+                 face_refs="\n".join([str(old / "a.png"), str(new / "b.png"), str(old)]),
+                 body_refs=str(old / "full.png"))
+    cleared = webui.reset_subject_settings(w, [str(new)])
+    d = TrainConfig()
+    assert w["reg_dir"].value == "" and w["reg_caption"].value == d.reg_caption
+    assert (w["reg_weight"].value, w["reg_per_epoch"].value) == (d.reg_weight, d.reg_per_epoch)
+    assert w["isolation"].value is False and w["isolation_class"].value == d.isolation_class
+    assert (w["dop_weight"].value, w["isolation_pairs"].value) == (d.dop_weight, d.isolation_pairs)
+    assert w["face_refs"].value == str(new / "b.png")  # a reference inside the new folder stays
+    assert w["body_refs"].value == ""
+    assert cleared == ["the regularisation folder", "Isolation", "the face references", "the body references"]
+    note = webui.new_training_note(cleared)
+    assert note == ("New dataset: cleared the regularisation folder, Isolation, the face references and the body "
+                    "references from the last run.")
+
+
+def test_references_inside_a_picked_folder_stay_whatever_the_slashes_and_case(tmp_path):
+    folder = tmp_path / "Bob"
+    folder.mkdir()
+    refs = [str(folder / "a.png"), str(folder).replace("\\", "/") + "/sub/b.png", str(folder) + os.sep]
+    w = _widgets(face_refs="\n".join(refs))
+    assert webui.reset_subject_settings(w, [str(folder).replace("\\", "/")]) == []
+    assert w["face_refs"].value == "\n".join(refs)
+    # a folder whose name only starts the same is not inside it
+    other = str(tmp_path / "Bobby" / "a.png")
+    w = _widgets(face_refs=other)
+    assert webui.reset_subject_settings(w, [str(folder)]) == ["the face references"]
+
+
+def test_nothing_to_clear_says_nothing(tmp_path):
+    w = _widgets()
+    assert webui.reset_subject_settings(w, [str(tmp_path)]) == []
+    w = _widgets(face_refs=str(tmp_path / "a.png"))  # inside the picked folder
+    assert webui.reset_subject_settings(w, [str(tmp_path)]) == []
+
+
+def test_only_changed_settings_are_named(tmp_path):
+    w = _widgets(reg_weight=0.4, dop_every=5)
+    assert webui.reset_subject_settings(w, [str(tmp_path)]) == ["the regularisation settings", "the Isolation settings"]
+    assert webui.new_training_note(["Isolation"]) == "New dataset: cleared Isolation from the last run."
+    assert webui.new_training_note(["a", "b"]) == "New dataset: cleared a and b from the last run."
+
+
+def test_the_defaults_come_from_train_config_and_list_references_work(tmp_path):
+    w = _widgets()
+    w["face_refs"].value = [str(tmp_path / "elsewhere" / "x.png")]
+    assert webui.reset_subject_settings(w, [str(tmp_path / "bob")]) == ["the face references"]
+    assert w["face_refs"].value == []
+    d = TrainConfig()
+    assert webui.SUBJECT_REG_KEYS == ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
+    assert all(hasattr(d, k) for k in webui.SUBJECT_ISOLATION_KEYS)
+
+
+def test_the_train_tab_hooks_the_reset_to_the_pickers_user_event():
+    """The one place that calls it: the Train tab registers new_training on the picker's user_listeners only."""
+    src = (Path(__file__).resolve().parents[1] / "webui.py").read_text(encoding="utf-8")
+    assert src.count("user_listeners.append(new_training)") == 1
+    assert src.count("reset_subject_settings(") == 2  # the definition and that one call

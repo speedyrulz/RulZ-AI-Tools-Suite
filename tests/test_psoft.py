@@ -293,9 +293,10 @@ def test_mirror_lora_state_and_snapshots_carry_the_basis(monkeypatch):
 
 def test_a_state_of_other_kinds_is_unchanged():
     m = L.LoRALinear(nn.Linear(16, 16), 4, 4.0)
-    assert set(L.lora_state({"m": m})["m"]) == {"kind", "dora", "block", "params", "alpha", "scale", "rank", "factor",
-                                                "constraint", "trainable", "dropout", "w_norm", "delora_init"}
-    assert not any(k.startswith("psoft") for k in L.lora_state({"m": m})["m"])  # (DeLoRA's two keys are main's)
+    assert set(L.lora_state({"m": m})["m"]) == {"kind", "dora", "block", "stages", "params", "alpha", "scale", "rank",
+                                                "factor", "constraint", "trainable", "dropout", "w_norm", "delora_init"}
+    assert not any(k.startswith("psoft") for k in L.lora_state({"m": m})["m"])  # (DeLoRA's two keys are main's;
+    #                                                                             "stages" is BOFT's)
 
 
 # ---------------------------------------------------------------- 8. refusals

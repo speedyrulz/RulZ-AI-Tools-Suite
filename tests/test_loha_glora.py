@@ -581,19 +581,19 @@ def test_the_lora_tester_renders_a_loha_file_and_a_loha_soup(tmp_path):
 
 
 def test_the_wizard_shows_rank_and_alpha_for_loha_and_glora():
-    """The Wizard's Rank and Alpha settings show for every adapter that uses them (before 4.58.1 only plain LoRA did).
-    DeLoRA and PSOFT have a rank but no alpha (DeLoRA has lambda instead)."""
+    """The Wizard's Rank and Alpha settings show for every adapter that uses them (before 4.62.1 only plain LoRA did).
+    DeLoRA, PSOFT and HRA have a rank but no alpha (DeLoRA has lambda instead). The DoRA switch shows for exactly the
+    kinds the trainer lets take DoRA (lora.DORA_KINDS), checked over every kind so a new one cannot drift."""
     webui = pytest.importorskip("webui")
     wz = webui.Wizard.__new__(webui.Wizard)
     for kind, finetune, rank, alpha in (("lora", False, True, True), ("loha", False, True, True),
                                         ("glora", False, True, True), ("delora", False, True, False),
-                                        ("psoft", False, True, False),
+                                        ("psoft", False, True, False), ("hra", False, True, False),
                                         ("lokr", False, False, False), ("oft", False, False, False),
-                                        ("loha", True, False, False)):
+                                        ("boft", False, False, False), ("loha", True, False, False)):
         wz.w = {"finetune": SimpleNamespace(value=finetune), "network_type": SimpleNamespace(value=kind)}
         assert (wz.uses_rank(), wz.uses_alpha()) == (rank, alpha), (kind, finetune)
-    dora = next(ex for ex in webui.EXPERIMENTS if ex["key"] == "dora")  # the Wizard's DoRA switch: every DoRA kind
-    for kind, want in (("lora", True), ("lokr", True), ("loha", True), ("glora", True), ("oft", False),
-                       ("delora", False), ("psoft", False)):
+    dora = next(ex for ex in webui.EXPERIMENTS if ex["key"] == "dora")  # the Wizard's DoRA switch
+    for kind in L.KINDS:
         wz.w = {"network_type": SimpleNamespace(value=kind)}
-        assert bool(dora["when"](wz)) is want, kind
+        assert bool(dora["when"](wz)) is (kind in L.DORA_KINDS), kind
