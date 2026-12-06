@@ -730,6 +730,7 @@ class LocalRunner:
             kind, block, stages = layout
             for m in inj.values():
                 m.set_kind(kind, block=block, stages=stages or m.stages)
+        lora.fit_ranks_to_file(inj, path)  # (an EVA LoRA has a rank per layer; other kinds are left alone)
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")
         self.payload = _dump(lora.lora_state(inj))

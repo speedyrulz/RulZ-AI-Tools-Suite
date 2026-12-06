@@ -57,6 +57,9 @@ def public_config(cfg) -> dict:
     out = _clean(cfg.to_dict())
     if out.get("network_type") != "boft":
         out.pop("boft_stages", None)
+    if getattr(cfg, "lora_init", "default") == "default":  # the EVA settings do nothing here: a default run's files carry none
+        for key in ("lora_init", "eva_batches", "eva_rho", "eva_tau", "eva_whiten"):
+            out.pop(key, None)
     return out
 
 
