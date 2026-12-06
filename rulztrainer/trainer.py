@@ -2126,7 +2126,9 @@ class Trainer(RaceParallelMixin):
                 cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size, cfg.dora,
                 cfg.oft_constraint), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
-                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else "")
+                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
+                " (HRA: Householder reflections on the layer's input; the saved file is a plain LoRA of the weight "
+                "change)" if cfg.network_type == "hra" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
@@ -3289,8 +3291,8 @@ class Trainer(RaceParallelMixin):
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
                                                                                                cfg.lora_rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint}.get(cfg.network_type,
-                                                                                      cfg.lora_alpha)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint,
+                                         "hra": float(cfg.lora_rank)}.get(cfg.network_type, cfg.lora_alpha)),
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -3330,6 +3332,8 @@ class Trainer(RaceParallelMixin):
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
         lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
+        # a converted kind (HRA): its own tensors, since its LoRA file cannot resume it (before train_state.pt)
+        lora_mod.save_native_state(injected, state_dir / lora_mod.NATIVE_STATE_FILE)
         controller = getattr(self, "controller", None)
         align_state = align_opt_state = align_layer = id_loss_state = None
         try:
@@ -3595,7 +3599,14 @@ class Trainer(RaceParallelMixin):
             state_dir = state_dir.parent
         if getattr(self, "arch", None) is not None:  # (Anima: a state of the 2.9B's 40 blocks)
             self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
-        n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
+        if isinstance(injected, dict) and any(m.kind in lora_mod.CONVERTED_KINDS for m in injected.values()):
+            native = state_dir / lora_mod.NATIVE_STATE_FILE
+            if not native.is_file():
+                raise ValueError("this state has no adapter_native.safetensors; HRA cannot continue from its "
+                                 "plain-LoRA file")
+            n = lora_mod.load_native_state(injected, native)
+        else:
+            n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank, targets and "
                              "blocks (lora_targets / lora_blocks)?")
@@ -4811,7 +4822,7 @@ class Trainer(RaceParallelMixin):
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
         meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block}.get(v.kind, v.rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint}.get(v.kind, v.alpha)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "hra": float(v.rank)}.get(v.kind, v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
                 "ss_steps": str(v.state.get("step", 0))}
         if v is self.race.active and not self.race_parallel:
@@ -4820,7 +4831,7 @@ class Trainer(RaceParallelMixin):
                                    fmt=self.arch.lora_format)
         else:
             lora_mod.save_lora(v.view(use_average=True), path, metadata=meta, dtype=cfg.lora_save_dtype,
-                               fmt=self.arch.lora_format)
+                               fmt=self.arch.lora_format, bases=self.race.wrappers)
         why = (" (by hand)" if v.idx in sched.manual else
                f" ({sched.patience} probes without improvement)" if v.idx in sched.stale else
                f" (its probes left their prompts' frame {sched.drift_probes} probes in a row)"

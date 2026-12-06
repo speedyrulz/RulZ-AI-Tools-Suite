@@ -228,7 +228,7 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
     to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); DoRA adds a
-    magnitude per input on LoRA and LoKr."""
+    magnitude per input on LoRA and LoKr; HRA in * rank (its Householder vectors)."""
     from .lora import factorization
 
     total = 0
@@ -240,6 +240,8 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "oft":
             size, _ = factorization(out_f, block)
             total += out_f * size
+        elif kind == "hra":
+            total += in_f * int(rank)
         else:
             total += int(rank) * (in_f + out_f)
         if dora and kind in ("lora", "lokr"):
@@ -378,6 +380,11 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
     if state.is_file():
         state = state.parent
     if is_state(state):
+        from .lora import CONVERTED_KINDS, NATIVE_STATE_FILE
+
+        if str(getattr(cfg, "network_type", "lora")) in CONVERTED_KINDS and not (state / NATIVE_STATE_FILE).is_file():
+            raise ValueError(f"{state}: this state has no {NATIVE_STATE_FILE}; HRA cannot continue from its "
+                             "plain-LoRA file")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:

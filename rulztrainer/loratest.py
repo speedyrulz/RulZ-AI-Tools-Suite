@@ -182,7 +182,16 @@ def read_config(path: Path) -> dict:
 
 
 def _cfg_get(cfg: dict, key: str):
-    """A config's value, the TrainConfig default when the file does not have it (imported only then)."""
+    """A config's value, the TrainConfig default when the file does not have it (imported only then). The network
+    type is the one the run's saved FILE has: HRA's file is a plain LoRA (lora.file_network_type)."""
+    if key == "network_type":
+        from .lora import file_network_type
+
+        return file_network_type(str(_cfg_get_raw(cfg, key)))
+    return _cfg_get_raw(cfg, key)
+
+
+def _cfg_get_raw(cfg: dict, key: str):
     if key in cfg and cfg[key] is not None:
         return cfg[key]
     try:
@@ -740,7 +749,10 @@ def trainer_cfg_dict(cfg: dict) -> dict:
     from .config import TrainConfig
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
-    return {k: v for k, v in cfg.items() if k in known}
+    out = {k: v for k, v in cfg.items() if k in known}
+    if out.get("network_type") == "hra":  # the saved file is a plain LoRA of the same rank: the Renderer's slots are LoRA
+        out["network_type"] = "lora"
+    return out
 
 
 def make_runner(cfg: dict, devices: list[str], test_dir: Path):
