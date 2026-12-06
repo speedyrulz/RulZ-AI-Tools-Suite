@@ -591,3 +591,8 @@ def test_the_wizard_shows_rank_and_alpha_for_loha_and_glora():
                                         ("loha", True, False, False)):
         wz.w = {"finetune": SimpleNamespace(value=finetune), "network_type": SimpleNamespace(value=kind)}
         assert (wz.uses_rank(), wz.uses_alpha()) == (rank, alpha), (kind, finetune)
+    dora = next(ex for ex in webui.EXPERIMENTS if ex["key"] == "dora")  # the Wizard's DoRA switch: every DoRA kind
+    for kind, want in (("lora", True), ("lokr", True), ("loha", True), ("glora", True), ("oft", False),
+                       ("delora", False)):
+        wz.w = {"network_type": SimpleNamespace(value=kind)}
+        assert bool(dora["when"](wz)) is want, kind

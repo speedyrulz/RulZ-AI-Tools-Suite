@@ -10747,7 +10747,7 @@ EXPERIMENTS = [
              "model. Neither loads in diffusers (both load in ComfyUI). Rank, alpha and LoRA+ do not apply. OFT "
              "cannot be souped or post-hoc averaged."},
     {"key": "dora", "group": "Adapter and optimizer", "title": "DoRA", "off": False, "control": "switch",
-     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value in ("lora", "lokr"),
+     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value in ("lora", "lokr", "loha", "glora"),
      "short": "Trains each weight's size and direction separately.",
      "what": "Splits every layer's weight into a direction, which the LoRA, LoKr, LoHa or GLoRA changes, and a magnitude that "
              "trains on its own (weight-decomposed adaptation).",
