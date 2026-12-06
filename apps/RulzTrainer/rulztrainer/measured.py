@@ -66,6 +66,8 @@ import time
 import uuid
 from pathlib import Path
 
+from . import combined as CB
+
 ROOT = Path(__file__).resolve().parents[1]
 RECORD_FILE = ROOT / "output" / "_vram_measured.json"
 SCAN_SKIP = ("_history", "_crops", "_compare")  # folders under output/ that are not jobs
@@ -184,12 +186,14 @@ def adapter_words(row: dict) -> str:
         name = f"OFT b{row.get('oft_block_size')}"
     elif kind == "boft":
         name = f"BOFT b{row.get('oft_block_size')} x{row.get('boft_stages', 2)}"
-    elif kind == "oftlora":
-        name = f"OFT b{row.get('oft_block_size')} + LoRA r{row.get('lora_rank')}"
+    elif CB.is_combined(kind):  # each part in a few words: "OFT b32 + LoRA r16", "LoRA r16 + LoKr f8"
+        words = {"oft": f"OFT b{row.get('oft_block_size')}", "lora": f"LoRA r{row.get('lora_rank')}",
+                 "lokr": f"LoKr f{row.get('lokr_factor')}"}
+        name = " + ".join(words[p] for p in CB.parts_of(kind))
     else:
         names = {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA', 'psoft': 'PSOFT', 'hra': 'HRA'}
         name = f"{names.get(kind, 'LoRA')} r{row.get('lora_rank')}"
-    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "oftlora", "delora", "psoft", "hra") else "") + (
+    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "delora", "psoft", "hra") + CB.COMBINED_KINDS else "") + (
         " (race)" if row.get("race") else "")
 
 

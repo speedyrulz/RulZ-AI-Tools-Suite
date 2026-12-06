@@ -502,6 +502,10 @@ def _warnings(cfg, arch=None):
     ({"rz_oft.diffusion_model.layers.0.q.oft_blocks": (6, 8, 8),
       "rz_lora.diffusion_model.layers.0.q.lora_down.weight": (4, D),
       "rz_lora.diffusion_model.layers.0.q.lora_up.weight": (D, 4)}, "OFT \\+ LoRA"),
+    ({"rz2_lora.diffusion_model.layers.0.q.lora_down.weight": (4, D),  # a layout-2 combined file (a LoKr kind)
+      "rz2_lora.diffusion_model.layers.0.q.lora_up.weight": (D, 4),
+      "rz2_lokr.diffusion_model.layers.0.q.lokr_w1": (4, 4),
+      "rz2_lokr.diffusion_model.layers.0.q.lokr_w2": (12, 12)}, "LoRA \\+ LoKr"),
     ({"transformer.layers.0.q.lora_A.weight": (4, D), "transformer.layers.0.q.lora_B.weight": (D, 4),
       "transformer.layers.0.q.lora_magnitude_vector": (D,)}, "magnitude"),
     ({"diffusion_model.layers.0.q.lora_down.weight": (4, D)}, "half a LoRA"),

@@ -5,6 +5,7 @@ import os
 import re
 
 from . import __version__
+from . import combined as CB
 from .config import effective_optimizer
 
 
@@ -52,13 +53,16 @@ def _clean(value):
 
 def public_config(cfg) -> dict:
     """cfg.to_dict() without the private fields and path-like values, at any depth (a `datasets` entry keeps its
-    resolutions, repeats and kind but not its folder). boft_stages only when the run is a BOFT one, and
-    oftlora_oft_lr_ratio only for an OFT + LoRA one, so the other kinds' files carry the same settings as before."""
+    resolutions, repeats and kind but not its folder). boft_stages only when the run is a BOFT one,
+    oftlora_oft_lr_ratio only for a combined kind that has an OFT part and combined_lokr_lr_ratio only for one that has a
+    LoKr part, so the other kinds' files carry the same settings as before."""
     out = _clean(cfg.to_dict())
     if out.get("network_type") != "boft":
         out.pop("boft_stages", None)
-    if out.get("network_type") != "oftlora":  # (the rotation's lr ratio: an OFT + LoRA setting only)
+    if not CB.has_part(out.get("network_type"), "oft"):  # (the rotation's lr ratio: a combined kind with an OFT part)
         out.pop("oftlora_oft_lr_ratio", None)
+    if not CB.has_part(out.get("network_type"), "lokr"):  # (the LoKr tensors' lr ratio: a combined kind with a LoKr part)
+        out.pop("combined_lokr_lr_ratio", None)
     if getattr(cfg, "lora_init", "default") == "default":  # the EVA settings do nothing here: a default run's files carry none
         for key in ("lora_init", "eva_batches", "eva_rho", "eva_tau", "eva_whiten"):
             out.pop(key, None)

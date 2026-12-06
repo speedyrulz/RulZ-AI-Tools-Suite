@@ -798,7 +798,8 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
     raise ValueError(f"Unknown optimizer {cfg.optimizer}")
 
 
-def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, group_of=None) -> list[dict]:
+def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, group_of=None,
+                      oft_ratio: float | None = None, lokr_ratio: float | None = None) -> list[dict]:
     """Wan 2.2 A14B's param groups: each expert's adapter (names high.* / low.*) in groups of its own, named
     "<expert>.<group>", so nothing an optimizer keeps per group (Automagic's and Keel's adapted lr, which
     reset_lr_at_ceiling writes into every parameter of a group) is shared by the expert that trains and the idle one.
@@ -806,8 +807,12 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
     layer type), LoRA+'s down / up pair, scaled OFT's block sizes otherwise. `name`: the optimizer (trained_optimizer).
     With any Automagic / Keel optimizer each group also carries "ref_domain": <expert>. Automagic 4 and Keel use it:
     their sensitivity reference is one per expert, so the idle expert's is not re-measured on, or carried into, the
-    other's steps. Automagic 3 and Keel3 have no sensitivity reference and ignore the key."""
+    other's steps. Automagic 3 and Keel3 have no sensitivity reference and ignore the key. `oft_ratio` / `lokr_ratio`
+    (default: the config's two lr ratios; _make_optimizer passes 1 for a self-tuning optimizer)."""
     from .wan22.pair import split_adapter
+
+    oft_ratio = cfg.oftlora_oft_lr_ratio if oft_ratio is None else oft_ratio
+    lokr_ratio = cfg.combined_lokr_lr_ratio if lokr_ratio is None else lokr_ratio
 
     groups = []
     for expert, sub in split_adapter(injected).items():
@@ -818,7 +823,7 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
             own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
-                                             oft_ratio=cfg.oftlora_oft_lr_ratio)
+                                             oft_ratio=oft_ratio, lokr_ratio=lokr_ratio)
         domain = {"ref_domain": expert} if name in AUTOMAGIC else {}
         groups += [{**g, "name": f"{expert}.{g['name']}", **domain} for g in own if g["params"]]
     return groups
@@ -2190,6 +2195,10 @@ class Trainer(RaceParallelMixin):
                 " (BOFT: output channels rotated in butterfly stages)" if cfg.network_type == "boft" else
                 " (OFT + LoRA: output channels rotated in blocks, and a LoRA added; untested on real weights)"
                 if cfg.network_type == "oftlora" else
+                f" ({lora_mod.CB.display_name(cfg.network_type)}: " + " and ".join(
+                    {"oft": "output channels rotated in blocks", "lora": "a LoRA added", "lokr": "a LoKr added"}[p]
+                    for p in lora_mod.CB.parts_of(cfg.network_type)) + "; untested on real weights)"
+                if lora_mod.CB.is_combined(cfg.network_type) else
                 " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
                 " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
                 if cfg.network_type == "glora" else
@@ -3422,11 +3431,11 @@ class Trainer(RaceParallelMixin):
         path = self.job_dir / name
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size,
-                                      "boft": cfg.oft_block_size}.get(cfg.network_type, cfg.lora_rank)),
+                                      "boft": cfg.oft_block_size}.get(lora_mod.meta_kind(cfg.network_type), cfg.lora_rank)),
                 "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "boft": cfg.oft_constraint,
                                          "delora": float(cfg.lora_rank), "psoft": float(cfg.lora_rank),
                                          "hra": float(cfg.lora_rank)}
-                                        .get(cfg.network_type, cfg.lora_alpha)),
+                                        .get(lora_mod.meta_kind(cfg.network_type), cfg.lora_alpha)),
                 # (delora, psoft, hra: the file is a plain LoRA at scale 1)
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
@@ -3552,7 +3561,9 @@ class Trainer(RaceParallelMixin):
                          cfg.weight_noise, cfg.weight_noise_mode, ", norm bound to its pre-noise value"
                          if cfg.weight_noise_bound_norm else "",
                          " (the LoRA half only: the rotation blocks are left alone)"
-                         if cfg.network_type == "oftlora" else "")
+                         if cfg.network_type == "oftlora" else
+                         " (the adder tensors only: the rotation blocks are left alone)"
+                         if lora_mod.CB.has_part(cfg.network_type, "oft") else "")
         if why or self.ft is not None:
             return None
         return weightnoise.apply_weight_noise(
@@ -5172,9 +5183,10 @@ class Trainer(RaceParallelMixin):
         sched = self.race.schedule
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
-        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block, "boft": v.block}.get(v.kind, v.rank)),
+        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block, "boft": v.block}.get(lora_mod.meta_kind(v.kind),
+                                                                                              v.rank)),
                 "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "boft": v.constraint,
-                                         "hra": float(v.rank)}.get(v.kind, v.alpha)),
+                                         "hra": float(v.rank)}.get(lora_mod.meta_kind(v.kind), v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
                 "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
@@ -5291,8 +5303,17 @@ class Trainer(RaceParallelMixin):
         note = alpha_lr_note(cfg)
         if note is not None:
             log.info("%s", note[0])
+        # The two combined-kind lr ratios, once for every path: a self-tuning optimizer (they adapt each group's own
+        # rate) never applies them, and says so once per ratio that is not 1 on a kind that has that part.
+        oft_ratio, lokr_ratio = float(cfg.oftlora_oft_lr_ratio), float(cfg.combined_lokr_lr_ratio)
+        if name in AUTOMAGIC + ("hull",):
+            if lora_mod.CB.has_part(cfg.network_type, "oft") and oft_ratio != 1.0:
+                log.warning("oftlora_oft_lr_ratio is ignored with %s (it sets its own step sizes)", cfg.optimizer)
+            if lora_mod.CB.has_part(cfg.network_type, "lokr") and lokr_ratio != 1.0:
+                log.warning("combined_lokr_lr_ratio is ignored with %s (it sets its own step sizes)", cfg.optimizer)
+            oft_ratio = lokr_ratio = 1.0
         if getattr(self, "pair", None) is not None:  # Wan 2.2 A14B: each expert's adapter in param groups of its own
-            groups = pair_param_groups(injected, cfg, name, lr, self.arch.param_group_of)
+            groups = pair_param_groups(injected, cfg, name, lr, self.arch.param_group_of, oft_ratio, lokr_ratio)
             log.info("Expert pair: %d param groups (%s)", len(groups), ", ".join(
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
         elif name in AUTOMAGIC and cfg.automagic_groups == "by_type":
@@ -5301,18 +5322,20 @@ class Trainer(RaceParallelMixin):
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
-            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type in lora_mod.ROTATION_KINDS + ("oftlora",):
+            combined = lora_mod.CB.is_combined(cfg.network_type)
+            has_oft, has_lokr = (lora_mod.CB.has_part(cfg.network_type, p) for p in ("oft", "lokr"))
+            if cfg.oft_scaled_lr and not oft_scaled and (cfg.network_type in lora_mod.ROTATION_KINDS or has_oft):
                 log.warning("oft_scaled_lr is ignored with %s (it sets its own step sizes)", cfg.optimizer)
-            oft_ratio = float(cfg.oftlora_oft_lr_ratio)
-            if cfg.network_type == "oftlora" and oft_ratio != 1.0 and name in AUTOMAGIC + ("hull",):
-                log.warning("oftlora_oft_lr_ratio is ignored with %s (it sets its own step sizes)", cfg.optimizer)
-                oft_ratio = 1.0
             groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
-                                                oft_ratio=oft_ratio)
+                                                oft_ratio=oft_ratio, lokr_ratio=lokr_ratio)
             named = {g["name"]: g for g in groups}
-            if cfg.network_type == "oftlora" and "oft" in named:
-                log.info("OFT + LoRA: the rotation blocks' lr = %.2e (x%g of the LoRA's %.2e)", named["oft"]["lr"],
+            label = lora_mod.CB.display_name(cfg.network_type)
+            if combined and "oft" in named:
+                log.info("%s: the rotation blocks' lr = %.2e (x%g of the LoRA's %.2e)", label, named["oft"]["lr"],
                          oft_ratio, lr)
+            if combined and "lokr" in named:
+                log.info("%s: the LoKr tensors' lr = %.2e (x%g of the base %.2e)", label, named["lokr"]["lr"],
+                         lokr_ratio, lr)
             if "lora_up" in named:
                 log.info("LoRA+: lora_up lr = %.2e (x%g), lora_down lr = %.2e", named["lora_up"]["lr"],
                          cfg.lora_plus_ratio, named["lora_down"]["lr"])
@@ -5321,8 +5344,8 @@ class Trainer(RaceParallelMixin):
                 if cfg.network_type == "boft":  # BOFT's blocks are grouped by their block size too
                     log.info("Scaled BOFT (experimental): %s", ", ".join(
                         f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
-                elif cfg.network_type == "oftlora":  # (the lr shown includes oftlora_oft_lr_ratio)
-                    log.info("Scaled OFT + LoRA rotation (experimental): %s", ", ".join(
+                elif combined:  # (the lr shown includes oftlora_oft_lr_ratio)
+                    log.info("Scaled %s rotation (experimental): %s", label, ", ".join(
                         f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
                 else:
                     log.info("Scaled OFT (experimental): %s", ", ".join(
