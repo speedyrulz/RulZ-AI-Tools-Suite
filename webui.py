@@ -11271,8 +11271,9 @@ class Wizard:
     def has_body(self) -> bool:
         return self.is_character() and self.focus != "face_only"
 
-    def is_lora(self) -> bool:
-        return not self.w["finetune"].value and self.w["network_type"].value == "lora"
+    def uses_rank(self) -> bool:
+        """An adapter with a rank and an alpha: LoRA, LoHa or GLoRA (ADAPTER_NAMES), not a fine-tune."""
+        return not self.w["finetune"].value and self.w["network_type"].value in ADAPTER_NAMES
 
     def schedule_review(self):
         """On the last page the review follows every change, a moment after the last one."""
@@ -12026,12 +12027,12 @@ class Wizard:
                           "higher mostly adds file size and copies the photos more easily. The recommendation below "
                           "shows your model's own for this goal. Alpha follows the rank unless you change it under "
                           "Advanced.",
-                          when=self.is_lora):
+                          when=self.uses_rank):
             rank = self.bind(ui.number("Rank", min=1, max=256, precision=0), "lora_rank").classes("w-full")
             rank.on_value_change(lambda e: self.follow_rank(e.value))
         with self.setting("lora_alpha", "LoRA alpha",
                           "Scales the LoRA's effect (alpha / rank). Equal to the rank is the safe default.",
-                          when=self.is_lora, adv=True):
+                          when=self.uses_rank, adv=True):
             self.bind(ui.number("Alpha", min=0), "lora_alpha").classes("w-full")
         with self.setting("batch_size", "Batch size",
                           "Photos per step. Larger batches need more memory and, for LoRAs, rarely help.", adv=True):
@@ -12652,8 +12653,8 @@ class Wizard:
             ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
              + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
             ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
-                         + (f", LoRA rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}" if cfg.network_type == "lora"
-                            and not cfg.finetune else "")
+                         + (f", {ADAPTER_NAMES[cfg.network_type]} rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}"
+                            if cfg.network_type in ADAPTER_NAMES and not cfg.finetune else "")
                          + ((f" (scaled to alpha = rank: trains at {trained_optimizer(cfg)[1]:.1e})"
                              if trained_optimizer(cfg)[1] != effective_optimizer(cfg)[1] else
                              f" (acts like lr {lr_at_alpha_rank(cfg):.1e} at alpha = rank)")

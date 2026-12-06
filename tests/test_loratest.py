@@ -826,6 +826,23 @@ def test_soups_of_kohya_files_and_pools_with_kohya_files_are_refused(tmp_path):
         T.validate({**spec, "devices": ["cuda:0", "cuda:1"]}, tmp_path)
 
 
+@pytest.mark.parametrize("net", ["lokr", "loha"])
+def test_a_soup_under_a_lokr_or_loha_dora_config_is_refused_up_front(tmp_path, net):
+    """A soup is a plain LoRA file: LoKr / LoHa slots with DoRA would load none of it and stop the test mid-way."""
+    run = write_run(tmp_path, "dorarun", network_type=net, dora=True)
+    spec = make_spec(tmp_path, soups=[{"id": "s1", "of": ["c1", "c2"], "weights": None}])
+    for c, key in zip(spec["contestants"], ("best", "final")):
+        c.update(lora=run[key], config=run["config"])
+    with pytest.raises(T.SpecError, match=f"soup s1.*{'LoKr' if net == 'lokr' else 'LoHa'} with DoRA"):
+        T.validate(spec, tmp_path)
+    spec["soups"] = []
+    T.validate(spec, tmp_path)  # the files alone are fine
+    run = write_run(tmp_path, "lorarun", network_type="lora", dora=True)  # a LoRA DoRA config still takes a soup
+    for c, key in zip(spec["contestants"], ("best", "final")):
+        c.update(lora=run[key], config=run["config"])
+    T.validate({**spec, "soups": [{"id": "s1", "of": ["c1", "c2"], "weights": None}]}, tmp_path)
+
+
 # ---------------------------------------------------------------- review fixes
 
 
