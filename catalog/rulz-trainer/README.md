@@ -3659,7 +3659,7 @@ LoHa too. ComfyUI's weight adapters (`loha.py`, `glora.py`) read the files as sa
 - Where they differ from LoKr: LoHa and GLoRA use rank and alpha (alpha / rank scales them; `lr_alpha_scale` applies);
   LoRA+ and Keel's pairs do not (they go in the plain parameter group, like LoKr's); Hull refuses them. Weight noise,
   EMA, the configuration race (`network_type=loha` / `glora` rows), the sampling model, data parallel, block swap,
-  `resume_from` and the Lora Tester (one device) handle them. A LoHa file can be souped and post-hoc averaged (read as a
+  `resume_from` and the Lora Tester (GLoRA on one device) handle them. A LoHa file can be souped and post-hoc averaged (read as a
   rank r squared LoRA, saved as a LoRA) and used as a sampling-only `turbo_lora` / `sample_lora` or a training adapter;
   a GLoRA file cannot
   (its change needs the base weights), and neither can a Tucker LoHa.
