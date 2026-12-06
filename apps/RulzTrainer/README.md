@@ -2369,7 +2369,7 @@ These levers change the training objective and data for likeness, all off by def
   `<stem>_regions.safetensors`. The per-cell squared error is multiplied by it. `region_prior_weight` adds an
   optional prior-preservation term on background cells toward the base model's prediction (extra forward).
 - **Reduce the background sent through the model** (`background_kept: all | half | quarter`, Krea 2 only, since
-  4.XX.0; after Fizgig's background thinning): with the region-weighted loss on, each step sends only some of a
+  4.64.0; after Fizgig's background thinning): with the region-weighted loss on, each step sends only some of a
   picture's image tokens through the model: every cell of the person mask and face box, a ring 2 cells wide around
   them, and a fresh random half or quarter of the rest of the background. Each kept token keeps its own position.
   The loss is the region-weighted loss over the kept cells, with their weights rescaled to mean 1 over them, so
