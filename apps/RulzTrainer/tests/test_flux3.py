@@ -580,7 +580,9 @@ def test_wizard_suggests_bfl_recipe_and_klein_sampling(tmp_path):
     base = dict(model_path="black-forest-labs/flux-3-image-klein-base", datasets=[{"path": str(a)}])
     rec = webui.wizard_recommendations(TrainConfig(**base), "style", [{"total": 16000}], data)
     assert rec["steps"][0] == 4000 and rec["lora_rank"][0] == 32 and rec["lora_alpha"][0] == 32.0
-    assert rec["learning_rate"][0] == 1e-4 and rec["warmup_steps"][0] == 200 and rec["save_every"][0] == 250
+    # (a style: CAME at a fixed 5e-5, Fizgig's Style preset for FLUX 3 Klein; webui.STYLE_CAME_FAMILIES)
+    assert rec["optimizer"][0] == "came" and rec["learning_rate"][0] == 5e-5
+    assert rec["warmup_steps"][0] == 200 and rec["save_every"][0] == 250
     assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (50, 3.5)
     distilled = TrainConfig(**base, sample_model_path="black-forest-labs/flux-3-image-klein")
     rec = webui.wizard_recommendations(distilled, "character", [{"total": 16000}], data)

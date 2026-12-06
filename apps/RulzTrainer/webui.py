@@ -2438,11 +2438,24 @@ class DatasetPicker:
     config's `datasets` list (the ticked rows) and .selected their paths, so the Form, the wizard and the Dataset tab
     use it like any other widget."""
 
+    # what _track keeps (instance values replace these; they stand in for a picker made without __init__)
+    _now: frozenset = frozenset()
+    _run: frozenset = frozenset()
+    _gap_anchor: frozenset = frozenset()
+    user_listeners: tuple = ()
+
     def __init__(self, on_change=None):
         self.rows: dict[str, dict] = {}
         self.on_change = on_change
         self.listeners: list = []  # called when rows are added or removed (the wizard's dataset choices)
         self.tick_listeners: list = []  # called when a row is ticked or unticked or its settings change
+        # called with (the folders of the last picks, the newly picked paths) when a person's click in the browser
+        # picks a folder after none was picked and none of the last picks is picked again: a new training (see
+        # _user_ticked). Never called for a value set by the program (restore, Reset, the wizard, a loaded config)
+        self.user_listeners: list = []
+        self._now: set[str] = set()  # the keys picked as of the last change
+        self._run: set[str] = set()  # every key picked during the current (or last) run of non-empty picks
+        self._gap_anchor: set[str] = set()  # _run of the run before the one that began last (empty: none before)
         self._show_edit: bool = False
         self._show_probe: bool = False  # the per-person probe prompts: shown while LoRA Isolation is on
         self.counts: dict = {}  # path -> (images, captioned), as the last set_counts had them
@@ -2592,6 +2605,9 @@ class DatasetPicker:
             el.bind_enabled_from(use, "value")
         for el in (use, res, rep, wt, smp, trig, cls, kind, ctrl, pface, pbody):
             el.on_value_change(lambda _: self.changed())
+        # the browser's own event: the program setting the tick never sends it, a person's click does (after the
+        # element's own handler, which has already set the value and run changed())
+        use.on("update:model-value", lambda e, k=key: self._user_ticked(k, e.args), [None])
         self.rows[key] = {"path": path, "row": row, "use": use, "info": info, "res": res, "rep": rep, "trig": trig,
                           "cls": cls, "kind": kind, "wt": wt, "smp": smp, "ctrl": ctrl, "pface": pface,
                           "pbody": pbody}
@@ -2642,11 +2658,106 @@ class DatasetPicker:
         else:
             r["info"].classes(remove="rz-warn")
 
+    def _track(self) -> None:
+        """Keeps what _user_ticked needs: the picks of the current run of non-empty picks, and those of the run
+        before it. Safe to call any number of times for one change."""
+        cur = {k for k, r in self.rows.items() if r["use"].value}
+        if cur and not self._now:  # a run of picks begins: the last run's picks become the ones to compare with
+            self._gap_anchor = self._run
+            self._run = set()
+        if cur:
+            self._run |= cur
+        self._now = cur
+
+    def _user_ticked(self, key: str, new=None) -> None:
+        """A person ticked or unticked a row in the browser. Calls user_listeners when that starts a new training:
+        the row is picked, no other row is, and none of the folders picked last time (before everything was
+        unticked) is picked now. Adding a folder beside a picked one, unticking and re-ticking the same folder
+        are not a new training."""
+        row = self.rows.get(key)
+        if row is None:
+            return
+        if not (new if isinstance(new, bool) else bool(row["use"].value)):
+            return
+        if any(r["use"].value for k, r in self.rows.items() if k != key):
+            return
+        prev = set(self._gap_anchor)
+        if prev and key not in prev:
+            for fn in self.user_listeners:
+                fn(prev, self.selected)
+
     def changed(self) -> None:
+        self._track()
         for fn in self.tick_listeners:
             fn()
         if self.on_change is not None:
             self.on_change()
+
+
+SUBJECT_REG_KEYS = ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
+SUBJECT_ISOLATION_KEYS = ("isolation", "isolation_class", "isolation_kind", "dop_weight", "dop_every",
+                          "isolation_pairs", "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")
+
+
+def _inside_any(path: str, folders: list[str]) -> bool:
+    """Whether `path` is one of the folders or lies inside one (slash style, case on Windows and a trailing slash
+    do not matter; a relative path is read from the working folder, as the trainer does)."""
+    def norm(p: str) -> str:
+        return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip().strip('"'))))
+
+    me = norm(path)
+    for folder in folders:
+        base = norm(folder)
+        if me == base or me.startswith(base.rstrip("/\\") + os.sep):
+            return True
+    return False
+
+
+def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
+    """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
+    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
+    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
+    cleared, in words ([] when there was nothing to clear)."""
+    dflt = TrainConfig()
+    cleared: list[str] = []
+
+    def reset(keys) -> dict[str, bool]:
+        changed = {}
+        for k in keys:
+            el = w.get(k)
+            if el is None:
+                continue
+            cur, want = el.value, getattr(dflt, k)
+            if cur == want or (cur in (None, "") and want in (None, "")):
+                continue
+            el.value = want
+            changed[k] = True
+        return changed
+
+    reg = reset(SUBJECT_REG_KEYS)
+    if reg:
+        cleared.append("the regularisation folder" if "reg_dir" in reg else "the regularisation settings")
+    iso = reset(SUBJECT_ISOLATION_KEYS)
+    if iso:
+        cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
+    for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
+        el = w.get(key)
+        if el is None:
+            continue
+        value = el.value
+        lines = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
+        lines = [x for x in lines if x.strip()]
+        kept = [x for x in lines if _inside_any(x, picked)]
+        if len(kept) != len(lines):
+            el.value = kept if isinstance(value, (list, tuple)) else "\n".join(kept)
+            cleared.append(name)
+    return cleared
+
+
+def new_training_note(cleared: list[str]) -> str:
+    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
+    words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
+    return f"New dataset: cleared {words} from the last run."
 
 
 def add_ref_path(text: str, path: str) -> str:
@@ -3090,6 +3201,7 @@ class Form:
                                             or []) if t],
             still_lora_blocks=s("still_lora_blocks") if "still_lora_blocks" in self.w else "",
             lora_save_dtype=v("lora_save_dtype"), lora_ema=num("lora_ema", float),
+            **({"ema_on_cpu": v("ema_on_cpu") or "auto"} if "ema_on_cpu" in self.w else {}),
             weight_noise=num("weight_noise", float), weight_noise_mode=v("weight_noise_mode") or "relative",
             weight_noise_bound_norm=bool(v("weight_noise_bound_norm")),
             save_state=bool(v("save_state")), resume_state=s("resume_state"),
@@ -8772,7 +8884,7 @@ RACE_LABELS = {
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
-    "lora_ema": "Weight average", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
+    "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
     "weight_noise_bound_norm": "Weight noise norm bound", "timestep_sampling": "Timestep sampling", "resolution_shift": "Resolution shift",
     "loss_weighting": "Loss weighting",
     "loss_type": "Loss type",
@@ -9459,6 +9571,22 @@ ZIMAGE_FINETUNE_LR = 5e-5
 # after Fizgig: MiniMax-H3-Image's fine-tune preset (families/minimax_image.py ft_learning_rate=5e-5, Adafactor): its pod
 # test (53-photo person set, 0.25 MP) found 3e-5 kept quality but barely moved the face by epoch 6. Untested here.
 H3_IMAGE_FINETUNE_LR = 5e-5
+# after Fizgig's Style presets: CAME at a fixed 5e-5 on these models (his test on an 8-picture papercut style set; the
+# per-family evidence is in the text below). Z-Image Base is the exception: it keeps Muon at 1.5e-4. Untested here.
+STYLE_CAME_LR = 5e-5
+STYLE_CAME_EVIDENCE = {
+    "moss_image": "on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20",
+    "anima": "on Anima CAME had the style by epoch 10",
+    "sdxl": "on SDXL CAME had the style by epoch 20",
+    "minimax_h3_image": "on MiniMax H3 Image CAME brought people into the style by epoch 20 where Automagic v3 left "
+                        "them nearly photographic",
+    "minimax_h3": "on MiniMax H3 (video) CAME brought people into the style by epoch 20 where Automagic v3 left them "
+                  "nearly photographic",
+}
+STYLE_CAME_FAMILIES = ("moss_image", "anima", "qwen_image21", "flux3_klein", "krea2", "zimage", "sdxl",
+                       "minimax_h3_image", "minimax_h3")
+STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (what this Wizard picked "
+                     "for a style before), and CAME has not run on a real model in RulZ AI Trainer yet")
 
 
 def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict], data: dict | None,
@@ -9744,8 +9872,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         if cfg.optimizer not in AUTOMAGIC:  # it sets its own rate per layer type
             r["learning_rate"] = (1e-4, "the usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy")
             if qwen and cfg.network_type == "lora":
-                r["learning_rate"] = ((1.5e-4, "Fizgig's Qwen-Image 2.1 style preset (rank 16)") if goal == "style" else
-                                      (2e-4, "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too "
+                # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
+                r["learning_rate"] = ((2e-4, "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too "
                                              "(not measured on objects): rank 8 from 2e-4") if goal == "object" else
                                       (2e-4, "Fizgig's fastest-to-likeness Qwen-Image 2.1 recipe: rank 8 from 2e-4"))
             if qwen and cfg.network_type == "oft":
@@ -9794,13 +9922,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                   + k2_note)
             r["lora_alpha"] = (float(rank), "alpha equal to rank keeps the adapter's scale at 1")
     if anima and not cfg.finetune:
-        if goal == "style":
-            r["optimizer"] = ("adamw8bit", "AdamW8bit at 5e-5 for an Anima style (rank 16). Fizgig's Anima Style preset "
-                                           "uses CAME at 5e-5, which this recipe does not offer: AdamW8bit, the wizard's "
-                                           "usual optimizer, stands in for it (CAME can be picked by hand)" + an_note)
-            r["learning_rate"] = (5e-5, "Fizgig's Anima Style preset rate (community reports: styles at 5e-5; the "
-                                        "model card's own light-touch rate is 2e-5)" + an_note)
-        else:
+        if goal != "style":  # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
             r["optimizer"] = ("muon", "Fizgig trains every picture model's LoRA presets on Muon, Anima's Character preset "
                                       "too (rank 16, 1e-4, 50 epochs): it takes AdamW's learning rate as it is" + an_note)
             r["learning_rate"] = (1e-4, "Fizgig's Anima Character preset: community values for characters at rank 8-16 "
@@ -10079,6 +10201,25 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         ph3_recommendations(cfg, r, goal, gpus, vram, character)
     elif cfg.arch_name() == "minimax_h3_image":
         h3image_recommendations(cfg, r, goal, gpus, vram, character)
+    if goal == "style" and not cfg.finetune and cfg.arch_name() in STYLE_CAME_FAMILIES:
+        if zimage and not zi_turbo:  # Fizgig's exception: CAME at 5e-5 learned no style on Z-Image Base
+            r["optimizer"] = ("muon", "Fizgig's Z-Image Base Style preset keeps Muon: in his papercut test CAME at 5e-5 "
+                                      "learned no style on Base (its Style preset moved to CAME for the other models)"
+                              + zi_note)
+            r["learning_rate"] = (1.5e-4, "Fizgig's Z-Image Base Style preset rate, 1.5e-4 with Muon (it takes AdamW's "
+                                          "learning rate as it is)" + zi_note)
+        else:
+            why = STYLE_CAME_EVIDENCE.get(cfg.arch_name())
+            r["optimizer"] = ("came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model"
+                              + (f" (his papercut test, 8 pictures: {why})" if why else
+                                 " (his papercut test on 8 pictures ran on MOSS-Image, Anima, SDXL and the H3 models; "
+                                 "the same preset covers this one)")
+                              + STYLE_CAME_CAVEAT)
+            r["learning_rate"] = (STYLE_CAME_LR, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run "
+                                                 "larger than AdamW's at the same rate (4 to 30 times on his "
+                                                 "LoRA-shaped test), so AdamW's 1e-4 can overtrain"
+                                  + (" (the Anima model card's own light-touch rate is 2e-5)" if anima else "")
+                                  + (an_note if anima else ""))
     if wan22_14b:
         r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is "
                                        "allowed and keeps a sensitivity reference per expert, but is untested on "
@@ -10824,7 +10965,7 @@ EXPERIMENTS = [
                "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
                "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
-               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5). keel3 and keel3_fb have never run on a real model.",
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Wizard's Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
      "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
@@ -21551,6 +21692,14 @@ def build_page(local: bool = True):
                                          "over about the last 1 / (1 - decay) images (50 at 0.98); training goes on "
                                          "with the raw weights. Fizgig measured 0.98 at +5 likeness points late in a "
                                          "run with half the swing between checkpoints; 0.995 lagged behind.")
+                            if hasattr(d, "ema_on_cpu"):  # (TrainConfig's field; the choices are its own)
+                                w["ema_on_cpu"] = ui.select({"auto": "Auto", "on": "On", "off": "Off"},
+                                                            value=getattr(d, "ema_on_cpu", "auto"),
+                                                            label="Weight average in system memory").classes("w-56") \
+                                    .tooltip("Where the weight average is kept. Auto: in system memory when it is large "
+                                             "(LoKr, high rank) or blocks are swapped, which saves up to about 1 GB on "
+                                             "the card with the same numbers; On: always in system memory; Off: always "
+                                             "on the card.")
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
                         hint("End a line with --seed 77 to render that prompt on seed 77 every time")
@@ -22426,6 +22575,16 @@ def build_page(local: bool = True):
                                          "number of passes over your pictures; 0 = the whole folder every epoch; "
                                          "N = that many. Each epoch takes the next pictures of a shuffled pass, so "
                                          "the whole folder is seen before any picture repeats.")
+
+                        def new_training(_prev, now):
+                            """A person picked a different dataset: the last run's subject settings go (a restore, a
+                            Reset, the wizard or a loaded config set the datasets without this event)."""
+                            cleared = reset_subject_settings(w, now)
+                            if cleared:
+                                ui.notify(new_training_note(cleared), type="info")
+
+                        if isinstance(w.get("datasets"), DatasetPicker):
+                            w["datasets"].user_listeners.append(new_training)
 
                     # ---- Likeness probes
                     with sections.section("Likeness", "Likeness probes & controller",
@@ -24868,7 +25027,11 @@ that applies to anything) and *Object* (an animal, product or thing) skip the id
 face or body references, no probe prompts, and the probe-dependent extras (likeness boosters, the race) are left out.
 Sample pictures are on at every checkpoint instead. There is no automatic likeness score, so you pick the best
 checkpoint by eye: from the samples, on **Test LoRAs**, or with **Blind compare** on **Previous Runs**. Mirrored copies
-start on; turn them off if the object is not symmetric (text, a logo).
+start on; turn them off if the object is not symmetric (text, a logo). For a *Style* the Wizard picks `came` at a fixed
+5e-5 on MOSS-Image, Anima, Qwen-Image 2.1, FLUX 3 Klein, Krea 2, Z-Image Turbo, SDXL and MiniMax H3 (image and video), as
+Fizgig's Style presets do (Z-Image Base keeps `muon` at 1.5e-4). Fizgig compared `came` with Muon and Automagic v3 on an
+8-picture papercut set, not with `adamw8bit`, and `came` has not run on a real model in RulZ AI Trainer yet; the other models
+keep `adamw8bit`.
 
 ## Quick start
 1. **Datasets**: on the Dataset tab, *Create dataset*, open it and upload images with same-name `.txt` captions (or
@@ -24998,7 +25161,8 @@ An optional ComfyUI-format LoRA (for example an 8-step distill) applied only whi
 never during the training step. Set *Sample steps* to match it.
 
 ## Optimizers
-`adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state); a config with no optimizer uses
+`adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state; the Wizard's Style goal picks `came` on
+the models listed under Style and object goals); a config with no optimizer uses
 `adamw`, which keeps full-precision state, and `adafactor` uses a smaller
 one (the fine-tune choice). `automagic3` and `automagic4` tune the learning rate themselves from the weights' update
 directions (the rate you set is the start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic

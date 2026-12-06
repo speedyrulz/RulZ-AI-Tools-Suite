@@ -200,7 +200,8 @@ def test_block_swap_follows_the_plan_for_the_adapter(tmp_path):
     assert rank64["config"]["block_swap"] == 12 and lokr["config"]["block_swap"] == 10
     assert comp["config"]["block_swap"] == 5 and comp["config"]["compile_model"] is True
     assert rank64["expect"]["peak_max_gb"] == 16.0 and checkrun.BLOCK_SWAP_LINE in rank64["expect"]["log"]
-    assert rank64["plan"]["wizard_block_swap"] == 12 and rank64["plan"]["adapter_gb"] > 4
+    # (3.66 GB: ema_on_cpu auto keeps a rank-64 average this large in system memory, off the card's count)
+    assert rank64["plan"]["wizard_block_swap"] == 12 and rank64["plan"]["adapter_gb"] > 3.5
     assert entry_of(manifest, "baseline")["plan"]["adapter_gb"] < 2
     # a card that holds it all: no blocks swapped and no block swap line asked for; the compile case still swaps 4
     big = planned(tmp_path, vram=32.0)
