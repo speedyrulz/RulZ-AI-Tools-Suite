@@ -14,6 +14,7 @@ def event(name, device_time=1000, cuda=True, annotation=False):
 def test_int8_grad_kernel_counts_as_a_matmul():
     assert profiling.group_of("_i8_grad_mm_kernel") == "matmul"
     assert profiling.group_of("_rescale_kernel") == "ours"
+    assert profiling.group_of("_rescale_lora_kernel") == "ours"  # (fused_lora's forward: the rescale with a LoRA)
     assert profiling.group_of("void cutlass::Kernel2<cutlass_80_tensorop_i16832gemm_s8_128x128_64x6_tn_align16>") == \
         "matmul"
 
