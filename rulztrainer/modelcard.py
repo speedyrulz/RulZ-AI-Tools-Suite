@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
+from . import combined as CB
 from . import runreport
 from .savemeta import _clean, _is_path
 
@@ -258,7 +259,7 @@ def _network(header: dict, cfg: dict) -> tuple[str, str]:
         return "lora", f"LoRA (trained as HRA, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
     dora = bool(cfg.get("dora"))
     label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT", "loha": "LoHa", "glora": "GLoRA",
-             "oftlora": "OFT + LoRA"}.get(kind, kind)
+             **CB.DISPLAY}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -270,7 +271,8 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     is an HF repo id and the model comes from the hub."""
     h = dict(header)
     kind = str(cfg_json.get("network_type") or cfg.get("network_type") or "lora").lower()
-    size_key = {"lokr": "lokr_factor", "oft": "oft_block_size", "boft": "oft_block_size"}.get(kind, "lora_rank")
+    size_key = {"lokr": "lokr_factor", "oft": "oft_block_size", "boft": "oft_block_size"}.get(
+        "oft" if CB.is_combined(kind) and not CB.has_part(kind, "lora") else kind, "lora_rank")  # (OFT + LoKr: no rank)
 
     def put(key, value):
         if str(h.get(key) or "").strip() or value is None or isinstance(value, (bool, list, dict)):
@@ -289,7 +291,7 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     put("ss_network_dim", pick(size_key))
     own = str(header.get("rulztrainer_alpha") or "")  # lora.py writes "folded into lora_B: read at alpha = rank"
     own = "same as rank" if "alpha = rank" in own else own if re.fullmatch(r"[0-9.eE+-]+", own) else ""
-    put("ss_network_alpha", own or (pick("lora_alpha") if kind in ("lora", "loha", "glora", "oftlora") else None))
+    put("ss_network_alpha", own or (pick("lora_alpha") if kind in ("lora", "loha", "glora") or CB.has_part(kind, "lora") else None))
     put("ss_optimizer", pick("optimizer"))
     put("ss_learning_rate", pick("learning_rate"))
     put("ss_lr_scheduler", pick("lr_scheduler"))
@@ -328,10 +330,13 @@ def _trained_as_text(header: dict) -> str:
 def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
     _, net = _network(header, cfg)
     rows = [("Network", net)]
-    if _network(header, cfg)[0] == "oftlora":  # (its rank and alpha are the LoRA half's; the rotation has a block size)
-        block = cfg.get("oft_block_size")
-        if block:
+    kind = _network(header, cfg)[0]
+    if CB.is_combined(kind):  # (rank and alpha are the LoRA part's; the rotation has a block size, the LoKr a factor)
+        block, factor = cfg.get("oft_block_size"), cfg.get("lokr_factor")
+        if CB.has_part(kind, "oft") and block:
             rows.append(("OFT block size", str(block)))
+        if CB.has_part(kind, "lokr") and factor:
+            rows.append(("LoKr factor", str(factor)))
     trained = _trained_as_text(header)
     if trained:
         rows.append(("Trained as", trained))
@@ -341,6 +346,8 @@ def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
              ("Gradient accumulation", "ss_gradient_accumulation_steps"), ("Resolution", "ss_resolution"),
              ("Seed", "ss_seed"), ("Weight average (EMA)", "rulztrainer_ema"))
     for label, key in pairs:
+        if CB.is_combined(kind) and not CB.has_part(kind, "lora") and key in ("ss_network_dim", "ss_network_alpha"):
+            continue  # (OFT + LoKr has no rank and no alpha: its dim and alpha keys hold the rotation's block and cap)
         v = str(header.get(key) or "").strip()
         if v:
             rows.append((label, v))
@@ -372,11 +379,15 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
         lines += [f"Base model: {arch['label']}", ""]
     if opts.trigger_word.strip():
         lines += ["## Trigger word", "", f"`{opts.trigger_word.strip()}`", ""]
-    if _network(header, cfg)[0] == "oftlora":  # an OFT rotation plus a LoRA in one file: only one ComfyUI node reads it
+    net_kind = _network(header, cfg)[0]
+    if CB.is_combined(net_kind):  # several adapters in one file: only one ComfyUI node reads it
+        parts = CB.parts_of(net_kind)
+        names = " and ".join(CB.display_name_of_part(p) for p in parts)
+        order = ", straight after the model loader (its OFT part rotates whatever patches came before it)"             if "oft" in parts else ""
         lines += ["## How to use", "",
-                  f"- ComfyUI: put `{opts.repo_file}` in `models/loras` and load it with the RulZ OFT + LoRA Loader node "
-                  "from ComfyUI-RulZnodes 1.17.0 or later, straight after the model loader (its OFT half rotates "
-                  "whatever patches came before it). It has separate OFT and LoRA strengths (1.0 is a good start). "
+                  f"- ComfyUI: put `{opts.repo_file}` in `models/loras` and load it with the {CB.NODE} node"
+                  f"{' (called RulZ OFT + LoRA Loader before 1.18.0)' if net_kind == 'oftlora' else ''} from ComfyUI-RulZnodes {CB.NODE_VERSION[net_kind]} or later{order}. It has a "
+                  f"separate strength for each part ({names}; 1.0 is a good start). "
                   "Stock LoRA loader nodes load nothing from this file.",
                   "- diffusers cannot load this file.", ""]
     else:

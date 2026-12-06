@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import combined as CB
 from .caption_text import read_caption_text
 from .history import probe_racer as _probe_racer
 from . import regionsweep, regionwatch
@@ -252,10 +253,20 @@ def _network(c: dict) -> str:
         return f"OFT, block {c.get('oft_block_size')}"
     if kind == "boft":
         return f"BOFT, block {c.get('oft_block_size')}, {c.get('boft_stages', 2)} stages"
-    if kind == "oftlora":
-        ratio = c.get("oftlora_oft_lr_ratio", 1.0)
-        return (f"OFT + LoRA, block {c.get('oft_block_size')}, rank {c.get('lora_rank')}, alpha {_value(c.get('lora_alpha'))}"
-                + (f", rotation lr x{_value(ratio)}" if ratio not in (None, 1, 1.0) else ""))
+    if CB.is_combined(kind):  # "OFT + LoRA, block 32, rank 16, alpha 16, rotation lr x0.5", "LoRA + LoKr, rank 16, alpha 16, LoKr factor 8"
+        words = []
+        if CB.has_part(kind, "oft"):
+            words.append(f"block {c.get('oft_block_size')}")
+        if CB.has_part(kind, "lora"):
+            words += [f"rank {c.get('lora_rank')}", f"alpha {_value(c.get('lora_alpha'))}"]
+        if CB.has_part(kind, "lokr"):
+            words.append(f"LoKr factor {c.get('lokr_factor')}")
+        ratio, lokr_ratio = c.get("oftlora_oft_lr_ratio", 1.0), c.get("combined_lokr_lr_ratio", 1.0)
+        if CB.has_part(kind, "oft") and ratio not in (None, 1, 1.0):
+            words.append(f"rotation lr x{_value(ratio)}")
+        if CB.has_part(kind, "lokr") and lokr_ratio not in (None, 1, 1.0):
+            words.append(f"LoKr lr x{_value(lokr_ratio)}")
+        return f"{CB.display_name(kind)}, " + ", ".join(words)
     if kind == "psoft":
         return f"PSOFT, rank {c.get('lora_rank')}"
     if kind == "hra":

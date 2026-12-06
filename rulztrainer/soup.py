@@ -26,6 +26,8 @@ from types import SimpleNamespace
 import torch
 from safetensors.torch import load_file
 
+from . import combined as CB
+
 log = logging.getLogger("rulztrainer")
 
 
@@ -35,9 +37,15 @@ def read_ingredient(path) -> dict[str, tuple]:
     from .lora import parse_comfy_lora, read_peft_metadata
 
     state = load_file(str(path))
-    if any(k.startswith(("rz_oft.", "rz_lora.")) for k in state):  # (lora.OFT_PREFIX / LORA_PREFIX)
-        raise ValueError(f"{Path(path).name}: an OFT + LoRA file rotates the layer's output as well as adding a LoRA, so "
-                         "it cannot be averaged from the file alone; soup LoRA, LoKr or LoHa files")
+    if any(CB.is_combined_key(k) for k in state):  # a combined file (OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr)
+        kind = CB.classify(path, state)[0]  # (a malformed one raises its own message)
+        if CB.has_part(kind, "oft"):
+            added = " and ".join("a " + CB.display_name_of_part(p) for p in CB.parts_of(kind) if p != "oft")
+            why = f"rotates the layer's output as well as adding {added}"
+        else:
+            why = "holds two adapters under prefixed keys that no averaging tool reads"
+        raise ValueError(f"{Path(path).name}: {CB.named(kind)} file {why}, so it cannot be averaged from the file alone; soup "
+                         "LoRA, LoKr or LoHa files")
     if any(k.endswith((".oft_blocks", ".dora_scale")) for k in state):
         raise ValueError(f"{Path(path).name}: OFT, BOFT and DoRA change the weights through the base weights, so they "
                          "cannot be averaged from the files alone; soup LoRA, LoKr or LoHa files")

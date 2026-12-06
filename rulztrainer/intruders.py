@@ -60,6 +60,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 
 from . import atomic
+from . import combined as CB
 
 log = logging.getLogger("rulztrainer")
 
@@ -152,10 +153,11 @@ def _refusal_of_key(key: str) -> str | None:
     """Why a tensor key is not a plain LoRA's (None: it is a factor or an alpha)."""
     if key.endswith(".dora_scale"):
         return "a DoRA file (DoRA rescales the merged weight's columns, so no LoRA can hold its change)"
+    if CB.is_combined_key(key):  # (a combined file's keys: before the ".lokr_" and ".oft_" tests, which its parts would match)
+        return ("an OFT + LoRA file" if (CB.part_of_key(key) or ("",))[0] == "1"
+                else "a combined adapter file (OFT / LoRA / LoKr parts in one file)")
     if ".lokr_" in key:
         return "a LoKr file"
-    if key.startswith(("rz_oft.", "rz_lora.")):  # (lora.OFT_PREFIX / LORA_PREFIX: before the ".oft_" test below)
-        return "an OFT + LoRA file"
     if ".boft_" in key:
         return "a BOFT file"
     if ".oft_" in key:
@@ -205,8 +207,8 @@ def _scan(path) -> dict:
         if why:
             raise IntruderError(f"{name}: {why} ({key})")
     network = str(meta.get("rulztrainer_network") or "")
-    if network in ("lokr", "oft", "oftlora"):
-        raise IntruderError(f"{name}: a {'LoKr' if network == 'lokr' else 'OFT + LoRA' if network == 'oftlora' else 'OFT'} "
+    if network in ("lokr", "oft") + CB.COMBINED_KINDS:
+        raise IntruderError(f"{name}: a {'LoKr' if network == 'lokr' else CB.display_name(network) if CB.is_combined(network) else 'OFT'} "
                             "file (its metadata says so)")
     if meta.get("rulztrainer_dora") or '"dora_wd": true' in str(meta.get("ss_network_args", "")).lower():
         raise IntruderError(f"{name}: a DoRA file (DoRA rescales the merged weight's columns, so no LoRA can hold "
