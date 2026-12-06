@@ -3622,7 +3622,7 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   samples and probes render it is computed once per layer per round (a probe: 14-15 s, as LoKr's). ComfyUI's own
   loader (a 2026-10-20 build) read every key of the three race files above and merged them without errors.
 
-## EVA start (`lora_init: eva`)
+## EVA start (`lora_init: eva`, 4.53.0)
 
 A plain LoRA starts with `lora_down` (A) random and `lora_up` (B) zero. EVA (Explained Variance Adaptation,
 arXiv 2410.07170) starts A from the data instead. Before step 1 a short pass over your real training pictures
