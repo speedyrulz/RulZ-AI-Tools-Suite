@@ -936,7 +936,7 @@ def follow_leader(win: Variant, v: Variant) -> list[str]:
 
 def move_average(ema, to_cpu: bool) -> None:
     """Park a LoraEMA's shadow on the CPU, or bring it back to its weights' devices."""
-    if ema is None:
+    if ema is None or getattr(ema, "on_cpu", False):  # (an average kept in system memory has nothing to park)
         return
     ema.shadow = [s.to("cpu") if to_cpu else s.to(p.device) for s, p in zip(ema.shadow, ema.params)]
 

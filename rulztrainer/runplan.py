@@ -14,7 +14,8 @@ These are estimates from counting tensors, not measurements:
   reference one (none is known to be trained here) would be counted at the reference shapes.
 - The adapter is fp32 (lora.LoRALinear): 4 bytes of weight and 4 of gradient per parameter, plus the optimizer's
   per-parameter state (OPTIMIZER_STATE_BYTES, read from each optimizer's code) and 4 for the weight average's fp32
-  shadow on the same device (ema.LoraEMA) when lora_ema is on.
+  shadow on the same device (ema.LoraEMA) when lora_ema is on, unless the average is kept in system memory (the
+  ema_on_cpu setting; ema.ema_placement is the rule the trainer uses too): then it leaves the count.
 - Activations, the frozen weights and the DoRA norm's working memory are not counted here.
 Anything that cannot be counted (an unknown family, a model class that fails to build) gives 0, so the plan stays as
 it was.
@@ -312,13 +313,13 @@ def adapter_gb(cfg, overrides: dict | None = None) -> float:
         except Exception:  # rows the race itself will refuse: count the form's adapter
             rows = []
         if rows:
-            return max(_adapter_gb(row_cfg, {k: v for k, v in o.items() if k not in over})
+            return max(_adapter_gb(row_cfg, {k: v for k, v in o.items() if k not in over}, race=True)
                        for _, row_cfg, over in rows)
     return _adapter_gb(cfg, o)
 
 
-def _adapter_gb(cfg, o: dict) -> float:
-    """adapter_gb for one configuration."""
+def _adapter_gb(cfg, o: dict, race: bool = False) -> float:
+    """adapter_gb for one configuration (race: one of a race's, whose average the trainer keeps on the card)."""
 
     def get(key, default=None):
         return o[key] if key in o else getattr(cfg, key, default)
@@ -345,8 +346,19 @@ def _adapter_gb(cfg, o: dict) -> float:
     if (get("isolation", False) and float(get("dop_weight", 0) or 0) > 0 and opt in _AUTOMAGIC
             and not get("isolation_keep_optimizer", False)):
         opt = "adamw"  # (config.effective_optimizer: isolation trains an Automagic pick with AdamW)
-    per = bytes_per_param(opt, float(get("lora_ema", 0) or 0) > 0,
-                          int(get("automagic_polarity_history", 8) or 8), bool(get("keel_lookahead", False)))
+    ema = float(get("lora_ema", 0) or 0) > 0
+    if ema and not race:  # (a race's averages stay on the card: trainer._make_ema allow_cpu=False)
+        from .ema import ema_placement
+
+        # The plan is for a CUDA card. It applies the 256 MiB rule only, not the trainer's 32 MiB one for runs that
+        # swap blocks: the plan that chooses block_swap counts with it still 0, and a run recorded with swapping
+        # (measured.py compares adapter sizes) must count like the form it is compared with. So a swapping run's
+        # average may sit in system memory where the plan counted it on the card: the plan only overstates.
+        on_cpu, _ = ema_placement(str(get("ema_on_cpu", "auto") or "auto"), n * EMA_BYTES, swaps_blocks=False,
+                                  cuda=True)
+        ema = not on_cpu
+    per = bytes_per_param(opt, ema, int(get("automagic_polarity_history", 8) or 8),
+                          bool(get("keel_lookahead", False)))
     basis = psoft_basis_gb(shapes, int(get("lora_rank", 16) or 16)) * experts if kind == "psoft" else 0.0
     return n * per / 1e9 + basis
 

@@ -320,3 +320,20 @@ def test_an_emptied_number_box_takes_its_default_and_is_named():
     assert f.value("dop_weight") == webui.TrainConfig().dop_weight
     assert f.value("lora_rank") == 16
     assert f.emptied == ["isolation_pair_weight", "dop_weight"]
+
+
+def test_ema_on_cpu_goes_to_the_page_and_back():
+    """Where the weight average is kept: a select on the Train tab next to the weight average, saved with the run."""
+    assert webui.RACE_LABELS["ema_on_cpu"] == "Weight average in system memory"
+    if not hasattr(TrainConfig(), "ema_on_cpu"):
+        pytest.skip("TrainConfig has no ema_on_cpu yet")
+    assert TrainConfig().ema_on_cpu == "auto"
+    loaded = TrainConfig(ema_on_cpu="on", datasets=[{"path": "a"}])
+    f = _filled_form(loaded)
+    assert f.w["ema_on_cpu"].value == "on"
+    f.w["datasets"].value = loaded.datasets
+    assert f.to_config().ema_on_cpu == "on"
+    f.w["ema_on_cpu"].value = "off"
+    assert f.to_config().ema_on_cpu == "off"
+    f.w["ema_on_cpu"].value = None  # an emptied box is the default
+    assert f.to_config().ema_on_cpu == "auto"

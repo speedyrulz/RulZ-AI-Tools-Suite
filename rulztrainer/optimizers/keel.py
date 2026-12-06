@@ -978,7 +978,7 @@ class _KeelMixin:
                 p.copy_(torch.lerp(p.detach().to(torch.float32), a, pull))
                 s = shadow.get(p)
                 if s is not None:
-                    s.lerp_(a, pull)
+                    s.lerp_(a.to(s.device), pull)  # (the average may be in system memory: LoraEMA ema_on_cpu)
                 lr = st.get("lr")
                 if isinstance(lr, torch.Tensor):
                     if self.lookahead_lr_to > 0.0:
