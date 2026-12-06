@@ -157,7 +157,7 @@ _SDXL.append(_only("resolution_shift", "SDXL trains on the model's own timesteps
 
 # Wan 2.2 TI2V-5B (rulztrainer.wan22): everything PAN 2 trains with, checked on the port without weights (block swap
 # and the model split through model.layers / split_tail_modules, compile_blocks, int8 / nvfp4 on the blocks' linears,
-# LoRA / LoKr / LoHa / GLoRA / OFT / DoRA and fine-tune on the block linears, the text projection with train_text_embedder, gradient
+# LoRA / LoKr / LoHa / GLoRA / OFT / BOFT / DoRA and fine-tune on the block linears, the text projection with train_text_embedder, gradient
 # checkpointing, the alignment taps on stills). Only the text length is its own: UMT5 always encodes 512 tokens, the
 # length Wan was trained with (WanPipeline's max_sequence_length), so max_token_length is not read.
 _WAN22 = [_only("max_token_length", "Wan 2.2 always encodes 512 UMT5 tokens, the length it was trained with", 1024,
