@@ -2140,7 +2140,10 @@ class Trainer(RaceParallelMixin):
                 cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size, cfg.dora,
                 cfg.oft_constraint), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
-                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else "")
+                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
+                " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
+                " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
+                if cfg.network_type == "glora" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
