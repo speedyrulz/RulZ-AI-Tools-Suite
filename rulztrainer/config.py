@@ -78,7 +78,7 @@ KIND_LABELS = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}
 
 def alpha_scaled_lora(cfg) -> bool:
     """Whether alpha / rank scales this run's updates: a plain LoRA, LoHa or GLoRA (DoRA included). A full fine-tune
-    has no adapter; LoKr, OFT, BOFT, DeLoRA and PSOFT train at scale 1 whatever lora_alpha says (lora.py: scale =
+    has no adapter; LoKr, OFT, BOFT, DeLoRA, PSOFT and HRA train at scale 1 whatever lora_alpha says (lora.py: scale =
     alpha / rank for lora.SCALED_KINDS only)."""
     return cfg.network_type in ALPHA_SCALED_KINDS and not cfg.finetune and cfg.lora_rank > 0
 
@@ -125,7 +125,8 @@ def lr_at_alpha_rank(cfg) -> float | None:
 def alpha_scale_reason(cfg) -> str:
     """Why lr_alpha_scale does nothing for this config (the WebUI greys the checkbox with it), "" when it applies."""
     if cfg.network_type not in ALPHA_SCALED_KINDS or cfg.finetune:
-        return ("Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT, BOFT, DeLoRA and PSOFT "
+        return ("Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT, BOFT, DeLoRA, PSOFT and "
+                "HRA "
                 "train at scale 1).")
     if not alpha_differs(cfg):
         return "Alpha equals rank, so there is nothing to scale."
@@ -144,6 +145,8 @@ def weight_noise_reason(cfg) -> str:
     if cfg.network_type in ROTATION_KINDS:
         return (f"{cfg.network_type.upper()} trains rotation generators (skew-symmetric blocks), not plain weights, "
                 "so noise is not added to them.")
+    if cfg.network_type == "hra":
+        return "HRA trains reflection vectors, not plain weights, so noise is not added to them."
     return ""
 
 
@@ -1487,9 +1490,11 @@ class TrainConfig:
     #                             loha (LyCORIS: Hadamard product of two rank-lora_rank pairs) | glora (LyCORIS: a change
     #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py) |
     #                             delora (PEFT's DeLoRA, delora.py: direction and strength trained apart; saved as a
-    #                             plain LoRA at scale 1, so lora_alpha does nothing)
+    #                             plain LoRA at scale 1, so lora_alpha does nothing) |
     #                             psoft (an r x r orthogonal transform in each layer's top-r singular directions,
-    #                             r = lora_rank; saved as a plain LoRA of rank r; lora_alpha has no effect)
+    #                             r = lora_rank; saved as a plain LoRA of rank r; lora_alpha has no effect) |
+    #                             hra (Householder reflections: lora_rank vectors per layer, an even number; the
+    #                             saved file is a plain LoRA of the weight change; no alpha, dropout, DoRA or fine-tune)
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in <= this (8: Fizgig's default)
     oft_block_size: int = 32  # OFT: rotation block size (the largest divisor of each layer's outputs <= this)
     oft_constraint: float = 0.0  # OFT: cap on the rotation's size (COFT; the file's .alpha); 0 = none
@@ -1857,7 +1862,8 @@ class TrainConfig:
         if self.hull_ns_iters < 1 or self.hull_damping <= 0:
             raise ValueError("hull_ns_iters must be at least 1 and hull_damping above 0")
         if self.network_type != "lora" or self.dora or self.finetune:
-            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, BOFT, DeLoRA, PSOFT, DoRA or "
+            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, BOFT, DeLoRA, PSOFT, HRA, DoRA "
+                             "or "
                              "fine-tune")
         if self.likeness_lr_control or self.likeness_curriculum:
             raise ValueError("optimizer hull: nothing driven by a score may raise its step, so likeness_lr_control and "
@@ -2234,6 +2240,17 @@ class TrainConfig:
         if self.dora and self.network_type in ROTATION_KINDS:
             raise ValueError(f"dora works on a LoRA, LoKr, LoHa or GLoRA; {self.network_type.upper()} rotates the "
                              "weights instead (turn one off)")
+        if self.network_type == "hra":
+            if self.dora:
+                raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; HRA reflects the weights instead (turn one "
+                                 "off)")
+            if self.finetune:
+                raise ValueError("network_type hra is an adapter; a fine-tune trains the weights themselves")
+            if self.lora_dropout > 0:
+                raise ValueError("HRA has no dropout: set lora_dropout to 0")
+            if self.lora_rank < 2 or self.lora_rank % 2:
+                raise ValueError(f"HRA's lora_rank is its number of reflections and must be even (2 or more), "
+                                 f"got {self.lora_rank}")
         if self.psoft_svd not in ("lowrank", "full") or self.psoft_svd_niter < 0:
             raise ValueError("psoft_svd must be lowrank or full and psoft_svd_niter 0 or more")
         if self.network_type == "psoft":

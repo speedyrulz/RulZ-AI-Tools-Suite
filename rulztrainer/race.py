@@ -677,13 +677,15 @@ class Variant:
         self.kind, self.factor = str(getattr(cfg, "network_type", "lora")), int(getattr(cfg, "lokr_factor", 8))
         self.block, self.constraint = int(getattr(cfg, "oft_block_size", 32)), float(getattr(cfg, "oft_constraint", 0))
         self.stages = int(getattr(cfg, "boft_stages", 2))
-        self.dora = bool(getattr(cfg, "dora", False)) and self.kind not in ("oft", "boft")  # (rotations: no DoRA)
+        self.dora = bool(getattr(cfg, "dora", False)) and self.kind not in ("oft", "boft", "hra")  # (DoRA: LoRA, LoKr,
+        #                                                                                               LoHa and GLoRA)
         self.weights: dict[str, dict[str, torch.Tensor]] = {}  # {module: {part: CPU fp32 tensor}} while parked
         self.started = False  # optimizer, scheduler and the rest are built on its first turn
         self.state: dict = {}  # the trainer's per-run state (optimizer, scheduler, ema, step, losses, ...)
         self.offloaded: list = []  # optimizer state tensors parked on the CPU: (param, key, device)
         self.alive = True
         self.master: dict = {}  # race_parallel: {module: view over the configuration's own Parameters} (build_master)
+        self.wrappers: dict = {}  # the trainer's shared wrappers (init_lora): a converted kind's views save through their frozen layer
 
     @property
     def scale(self) -> float:
@@ -698,8 +700,13 @@ class Variant:
         return adapter_label(self.kind, self.rank, self.alpha, self.factor, self.block, self.dora, self.constraint,
                              self.stages)
 
-    def _ns(self, parts: dict, **extra) -> SimpleNamespace:
-        """A module-like view of the configuration's adapter on one layer (for save_lora and the optimizer)."""
+    def _ns(self, parts: dict, name: str | None = None, **extra) -> SimpleNamespace:
+        """A module-like view of the configuration's adapter on one layer (for save_lora and the optimizer). A kind
+        whose file is a plain LoRA of its weight change (HRA) carries the layer's frozen module as `base`."""
+        from .lora import CONVERTED_KINDS
+
+        if self.kind in CONVERTED_KINDS and name in self.wrappers:
+            extra["base"] = self.wrappers[name].base
         return SimpleNamespace(kind=self.kind, alpha=self.alpha, rank=self.rank, factor=self.factor,
                                block=self.block, stages=self.stages, constraint=self.constraint, dora=self.dora,
                                trainable=True,
@@ -709,6 +716,7 @@ class Variant:
         """Fresh adapter weights as LoRALinear.init_parts makes them (a LoRA / LoKr: the first factor
         kaiming-uniform, the second zero; OFT and BOFT: zero; DoRA's magnitude: the layer's own norm). Seeded per module name,
         so every configuration with the same shapes starts from the same weights."""
+        self.wrappers = wrappers
         for name in self.names:
             m = wrappers[name]
             g = torch.Generator().manual_seed((seed * 1_000_003 + zlib.crc32(name.encode())) % (2**63))
@@ -722,7 +730,7 @@ class Variant:
         out = {}
         for name in self.names:
             parts = {part: avg.get(f"{name}.{part}", t) for part, t in self.weights[name].items()}
-            out[name] = self._ns(parts)
+            out[name] = self._ns(parts, name)
         return out
 
     @property
@@ -741,7 +749,7 @@ class Variant:
             if "oft_blocks" in parts:
                 mark_block_stack(parts["oft_blocks"])  # (Muon: a stack of matrices, not a convolution weight)
             self.weights[name] = parts
-            view = self._ns(parts, multiplier=1.0)
+            view = self._ns(parts, name, multiplier=1.0)
             if self.kind == "lora":
                 view.lora_down, view.lora_up = (SimpleNamespace(weight=parts["lora_down"]),
                                                 SimpleNamespace(weight=parts["lora_up"]))
@@ -773,6 +781,7 @@ def swap_in(v: Variant, wrappers: dict) -> None:
         dev = m.lora_down.weight.device  # the adapter's own device (a swapped block's frozen weight is in RAM)
         if name in v.weights:
             dora, block, stages = getattr(v, "dora", False), getattr(v, "block", m.block), getattr(v, "stages", m.stages)
+            m.rank = v.rank  # (before a kind switch: HRA's fresh vectors are sized by the rank)
             if (m.kind, m.dora, m.block, m.stages) != (v.kind, dora, block, stages):
                 m.set_kind(v.kind, dora=dora, block=block, stages=stages)
             params = m.adapter_params()
