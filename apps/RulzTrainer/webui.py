@@ -3069,7 +3069,9 @@ class Form:
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
             oft_block_size=int(v("oft_block_size") or 32), oft_constraint=float(v("oft_constraint") or 0.0),
             oft_scaled_lr=bool(v("oft_scaled_lr")), lr_alpha_scale=bool(v("lr_alpha_scale")),
-            delora_lambda=float(v("delora_lambda") or 15.0), dora=bool(v("dora")),
+            delora_lambda=float(v("delora_lambda") or 15.0), dora=bool(v("dora")), lora_init=v("lora_init") or "default",
+            eva_batches=int(v("eva_batches") or 32), eva_rho=float(v("eva_rho") or 2.0),
+            eva_tau=float(v("eva_tau") or 0.99), eva_whiten=bool(v("eva_whiten")),
             finetune=bool(v("finetune")), finetune_rotate_epochs=float(v("finetune_rotate_epochs") or 1),
             finetune_window_gb=float(v("finetune_window_gb") or 0), finetune_reserve_gb=float(v("finetune_reserve_gb") or 0),
             finetune_extract_ranks=parse_ranks(v("finetune_extract_ranks")),
@@ -8794,7 +8796,9 @@ RACE_LABELS = {
     "per_image_lr": "Per-image learning rate", "lora_rank": "LoRA rank", "lora_alpha": "LoRA alpha",
     "lora_targets": "LoRA layers", "lora_blocks": "LoRA blocks", "lora_dropout": "LoRA dropout",
     "network_type": "Adapter type", "lokr_factor": "LoKr factor", "oft_block_size": "OFT block size",
-    "oft_constraint": "OFT constraint", "delora_lambda": "DeLoRA lambda", "dora": "DoRA", "caption_dropout": "Caption dropout",
+    "oft_constraint": "OFT constraint", "delora_lambda": "DeLoRA lambda", "dora": "DoRA", "lora_init": "LoRA start",
+    "eva_batches": "EVA batches", "eva_tau": "EVA settle tau", "eva_whiten": "EVA whiten",
+    "caption_dropout": "Caption dropout",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
     "selftrain_images": "Self-training pictures", "selftrain_min_likeness": "Self-training likeness floor",
@@ -20087,6 +20091,36 @@ def build_page(local: bool = True):
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
                                 .tooltip("lora_up learns at the learning rate x this ratio, which converges faster. "
                                          "LoRA only; Automagic, Keel and Hull ignore it.")
+                            w["lora_init"] = ui.select({"default": "Default", "eva": "EVA"}, value=d.lora_init,
+                                                       label="LoRA start").classes("w-32") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
+                                .tooltip("Default: lora_down random, lora_up zero. EVA (Explained Variance "
+                                         "Adaptation): a short pass over your pictures finds the main directions "
+                                         "each layer's input varies in, and lora_down starts as those (lora_up still "
+                                         "zero, so step 0 is the base model); with EVA rho above 1 the rank is also "
+                                         "shared out between the layers by how much each explains. Language-model "
+                                         "evidence only; not yet tested on real diffusion weights.")
+                            w["eva_batches"] = ui.number("EVA batches (most)", value=d.eva_batches, min=2, max=512,
+                                                         precision=0).classes("w-36") \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("The most batches the start pass reads. It stops sooner once every layer's "
+                                         "directions have settled (EVA settle tau). Each is one forward with no "
+                                         "gradient.")
+                            w["eva_rho"] = ui.number("EVA rho (1 = no redistribution)", value=d.eva_rho, min=1, max=8,
+                                                     step=0.5).classes("w-52") \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("A layer may take up to rank x rho directions; the total rank stays the "
+                                         "same, so the layers that explain the most variance get the rank. 1 keeps "
+                                         "every layer at the LoRA rank. A race needs 1.")
+                            w["eva_tau"] = ui.number("EVA settle tau", value=d.eva_tau, min=0.5, max=1, step=0.01) \
+                                .classes("w-36") \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("A layer has settled when its directions from one batch to the next have "
+                                         "a cosine of at least this. Lower settles sooner, on rougher directions.")
+                            w["eva_whiten"] = ui.switch("EVA whiten", value=d.eva_whiten) \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("Divide each direction by the square root of its singular value, so a layer's "
+                                         "directions start at equal scale instead of unit length.")
                         with fields():
                             w["finetune"] = ui.switch("Fine-tune the whole model, then extract a LoRA",
                                                       value=d.finetune).tooltip(

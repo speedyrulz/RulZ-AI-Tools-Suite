@@ -3627,7 +3627,7 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
 ## LoHa and GLoRA (`network_type: loha` / `glora`)
 
 Two more LyCORIS adapters, added as completeness options (new in 4.52.0; the Wizard shows their Rank,
-Alpha and DoRA settings since 4.53.1). **Neither has been tested on real
+Alpha and DoRA settings since 4.54.1). **Neither has been tested on real
 weights**: the CPU tests check the math against ComfyUI's own formulas, and small saved files (both kinds, with and
 without DoRA) load in ComfyUI's own adapter code with the same weight change; nothing has trained on a real model or
 been rendered in ComfyUI yet.
@@ -3711,6 +3711,59 @@ the tests check the forward and the weight change against PEFT's own formula lin
   and OFT 0.708 / 0.262. Drift is (1 - the DINO cosine similarity between base and adapted images for unrelated
   prompts) / 2, so higher means more change to unrelated prompts; DeLoRA's validation score at step 700 was 0.665, so a
   single run is noisy. Nothing here has been run on real weights in RulZ AI Trainer.
+
+## EVA start (`lora_init: eva`, 4.54.0)
+
+A plain LoRA starts with `lora_down` (A) random and `lora_up` (B) zero. EVA (Explained Variance Adaptation,
+arXiv 2410.07170) starts A from the data instead. Before step 1 a short pass over your real training pictures
+forwards a few batches with no gradient and collects the input of every LoRA layer; an incremental PCA finds the
+directions that input varies in most, and each layer's `lora_down` starts as its top directions. `lora_up` is still
+zero, so step 0 is the base model, and the saved file is a normal LoRA that loads anywhere. The base weights are
+never touched (unlike PiSSA, which rewrites them: PRISM-LoRA measured PiSSA diverging on diffusion, FID 450-500,
+while EVA only sets A). The PCA is ported from PEFT's EVA (Apache-2.0).
+
+- **Settings.** `lora_init: default | eva` (LoRA only; refused with every other `network_type` (LoKr, OFT, LoHa,
+  GLoRA, ...), a fine-tune and the Wan 2.2 A14B expert pair; DoRA is fine). Ignored while `lora_init` is `default`: `eva_batches` (32, the most batches read; the
+  pass stops sooner when every layer has settled, and needs at least 2), `eva_rho` (2.0, 1 to 8), `eva_tau` (0.99:
+  a layer has settled when the cosine between its directions and the previous batch's reaches this) and
+  `eva_whiten` (false: divide each direction by the square root of its singular value).
+- **Rank redistribution.** With `eva_rho` above 1 a layer may take up to `round(lora_rank x eva_rho)` directions and
+  the total rank is shared out between the layers by how much variance each direction explains: the total (and so
+  about the number of weights) is the plain run's, but the ranks differ per layer. `alpha` follows each layer's rank
+  (alpha x rank / lora_rank), so every layer's scale alpha / rank is what you set. **Deliberate change from PEFT:**
+  every measured layer keeps at least rank 1 (PEFT can give a layer rank 0). `eva_rho: 1.0` keeps every layer at
+  `lora_rank` and only moves A.
+- **Shared inputs.** q, k and v read one tensor: they share one PCA and get one rank, found by tensor identity
+  (or equal content) in the first forward.
+- **Layers it could not measure** (no forward reached them, or fewer input rows than directions) keep the default
+  start at the base rank and stay out of the rank budget; the log counts and names the first few. More than half
+  unmeasured stops the run with an error. A layer measured but not settled in time starts from what it has, with a
+  warning (PEFT raises).
+- **The pass does not change training.** It has its own batches, noise and random streams (seeded `seed` plus a fixed
+  offset), so the training batches, noise levels and the random stream are the same as in a default run. It runs
+  once, after the adapter, block swap and model split are in place and before the optimizer and any compile. On
+  resume it is skipped (the LoRA's own weights carry on; a resumed EVA run takes the per-layer ranks from its file or
+  state folder, so resume an EVA LoRA with `lora_init: eva`). A default run's LoRA, config and files are byte for
+  byte what they were; an EVA file adds `rulztrainer_lora_init` (JSON: rho, whiten, tau, batches) and the PEFT
+  metadata's per-module `rank_pattern` and `alpha_pattern`. The model card gets one line.
+- **Cost.** At most `eva_batches` forwards with no gradient (the training forward without the backward: seconds to
+  a few minutes), and the pass holds one batch of layer inputs at a time (rows capped at 8192 per layer): the log
+  reports the seconds and the extra peak memory. An out-of-memory stops the run (smaller `batch_size`, a lower
+  resolution or `block_swap` leave room) rather than starting without EVA.
+- **Races.** Put `lora_init`, `eva_batches`, `eva_tau` and `eva_whiten` in a row ("LoRA start" group). One pass
+  serves every EVA row (each layer takes the most directions any row needs), and the rows must use `eva_rho: 1.0`:
+  redistribution gives per-layer ranks, which rows that share one pass cannot have (try it in separate runs). A seed
+  row (`seed`) still gets the same EVA directions: only a plain row's A is random per seed. Non-EVA rows are
+  bit-identical to a run without EVA.
+- **Files with per-layer ranks.** Saving, the LoRA tester and check run, soups, post-hoc EMA, the sampling model,
+  probes and data-parallel replicas all handle them; ComfyUI reads them as written (checked on a mixed-rank file in
+  the comfy, peft, folded, comfy_ab and kohya formats: exactly the trainer's own weight change). Post-hoc EMA without
+  a rank saves every layer at the largest rank among the inputs (a bigger file, nothing lost); give it a rank for a
+  smaller one.
+- **Not yet tested on real weights.** The evidence for EVA is from language models (the paper's main results are
+  language generation and understanding, plus image classification); nobody has published it on a diffusion
+  transformer, and this has been run only on tiny models in the tests. Treat it as an experiment: race it
+  against the default start on your own data.
 
 ## LoRA Isolation (`isolation`)
 
