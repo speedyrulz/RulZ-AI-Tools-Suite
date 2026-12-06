@@ -79,9 +79,10 @@ function openOnKey(onOpen: () => void) {
 /** Shown in place of the version on the search result Enter would act on. */
 function EnterHint({ action }: { action: 'launch' | 'open' }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs leading-4 whitespace-nowrap text-muted">
-      <kbd className="rounded border border-border bg-panel-2 px-1.5 font-sans text-[11px] leading-5 text-faint">Enter</kbd>
-      {action === 'launch' ? 'Launch' : 'Open'}
+    // Too narrow: the word wraps to a second line that is clipped, and the key cap stays whole.
+    <span className="flex h-[22px] min-w-0 flex-wrap content-start gap-x-1.5 overflow-hidden text-xs leading-4 whitespace-nowrap text-muted">
+      <kbd className="shrink-0 rounded border border-border bg-panel-2 px-1.5 font-sans text-[11px] leading-5 text-faint">Enter</kbd>
+      <span className="leading-[22px]">{action === 'launch' ? 'Launch' : 'Open'}</span>
     </span>
   )
 }
@@ -108,7 +109,7 @@ export function AppCard({ view, onOpen, onInstall, showCategory = true, enterHin
       onClick={onOpen}
       onKeyDown={openOnKey(onOpen)}
       className={cn(
-        'card-glow group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-panel transition-[box-shadow,transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-transparent',
+        'card-glow group scroll-my-2 flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-panel transition-[box-shadow,transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-transparent',
         enterHint && 'search-ring'
       )}
     >
@@ -163,7 +164,7 @@ export function AppRow({ view, onOpen, onInstall, showCategory = true, enterHint
       onClick={onOpen}
       onKeyDown={openOnKey(onOpen)}
       className={cn(
-        'group flex cursor-pointer items-center gap-4 rounded-xl border border-border bg-panel px-3.5 py-2.5 transition-colors hover:border-accent/60 hover:bg-panel-2',
+        'group scroll-my-2 flex cursor-pointer items-center gap-4 rounded-xl border border-border bg-panel px-3.5 py-2.5 transition-colors hover:border-accent/60 hover:bg-panel-2',
         enterHint && 'search-ring'
       )}
     >

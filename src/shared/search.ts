@@ -32,18 +32,22 @@ function wordTier(app: CatalogApp, word: string): number | null {
 
 /**
  * How well an app fits a query: lower is better, null when a word matches nowhere. The worst tier among the words
- * counts first, the sum of the tiers breaks ties (so `worst * 1000 + sum`). A blank query gives 0.
+ * counts first, the sum of the tiers breaks ties: `worst * base + sum`, where base is 1000 or, for a query of
+ * hundreds of words, more than the largest possible sum (4 per word), so the sum never reaches the next worst tier.
+ * A blank query gives 0.
  */
 export function searchScore(app: CatalogApp, query: string): number | null {
+  const words = searchWords(query)
+  const base = Math.max(1000, 4 * words.length + 1)
   let worst = 0
   let sum = 0
-  for (const word of searchWords(query)) {
+  for (const word of words) {
     const tier = wordTier(app, word)
     if (tier === null) return null
     worst = Math.max(worst, tier)
     sum += tier
   }
-  return worst * 1000 + sum
+  return worst * base + sum
 }
 
 /** Every word of the search must appear somewhere in the app's name, id, keywords, tagline, highlights, category or description. */

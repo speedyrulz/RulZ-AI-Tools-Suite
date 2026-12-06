@@ -38,7 +38,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   /** Whether the search box has the keyboard focus, and which result Up / Down last moved to (by app id). */
   const [searchFocused, setSearchFocused] = useState(false)
-  const [picked, setPicked] = useState<string | null>(null)
+  const [picked, setPicked] = useState<{ id: string; query: string } | null>(null)
   /** Set while a launch started by Enter has not returned yet, so a second Enter does nothing. */
   const launching = useRef(false)
   const scroller = useRef<HTMLDivElement>(null)
@@ -72,6 +72,8 @@ export function App() {
     (q: string): void => {
       const starting = !queryNow.current.trim() && !!q.trim()
       setQuery(q)
+      // Any change of the text forgets the result Up / Down moved to, also when the same text is typed again later.
+      setPicked(null)
       if (!q.trim()) return
       // A new search looks through every app; a filter picked after that narrows its results and stays.
       if (starting) setHomeFilter('all')
@@ -109,31 +111,32 @@ export function App() {
   const resultsNow = useRef(results)
   resultsNow.current = results
   // The highlight: only while the search box has the focus, there is text, the home page shows and something matched.
+  // A pick only counts for the search text it was made for: new text starts at the top result again.
+  const pickedId = picked && picked.query === query ? picked.id : null
   const highlighted =
-    searchFocused && searching && !selected && results.length ? (results.find((v) => v.app.id === picked) ?? results[0]) : null
+    searchFocused && searching && !selected && results.length ? (results.find((v) => v.app.id === pickedId) ?? results[0]) : null
   const highlightedId = highlighted?.app.id ?? null
   const highlightedJob = useApps((s) => (highlightedId ? s.jobs[highlightedId] : undefined))
   const enterHint = highlighted ? enterAction(highlighted, highlightedJob) : null
-  // A new search text starts at the top result again.
-  useEffect(() => setPicked(null), [query])
 
   const onSearchKey = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (!queryNow.current.trim() || useApps.getState().selectedId) return
     if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return
     const list = resultsNow.current
     if (!list.length) return
-    const at = Math.max(0, list.findIndex((v) => v.app.id === (picked ?? list[0].app.id)))
+    const at = Math.max(0, list.findIndex((v) => v.app.id === (pickedId ?? list[0].app.id)))
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       const next = list[Math.max(0, Math.min(list.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))]
-      setPicked(next.app.id)
+      setPicked({ id: next.app.id, query: queryNow.current })
       scroller.current?.querySelector(`[data-app-id="${CSS.escape(next.app.id)}"]`)?.scrollIntoView({ block: 'nearest' })
     } else if (e.key === 'Enter' && !e.repeat) {
       e.preventDefault()
+      // While a launch started by Enter has not returned, Enter does nothing at all.
+      if (launching.current) return
       const view = list[at]
       const id = view.app.id
       if (enterAction(view, useApps.getState().jobs[id]) === 'open') return open(id)
-      if (launching.current) return
       launching.current = true
       void act(() => invoke('apps:launch', id)).finally(() => {
         launching.current = false
@@ -191,6 +194,7 @@ export function App() {
           back()
         } else if (queryNow.current) {
           setQuery('')
+          setPicked(null)
         } else if (e.target === search.current) {
           search.current?.blur()
         }

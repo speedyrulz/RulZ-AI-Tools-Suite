@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanWindowState, startBounds, trackWindowState, type TrackedWindow } from '../src/main/windowState'
+import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type TrackedWindow } from '../src/main/windowState'
 
 const good = { x: 100, y: 50, width: 1200, height: 800, maximized: false }
 
@@ -228,7 +228,9 @@ describe('trackWindowState', () => {
     win.emit('move') // timer waiting, not yet captured
     win.minimized = true
     win.emit('close', { defaultPrevented: false })
-    expect(save).toHaveBeenCalledTimes(1) // nothing newer was ever captured
+    // The move was captured when it happened (fix 3), so the minimized close saves it.
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith({ ...good, x: 300 })
   })
 
   it('flush saves a waiting change and resolves after the save', async () => {
@@ -250,6 +252,68 @@ describe('trackWindowState', () => {
     expect(save).toHaveBeenCalledTimes(1)
   })
 
+  it('tries a state again after its save failed', async () => {
+    const win = fakeWindow()
+    const save = vi.fn().mockRejectedValueOnce(new Error('locked')).mockResolvedValue(undefined)
+    const t = trackWindowState(win, save)
+    win.emit('resize')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(save).toHaveBeenCalledTimes(1)
+    win.emit('close', { defaultPrevented: false })
+    expect(save).toHaveBeenCalledTimes(2)
+    await expect(t.flush()).resolves.toBeUndefined()
+  })
+
+  it('saves a move that was followed by a minimize before the timer fired', async () => {
+    for (const how of ['close', 'flush'] as const) {
+      const win = fakeWindow()
+      const save = vi.fn(async () => undefined)
+      const t = trackWindowState(win, save)
+      win.bounds.x = 400
+      win.emit('move')
+      win.minimized = true
+      win.bounds = { x: -32000, y: -32000, width: 160, height: 28 }
+      if (how === 'close') win.emit('close', { defaultPrevented: false })
+      else await t.flush()
+      expect(save, how).toHaveBeenCalledTimes(1)
+      expect(save).toHaveBeenCalledWith({ ...good, x: 400 })
+    }
+  })
+
+  it('saves the moved bounds when the timer fires after a minimize', async () => {
+    const win = fakeWindow()
+    const save = vi.fn(async () => undefined)
+    trackWindowState(win, save)
+    win.bounds.x = 400
+    win.emit('move')
+    win.minimized = true
+    await vi.advanceTimersByTimeAsync(600)
+    expect(save).toHaveBeenCalledWith({ ...good, x: 400 })
+  })
+
+  it('writes nothing while the window still matches the initial state', async () => {
+    const win = fakeWindow()
+    const save = vi.fn(async () => undefined)
+    const t = trackWindowState(win, save, 500, good)
+    win.emit('resize')
+    win.emit('move')
+    await vi.advanceTimersByTimeAsync(600)
+    win.emit('close', { defaultPrevented: false })
+    await t.flush()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('saves once when the window differs from the initial state', async () => {
+    const win = fakeWindow()
+    const save = vi.fn(async () => undefined)
+    const t = trackWindowState(win, save, 500, { ...good, x: 0 })
+    win.emit('move')
+    await vi.advanceTimersByTimeAsync(600)
+    win.emit('close', { defaultPrevented: false })
+    await t.flush()
+    expect(save).toHaveBeenCalledTimes(1)
+  })
+
   it('flush resolves even when save rejects, and when nothing is waiting', async () => {
     const win = fakeWindow()
     const save = vi.fn(async () => {
@@ -260,5 +324,66 @@ describe('trackWindowState', () => {
     win.emit('move')
     await expect(t.flush()).resolves.toBeUndefined()
     expect(save).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('quitAfterFlush', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const event = () => ({ preventDefault: vi.fn() })
+  const ticks = async (): Promise<void> => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+
+  it('exits from a new task, never from the promise callbacks of the handler', async () => {
+    const exit = vi.fn()
+    const e = event()
+    quitAfterFlush(async () => undefined, exit)(e)
+    expect(e.preventDefault).toHaveBeenCalledTimes(1)
+    await ticks() // every promise callback has run; the immediate has not
+    expect(exit).not.toHaveBeenCalled()
+    await vi.advanceTimersToNextTimerAsync()
+    expect(exit).toHaveBeenCalledTimes(1)
+  })
+
+  it('exits after the limit when flush never resolves, not before', async () => {
+    const exit = vi.fn()
+    quitAfterFlush(() => new Promise(() => undefined), exit, 2000)(event())
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(exit).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2)
+    expect(exit).toHaveBeenCalledTimes(1)
+  })
+
+  it('exits when flush rejects or throws', async () => {
+    const rejecting = vi.fn()
+    quitAfterFlush(() => Promise.reject(new Error('x')), rejecting)(event())
+    const throwing = vi.fn()
+    quitAfterFlush(() => {
+      throw new Error('x')
+    }, throwing)(event())
+    await vi.advanceTimersByTimeAsync(10)
+    expect(rejecting).toHaveBeenCalledTimes(1)
+    expect(throwing).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds further events during the wait, exits once, and lets a later event through', async () => {
+    const exit = vi.fn()
+    const listener = quitAfterFlush(() => new Promise((r) => setTimeout(r, 100)), exit)
+    const first = event()
+    const second = event()
+    const third = event()
+    listener(first)
+    listener(second)
+    listener(third)
+    for (const e of [first, second, third]) expect(e.preventDefault).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(exit).toHaveBeenCalledTimes(1)
+    const after = event()
+    listener(after)
+    expect(after.preventDefault).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(exit).toHaveBeenCalledTimes(1)
   })
 })

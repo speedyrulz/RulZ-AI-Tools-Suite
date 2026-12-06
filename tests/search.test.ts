@@ -94,6 +94,16 @@ describe('several words', () => {
   })
 })
 
+describe('a query of very many words', () => {
+  it('still ranks by the worst tier first (the sum cannot spill into it)', () => {
+    const a = fake('a', { name: 'RulZ Alphabeta' }) // "pha" and "bet": tier 1 each
+    const b = fake('b', { name: 'RulZ Pha Thing', keywords: ['bet'] }) // "pha" tier 0, "bet" tier 2
+    const query = `${'pha '.repeat(1100)}bet`
+    expect(order([b, a], query)).toEqual(['a', 'b'])
+    expect(searchScore(a, query)!).toBeLessThan(searchScore(b, query)!)
+  })
+})
+
 describe('rankBySearch', () => {
   it('drops what does not match, and a blank query keeps every item in order', () => {
     const list = [fake('b', { name: 'Beta' }), fake('a', { name: 'Alpha' }), fake('c', { name: 'Gamma' })]

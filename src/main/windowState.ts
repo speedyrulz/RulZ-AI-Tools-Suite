@@ -71,6 +71,41 @@ export function startBounds(saved: unknown, workAreas: Rect[]): StartBounds {
   return { x: s.x, y: s.y, width: s.width, height: s.height, maximized: s.maximized }
 }
 
+/**
+ * The will-quit listener: holds the quit once while `flush` runs (at most `limitMs`), then calls `exit`.
+ * A further will-quit during the wait is held too; after it, the event goes through.
+ */
+export function quitAfterFlush(
+  flush: () => Promise<unknown>,
+  exit: () => void,
+  limitMs = 2000
+): (e: { preventDefault(): void }) => void {
+  let state: 'no' | 'waiting' | 'done' = 'no'
+  return (e) => {
+    if (state === 'done') return
+    e.preventDefault()
+    if (state === 'waiting') return
+    state = 'waiting'
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, limitMs)
+    })
+    let flushing: Promise<unknown>
+    try {
+      flushing = Promise.resolve(flush()).catch(() => undefined)
+    } catch {
+      flushing = Promise.resolve()
+    }
+    void Promise.race([flushing, limit]).finally(() => {
+      if (timer) clearTimeout(timer)
+      state = 'done'
+      // Not called from this promise callback: when nothing needs saving the chain runs as microtasks inside
+      // Electron's own emit of will-quit, where a quit is still ignored. A new task runs after that emit returned.
+      setImmediate(exit)
+    })
+  }
+}
+
 /** The few BrowserWindow methods the tracker uses. */
 export interface TrackedWindow {
   on(event: 'resize' | 'move' | 'maximize' | 'unmaximize', listener: () => void): unknown
@@ -93,11 +128,13 @@ function same(a: WindowState | undefined, b: WindowState): boolean {
 export function trackWindowState(
   win: TrackedWindow,
   save: (state: WindowState) => Promise<unknown>,
-  delayMs = 500
+  delayMs = 500,
+  /** The state already stored (settings.json): an unchanged window writes nothing. */
+  initial?: WindowState
 ): { flush(): Promise<void> } {
   let timer: ReturnType<typeof setTimeout> | null = null
   let lastCaptured: WindowState | undefined
-  let lastSaved: WindowState | undefined
+  let lastSaved: WindowState | undefined = initial
   let pending: Promise<void> = Promise.resolve()
 
   const doSave = (state: WindowState): void => {
@@ -111,7 +148,10 @@ export function trackWindowState(
     }
     const done = p.then(
       () => undefined,
-      () => undefined
+      () => {
+        // A failed save is forgotten, so the same state is tried again at the next chance.
+        if (lastSaved === state) lastSaved = undefined
+      }
     )
     pending = pending.then(() => done)
   }
@@ -136,11 +176,24 @@ export function trackWindowState(
     return true
   }
 
+  /** The state to save now: the window's own, else the last one captured (a minimize right after a move). */
+  const current = (): WindowState | undefined => {
+    const s = capture()
+    if (s) return s
+    try {
+      return win.isDestroyed() ? undefined : lastCaptured
+    } catch {
+      return undefined
+    }
+  }
+
   const schedule = (): void => {
+    // Captured at once, saved when the timer fires: a minimize before then must not lose the change.
+    capture()
     clear()
     timer = setTimeout(() => {
       timer = null
-      const s = capture()
+      const s = current()
       if (s) doSave(s)
     }, delayMs)
   }
@@ -151,14 +204,14 @@ export function trackWindowState(
     // Another listener (the quit confirmation) kept the window open: it is not closing.
     if (e.defaultPrevented) return
     clear()
-    const s = capture() ?? (win.isDestroyed() ? undefined : lastCaptured)
+    const s = current()
     if (s) doSave(s)
   })
 
   return {
     async flush(): Promise<void> {
       if (clear()) {
-        const s = capture()
+        const s = current()
         if (s) doSave(s)
       }
       await pending

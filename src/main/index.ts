@@ -10,7 +10,7 @@ import { latestPhoneApp } from './phoneApp'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
-import { startBounds, trackWindowState, type StartBounds } from './windowState'
+import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -247,26 +247,28 @@ async function main(): Promise<void> {
   })
 
   // After the close listener above, so its preventDefault is visible to the tracker's own close listener.
-  const tracker = trackWindowState(mainWindow, (s) => store.updateSettings({ windowState: s }))
+  const tracker = trackWindowState(
+    mainWindow,
+    (s) => store.updateSettings({ windowState: s }),
+    500,
+    cleanWindowState(store.getSettings().windowState)
+  )
   // The one wait at quit: the last window state gets up to 2 seconds to reach the disk, then the quit goes through.
   // It must stay bounded: a process that never exits keeps the single-instance lock.
-  let flushed = false
-  app.on('will-quit', (e) => {
-    if (flushed) return
-    flushed = true
-    e.preventDefault()
-    let timer: NodeJS.Timeout | undefined
-    const limit = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, 2000)
-    })
-    void Promise.race([tracker.flush().catch(() => undefined), limit]).finally(() => {
-      if (timer) clearTimeout(timer)
-      app.quit()
-    })
-  })
+  // A further quit during the wait (the close-on-launch timer, say) is held until it is over. The exit is app.exit(0),
+  // not app.quit(): before-quit is answered and every window closed by now, and app.quit() is ignored while Electron
+  // is still inside its own will-quit emit.
+  app.on(
+    'will-quit',
+    quitAfterFlush(
+      () => tracker.flush(),
+      () => app.exit(0)
+    )
+  )
 
   app.on('second-instance', () => {
-    if (!mainWindow) return
+    // The window is already destroyed during the wait at quit.
+    if (!mainWindow || mainWindow.isDestroyed()) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
   })
