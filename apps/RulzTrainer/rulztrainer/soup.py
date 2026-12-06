@@ -129,10 +129,30 @@ def save(stubs: dict, out, sources: list, report: dict, fmt: str = "comfy") -> P
     ranks = sorted({s.rank for s in stubs.values()})
     meta = {"rulztrainer_soup": " + ".join(f"{Path(p).name} x{w:.3g}" for p, w in zip(sources, report["weights"])),
             "rulztrainer_soup_report": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in report.items()},
-            "ss_network_dim": str(ranks[-1]), "ss_network_alpha": str(ranks[-1])}
+            "ss_network_dim": str(ranks[-1]), "ss_network_alpha": str(ranks[-1]), **_merged_record(sources)}
     out = Path(out)
     save_lora(stubs, out, metadata=meta, dtype=torch.bfloat16, fmt=fmt)
     return out
+
+
+def _merged_record(sources: list) -> dict:
+    """The LoRAs merged into the base model the ingredients were trained on (lora_merge, rulztrainer_merged_loras):
+    carried into the soup when every ingredient records the same merge; ingredients that disagree leave it out, with
+    a warning (the soup was not trained on one base model)."""
+    import json
+
+    from . import lora_merge
+
+    recs = [lora_merge.recorded_in(p) for p in sources]
+    if not any(recs):
+        return {}
+    first = next(r for r in recs if r)
+    if all(r is not None and lora_merge.same(r, first) for r in recs):
+        return {lora_merge.META_KEY: json.dumps(first)}
+    log.warning("Soup: the ingredients were trained on models with different LoRAs merged into them (%s): the soup "
+                "records none", "; ".join(f"{Path(p).name}: {lora_merge.describe(r) if r is not None else 'unreadable'}"
+                                          for p, r in zip(sources, recs)))
+    return {}
 
 
 def describe(report: dict) -> str:

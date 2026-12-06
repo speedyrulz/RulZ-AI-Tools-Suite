@@ -2017,6 +2017,8 @@ def parse_comfy_lora(state: dict[str, torch.Tensor], default_alpha: float | None
             if wa is None or wb is None:
                 return None
             dims.append(wb.shape[0])
+            if wb.dim() > 2:  # a conv factor kept as [r, in, kh, kw] (some tools): the product in that shape
+                return (wa.float() @ wb.float().flatten(1)).reshape(wa.shape[0], *wb.shape[1:])
             return wa.float() @ wb.float()
 
         w1, w2 = factor_of("lokr_w1"), factor_of("lokr_w2")
@@ -2103,6 +2105,85 @@ def _kohya_name_map(model: nn.Module) -> dict[str, str]:
     return out
 
 
+def _kohya_norm_map(model: nn.Module, taken: dict[str, str]) -> dict[str, list[str]]:
+    """{kohya stem without lora_unet_: [module names]} of the model's other modules with a weight (norms: GroupNorm,
+    LayerNorm, RMSNorm-like), which _kohya_name_map leaves out: where a kohya file's norm offsets (w_norm / b_norm,
+    diff / diff_b) land, on the models that map covers (SDXL's unet. facade, kohya_plain_names). taken:
+    _kohya_name_map's result. A stem with more than one name (two norms, or a norm and a layer) is ambiguous: the
+    caller refuses it when a file asks for it."""
+    unet = any(n.startswith("unet.") for n, _ in model.named_modules())
+    if not unet and not getattr(model, "kohya_plain_names", False):
+        return {}
+    wrapped = {n for n, m in model.named_modules() if isinstance(m, LoRALinear)}
+    out: dict[str, list[str]] = {}
+    for name, m in model.named_modules():
+        if (unet and not name.startswith("unet.")) or not name or isinstance(m, (nn.Conv2d, LoRALinear)) \
+                or _is_linear_like(m) or not isinstance(getattr(m, "weight", None), torch.Tensor):
+            continue
+        parts = name.split(".")
+        if any(".".join(parts[:i]) in wrapped for i in range(1, len(parts))):  # a wrapper's own inner layers
+            continue
+        key = name.removeprefix("unet.").replace(".", "_")
+        out.setdefault(key, [taken[key]] if key in taken else []).append(name)
+    return out
+
+
+class LayerResolver:
+    """Where a LoRA file's module names land on a model: attach_extra_lora's rules, shared with lora_merge (the LoRAs
+    merged into the model as it loads). A name is the file's stem without its prefix (_module_name). A kohya name
+    (lora_unet_<path with _>) goes through the model's kohya map first (SDXL's unet. facade, Anima's
+    kohya_plain_names; kohya=True when the file has such keys); a Conv2d is found by that name as it is; anything
+    else by the name, or by `rename` of it (the Arch's lora_module_name: another trainer's names for the model's own)
+    when the model has no module of that name. A norm's weight offset (a `diff` entry) goes to the module of the name
+    (or its rename) when that has a weight and is no Linear; a kohya name goes through the model's kohya norm map
+    first (built when first asked)."""
+
+    def __init__(self, model: nn.Module, rename: Callable[[str], str] | None = None, kohya: bool = False):
+        self.model = model
+        self.names = {n for n, _ in model.named_modules()}
+        self.rename = rename
+        self.kohya = kohya
+        self.kmap = _kohya_name_map(model) if kohya else {}
+        self._norms: dict[str, list[str]] | None = None
+
+    def module(self, name: str) -> nn.Module | None:
+        return self.model.get_submodule(name) if name in self.names else None
+
+    def own_name(self, name: str) -> str:
+        """The name, or the rename of it when the model has no module of that name."""
+        if name not in self.names and self.rename is not None:
+            name = self.rename(name)
+        return name
+
+    def layer(self, name: str) -> tuple[str | None, str]:
+        """(kind, target) of a LoRA / bias entry: kind "conv" (a Conv2d, target its name), "linear" (a Linear-like
+        layer or a LoRALinear, target its name, renamed if need be) or None (no such layer; target the name tried)."""
+        name = self.kmap.get(name, name)  # kohya's lora_unet_<path with _> -> the model's own module name
+        if isinstance(self.module(name), nn.Conv2d):
+            return "conv", name
+        target = self.own_name(name)
+        module = self.module(target)
+        if module is not None and (isinstance(module, LoRALinear) or _is_linear_like(module)):
+            return "linear", target
+        return None, name
+
+    def norm(self, name: str) -> tuple[str, nn.Module | None]:
+        """(target, module) of a norm's weight or bias offset (diff / w_norm, diff_b / b_norm): module None unless the
+        model has a module of that name (or its rename) that is not Linear-like (the caller checks its weight or
+        bias). A kohya name (lora_unet_<path with _>) is the model's norm of that path; one two modules share is an
+        error."""
+        if self.kohya:
+            if self._norms is None:
+                self._norms = _kohya_norm_map(self.model, self.kmap)
+            found = self._norms.get(name)
+            if found and len(found) > 1:
+                raise ValueError(f"Ambiguous kohya module names: {found[0]} and {found[1]}")
+            name = found[0] if found else name
+        name = self.own_name(name)
+        module = self.module(name)
+        return name, (module if module is not None and not _is_linear_like(module) else None)
+
+
 def _add_conv_extra(model: nn.Module, conv: nn.Conv2d, entry: tuple, strength: float) -> bool:
     """Record a sampling-only LoRA entry for a Conv2d (applied by set_extras_enabled as a forward hook); False when
     its shapes do not fit the layer. down [r, in, kh, kw], up [out, r] or [out, r, 1, 1]."""
@@ -2161,25 +2242,12 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
     entries = parse_comfy_lora(state, default_alpha=peft_meta.get("lora_alpha"),
                                alpha_pattern=peft_meta.get("alpha_pattern"))
     biases = parse_bias_diffs(state)
-    names = {n for n, _ in model.named_modules()}
-    kmap = _kohya_name_map(model) if any(k.startswith("lora_unet_") for k in state) else {}
-
-    def resolve(name: str) -> str | None:
-        if name not in names and rename is not None:
-            name = rename(name)
-        if name not in names:
-            return None
-        if isinstance(model.get_submodule(name), LoRALinear):
-            return name
-        return name if _is_linear_like(model.get_submodule(name)) else None
+    res = LayerResolver(model, rename, kohya=any(k.startswith("lora_unet_") for k in state))
 
     matched, missed = set(), []
     for stem in [k[: -len(".diff")] for k in state if k.endswith(".diff")]:  # a norm's weight offset
-        name = _module_name(stem)
-        if name not in names and rename is not None:
-            name = rename(name)
-        module = model.get_submodule(name) if name in names else None
-        weight = getattr(module, "weight", None) if module is not None and not _is_linear_like(module) else None
+        name, module = res.norm(_module_name(stem))
+        weight = getattr(module, "weight", None) if module is not None else None
         delta = state[stem + ".diff"]
         if not isinstance(weight, torch.Tensor) or tuple(weight.shape) != tuple(delta.shape):
             missed.append(name)
@@ -2189,17 +2257,15 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
         matched.add(name)
     for kind, table in (("lora", entries), ("bias", biases)):
         for name, value in table.items():
-            name = kmap.get(name, name)  # kohya's lora_unet_<path with _> -> the model's own module name
-            conv = model.get_submodule(name) if name in names else None
-            if kind == "lora" and isinstance(conv, nn.Conv2d):  # a Conv2d target: applied by a forward hook
-                if _add_conv_extra(model, conv, value, strength):
-                    matched.add(name)
+            found, target = res.layer(name)
+            if found == "conv":  # a Conv2d target: a LoRA entry is applied by a forward hook (a bias offset is not)
+                if kind == "lora" and _add_conv_extra(model, res.module(target), value, strength):
+                    matched.add(target)
                 else:
-                    missed.append(name)
+                    missed.append(target)
                 continue
-            target = resolve(name)
-            if target is None:
-                missed.append(name)
+            if found is None:
+                missed.append(target)
                 continue
             module = model.get_submodule(target)
             if kind == "lora" and value[0] == "lora" and value[1].dim() == 4:  # a 1x1 conv file entry on a Linear

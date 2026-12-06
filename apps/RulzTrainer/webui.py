@@ -856,6 +856,9 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     hf_block = hf_run_block(cfg)
     if hf_block:
         return hf_block
+    merge_block = merge_loras_block(cfg)
+    if merge_block:
+        return merge_block
     missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs() if not sp.path or not Path(sp.path).is_dir()]
     if missing:
         return f"Dataset folder not found: {', '.join(missing)}"
@@ -1022,6 +1025,9 @@ def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
     hf_block = hf_run_block(cfg, "Not queued")
     if hf_block:
         return False, hf_block
+    merge_block = merge_loras_block(cfg, "Not queued")
+    if merge_block:
+        return False, merge_block
 
     if runplan.name_in(cfg.job_name, taken):  # (on Windows `Portrait` and `portrait` are one folder)
         free = runplan.next_free_name(cfg.job_name, taken, cfg.output_dir)
@@ -2430,6 +2436,113 @@ class RaceRows:
             self.on_change()
 
 
+MERGE_EXPERTS = {"both": "Both experts", "high": "High-noise expert", "low": "Low-noise expert"}
+MERGE_LORAS_HINT = ("The LoRAs are added to the model's own weights as it loads, before it is quantized, in list "
+                    "order, each at its strength. On for training, samples and probes. Not in the saved LoRA, whose "
+                    "file names them: load them first at the same strength in ComfyUI. Refused: OFT, BOFT, OFT + "
+                    "LoRA and GLoRA files, Tucker-decomposed LoKr / LoHa / LoCon files, and a LoRA that fits no "
+                    "layer of the model; text-encoder parts are not merged. Untested on real weights.")
+
+
+def merge_loras_clean(rows, family: str | None = None, keep_empty: bool = False) -> list[dict]:
+    """The rows of the "Merge LoRAs into the model" list as TrainConfig.merge_loras holds them: {"path", "strength",
+    "expert"}. An empty path is left out (keep_empty: kept, for the editor), a missing strength is 1.0, and
+    `expert` is "both" unless the family is a Wan 2.2 A14B one (family None: left as it is)."""
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        path = str(r.get("path") or "").strip()
+        if not path and not keep_empty:
+            continue
+        try:
+            strength = float(r.get("strength")) if r.get("strength") is not None else 1.0
+        except (TypeError, ValueError):
+            strength = 1.0
+        expert = r.get("expert") if r.get("expert") in MERGE_EXPERTS else "both"
+        if family is not None and not is_wan22_14b_arch(family):
+            expert = "both"
+        out.append({"path": path, "strength": strength, "expert": expert})
+    return out
+
+
+class MergeLoraRows:
+    """The "Merge LoRAs into the model" list: a row per LoRA file with its strength (and, for Wan 2.2 A14B, which
+    expert it goes to), move up / down and remove buttons. .value is the merge_loras list, so the Form reads and
+    fills it like any other widget."""
+
+    def __init__(self, on_change=None):
+        self.rows: list[dict] = []  # {"el", "path", "strength", "expert"}: the row's element and its inputs
+        self.on_change = on_change
+        self.a14b = False  # the expert choice is shown for the two-expert families only
+        self.box = ui.column().classes("w-full gap-1")
+
+    @property
+    def value(self) -> list[dict]:
+        out = merge_loras_clean([{"path": r["path"].value, "strength": r["strength"].value,
+                                  "expert": r["expert"].value} for r in self.rows], keep_empty=True)
+        if not self.a14b:
+            for row in out:
+                row["expert"] = "both"
+        return out
+
+    @value.setter
+    def value(self, rows) -> None:
+        for r in self.rows:
+            r["el"].delete()
+        self.rows = []
+        for r in merge_loras_clean(rows, keep_empty=True):
+            self.add(r["path"], r["strength"], r["expert"], notify=False)
+        self.changed()
+
+    def add(self, path: str = "", strength: float = 1.0, expert: str = "both", notify: bool = True) -> None:
+        with self.box:
+            with ui.row().classes("w-full items-center gap-2 no-wrap") as row:
+                inp = path_field("LoRA file", "file", path, "w-[30rem]")
+                num = ui.number("Strength", value=strength, step=0.05, min=-10, max=10).classes("w-32")
+                sel = ui.select(MERGE_EXPERTS, value=expert, label="Expert").classes("w-44")
+                sel.visible = self.a14b
+                sel.tooltip("Wan 2.2 A14B has two experts: merge this LoRA into the high-noise one, the low-noise "
+                            "one, or both.")
+                ui.button(icon="arrow_upward", on_click=lambda _, r=row: self.move(r, -1)).props("flat round dense") \
+                    .tooltip("Merge it earlier")
+                ui.button(icon="arrow_downward", on_click=lambda _, r=row: self.move(r, 1)).props("flat round dense") \
+                    .tooltip("Merge it later")
+                ui.button(icon="close", on_click=lambda _, r=row: self.remove(r)).props("flat round dense") \
+                    .tooltip("Remove this LoRA")
+        self.rows.append({"el": row, "path": inp, "strength": num, "expert": sel})
+        if notify:
+            self.changed()
+
+    def remove(self, row) -> None:
+        for r in list(self.rows):
+            if r["el"] is row:
+                r["el"].delete()
+                self.rows.remove(r)
+        self.changed()
+
+    def move(self, row, step: int) -> None:
+        values = self.value
+        i = next((n for n, r in enumerate(self.rows) if r["el"] is row), None)
+        if i is None or not 0 <= i + step < len(values):
+            return
+        values[i], values[i + step] = values[i + step], values[i]
+        self.value = values
+
+    def set_family(self, family: str | None = None) -> None:
+        """Show the expert choice for the Wan 2.2 A14B families; any other family goes back to "both" (the config
+        check refuses an expert there). The list itself stays."""
+        self.a14b = bool(family) and is_wan22_14b_arch(family)
+        for r in self.rows:
+            r["expert"].visible = self.a14b
+            if not self.a14b:
+                r["expert"].value = "both"
+
+    def changed(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+
 class _NoBox:
     """Stands in for a row field a picker row does not have: an empty value."""
     value = ""
@@ -3433,6 +3546,8 @@ class Form:
             race_drop_drift=float(v("race_drop_drift") or 0),
             race_drop_drift_probes=int(v("race_drop_drift_probes") or 2),
             race_configs=self.w["race_configs"].value,
+            **({"merge_loras": merge_loras_clean(self.w["merge_loras"].value, family=self.effective_family())}
+               if "merge_loras" in self.w else {}),
             soup_files=([p.strip() for p in (v("soup_files") or "").splitlines() if p.strip()]
                         if soup_on else []),
             soup_rank=num("soup_rank", int), soup_strengths=s("soup_strengths") or "1.0",
@@ -6889,7 +7004,8 @@ def hf_save_password(name: str, text: str) -> str:
 HF_RUN_PATH_KEYS = ("output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
                     "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
                     "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
-                    "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs")
+                    "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs",
+                    "merge_loras")
 
 
 def _hf_path_values(value) -> list[str]:
@@ -7032,6 +7148,28 @@ def hf_run_block(cfg, verb: str = "Not started") -> str | None:
         return fetching
     gone = hf_missing_sources(hf_run_dataset_paths(cfg))
     return hf_missing_message(gone.values(), verb) if gone else None
+
+
+def merge_loras_issues(cfg) -> list[tuple[str, str]]:
+    """The checks of the LoRAs a run merges into the model (rulztrainer.lora_merge.preflight): [(error | warning,
+    text)]. The files are on this PC even when the run is sent to vast.ai, so they are always read here. Nothing for a
+    run with no merge list."""
+    if not getattr(cfg, "merge_loras", None):
+        return []
+    from rulztrainer import lora_merge
+
+    try:
+        return [(level, text) for level, text in lora_merge.preflight(cfg, check_files=True)]
+    except ValueError as e:  # a malformed row
+        return [("error", str(e))]
+
+
+def merge_loras_block(cfg, verb: str = "Not started") -> str | None:
+    """Why a run may not start (or be queued) because of the LoRAs it merges into the model, or None."""
+    for level, text in merge_loras_issues(cfg):
+        if level == "error":
+            return f"{verb}: {text}"
+    return None
 
 
 def upload_target(dest, name: str) -> Path | None:
@@ -11032,6 +11170,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                            ("text_encoder_file", "Text encoder"), ("vae_file", "VAE")):
             if getattr(cfg, key) and not Path(getattr(cfg, key)).is_file():
                 out.append(("error", f"{label} file not found: {getattr(cfg, key)}"))
+    out += [("error" if level == "error" else "warning", text) for level, text in merge_loras_issues(cfg)]
     for lost in cfg.missing_turbo_lora_files():  # (a Send to vast.ai uploads these from this PC too)
         out.append(("error", f"Turbo LoRA file not found ({lost}). Pick the file again, or set Turbo LoRA to auto or "
                              "none."))
@@ -21593,6 +21732,13 @@ def build_page(local: bool = True):
                                                                        value=d.training_adapter_strength, step=0.05) \
                                 .classes("w-40").bind_visibility_from(w["adapter_mode"], "value",
                                                                       lambda x: x != "none")
+                        subhead("Merge LoRAs into the model")
+                        hint(MERGE_LORAS_HINT)
+                        w["merge_loras"] = MergeLoraRows()
+                        w["merge_loras"].value = d.merge_loras
+                        w["merge_loras"].set_family(f.current_family())
+                        f.family_callbacks.append(w["merge_loras"].set_family)
+                        ui.button("Add a LoRA", icon="add", on_click=lambda: w["merge_loras"].add()).props("outline")
                         subhead("Target layers")
                         with ui.row().classes("w-full items-center gap-1"):
                             for t in TARGETS:
