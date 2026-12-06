@@ -480,8 +480,8 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
                                     include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                     names=arch.lora_module_names(model, lora_targets, blocks,
                                                                  cfg.train_text_embedder),
-                                    kind=cfg.network_type, factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                    constraint=cfg.oft_constraint, dora=cfg.dora)
+                                    kind=lora_mod.plain_kind(cfg.network_type), factor=cfg.lokr_factor,
+                                    block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
     if lora_mod.load_lora_weights(injected, lora_path) == 0:
         raise ValueError(f"{lora_path}: none of its layers fit the model")
     model.eval()
