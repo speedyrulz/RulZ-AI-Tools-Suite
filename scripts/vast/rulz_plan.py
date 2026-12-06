@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
              "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
              "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
-             "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs"}
+             "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs", "merge_loras"}
 NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora"}
 _MODELS = PATH_KEYS - {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "face_refs", "body_refs"}
 _REPO_KEYS = {"model_path", "sample_model_path", "sam3_model"}
@@ -111,6 +111,8 @@ def _hf_sources(datasets_root):
 
 def _standard(config, key, path):
     """Ask the trainer's own download planner, with this setting reset to its default."""
+    if key == "merge_loras":  # the user's own files: never a standard download
+        return None
     try:
         from rulztrainer.config import TrainConfig
         from rulztrainer.comfy_files import planned_downloads
@@ -190,6 +192,11 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             value = row[key]
             for index, val in enumerate(value if isinstance(value, list) else [value]):
                 loc = prefix + (key,) + ((index,) if isinstance(value, list) else ())
+                if key == "merge_loras":  # a list of {"path", "strength", "expert"}: the path is the file
+                    if not isinstance(val, dict):
+                        continue
+                    loc += ("path",)
+                    val = val.get("path")
                 if not val or val in ("auto", "none"):
                     continue
                 p = location(val)
@@ -200,7 +207,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
                         continue
                     if key in _REPO_KEYS and not _absolute(val) and _repo(val):
                         continue
-                    blocker(key, val, "missing file or folder")
+                    blocker(key, val, "missing merge LoRA file" if key == "merge_loras" else "missing file or folder")
                     continue
                 (references if key in _REFS else model_requests).append((p, loc, key, effective))
         for key, new in (("output_dir", "output"), ("models_dir", "models")):

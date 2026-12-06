@@ -34,7 +34,7 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -69,6 +69,58 @@ SCALE_KEYS = (("face_model", "buffalo_l"), ("body_score", "appearance"), ("face_
 
 class SpecError(ValueError):
     """A spec the run refuses; the message is the reason that goes into status.json (it names the file or field)."""
+
+
+MERGED_KEY = "rulztrainer_merged_loras"  # lora_merge.META_KEY (not imported here: it brings torch in)
+
+
+def merge_rows(cfg: dict, what: str) -> list[tuple[str, str, float, str]]:
+    """(path, file name, strength, expert) of a run config's merge_loras rows (the LoRAs merged into its base model
+    as it loads; lora_merge.rows reads them the same way), rows without a path left out."""
+    raw = cfg.get("merge_loras") or []
+    if not isinstance(raw, list):
+        raise SpecError(f"{what}: merge_loras is not a list of {{path, strength, expert}} rows")
+    out = []
+    for r in raw:
+        if not isinstance(r, dict):
+            raise SpecError(f"{what}: a merge_loras row is not a {{path, strength, expert}} mapping: {r!r}")
+        path = str(r.get("path") or "").strip()
+        if not path:
+            continue
+        try:
+            strength = 1.0 if r.get("strength") in (None, "") else float(r["strength"])
+        except (TypeError, ValueError):
+            raise SpecError(f"{what}: merge_loras strength {r.get('strength')!r} is not a number") from None
+        out.append((path, re.split(r"[\\/]", path)[-1], strength, str(r.get("expert") or "both").strip().lower()))
+    return out
+
+
+def merge_text(sig) -> str:
+    """[(name, strength, expert)] as "a.safetensors x0.8, b.safetensors x1 (high)", or "none"."""
+    return ", ".join(f"{n} x{s:g}" + (f" ({e})" if e != "both" else "") for n, s, e in sig) or "none"
+
+
+def recorded_merges(path: Path) -> list[tuple[str, float, str]] | None:
+    """[(name, strength, expert)] of the LoRAs a saved file says were merged into its base model (its
+    rulztrainer_merged_loras), [] when it names none, None when its header cannot be read."""
+    from safetensors import safe_open
+
+    try:
+        with safe_open(str(path), framework="pt") as f:
+            raw = (f.metadata() or {}).get(MERGED_KEY)
+        data = json.loads(raw) if raw else []
+    except Exception:  # noqa: BLE001 - not readable here: the run reports it when it loads
+        return None
+    if not isinstance(data, list):
+        return None
+    out = []
+    for e in data:
+        if isinstance(e, dict):
+            try:
+                out.append((str(e.get("name") or "?"), float(e.get("strength", 1.0)), str(e.get("expert") or "both")))
+            except (TypeError, ValueError):
+                return None
+    return out
 
 
 # ---------------------------------------------------------------- small helpers
@@ -243,6 +295,7 @@ class Plan:
     devices: list[str]
     from_id: str
     total: int
+    notes: list = field(default_factory=list)  # warnings the test runs with (a file trained on other merged LoRAs)
 
     @property
     def contestants(self) -> list[dict]:
@@ -387,6 +440,24 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
                             "render single pictures only (set probe_frames to 1 in a copy of the config)")
     _same([(f["id"], f["cfg"]) for f in files], BASE_KEYS, "contestants have different base models")
     _same([(f["id"], f["cfg"]) for f in files], LAYOUT_KEYS, "contestants have different LoRA layouts")
+    # the LoRAs merged into the base model as it loads (merge_loras): one model renders every contestant, so they agree
+    # (by file name, strength and expert), and the files are on this machine (the renderer merges them as it loads)
+    merges = [(f["id"], [(n, s, e) for _, n, s, e in merge_rows(f["cfg"], f["config"])]) for f in files]
+    for cid, sig in merges[1:]:
+        if sig != merges[0][1]:
+            raise SpecError(f"contestants have different LoRAs merged into the base model (merge_loras): "
+                            f"{merges[0][0]} {merge_text(merges[0][1])} against {cid} {merge_text(sig)}")
+    for path, name, _, _ in merge_rows(files[0]["cfg"], files[0]["config"]):
+        if not Path(path).expanduser().is_file():
+            raise SpecError(f"{files[0]['config']}: merge_loras merges {name} into the base model, and the file is not "
+                            f"on this machine ({path}): put it there under that path, or test where the run trained")
+    notes = []
+    for f in files:  # a file trained on another merge than the one this test renders on
+        rec = recorded_merges(f["lora_path"])
+        if rec is not None and rec != merges[0][1]:
+            notes.append(f"{f['id']}: {Path(str(f['lora'])).name} was trained with {merge_text(rec)} merged into the "
+                         f"base model; this test renders on {merge_text(merges[0][1])}, so its pictures are not what it "
+                         "was trained to give")
 
     if len(devices) >= 2:  # renderpool's workers take a state, not a multiplier: strength is baked into LoRA / LoKr
         for f in files:
@@ -438,7 +509,8 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
     if from_id not in by_id:
         raise SpecError(f"scoring.from_contestant: {from_id!r} is not a file contestant")
     return Plan(spec=spec, base=base, files=files, soups=soups, prompts=list(prompts), kinds=list(kinds),
-                seeds=list(seeds), strengths=strengths, devices=list(devices), from_id=from_id, total=total)
+                seeds=list(seeds), strengths=strengths, devices=list(devices), from_id=from_id, total=total,
+                notes=notes)
 
 
 def render_settings(plan: Plan) -> dict:
@@ -1119,6 +1191,10 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
 
     if len(plan.devices) > 1:
         pool_layer_check(plan, paths)
+    for note in plan.notes:  # (merge_loras: a file trained on other merged LoRAs than this test renders on)
+        log.warning("%s", note)
+    if plan.notes:
+        status.update(notes=list(plan.notes))
     cfg = dict(plan.files[0]["cfg"])
     settings = render_settings(plan)
     if (plan.spec.get("render") or {}).get("negative") is not None:

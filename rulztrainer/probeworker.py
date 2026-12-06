@@ -411,6 +411,7 @@ class Renderer:
                  analysis: dict | None = None):
         from . import attention, int8_attention
         from . import lora as lora_mod
+        from . import lora_merge
         from . import quant as Q
         from .archs import detect_arch
         from .config import TrainConfig
@@ -438,11 +439,13 @@ class Renderer:
         self.maps = None
         t0 = time.time()
         if probes:
-            if cfg.sample_model_path:
-                m = tr.arch.load_any_transformer(cfg.sample_model_path, device, cfg.sample_model_quant,
-                                                 cfg.models_dir)
+            if cfg.sample_model_path:  # (merge_loras merged into it too, as into the trainer's sampling model)
+                m = lora_merge.load_sample(tr.arch, cfg, cfg.sample_model_path, device, cfg.sample_model_quant,
+                                           cfg.models_dir)
+                lora_merge.require_merged(m, cfg, "the probe worker's sampling model")
             else:
                 m = tr.arch.get_transformer(cfg, mdir, device=device)
+                lora_merge.require_merged(m, cfg, "the probe worker's model")
                 Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
                 Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
             blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(m.layers))
@@ -480,6 +483,7 @@ class Renderer:
         from safetensors.torch import load_file
 
         from . import lora as lora_mod
+        from . import lora_merge
         from . import quant as Q
         from . import trainmaps
 
@@ -488,6 +492,7 @@ class Renderer:
             m, inj = self.slot.model, self.injected
         else:
             m = tr.arch.get_transformer(cfg, self.mdir, device=self.device)
+            lora_merge.require_merged(m, cfg, "the probe worker's analysis model")
             Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
             Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
             blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(m.layers))
