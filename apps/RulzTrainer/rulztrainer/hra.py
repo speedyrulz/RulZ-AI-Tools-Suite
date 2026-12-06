@@ -26,10 +26,24 @@ V = Q R, down = Q^T [r, in], up = -W Q (R T R^T) [out, r].
 """
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import torch
+from safetensors.torch import load_file
 from torch import nn
+
+from .atomic import save_safetensors
+
+KIND = "hra"
+NATIVE_FILE = "adapter_native.safetensors"  # a state folder's own HRA vectors (DeLoRA's native file has the same name)
+TRAINED_AS_KEY = "rulztrainer_trained_as"
+
+
+def trained_as(rank: int) -> dict:
+    """What an HRA file records it was trained as (rulztrainer_trained_as)."""
+    return {"kind": KIND, "rank": int(rank)}
 
 
 def _wide(dtype: torch.dtype) -> torch.dtype:
@@ -102,3 +116,50 @@ def lora_factors(w: torch.Tensor, u: torch.Tensor) -> tuple[torch.Tensor, torch.
     down = q.T.contiguous()
     up = -(w.to(q.dtype) @ q) @ (r @ t @ r.T)
     return down, up.contiguous()
+
+
+# ---------------------------------------------------------------- the native file of a training state
+
+
+def save_native(injected: dict, path) -> int:
+    """The Householder vectors of every trainable HRA wrapper in `injected` as <module>.hra_u (fp32), for a state
+    folder (the shareable file holds only the change, which cannot resume a run). Returns the modules written (0:
+    nothing written, no HRA layer)."""
+    tensors, rank = {}, 0
+    for name, m in injected.items():
+        if getattr(m, "kind", None) != KIND or not getattr(m, "trainable", True):
+            continue
+        tensors[f"{name}.hra_u"] = m.hra_u.detach().to("cpu", torch.float32).contiguous()
+        rank = max(rank, int(m.rank))
+    if not tensors:
+        return 0
+    save_safetensors(tensors, path, metadata={TRAINED_AS_KEY: json.dumps(trained_as(rank))})
+    return len(tensors)
+
+
+def load_native(injected: dict, path) -> int:
+    """Continue exactly: the saved vectors into the HRA wrappers; raises when the file is missing, a layer is not HRA,
+    or a vector is absent or of another shape (never a silent partial load). Returns the modules loaded."""
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"{path.parent.name} has no {NATIVE_FILE}: an HRA run resumes from the state folder's native "
+                         "file (its lora.safetensors holds only the converted change). It was not saved by an HRA run, "
+                         "or the file was left out when the folder was copied")
+    state = load_file(str(path))
+    loaded = 0
+    for name, m in injected.items():
+        if not getattr(m, "trainable", True):
+            continue  # save_native leaves these out
+        if m.kind != KIND:
+            raise ValueError(f"{name} is not an HRA layer (network_type {m.kind})")
+        t = state.get(f"{name}.hra_u")
+        if t is None:
+            raise ValueError(f"{NATIVE_FILE} has no {name}.hra_u: same rank, targets and blocks "
+                             "(lora_rank / lora_targets / lora_blocks)?")
+        if tuple(t.shape) != tuple(m.hra_u.shape):
+            raise ValueError(f"{name}.hra_u: the file has {tuple(t.shape)}, this run {tuple(m.hra_u.shape)} (lora_rank "
+                             "differs?)")
+        with torch.no_grad():
+            m.hra_u.copy_(t.to(m.hra_u.device, m.hra_u.dtype))
+        loaded += 1
+    return loaded

@@ -254,6 +254,8 @@ def _network(c: dict) -> str:
         return f"HRA, {c.get('lora_rank')} reflections (saved as a plain LoRA of rank {c.get('lora_rank')})"
     if kind == "lokr":
         return f"LoKr, factor {c.get('lokr_factor')}"
+    if kind == "delora":
+        return f"DeLoRA, rank {c.get('lora_rank')} (lambda {_value(c.get('delora_lambda', 15.0))}; saved as a plain LoRA)"
     from .config import alpha_equivalent_text
 
     equal = alpha_equivalent_text(c)

@@ -204,7 +204,7 @@ def test_the_file_loads_into_a_plain_lora_and_gives_the_same_layer(tmp_path):
     x = torch.randn(4, 32)
     with torch.no_grad():
         assert torch.allclose(plain(x), m(x), atol=1e-4)
-    assert L.file_network_type("hra") == "lora" and L.file_network_type("oft") == "oft"
+    assert L.plain_kind("hra") == "lora" and L.plain_kind("oft") == "oft"
 
 
 def test_export_on_an_int8_base_uses_the_dequantized_weight(tmp_path):
@@ -224,8 +224,8 @@ def test_a_stub_without_its_frozen_layer_is_an_error():
                            adapter_params=lambda: {"hra_u": torch.randn(16, 4)})
     with pytest.raises(ValueError, match="frozen layer"):
         L.export_state_dict({"a": stub}, torch.float32)
-    base = nn.Linear(16, 8)
-    sd = L.export_state_dict({"a": stub}, torch.float32, bases={"a": base})
+    stub.base = nn.Linear(16, 8)  # (a race view carries its frozen layer the same way)
+    sd = L.export_state_dict({"a": stub}, torch.float32)
     assert sd["diffusion_model.a.lora_down.weight"].shape == (4, 16)
 
 
@@ -258,7 +258,8 @@ def test_existing_kinds_export_byte_for_byte_as_before(tmp_path):
                 for p in m.adapter_params().values():
                     p.add_(torch.randn(p.shape, generator=g) * 0.1)
             mods[f"blocks.{i}.lin"] = m
-        assert L.plain_view(mods) is mods  # no converted module: the very same dict
+        view = L.plain_view(mods)  # no converted module: the very same modules
+        assert view.keys() == mods.keys() and all(view[k] is mods[k] for k in mods)
         for fmt in L.LORA_FORMATS:
             key = f"{kind}{'+dora' if dora else ''}/{fmt}"
             try:
@@ -286,26 +287,45 @@ def test_existing_kinds_export_byte_for_byte_as_before(tmp_path):
 
 def test_the_native_state_round_trips_exactly(tmp_path):
     a = {"x": _layer(seed=1), "y": _layer(seed=2)}
-    path = tmp_path / L.NATIVE_STATE_FILE
-    assert L.save_native_state(a, path)
+    path = tmp_path / hra.NATIVE_FILE
+    assert hra.save_native(a, path) == 2
     with safe_open(str(path), "pt") as f:
         assert set(f.keys()) == {"x.hra_u", "y.hra_u"}
         assert json.loads(f.metadata()["rulztrainer_trained_as"]) == {"kind": "hra", "rank": 8}
     b = {"x": _layer(seed=5), "y": _layer(seed=6)}
-    assert L.load_native_state(b, path) == 2
+    assert hra.load_native(b, path) == 2
     assert all(torch.equal(a[k].hra_u, b[k].hra_u) for k in a)
-    assert not L.save_native_state({"p": L.LoRALinear(nn.Linear(8, 8), 2, 2.0)}, tmp_path / "none.safetensors")
+    none = tmp_path / "none.safetensors"
+    assert hra.save_native({"p": L.LoRALinear(nn.Linear(8, 8), 2, 2.0)}, none) == 0 and not none.exists()
     wrong = {"x": _layer(rank=4), "y": _layer(rank=4)}
-    with pytest.raises(ValueError, match="another rank"):
-        L.load_native_state(wrong, path)
+    with pytest.raises(ValueError, match="lora_rank differs"):
+        hra.load_native(wrong, path)
     with pytest.raises(ValueError, match="has no z.hra_u"):
-        L.load_native_state({"z": _layer()}, path)
+        hra.load_native({"z": _layer()}, path)
+    with pytest.raises(ValueError, match="not an HRA layer"):
+        hra.load_native({"x": L.LoRALinear(nn.Linear(16, 32), 8, 8.0)}, path)
+
+
+def test_delora_and_hra_native_writers_leave_each_other_alone(tmp_path):
+    """Both write adapter_native.safetensors into a state folder (the trainer calls both): each must write nothing for
+    the other kind, or one would overwrite the other's file."""
+    from rulztrainer import delora as delora_mod
+
+    h = {"x": _layer(seed=1)}
+    d = {"x": L.LoRALinear(nn.Linear(16, 32), 8, 8.0, kind="delora")}
+    other = tmp_path / "other.safetensors"
+    assert delora_mod.save_native(h, other) == 0 and not other.exists()
+    assert hra.save_native(d, other) == 0 and not other.exists()
+    path = tmp_path / hra.NATIVE_FILE
+    assert hra.save_native(h, path) == 1
+    delora_mod.save_native(h, path)  # (what save_state does next for a DeLoRA run: nothing here)
+    assert set(load_file(str(path))) == {"x.hra_u"}
 
 
 def test_a_lora_file_cannot_resume_an_hra_run(tmp_path):
     m = _layer()
     L.save_lora({"lin": m}, tmp_path / "f.safetensors", dtype="fp32")
-    with pytest.raises(ValueError, match="cannot continue from a LoRA file"):
+    with pytest.raises(ValueError, match="plain LoRA of their change"):
         L.load_lora_weights({"lin": m}, tmp_path / "f.safetensors")
 
 
@@ -317,7 +337,7 @@ def test_load_state_wants_the_native_file(tmp_path):
     state.mkdir()
     L.save_lora({"lin": m}, state / "lora.safetensors", dtype="fp32")
     fake = SimpleNamespace(arch=None, cfg=None)
-    with pytest.raises(ValueError, match="no adapter_native.safetensors; HRA cannot continue from its plain-LoRA file"):
+    with pytest.raises(ValueError, match="has no adapter_native.safetensors: an HRA run resumes from the state folder"):
         Trainer.load_state(fake, state, {"lin": m}, None, None, None, None)
 
 
@@ -332,7 +352,7 @@ def test_check_state_paths_requires_the_native_file(tmp_path):
     cfg = SimpleNamespace(job_dir=lambda: job, resume_state=str(state), network_type="hra")
     with pytest.raises(ValueError, match="adapter_native.safetensors"):
         check_state_paths(cfg)
-    (state / L.NATIVE_STATE_FILE).write_bytes(b"x")
+    (state / hra.NATIVE_FILE).write_bytes(b"x")
     check_state_paths(cfg)
     check_state_paths(SimpleNamespace(job_dir=lambda: job, resume_state=str(state), network_type="lora"))
 
@@ -547,7 +567,7 @@ def test_a_resumed_hra_run_continues_exactly_like_an_uninterrupted_one(tmp_path)
         tr.ema.update(images=4)
     gen, rng = torch.Generator().manual_seed(0), random.Random(0)
     state = tr.save_state(2, inj, opt, sched, gen, rng)
-    assert (state / L.NATIVE_STATE_FILE).is_file()
+    assert (state / hra.NATIVE_FILE).is_file()
     _hra_step(inj, opt, xs[2])  # the uninterrupted run's third step
 
     # a fresh run on the same frozen layer, other starting vectors: load_state brings back the vectors exactly
@@ -555,7 +575,7 @@ def test_a_resumed_hra_run_continues_exactly_like_an_uninterrupted_one(tmp_path)
     tr2 = _hra_trainer(tmp_path, inj2)
     opt2 = build_optimizer(tr2.cfg, list(L.lora_parameters(inj2)))
     tr2.load_state(state, inj2, opt2, build_scheduler(tr2.cfg, opt2), gen, rng)
-    saved_u = load_file(str(state / L.NATIVE_STATE_FILE))["lin.hra_u"]
+    saved_u = load_file(str(state / hra.NATIVE_FILE))["lin.hra_u"]
     assert torch.equal(inj2["lin"].hra_u.detach(), saved_u)
     _hra_step(inj2, opt2, xs[2])
     assert torch.equal(inj2["lin"].hra_u.detach(), inj["lin"].hra_u.detach())  # same next step, bit for bit

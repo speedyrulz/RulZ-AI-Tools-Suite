@@ -183,15 +183,11 @@ def read_config(path: Path) -> dict:
 
 def _cfg_get(cfg: dict, key: str):
     """A config's value, the TrainConfig default when the file does not have it (imported only then). The network
-    type is the one the run's saved FILE has: HRA's file is a plain LoRA (lora.file_network_type)."""
+    type is the kind the run's file is read as: a converted run's (DeLoRA, HRA) file is a plain LoRA (lora.plain_kind)."""
     if key == "network_type":
-        from .lora import file_network_type
+        from .lora import plain_kind
 
-        return file_network_type(str(_cfg_get_raw(cfg, key)))
-    return _cfg_get_raw(cfg, key)
-
-
-def _cfg_get_raw(cfg: dict, key: str):
+        return plain_kind(str(cfg["network_type"]) if cfg.get("network_type") is not None else "lora")
     if key in cfg and cfg[key] is not None:
         return cfg[key]
     try:
@@ -758,8 +754,11 @@ def trainer_cfg_dict(cfg: dict) -> dict:
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
     out = {k: v for k, v in cfg.items() if k in known}
-    if out.get("network_type") == "hra":  # the saved file is a plain LoRA of the same rank: the Renderer's slots are LoRA
+    from .lora import CONVERTED_KINDS
+
+    if out.get("network_type") in CONVERTED_KINDS:  # its file is a plain LoRA: the Renderer builds plain layers to read it
         out["network_type"] = "lora"
+        out["lora_alpha"] = float(out.get("lora_rank") or TrainConfig.lora_rank)
     return out
 
 
