@@ -39,6 +39,9 @@ merged weight R^T W per block; the bias is not rotated. oft_constraint > 0 (COFT
 is saved as the .alpha key, which ComfyUI reads as that cap. Blocks start at zero (R = I). Applied to the frozen
 layer's output, so it works on quantized weights as they are.
 
+PSOFT (network_type "psoft", psoft.py): an r x r orthogonal transform inside each layer's top-r singular directions, saved
+as a plain LoRA of rank r (a CONVERTED_KIND: rulztrainer_network "lora", rulztrainer_trained_as says what trained it).
+
 DoRA (dora: true, on LoRA or LoKr; weight-decomposed): the merged weight is W' = V * diag(m / ||V||_col) with
 V = W + delta and the norm per input column, i.e. the layer sees its input scaled by g = m / ||V||_col. ComfyUI's
 weight_decompose normalizes by the merged weight only on this input axis (on the output axis it divides by the
@@ -60,6 +63,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import nn
 
+from . import psoft as _psoft
 from .atomic import save_safetensors
 
 log = logging.getLogger("rulztrainer")
@@ -71,7 +75,7 @@ FOLDED_ALPHA_KEY = "rulztrainer_lora_alpha"  # folded files: {module: alpha} the
 # the metadata save_lora writes from the tensors it saves (kind, alpha, layout): a caller's copy of another file's
 # description (post-hoc EMA keeps the newest checkpoint's) never carries these over
 FORMAT_META_KEYS = ("rulztrainer_network", "ss_network_module", "ss_network_args", "rulztrainer_dora",
-                    "lora_adapter_metadata", FOLDED_ALPHA_KEY, "rulztrainer_alpha")
+                    "lora_adapter_metadata", FOLDED_ALPHA_KEY, "rulztrainer_alpha", "rulztrainer_trained_as")
 # peft 0.21 LoraConfig fields: diffusers rebuilds the adapter config from the file metadata with LoraConfig(**these)
 PEFT_CONFIG_TEMPLATE = {
     "alora_invocation_tokens": None,
@@ -119,8 +123,17 @@ PEFT_CONFIG_TEMPLATE = {
 SAVE_DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
 
 
-KINDS = ("lora", "lokr", "oft")
-PARTS = {"lora": ("lora_down", "lora_up"), "lokr": ("lokr_w1", "lokr_w2"), "oft": ("oft_blocks",)}
+KINDS = ("lora", "lokr", "oft", "psoft")
+PARTS = {"lora": ("lora_down", "lora_up"), "lokr": ("lokr_w1", "lokr_w2"), "oft": ("oft_blocks",),
+         "psoft": ("psoft_rot", "psoft_vb", "psoft_va")}
+CONVERTED_KINDS = ("psoft",)  # kinds whose trained tensors are saved as a plain LoRA (export_factors), at scale 1
+LORA_FILE_KINDS = ("lora", *CONVERTED_KINDS)  # the kinds whose saved file is lora_down / lora_up
+
+
+def file_kind(network_type: str) -> str:
+    """The kind a FILE trained with `network_type` holds: "lora" for a converted kind (PSOFT's file is a plain LoRA),
+    else unchanged. For every consumer that loads a trained file by its recorded network_type."""
+    return "lora" if network_type in CONVERTED_KINDS else network_type
 DORA_KINDS = ("lora", "lokr")  # DoRA decomposes an added delta; OFT rotates instead
 DORA_EPS = torch.finfo(torch.float32).eps  # what ComfyUI adds to the norm (it patches in fp32)
 
@@ -181,6 +194,8 @@ def adapter_label(kind: str, rank: int = 16, alpha: float = 16.0, factor: int = 
     """One adapter setup in words, for logs and the review: "LoRA rank 16, alpha 16 + DoRA", "OFT block 32"."""
     if kind == "oft":
         return f"OFT block {block}" + (f", constraint {constraint:g}" if constraint > 0 else "")
+    if kind == "psoft":
+        return f"PSOFT rank {rank} (saved as LoRA rank {rank})"
     text = f"LoKr factor {factor}" if kind == "lokr" else f"LoRA rank {rank}, alpha {alpha:g}"
     return text + (" + DoRA" if dora else "")
 
@@ -347,7 +362,7 @@ def arm_hull(injected: dict, arm: HullArm | None) -> None:
 
 class LoRALinear(nn.Module):
     """Wraps a Linear (plain or QuantLinear) with a trainable adapter in fp32: a LoRA pair (kind "lora"), a LoKr
-    Kronecker pair ("lokr") or OFT rotation blocks ("oft"), with DoRA's magnitude (dora_scale) on LoRA and LoKr when
+    Kronecker pair ("lokr"), OFT rotation blocks ("oft") or PSOFT's r x r rotation in a frozen SVD basis ("psoft"), with DoRA's magnitude (dora_scale) on LoRA and LoKr when
     `dora` is on; plus frozen extras (sampling-only LoRA / LoKr files). The inactive kinds' tensors are empty; a
     configuration race switches kinds on the same wrapper (set_kind)."""
 
@@ -359,6 +374,10 @@ class LoRALinear(nn.Module):
         self.base = base
         self.in_features, self.out_features = base.in_features, base.out_features
         self.compute_dtype = getattr(base, "compute_dtype", None) or base.weight.dtype
+        self._psoft_asked = int(rank)  # (PSOFT clamps the rank to the layer's smaller side; psoft.prepare counts those)
+        if kind == "psoft":  # alpha cancels in PSOFT: it is the rank, scale 1 everywhere (export, kohya checks, metadata)
+            rank = _psoft.clamp_rank(rank, self.in_features, self.out_features)
+            alpha = float(rank)
         self.rank = rank
         self.alpha = alpha
         self.factor = int(factor)
@@ -375,6 +394,14 @@ class LoRALinear(nn.Module):
         self.dora = bool(dora) and kind in DORA_KINDS
         self.oft_blocks = nn.Parameter(torch.empty(*self.adapter_shapes("oft")["oft_blocks"]))
         self.dora_scale = nn.Parameter(torch.empty(self.in_features if self.dora else 0))
+        # PSOFT (psoft.py): the trainable r x r rotation and magnitude vectors (empty while inactive) and the frozen SVD
+        # basis (buffers: they travel with block swap, model splits and .to; made by psoft.prepare, never here)
+        self.psoft_cfg = dict(_psoft.DEFAULTS)
+        self.psoft_rot = nn.Parameter(torch.empty(0, 0))
+        self.psoft_vb = nn.Parameter(torch.empty(0))
+        self.psoft_va = nn.Parameter(torch.empty(0))
+        self.register_buffer("psoft_A", torch.empty(0), persistent=False)
+        self.register_buffer("psoft_B", torch.empty(0), persistent=False)
         self.w_col_norm: torch.Tensor | None = None  # ||W|| per input column (CPU fp32), DoRA's starting magnitude
         self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
         self.kind = kind
@@ -417,6 +444,11 @@ class LoRALinear(nn.Module):
             out = {"lora_down": self.lora_down.weight, "lora_up": self.lora_up.weight}
         elif self.kind == "lokr":
             out = {"lokr_w1": self.lokr_w1, "lokr_w2": self.lokr_w2}
+        elif self.kind == "psoft":  # only what trains: the basis is no adapter parameter
+            out = {"psoft_rot": self.psoft_rot}
+            if self.psoft_cfg["scales"]:
+                out.update(psoft_vb=self.psoft_vb, psoft_va=self.psoft_va)
+            return out
         else:
             return {"oft_blocks": self.oft_blocks}
         if self.dora:
@@ -435,6 +467,12 @@ class LoRALinear(nn.Module):
             a, c = factorization(self.out_features, f)
             b, d = factorization(self.in_features, f)
             out = {"lokr_w1": (a, b), "lokr_w2": (c, d)}
+        elif kind == "psoft":
+            r = _psoft.clamp_rank(rank if rank is not None else self.rank, self.in_features, self.out_features)
+            out = {"psoft_rot": (r, r)}
+            if self.psoft_cfg["scales"]:
+                out.update(psoft_vb=(r,), psoft_va=(r,))
+            return out
         else:
             n, size = oft_shape(self.out_features, int(block if block is not None else self.block))
             return {"oft_blocks": (n, size, size)}
@@ -460,6 +498,8 @@ class LoRALinear(nn.Module):
                 nn.init.kaiming_uniform_(w, a=math.sqrt(5), generator=generator)
             elif part == "dora_scale":
                 w = self.weight_col_norm().clone()
+            elif part in ("psoft_vb", "psoft_va"):  # magnitude vectors start at 1 (R' = R)
+                w = torch.ones(shape)
             else:
                 w = torch.zeros(shape)
             out[part] = w
@@ -482,11 +522,16 @@ class LoRALinear(nn.Module):
         if block is not None:
             self.block = int(block)
         self.dora = (self.dora if dora is None else bool(dora)) and kind in DORA_KINDS
+        if kind == "psoft":  # rank at most the layer's smaller side; alpha is the rank (it cancels), scale 1
+            self.rank = _psoft.clamp_rank(self.rank, self.in_features, self.out_features)
+            self.alpha, self.scale = float(self.rank), 1.0
         dev = self.lora_down.weight.device
         empty = {"lora_down": (0, self.in_features), "lora_up": (self.out_features, 0), "lokr_w1": (0, 0),
-                 "lokr_w2": (0, 0), "oft_blocks": (0, 0, 0), "dora_scale": (0,)}
+                 "lokr_w2": (0, 0), "oft_blocks": (0, 0, 0), "dora_scale": (0,), "psoft_rot": (0, 0),
+                 "psoft_vb": (0,), "psoft_va": (0,)}
         tensors = {"lora_down": self.lora_down.weight, "lora_up": self.lora_up.weight, "lokr_w1": self.lokr_w1,
-                   "lokr_w2": self.lokr_w2, "oft_blocks": self.oft_blocks, "dora_scale": self.dora_scale}
+                   "lokr_w2": self.lokr_w2, "oft_blocks": self.oft_blocks, "dora_scale": self.dora_scale,
+                   "psoft_rot": self.psoft_rot, "psoft_vb": self.psoft_vb, "psoft_va": self.psoft_va}
         want = self.adapter_shapes(kind)
         fresh = self.init_parts(kind) if any(tuple(tensors[p].shape) != s for p, s in want.items()) else {}
         for part, t in tensors.items():
@@ -496,8 +541,26 @@ class LoRALinear(nn.Module):
                 t.data = fresh[part].to(dev)
 
     @torch.no_grad()
+    def set_psoft(self, cfg: dict) -> None:
+        """PSOFT's settings (psoft.validate): the magnitude vectors exist or are emptied to match; the basis is kept."""
+        cfg = _psoft.validate(cfg)
+        if cfg != self.psoft_cfg:
+            self.psoft_cfg = cfg
+            if self.kind == "psoft":
+                self.set_kind("psoft")
+
+    def export_factors(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """(down [r, in], up [out, r]) fp32 of the plain LoRA (scale 1) a converted kind saves as (psoft.export_factors)."""
+        if self.kind not in CONVERTED_KINDS:
+            raise ValueError(f"{self.kind} is not saved as a converted LoRA")
+        return _psoft.export_factors(self.adapter_params(), self.psoft_A, self.psoft_B, self.psoft_cfg["scales"],
+                                     self.psoft_cfg["orthogonal"])
+
+    @torch.no_grad()
     def delta_weight(self) -> torch.Tensor:
-        """The added weight [out, in] of a LoRA / LoKr in fp32 (its scale applied), as ComfyUI merges it."""
+        """The added weight [out, in] of a LoRA / LoKr / PSOFT in fp32 (its scale applied), as ComfyUI merges it."""
+        if self.kind == "psoft":
+            return _psoft.delta_weight(self)
         if self.kind == "lora":
             return (self.lora_up.weight.float() @ self.lora_down.weight.float()) * self.scale
         return torch.kron(self.lokr_w1.float(), self.lokr_w2.float()) * self.scale
@@ -537,7 +600,9 @@ class LoRALinear(nn.Module):
         return (w_sq + 2.0 * cross + d_sq).clamp_min(0.0).sqrt()
 
     def _added(self, x):
-        """The LoRA / LoKr output for input x (scaled, before the multiplier)."""
+        """The LoRA / LoKr / PSOFT output for input x (scaled, before the multiplier)."""
+        if self.kind == "psoft":
+            return _psoft.added(self, x)
         if self.kind == "lora":
             h = self.dropout(x)
             tokens = (self.hull_arm.tokens(h) if self.hull_arm is not None and self.lora_down.weight.requires_grad
@@ -825,6 +890,8 @@ def mirror_lora(src: dict, dst: dict) -> None:
         dora, block = getattr(s, "dora", False), getattr(s, "block", d.block)
         if (d.kind, d.dora, d.block) != (s.kind, dora, block):
             d.set_kind(s.kind, dora=dora, block=block)
+        if s.kind == "psoft":  # its settings, rank and basis (copied only when the destination's is another one)
+            _psoft.mirror_layout(d, s)
         dps = d.adapter_params()
         for part, sp in s.adapter_params().items():
             dp = dps[part]
@@ -842,11 +909,15 @@ def mirror_lora(src: dict, dst: dict) -> None:
 def lora_state(injected: dict) -> dict:
     """Every wrapper's LoRA state as plain data on the CPU (tensors, numbers, strings: torch.load weights_only reads
     it), what mirror_lora copies; lora_snapshots turns it back into something mirror_lora takes as a source."""
-    return {name: {"kind": m.kind, "dora": bool(getattr(m, "dora", False)), "block": m.block,
-                   "params": {k: p.detach().to("cpu", copy=True) for k, p in m.adapter_params().items()},
-                   "alpha": m.alpha, "scale": m.scale, "rank": m.rank, "factor": m.factor,
-                   "constraint": float(getattr(m, "constraint", 0.0)), "trainable": m.trainable,
-                   "dropout": float(getattr(m.dropout, "p", 0.0))} for name, m in injected.items()}
+    state = {name: {"kind": m.kind, "dora": bool(getattr(m, "dora", False)), "block": m.block,
+                    "params": {k: p.detach().to("cpu", copy=True) for k, p in m.adapter_params().items()},
+                    "alpha": m.alpha, "scale": m.scale, "rank": m.rank, "factor": m.factor,
+                    "constraint": float(getattr(m, "constraint", 0.0)), "trainable": m.trainable,
+                    "dropout": float(getattr(m.dropout, "p", 0.0))} for name, m in injected.items()}
+    for name, m in injected.items():
+        if m.kind == "psoft":  # the settings and the frozen basis (copied once per basis), so a copy never redoes the SVD
+            state[name]["psoft"] = _psoft.snapshot(m)
+    return state
 
 
 class LoraSnapshot:
@@ -857,6 +928,8 @@ class LoraSnapshot:
         self.alpha, self.scale, self.rank, self.factor = d["alpha"], d["scale"], d["rank"], d["factor"]
         self.constraint, self.trainable = d["constraint"], d["trainable"]
         self.dropout = nn.Dropout(d["dropout"]) if d["dropout"] > 0 else nn.Identity()
+        if d.get("psoft"):
+            self.psoft_cfg, self.psoft_basis = d["psoft"]["cfg"], d["psoft"]["basis"]
 
     def adapter_params(self) -> dict:
         return self.params
@@ -1014,26 +1087,37 @@ def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt
     for name, m in injected.items():
         if not getattr(m, "trainable", True):
             continue  # a race's switched-off layer (empty tensors)
+        kind, live, alpha, scale = m.kind, None, None, None
+        if kind in CONVERTED_KINDS:  # saved as a plain LoRA at scale 1 (alpha = rank) from the native tensors
+            if not hasattr(m, "export_factors"):
+                raise ValueError(f"{name}: a {kind} layer can only be saved from the trainer's own wrapper, which holds its "
+                                 "basis (this caller's stand-in has none; PSOFT does not take part in races, weight "
+                                 "averages of stand-ins or fine-tune extraction)")
+            kind, live = "lora", dict(zip(("lora_down", "lora_up"), m.export_factors()))
+            alpha, scale = float(live["lora_down"].shape[0]), 1.0
+        else:
+            live = m.adapter_params()
+            if kind == "lora":  # (LoKr and OFT stand-ins need neither)
+                alpha, scale = m.alpha, getattr(m, "scale", m.alpha / m.rank)
         if fmt == "kohya":
-            if (m.kind != "lora" or set(m.adapter_params()) != {"lora_down", "lora_up"}
+            if (kind != "lora" or set(live) != {"lora_down", "lora_up"}
                     or getattr(m, "dora", False)):
                 raise ValueError(f"Kohya export supports only plain LoRA tensors: {name}")
-            if (getattr(m, "scale", m.alpha / m.rank) != m.alpha / m.rank
+            if (scale != alpha / m.rank
                     or getattr(m, "multiplier", 1.0) != 1.0):
                 raise ValueError(f"Kohya export requires alpha/rank scaling and multiplier 1: {name}")
             key = "lora_unet_" + name.removeprefix("unet.").replace(".", "_")
             if f"{key}.alpha" in out:
                 raise ValueError(f"Ambiguous kohya module name: {name}")
-            parts = m.adapter_params()
-            out[f"{key}.lora_down.weight"] = parts["lora_down"].detach().to("cpu", dtype).contiguous()
-            out[f"{key}.lora_up.weight"] = parts["lora_up"].detach().to("cpu", dtype).contiguous()
-            out[f"{key}.alpha"] = torch.tensor(float(m.alpha), dtype=torch.float32)
+            out[f"{key}.lora_down.weight"] = live["lora_down"].detach().to("cpu", dtype).contiguous()
+            out[f"{key}.lora_up.weight"] = live["lora_up"].detach().to("cpu", dtype).contiguous()
+            out[f"{key}.alpha"] = torch.tensor(float(alpha), dtype=torch.float32)
             continue
-        parts = {k: v.detach().to("cpu", dtype).contiguous() for k, v in m.adapter_params().items()}
+        parts = {k: v.detach().to("cpu", dtype).contiguous() for k, v in live.items()}
         key = (PEFT_PREFIX if fmt == "peft" else COMFY_PREFIX) + name  # ComfyUI maps "transformer." for Krea 2
         if "dora_scale" in parts:  # DoRA on the input axis: [1, in] (see the module docstring); always fp32: it holds
             parts.pop("dora_scale")  # the column norms whole, and bf16's 0.4% steps are as large as what training moves
-            out[f"{key}.dora_scale"] = m.adapter_params()["dora_scale"].detach().to(
+            out[f"{key}.dora_scale"] = live["dora_scale"].detach().to(
                 "cpu", torch.float32).reshape(1, -1).contiguous()
         if m.kind == "oft":  # LyCORIS diag-OFT keys; .alpha is the COFT norm cap (absent: none)
             out[f"{key}.oft_blocks"] = parts["oft_blocks"]
@@ -1048,8 +1132,8 @@ def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt
         if fmt in ("folded", "comfy_ab", "peft"):  # peft: ComfyUI reads no alpha from the metadata, so scale 1
             # alpha / rank folded into lora_B, from the full-precision weight; the stubs a fine-tune extraction, a race
             # configuration or a weight average save have only adapter_params, alpha and rank
-            raw = m.adapter_params()["lora_up"].detach().to("cpu", torch.float32)
-            up = (raw * getattr(m, "scale", m.alpha / m.rank)).to(dtype).contiguous()
+            raw = live["lora_up"].detach().to("cpu", torch.float32)
+            up = (raw * scale).to(dtype).contiguous()
         if fmt == "peft":
             out[f"{PEFT_PREFIX}{name}.lora_A.weight"] = down
             out[f"{PEFT_PREFIX}{name}.lora_B.weight"] = up
@@ -1063,7 +1147,7 @@ def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt
             key = COMFY_PREFIX + name
             out[f"{key}.lora_down.weight"] = down
             out[f"{key}.lora_up.weight"] = up
-            out[f"{key}.alpha"] = torch.tensor(float(m.alpha), dtype=torch.float32)
+            out[f"{key}.alpha"] = torch.tensor(float(alpha), dtype=torch.float32)
     return out
 
 
@@ -1077,7 +1161,7 @@ def peft_adapter_metadata(injected: dict[str, LoRALinear]) -> dict:
     loader reads no alpha from this metadata and applies a file without .alpha keys at scale 1 (a Krea 2 LoRA of rank
     32, alpha 16 acted at twice the strength its samples showed). The trained alphas are in FOLDED_ALPHA_KEY."""
     cfg = dict(PEFT_CONFIG_TEMPLATE)
-    injected = {n: m for n, m in injected.items() if m.kind == "lora" and getattr(m, "trainable", True)}
+    injected = {n: m for n, m in injected.items() if m.kind in LORA_FILE_KINDS and getattr(m, "trainable", True)}
     ranks = {m.rank for m in injected.values()}
     cfg["r"] = max(ranks)
     cfg["lora_alpha"] = float(cfg["r"])
@@ -1096,7 +1180,8 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
         meta.update({k: (v if isinstance(v, str) else json.dumps(v)) for k, v in metadata.items()})
     for k in FORMAT_META_KEYS:  # describe these tensors, never the ones a copied description came with
         meta.pop(k, None)
-    kinds = network_kinds(injected)
+    trained_as = _psoft.trained_as(injected)  # converted kinds are saved as plain LoRA: they count as "lora" below
+    kinds = {"lora" if k in CONVERTED_KINDS else k for k in network_kinds(injected)}
     live = [m for m in injected.values() if getattr(m, "trainable", True)]
     if fmt == "kohya" and live:
         meta["ss_network_module"] = "networks.lora"
@@ -1117,6 +1202,9 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
         meta["ss_network_args"] = json.dumps({"algo": "diag-oft", "block_size": max(m.block for m in live
                                                                                      if m.kind == "oft"),
                                               "constraint": max(float(getattr(m, "constraint", 0.0)) for m in live)})
+    elif trained_as is not None:  # PSOFT: a plain LoRA of rank r; what trained it is recorded, the tensors are exact
+        meta["rulztrainer_network"] = "lora"
+        meta["rulztrainer_trained_as"] = json.dumps(trained_as)
     elif dora:
         meta["rulztrainer_network"] = "lora"
         meta["ss_network_args"] = json.dumps({"dora_wd": True, "wd_on_output": False})
@@ -1128,7 +1216,7 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
         meta["ss_network_alpha"] = meta["ss_network_dim"]
     if fmt in ("folded", "peft") and "lora" in kinds:  # what each lora_B was multiplied by (load_lora_weights)
         meta[FOLDED_ALPHA_KEY] = json.dumps({n: float(m.alpha) for n, m in injected.items()
-                                             if m.kind == "lora" and getattr(m, "trainable", True)}, sort_keys=True)
+                                             if m.kind in LORA_FILE_KINDS and getattr(m, "trainable", True)}, sort_keys=True)
     if fmt == "comfy_ab" and "lora" in kinds:
         meta["rulztrainer_alpha"] = "folded into lora_B: read at alpha = rank"
         if "ss_network_dim" in meta:
@@ -1218,6 +1306,8 @@ def read_folded_alpha(path) -> dict | None:
 
 def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
     """Load a previously exported LoRA (either format) into injected modules. Returns number of modules loaded."""
+    if any(m.kind in CONVERTED_KINDS for m in injected.values()):
+        raise ValueError(_psoft.REFUSE_FILE)
     state = load_file(str(path))
     kohya = any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
                 for k in state)

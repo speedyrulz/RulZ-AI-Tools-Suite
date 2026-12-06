@@ -378,6 +378,9 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
     if state.is_file():
         state = state.parent
     if is_state(state):
+        if getattr(cfg, "network_type", "") == "psoft" and not (state / "adapter_native.safetensors").is_file():
+            raise ValueError(f"Resume folder {state} was not saved by a PSOFT run (it has no adapter_native.safetensors): "
+                             "PSOFT continues only from a state folder that holds its rotation and basis")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:
@@ -397,6 +400,9 @@ _RESUME_REFUSE = (
     ("dora", "DoRA"),
     ("targets", "target groups"),
 )
+# PSOFT's settings a state must share when the run is PSOFT (only then compared: other runs do not read them)
+_RESUME_PSOFT = (("psoft_svd", "PSOFT SVD"), ("psoft_svd_niter", "PSOFT SVD iterations"),
+                 ("psoft_scales", "PSOFT magnitude vectors"), ("psoft_orthogonal", "PSOFT orthogonal"))
 # A different file or quantization is a warning: a run trained int8 on an instance may continue here on nvfp4.
 _RESUME_QUANT = (
     ("transformer_quant", "quantization"),
@@ -637,6 +643,11 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
     if bool(saved_cfg.dora) != bool(current_cfg.dora):
         refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
                         f"this run has DoRA {'on' if current_cfg.dora else 'off'}")
+    if str(current_cfg.network_type) == "psoft":
+        for key, label in _RESUME_PSOFT:
+            old, new = getattr(saved_cfg, key), getattr(current_cfg, key)
+            if old != new:
+                refusals.append(f"the state was trained with {label} {old}, this run uses {label} {new}")
     warnings = []
     for key, label in _RESUME_QUANT:
         old, new = str(getattr(saved_cfg, key) or "").strip(), str(getattr(current_cfg, key) or "").strip()
