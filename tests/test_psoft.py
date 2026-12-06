@@ -1,6 +1,7 @@
 """PSOFT (network_type psoft; rulztrainer/psoft.py): the basis, the forward against the exported delta, PEFT's math,
 the plain-LoRA export in every format, the native state, mirroring, the config refusals, a quantized base, the
 lowrank SVD's determinism, a race-style kind switch, bf16 and the render-round cache, and the state folders."""
+import io
 import json
 import os
 import sys
@@ -578,3 +579,354 @@ def test_posthoc_ema_of_psoft_checkpoints_is_exact_at_rank_r(tmp_path):
     got = _plain_lora_from(out, m.base, 8).delta_weight()
     assert (got - want).norm() / want.norm() < 0.02  # (the average is saved in bf16: 0.4% steps)
     assert report["rank"] == 8
+
+
+# ================================================================ pass 2: the rest of the trainer
+
+
+class Tiny(nn.Module):
+    """Two Linears under blocks, as an injected model: names blocks.0.q / blocks.1.q."""
+
+    def __init__(self, seed=0):
+        super().__init__()
+        torch.manual_seed(seed)
+        self.blocks = nn.ModuleList([nn.ModuleDict({"q": nn.Linear(48, 64)}) for _ in range(2)])
+
+    def forward(self, x):
+        for b in self.blocks:
+            x = b["q"](x)[..., :48]
+        return x
+
+
+def tiny_pair(rank=8, trained=True):
+    """(primary model, its psoft wrappers with a basis, a second model with the same weights and empty wrappers)."""
+    a, b = Tiny(), Tiny()
+    b.load_state_dict(a.state_dict())
+    names = ["blocks.0.q", "blocks.1.q"]
+    inj_a = L.inject_lora(a, rank, 3.0, ["q"], names=names, kind="psoft")
+    inj_b = L.inject_lora(b, rank, 3.0, ["q"], names=names, kind="psoft")
+    P.prepare(inj_a, {**P.DEFAULTS, "svd": "full"}, "cpu")
+    if trained:
+        for m in inj_a.values():
+            train(m, scale=0.1)
+    return a, inj_a, b, inj_b
+
+
+def no_svd(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("an SVD ran")
+
+    monkeypatch.setattr(torch, "svd_lowrank", boom)
+    monkeypatch.setattr(torch.linalg, "svd", boom)
+
+
+def test_data_parallel_replicas_get_the_basis_by_sync_and_never_take_an_svd(monkeypatch):
+    from rulztrainer.multigpu import DataParallelLoRA
+
+    a, inj_a, b, inj_b = tiny_pair()
+    dp = DataParallelLoRA(inj_a, [(b, inj_b, "cpu")])
+    assert all(m.psoft_A.numel() == 0 for m in inj_b.values())  # made by inject_lora: no basis yet
+    no_svd(monkeypatch)
+    dp.sync_weights()  # (trainer.py runs it after a fresh run's replicas are made and after load_state)
+    x = torch.randn(3, 48)
+    with torch.no_grad():
+        assert torch.allclose(b(x), a(x), atol=1e-5)
+    assert all(inj_b[n]._psoft_tag == inj_a[n]._psoft_tag for n in inj_a)
+    # a resumed state: the primary's basis comes from the native file, and the next sync carries it over
+    for m in inj_a.values():
+        P.set_basis(m, m.psoft_A.clone(), m.psoft_B.clone())  # (a new tag, as load_native does)
+    dp.sync_weights()
+    with torch.no_grad():
+        assert torch.allclose(b(x), a(x), atol=1e-5)
+    assert all(inj_b[n]._psoft_tag == inj_a[n]._psoft_tag for n in inj_a)
+
+
+def test_a_sampling_model_gets_its_basis_by_mirroring(monkeypatch):
+    a, inj_a, b, inj_b = tiny_pair()
+    no_svd(monkeypatch)
+    L.mirror_lora(inj_a, inj_b)  # _get_sample_model: the training wrappers into the sampling model's
+    x = torch.randn(2, 48)
+    with torch.no_grad():
+        assert torch.allclose(b(x), a(x), atol=1e-5)
+
+
+@pytest.mark.parametrize("name", ["adamw", "adafactor", "muon", "normuon", "came", "automagic3", "keel", "keel3"])
+def test_every_optimizer_steps_the_psoft_parameters(name):
+    from rulztrainer import trainer as T
+
+    if name == "adafactor":
+        pytest.importorskip("transformers")
+    m = make()
+    groups = L.lora_param_groups({"lin": m}, 1e-3)
+    cfg = TrainConfig(network_type="psoft", optimizer=name, learning_rate=1e-4, automagic_min_lr=1e-6)
+    opt = T.build_optimizer(cfg, groups, pairs=L.lora_pairs({"lin": m}))
+    assert L.lora_pairs({"lin": m}) == []  # no (down, up) pair: Keel's gauge has nothing to do
+    before = {k: p.detach().clone() for k, p in m.adapter_params().items()}
+    x = torch.randn(16, 48)
+    for _ in range(3):
+        opt.zero_grad()
+        (m(x) - torch.randn(16, 64)).pow(2).mean().backward()
+        opt.step()
+    assert all(torch.isfinite(p).all() for p in m.adapter_params().values())
+    assert not torch.equal(before["psoft_rot"], m.psoft_rot.detach())  # the rotation moved
+    assert torch.equal(m.psoft_A, P.basis(m.base.weight, 8, "full")[0])  # the basis did not
+
+
+def test_features_that_need_a_lora_pair_are_refused_for_psoft():
+    TrainConfig(network_type="psoft", optimizer="keel", keel_face_gain=0.0).validate()
+    TrainConfig(network_type="psoft", optimizer="adamw", keel_face_gain=1.0).validate()  # (no Keel: it is not read)
+    TrainConfig(network_type="lora", optimizer="keel", keel_face_gain=1.0).validate()
+    for optimizer in ("keel", "keel_fb", "keel3", "keel3_fb"):
+        with pytest.raises(ValueError, match="PSOFT"):
+            TrainConfig(network_type="psoft", optimizer=optimizer, keel_face_gain=1.0).validate()
+    with pytest.raises(ValueError, match="PSOFT"):  # Hull's gains and pairs
+        TrainConfig(network_type="psoft", optimizer="hull", hull_rho=0.01).validate()
+
+
+def test_isolation_style_switching_off_and_gradless_work_with_psoft():
+    m = train(make(), scale=0.1)
+    x = torch.randn(2, 48)
+    with L.switched_off([{"lin": m}], ["lin"]):
+        assert torch.equal(m(x), m.base(x))  # multiplier 0: the frozen layer alone
+    assert not torch.equal(m(x), m.base(x))
+    with L.gradless([m]):
+        assert not any(p.requires_grad for p in m.adapter_params().values())
+    assert all(p.requires_grad for p in m.adapter_params().values())
+
+
+# ---------------------------------------------------------------- B. files, tests, soups, rendering
+
+
+def test_the_loratest_file_kind_table_is_the_loras():
+    from rulztrainer import loratest as LT
+
+    assert LT.FILE_KIND == {k: L.file_kind(k) for k in L.KINDS if L.file_kind(k) != k}
+    assert LT.FILE_KIND == {"psoft": "lora"}
+
+
+def _psoft_file(path, names=("layers.0.attn.q", "layers.0.attn.k"), rank=4, seed=0):
+    stubs = {}
+    for i, n in enumerate(names):
+        stubs[n] = train(make(in_f=20, out_f=24, rank=rank, seed=seed + i), scale=0.1, seed=seed + i)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    L.save_lora(stubs, path, dtype=torch.float32)
+    return stubs
+
+
+def test_a_loratest_spec_with_a_psoft_contestant_is_a_plain_lora_contestant(tmp_path):
+    from rulztrainer import loratest as LT
+    from test_loratest import RANK, make_spec, write_run
+
+    spec = make_spec(tmp_path)
+    ps = write_run(tmp_path, "psoftrun", network_type="psoft", lora_rank=RANK)
+    _psoft_file(tmp_path / ps["final"])
+    spec["contestants"][1].update(lora=ps["final"], config=ps["config"])
+    plan = LT.validate(spec, tmp_path)  # a psoft file next to a plain LoRA of the same rank and layout
+    assert [LT._cfg_get(f["cfg"], "network_type") for f in plan.files] == ["lora", "lora"]
+    assert plan.files[1]["cfg"]["network_type"] == "psoft"  # (the run's own config is as it was)
+    spec["devices"] = ["cuda:0", "cuda:1"]
+    LT.validate(spec, tmp_path)  # strength is baked into the state: allowed on a pool like any LoRA file
+    lokr = write_run(tmp_path, "lokrrun", network_type="lokr")
+    spec["contestants"][0].update(lora=lokr["final"], config=lokr["config"])
+    with pytest.raises(LT.SpecError, match="network_type"):  # but not mixed with another kind
+        LT.validate(spec, tmp_path)
+    cfg = LT.trainer_cfg_dict({"network_type": "psoft", "lora_rank": 24, "lora_alpha": 7.0, "psoft_svd": "full",
+                               "no_such_key": 1})
+    assert cfg["network_type"] == "lora" and cfg["lora_rank"] == 24 and cfg["lora_alpha"] == 24 and "no_such_key" not in cfg
+    assert LT.trainer_cfg_dict({"network_type": "oft", "lora_alpha": 7.0})["lora_alpha"] == 7.0  # other kinds as they were
+    TrainConfig.from_dict(cfg).validate()  # what the renderer is built from is a plain, valid LoRA config
+
+
+def test_a_psoft_file_is_read_for_a_contestant_and_soups_as_a_plain_lora(tmp_path):
+    from rulztrainer import loratest as LT
+    from rulztrainer import soup as S
+
+    names = ("layers.0.attn.q", "layers.0.attn.k")
+    stubs = _psoft_file(tmp_path / "p.safetensors", names, seed=0)
+    payload = torch.load(io.BytesIO(LT.payload_from_file(tmp_path / "p.safetensors",
+                                                         {"network_type": "psoft", "lora_rank": 4}, 1.0)),
+                         weights_only=True)
+    for n in names:
+        assert payload[n]["kind"] == "lora" and payload[n]["rank"] == 4
+        snap = L.LoraSnapshot(payload[n])
+        d = (snap.params["lora_up"] @ snap.params["lora_down"]) * snap.scale
+        assert torch.allclose(d, stubs[n].delta_weight(), atol=1e-5)
+    # a soup of two psoft files and a plain LoRA is exact at rank 0 and does not claim to be a psoft file
+    _psoft_file(tmp_path / "q.safetensors", names, seed=10)
+    plain = {n: L.LoRALinear(nn.Linear(20, 24), 4, 4.0) for n in names}
+    for m in plain.values():
+        train(m, scale=0.2, seed=3)
+    L.save_lora(plain, tmp_path / "r.safetensors", dtype=torch.float32)
+    paths = [tmp_path / f for f in ("p.safetensors", "q.safetensors", "r.safetensors")]
+    weights = [0.5, 0.3, 0.2]
+    cfg = {"network_type": "psoft", "lora_rank": 4}
+    report = LT.cook_soup(paths, tmp_path / "soup.safetensors", cfg=cfg, weights=weights)
+    assert report["out"].endswith("soup.safetensors")
+    got = {n: S.delta_of(e) for n, e in S.read_ingredient(tmp_path / "soup.safetensors").items()}
+    for n in names:
+        want = sum(w * S.delta_of(S.read_ingredient(p)[n]) for w, p in zip(weights, paths))
+        assert torch.allclose(got[n], want, atol=2e-2 * float(want.abs().max()), rtol=0.0), n  # (the soup is saved in bf16)
+    with safe_open(str(tmp_path / "soup.safetensors"), "pt") as f:
+        meta = f.metadata()
+    assert "rulztrainer_trained_as" not in meta and meta.get("rulztrainer_network", "lora") == "lora"
+    assert "rulztrainer_soup" in meta
+    # a sampling LoRA / training adapter reads the file as the plain LoRA it is
+    from safetensors.torch import load_file
+
+    entry = L.parse_comfy_lora(load_file(str(tmp_path / "p.safetensors")))[names[0]]
+    assert entry[0] == "lora" and entry[3] == pytest.approx(1.0)
+    assert torch.allclose((entry[2] @ entry[1]) * entry[3], stubs[names[0]].delta_weight(), atol=1e-5)
+
+
+def test_the_render_state_travels_with_the_basis_in_the_remote_and_probe_payloads(monkeypatch):
+    from rulztrainer import remoterender as RR
+
+    a, inj_a, b, inj_b = tiny_pair()
+    state = L.lora_state(inj_a)
+    data = RR.state_to_bytes(state)  # what a remote round's lora.safetensors holds
+    no_svd(monkeypatch)
+    for payload in (RR.state_from_bytes(data), torch.load(io.BytesIO(data), weights_only=True)):  # the probe worker's read
+        L.mirror_lora(L.lora_snapshots(payload), inj_b)
+    x = torch.randn(3, 48)
+    with torch.no_grad(), L.frozen_adapters():
+        assert torch.allclose(b(x), a(x), atol=1e-5)
+    assert all(inj_b[n]._psoft_tag == inj_a[n]._psoft_tag for n in inj_a)
+
+
+def test_a_plain_lora_loads_a_psoft_file_for_the_edit_check_and_the_check_runs_psoft_case_is_there(tmp_path):
+    from rulztrainer import checkrun
+
+    names = ("blocks.0.q", "blocks.1.q")
+    a, inj_a, b, inj_b = tiny_pair()
+    L.save_lora(inj_a, tmp_path / "a.safetensors", dtype=torch.float32)
+    c = Tiny()  # the same weights, no wrappers yet
+    plain = L.inject_lora(c, 8, 3.0, ["q"], names=list(names), kind=L.file_kind("psoft"))  # checkrun's edit check
+    assert L.load_lora_weights(plain, tmp_path / "a.safetensors") == 2
+    x = torch.randn(2, 48)
+    with torch.no_grad():
+        assert torch.allclose(c(x), a(x), atol=1e-4)
+    case = checkrun.case_named("psoft")
+    assert case.overrides["network_type"] == "psoft" and case.compare == "baseline"
+    TrainConfig(**case.overrides).validate()
+
+
+# ---------------------------------------------------------------- C. labels, metadata, history, plan
+
+
+def test_labels_name_psoft_and_its_rank():
+    from rulztrainer import measured, modelcard, runreport
+
+    row = {"network_type": "psoft", "lora_rank": 16, "dora": True}
+    assert measured.adapter_words(row) == "PSOFT r16"
+    assert measured.adapter_words({"network_type": "lora", "lora_rank": 16, "dora": True}) == "LoRA r16 DoRA"
+    assert runreport._network({"network_type": "psoft", "lora_rank": 16}) == "PSOFT, rank 16"
+    kind, label = modelcard._network({}, {"network_type": "psoft", "lora_rank": 16})
+    assert (kind, label) == ("psoft", "PSOFT (saved as LoRA rank 16)")
+    assert modelcard._network({"ss_network_dim": "8"}, {"network_type": "psoft"})[1] == "PSOFT (saved as LoRA rank 8)"
+    from rulztrainer import history
+
+    assert {"psoft_svd", "psoft_svd_niter", "psoft_scales", "psoft_orthogonal"} <= set(history.CONFIG_KEYS)
+
+
+def test_the_model_card_shows_how_a_psoft_file_was_trained(tmp_path):
+    from rulztrainer import modelcard
+
+    trained = json.dumps({"kind": "psoft", "rank": 16, "svd": "lowrank", "niter": 10, "scales": True,
+                          "orthogonal": True, "note": P.NOTE})
+    header = {"rulztrainer_trained_as": trained, "ss_network_dim": "16", "ss_network_alpha": "16"}
+    rows = dict(modelcard._settings_rows(header, {"network_type": "psoft", "lora_rank": 16}))
+    assert rows["Network"] == "PSOFT (saved as LoRA rank 16)"
+    assert "plain LoRA of rank 16" in rows["Trained as"] and P.NOTE in rows["Trained as"]
+    assert "Trained as" not in dict(modelcard._settings_rows({}, {"network_type": "lora"}))
+    assert "rulztrainer_trained_as" in modelcard.HEADER_KEYS
+    kept = modelcard.clean_header({"rulztrainer_trained_as": trained, "ss_steps": "5", "stray": "x"}, tmp_path)
+    assert json.loads(kept["rulztrainer_trained_as"])["kind"] == "psoft"
+    # Civitai: a PSOFT file is a plain LoRA, not a LoCon
+    text = modelcard.build_civitai(header, {"network_type": "psoft", "lora_rank": 16}, modelcard.CardOptions(source_lora="a.safetensors", title="t"),
+                                   {}, None, 0)
+    assert "Type: LoRA" in text and "LoCon" not in text
+
+
+def test_the_plan_counts_the_rotation_and_the_frozen_basis():
+    from rulztrainer import runplan
+
+    shapes = ((64, 48), (6, 100))  # the second layer is narrower than the rank: r = 6
+    assert runplan.adapter_params(shapes, "psoft", rank=8) == (8 * 8 + 16) + (6 * 6 + 12)
+    assert runplan.adapter_params(shapes, "psoft", rank=8, psoft_scales=False) == 64 + 36
+    assert runplan.adapter_params(shapes, "lora", rank=8) == 8 * (48 + 64) + 8 * (100 + 6)  # as before
+    gb = runplan.psoft_basis_gb(shapes, 8)
+    assert gb == pytest.approx((8 * (48 + 64) + 6 * (100 + 6)) * 4 / 1e9)
+    # the live wrappers agree with the plan
+    m = make(in_f=48, out_f=64, rank=8)
+    assert sum(p.numel() for p in m.adapter_params().values()) == runplan.adapter_params(((64, 48),), "psoft", rank=8)
+    assert m.psoft_A.numel() + m.psoft_B.numel() == 8 * (48 + 64)
+
+
+def test_a_state_of_a_psoft_run_counts_the_basis_in_the_vram_plan(monkeypatch):
+    from rulztrainer import runplan
+
+    monkeypatch.setattr(runplan, "target_shapes", lambda *a, **k: ((3072, 3072),) * 10)
+    cfg = TrainConfig(model_arch="krea2", network_type="psoft", lora_rank=32)
+    plain = TrainConfig(model_arch="krea2", network_type="lora", lora_rank=32)
+    ps, lo = runplan.adapter_gb(cfg), runplan.adapter_gb(plain)
+    assert 0 < ps < lo  # r^2 + 2r trained numbers against r (in + out), the frozen basis added back
+    assert ps > runplan.psoft_basis_gb(((3072, 3072),) * 10, 32)
+
+
+# ---------------------------------------------------------------- D. SDXL and Anima, bf16, the WebUI
+
+
+@pytest.mark.parametrize("family", ["sdxl", "anima"])
+def test_sdxl_and_anima_take_psoft_because_its_file_is_their_kohya_lora(family):
+    from rulztrainer import capabilities as caps
+
+    assert "network_type" not in caps.violations(family, {"network_type": "psoft"})
+    assert "network_type" not in caps.violations(family, {"network_type": "lora"})
+    assert "network_type" in caps.violations(family, {"network_type": "lokr"})
+    assert "network_type" in caps.violations(family, {"network_type": "oft"})
+    assert "psoft" in caps.violations(family, {"network_type": "lokr"})["network_type"]  # the message names the way out
+
+
+def test_a_psoft_run_saves_kohya_keys_with_alpha_rank_for_sdxl_style_names(tmp_path):
+    ms = {"unet.down_blocks.0.attn.to_q": train(make(rank=8), scale=0.1),
+          "unet.mid_block.attn.to_k": train(make(rank=8, seed=3), scale=0.1, seed=3)}
+    path = tmp_path / "k.safetensors"
+    L.save_lora(ms, path, dtype=torch.float32, fmt="kohya")
+    with safe_open(str(path), "pt") as f:
+        keys = set(f.keys())
+        alphas = {k: float(f.get_tensor(k)) for k in keys if k.endswith(".alpha")}
+        meta = f.metadata()
+    assert "lora_unet_down_blocks_0_attn_to_q.lora_down.weight" in keys
+    assert "lora_unet_mid_block_attn_to_k.lora_up.weight" in keys
+    assert not any("psoft" in k or "oft_blocks" in k for k in keys)
+    assert alphas and all(v == 8.0 for v in alphas.values())  # scale 1: alpha = rank
+    assert meta["ss_network_alpha"] == "8.0" and meta["rulztrainer_network"] == "lora"
+
+
+def test_a_small_rotation_saved_in_bf16_keeps_its_weight_change(tmp_path):
+    torch.manual_seed(0)
+    m = make(in_f=64, out_f=96, rank=8)
+    with torch.no_grad():  # near the start: a rotation of about 1e-3 and scales near 1
+        m.psoft_rot.normal_(0, 1e-3)
+        m.psoft_vb.add_(torch.randn(8) * 1e-3)
+        m.psoft_va.add_(torch.randn(8) * 1e-3)
+    want = m.delta_weight()
+    got = {}
+    for dtype in (torch.float32, torch.bfloat16):
+        path = tmp_path / f"{dtype}.safetensors".replace("torch.", "")
+        L.save_lora({"lin": m}, path, dtype=dtype)
+        got[dtype] = _plain_lora_from(path, m.base, 8).delta_weight()
+    assert torch.allclose(got[torch.float32], want, atol=1e-6)
+    rel = (got[torch.bfloat16] - want).norm() / want.norm()
+    worst = (got[torch.bfloat16] - want).abs().max() / want.abs().max()
+    assert rel < 0.02 and worst < 0.02, (float(rel), float(worst))
+
+
+def test_the_webui_reads_psoft_into_the_config_and_names_it():
+    import webui
+
+    assert "psoft_scales" in webui.ADAPTER_PLAN_KEYS and "psoft_svd" not in webui.ADAPTER_PLAN_KEYS
+    cfg = TrainConfig(network_type="psoft", lora_rank=32)
+    assert webui.adapter_words(cfg) == "the PSOFT (rank 32), its gradients and adamw state and weight average"
+    options = next(e for e in webui.EXPERIMENTS if e["key"] == "network_type")["options"]
+    assert options["psoft"] == "PSOFT"

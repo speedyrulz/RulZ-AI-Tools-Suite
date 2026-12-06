@@ -2178,6 +2178,9 @@ class TrainConfig:
             if self.finetune:
                 raise ValueError("network_type psoft is an adapter; a fine-tune trains the weights themselves "
                                  "(turn one off)")
+            if self.keel_face_gain > 0 and effective_optimizer(self)[0] in KEEL:
+                raise ValueError("keel_face_gain reads the face tokens' share of a LoRA pair's gradient; PSOFT has no "
+                                 "such pair (set keel_face_gain to 0, or use a LoRA)")
             if self.resume_from:
                 from .psoft import REFUSE_FILE
 

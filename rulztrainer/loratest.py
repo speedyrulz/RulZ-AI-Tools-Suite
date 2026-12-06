@@ -181,8 +181,18 @@ def read_config(path: Path) -> dict:
     return data
 
 
+FILE_KIND = {"psoft": "lora"}  # lora.CONVERTED_KINDS: a PSOFT run's file is a plain LoRA of its rank (a test checks this)
+
+
 def _cfg_get(cfg: dict, key: str):
-    """A config's value, the TrainConfig default when the file does not have it (imported only then)."""
+    """A config's value, the TrainConfig default when the file does not have it (imported only then). network_type is
+    the kind of the contestant's FILE (a PSOFT run's is "lora"), so a PSOFT file tests, soups and shares a renderer
+    with plain LoRA files of the same rank and layout."""
+    value = _cfg_value(cfg, key)
+    return FILE_KIND.get(str(value), value) if key == "network_type" else value
+
+
+def _cfg_value(cfg: dict, key: str):
     if key in cfg and cfg[key] is not None:
         return cfg[key]
     try:
@@ -740,7 +750,11 @@ def trainer_cfg_dict(cfg: dict) -> dict:
     from .config import TrainConfig
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
-    return {k: v for k, v in cfg.items() if k in known}
+    result = {k: v for k, v in cfg.items() if k in known}
+    if result.get("network_type") in FILE_KIND:  # the renderer loads a FILE, which a converted kind saves as a plain
+        result["network_type"] = FILE_KIND[result["network_type"]]  # LoRA: wrappers with no basis to build would fail
+        result["lora_alpha"] = result.get("lora_rank", TrainConfig.lora_rank)  # (the file's alpha is its rank)
+    return result
 
 
 def make_runner(cfg: dict, devices: list[str], test_dir: Path):
