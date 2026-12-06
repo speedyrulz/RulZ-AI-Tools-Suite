@@ -547,11 +547,18 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   that. A start whose connection drops is not sent again when the instance has the run queued or running. A run an
   instance refuses is offered to the others, and one refused by all is set aside with the reason. Model and reference
   files named by a path on this computer (a sampling LoRA, a turbo LoRA, a model file, a soup file, a reference file
-  outside a sent folder) are uploaded to `models/sent/<12 hex>/<name>` on the instance before the run starts, and the
-  settings read them there; a file already there is not sent again, a file that is that setting's standard download is
-  left to the instance to download, and a file changed since the run was queued is refused (queue it again). A path
-  with a drive that is not on this computer is refused when the run is queued; relative paths are still read on the
-  instance.
+  outside a sent folder) in the Train tab's settings, in a config file or typed under Changes (`--set`), and those
+  settings' regularisation folder, are uploaded to `models/sent/<12 hex>/<name>` (the folder to `datasets/<name>`) on
+  the instance before the run starts, and the settings read them there. They go only after you confirm the list of
+  full paths and sizes (the tab asks; `queue add` refuses with the list until you add `--upload-local-files`). A file
+  already there is not sent again, a file that is that setting's standard download is left to the instance to
+  download, and a file changed since the run was queued is refused (queue it again). A past run's settings (*Settings
+  from: Past run*, run again from History, `--from`) were written by the instance, so they never upload files of this
+  computer: a path of this computer (or any drive or network share) in them is refused, and you pick the file on the
+  Train tab or type it under Changes instead; a continue sends its settings as they are. A drive, your home folder or a
+  folder holding it is never uploaded. A network path (`\\host\share\...`) is refused by its text and never looked
+  up, since asking for it would reach that host: copy the file to this computer first. A path with a drive that is not
+  on this computer is refused when the run is queued; relative paths are still read on the instance.
 - **A race split over instances.** `--split` (the tab's *Split a race over the instances*) deals a race's
   configurations over the instances, one part each. A part with one configuration trains as a plain run with that
   row's settings, a part with several as a race among them; the parts form a group that is compared by best likeness
@@ -629,7 +636,7 @@ python scripts/vast/rulz_fleet.py webui 1234 --open        # its own WebUI in th
 |---|---|
 | `instances --refresh`, `add ID`, `remove ID` | The fleet's instances. `disable` / `enable ID` stop and resume looking at one; `hold` / `accept ID` keep the queue's runs off it or let them back |
 | `status`, `metrics` | Everything in one look; the numbers a watch can read, with each instance's values now |
-| `queue`, `queue add`, `queue remove ID`, `queue move ID --delta N`, `queue pause` / `resume` / `clear` | The fleet's queue. `add` takes `--job`, `--config FILE` or `--from JOB[@INSTANCE]`, `--set KEY=VALUE`, `--preset`, `--instance ID`, `--push FOLDER`, `--split [PARTS]`, `--download KIND=RULE`, `--overwrite`. It runs the trainer's own checks on a reachable instance first (`--no-check` skips them) |
+| `queue`, `queue add`, `queue remove ID`, `queue move ID --delta N`, `queue pause` / `resume` / `clear` | The fleet's queue. `add` takes `--job`, `--config FILE` or `--from JOB[@INSTANCE]`, `--set KEY=VALUE`, `--preset`, `--instance ID`, `--push FOLDER`, `--split [PARTS]`, `--download KIND=RULE`, `--overwrite`, `--upload-local-files` (send the files of this computer the run names; without it a run that would upload any is refused with their paths and sizes). It runs the trainer's own checks on a reachable instance first (`--no-check` skips them) |
 | `runs`, `run NAME`, `group NAME` | The history (`--state`, `--job`, `--instance`, `--group`); one run (`--full` with settings and loss, `--forget` drops it); a split race's parts, best first |
 | `download [KIND=RULE ...]`, `pull NAME --what KIND` | The download rules (`off`, `end`, `during`; kinds `logs`, `probes`, `samples`, `maps`, `best`, `loras`), for all runs or `--run NAME`; a download now |
 | `watch add METRIC above/below VALUE`, `watch list`, `watch remove ID` (or `all`) | Watches, with `--job PATTERN`, `--instance ID`, `--repeat`, `--note` |
@@ -6532,7 +6539,10 @@ block swap on a card that would not need it; the peak VRAM is then held against 
 
 **On vast.ai:** `queue --fleet --vram 24` adds the runs to the [fleet](#several-instances-at-once-the-fleet)'s queue
 instead, so they go to the first instance that falls idle (`--instance ID` for one, `--push FOLDER` to send a dataset
-folder first, as `rulz_fleet.py queue add`). The base config's paths are then the instance's. Something has to look
+folder first, as `rulz_fleet.py queue add`). The base config's paths are then the instance's, except those into a
+`--push` folder; a run naming other files or folders of this computer (a reference file, a model file, the
+regularisation folder) is left out with their paths and sizes listed, until you add `--upload-local-files` to send
+them. Something has to look
 after the fleet's queue (the Fleet tab, or `rulz_fleet.py daemon`). The runs' logs and records are fetched as they
 run and `report` reads them from `~/.rulz_vast/runs/<instance>/<job>`; LoRA files are not fetched, so the report
 takes the final LoRA from `status.json`'s list of saved files. Or run the check run on the instance itself (over

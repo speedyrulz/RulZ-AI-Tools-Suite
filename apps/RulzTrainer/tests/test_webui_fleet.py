@@ -596,3 +596,91 @@ def test_the_fleet_tab_gets_the_pages_vast_panel_for_its_machine_items():
     assert 'mark_machine(i, "favorite")' in src and 'mark_machine(i, "ignore")' in src
     assert "paint_machine_marks(force=force or drew)" in src
     assert "goto=goto, vast=vast_ui)" in inspect.getsource(webui.build_page)
+
+
+# ---------------------------------------------------------------- Add to the fleet queue: files of this computer
+
+
+def test_the_upload_dialog_lists_each_path_in_full_with_its_size_and_the_total():
+    lines, total = webui.fleet_upload_lines([{"path": "C:/Users/me/Downloads/a.safetensors", "size": 2048, "kind": "file"},
+                                             {"path": "C:/sets/reg", "size": 5, "kind": "folder"}])
+    assert lines == ["C:/Users/me/Downloads/a.safetensors · 2.0 KB", "C:/sets/reg · folder, 5 B"]
+    assert total == "2 items, 2.0 KB in all"
+    assert webui.fleet_upload_lines([{"path": "x", "size": 0}])[1] == "1 item, 0 B in all"
+
+
+def _queue_flow_fleet(tmp_path):
+    import rulz_fleet
+
+    fl = rulz_fleet.Fleet(home=tmp_path / "fleet", list_instances=lambda: [])
+    lora = tmp_path / "Downloads" / "x.safetensors"
+    lora.parent.mkdir()
+    lora.write_bytes(b"lora")
+    planned, asked, committed = [], [], []
+
+    def plan_with(config, local, sets=()):
+        async def plan():
+            try:
+                entries = fl.plan("q", config, sets=list(sets), local=local)
+            except rulz_fleet.Refused:
+                return None  # (the page's act() shows the refusal and answers None)
+            planned.append(entries)
+            return entries, rulz_fleet.uploads_of(entries)
+        return plan
+
+    def answer(yes):
+        async def confirm(rows):
+            asked.append(rows)
+            return yes
+        return confirm
+
+    async def commit(entries, uploads):
+        committed.append(entries)
+        fl.enqueue(entries=entries)
+        return []
+
+    return fl, lora, plan_with, answer, commit, planned, asked, committed
+
+
+def test_a_cancelled_upload_dialog_queues_nothing_and_a_yes_queues_what_it_showed(tmp_path):
+    import asyncio
+
+    fl, lora, plan_with, answer, commit, planned, asked, committed = _queue_flow_fleet(tmp_path)
+    config = {"steps": 1, "sample_lora": str(lora)}
+    assert asyncio.run(webui.fleet_queue_add_flow(plan_with(config, "upload"), answer(False), commit)) is False
+    assert [r["path"] for r in asked[0]] == [str(lora.resolve())] and committed == []
+    assert fl.read()["queue"]["waiting"] == [] and fl.read()["sent_files"] == {}
+    assert asyncio.run(webui.fleet_queue_add_flow(plan_with(config, "upload"), answer(True), commit)) == []
+    assert committed == [planned[-1]] and committed[0] is planned[-1]  # the entries shown, never planned again
+    assert [e["job"] for e in fl.read()["queue"]["waiting"]] == ["q"]
+
+
+def test_a_past_runs_settings_naming_a_file_here_stop_before_the_dialog(tmp_path):
+    """Settings from: Past run plans with local="refuse": a record naming a file of this computer is refused (nothing
+    asked, nothing queued); what the person types under Changes still goes, after the dialog."""
+    import asyncio
+
+    fl, lora, plan_with, answer, commit, planned, asked, committed = _queue_flow_fleet(tmp_path)
+    record = {"steps": 1, "sample_lora": str(lora)}
+    assert asyncio.run(webui.fleet_queue_add_flow(plan_with(record, "refuse"), answer(True), commit)) is None
+    assert asked == [] and committed == [] and fl.read()["queue"]["waiting"] == []
+    typed = plan_with({"steps": 1}, "refuse", sets=[f"turbo_lora={lora}"])
+    assert asyncio.run(webui.fleet_queue_add_flow(typed, answer(False), commit)) is False
+    assert [r["path"] for r in asked[0]] == [str(lora.resolve())] and fl.read()["queue"]["waiting"] == []
+    asked.clear()
+    plain = plan_with({"steps": 1}, "refuse")
+    assert asyncio.run(webui.fleet_queue_add_flow(plain, answer(False), commit)) == []  # nothing to upload: not asked
+    assert asked == [] and len(fl.read()["queue"]["waiting"]) == 1
+
+
+def test_the_fleet_tab_and_history_plan_a_past_runs_settings_with_refuse():
+    import inspect
+
+    src = inspect.getsource(webui.build_fleet_tab)
+    assert 'local = "refuse" if q_source.value == "run" else "upload"' in src
+    assert "fleet_queue_add_flow(" in src and "confirm_fleet_uploads" in src
+    history = inspect.getsource(webui.build_history_tab)
+    assert 'fl.plan(job, config, local="refuse")' in history
+    # the Fleet path's job-name check never looks up a network output_dir or resume_state (SMB)
+    assert '("" if rulz_fleet.network_path(v) else v for v in (out, resume))' in history
+    assert "job = free_job_name(job, busy, out, resume)" in history
