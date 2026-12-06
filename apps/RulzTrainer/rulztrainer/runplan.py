@@ -224,11 +224,12 @@ def bytes_per_param(optimizer: str, ema: bool, polarity_history: int = 8, lookah
 
 
 def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, block: int = 32,
-                   dora: bool = False) -> int:
+                   dora: bool = False, psoft_scales: bool = True) -> int:
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
-    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); DoRA adds a
-    magnitude per input on LoRA and LoKr."""
+    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); PSOFT r * r (the
+    rotation) + 2 r (the magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side;
+    DoRA adds a magnitude per input on LoRA and LoKr."""
     from .lora import factorization
 
     total = 0
@@ -240,11 +241,28 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "oft":
             size, _ = factorization(out_f, block)
             total += out_f * size
+        elif kind == "psoft":
+            r = psoft_rank(rank, in_f, out_f)
+            total += r * r + (2 * r if psoft_scales else 0)
         else:
             total += int(rank) * (in_f + out_f)
         if dora and kind in ("lora", "lokr"):
             total += in_f
     return total
+
+
+PSOFT_BASIS_BYTES = 4.0  # psoft.set_basis keeps the frozen basis in fp32
+
+
+def psoft_rank(rank: int, in_f: int, out_f: int) -> int:
+    """The rank a PSOFT layer gets (psoft.clamp_rank, without importing torch here)."""
+    return max(1, min(int(rank), int(in_f), int(out_f)))
+
+
+def psoft_basis_gb(shapes, rank: int) -> float:
+    """GB of PSOFT's frozen SVD basis, A [r, in] and B [out, r] per layer in fp32, on the adapter's device. It has no
+    gradient and no optimizer state, so adapter_params does not count it."""
+    return sum(psoft_rank(rank, i, o) * (i + o) for o, i in shapes) * PSOFT_BASIS_BYTES / 1e9
 
 
 @functools.lru_cache(maxsize=64)
@@ -310,15 +328,18 @@ def _adapter_gb(cfg, o: dict) -> float:
         return 0.0
     kind = str(get("network_type", "lora") or "lora")
     n = adapter_params(shapes, kind, int(get("lora_rank", 16) or 16), int(get("lokr_factor", 8) or 8),
-                       int(get("oft_block_size", 32) or 32), bool(get("dora", False)))
-    n *= expert_count(fam, get("wan_experts", "both"))  # (both experts' adapters stay on the GPU)
+                       int(get("oft_block_size", 32) or 32), bool(get("dora", False)),
+                       bool(get("psoft_scales", True)))
+    experts = expert_count(fam, get("wan_experts", "both"))
+    n *= experts  # (both experts' adapters stay on the GPU)
     opt = str(get("optimizer", "adamw") or "adamw").lower()
     if (get("isolation", False) and float(get("dop_weight", 0) or 0) > 0 and opt in _AUTOMAGIC
             and not get("isolation_keep_optimizer", False)):
         opt = "adamw"  # (config.effective_optimizer: isolation trains an Automagic pick with AdamW)
     per = bytes_per_param(opt, float(get("lora_ema", 0) or 0) > 0,
                           int(get("automagic_polarity_history", 8) or 8), bool(get("keel_lookahead", False)))
-    return n * per / 1e9
+    basis = psoft_basis_gb(shapes, int(get("lora_rank", 16) or 16)) * experts if kind == "psoft" else 0.0
+    return n * per / 1e9 + basis
 
 
 def base_adapter_gb(family: str) -> float:

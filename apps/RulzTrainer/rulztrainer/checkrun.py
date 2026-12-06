@@ -156,6 +156,13 @@ CASES: tuple[Case, ...] = (
                  "unexercised": [[r"oft_scaled_lr is ignored with (\S+)",
                                   "oft_scaled_lr is ignored with the optimizer {0}"]]},
          note="The optimizer is set to adamw for this run: the self-tuning optimizers and hull ignore the setting."),
+    Case("psoft", "PSOFT (network_type: psoft) at rank 16: the SVD of every layer, then a rotation inside its basis",
+         overrides={"network_type": "psoft", "lora_rank": 16, "dora": False, "lora_plus_ratio": 0.0, "finetune": False,
+                    "resume_from": "", "optimizer": "adamw", "multi_gpu": "off"},
+         expect={"log": [r"\d+ modules, [\d.]+M trainable params \(PSOFT: a rotation inside"]},
+         compare="baseline",
+         note="Untested on real weights. The SVD of every targeted layer runs at the start (its time is in "
+              "train.log: 'PSOFT: SVD of N layers in S s'); read it beside the baseline's start-up time."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,
@@ -480,7 +487,8 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
                                     include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                     names=arch.lora_module_names(model, lora_targets, blocks,
                                                                  cfg.train_text_embedder),
-                                    kind=cfg.network_type, factor=cfg.lokr_factor, block=cfg.oft_block_size,
+                                    kind=lora_mod.file_kind(cfg.network_type), factor=cfg.lokr_factor,
+                                    block=cfg.oft_block_size,
                                     constraint=cfg.oft_constraint, dora=cfg.dora)
     if lora_mod.load_lora_weights(injected, lora_path) == 0:
         raise ValueError(f"{lora_path}: none of its layers fit the model")

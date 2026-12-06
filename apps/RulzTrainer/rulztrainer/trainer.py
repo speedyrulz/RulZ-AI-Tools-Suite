@@ -3611,6 +3611,8 @@ class Trainer(RaceParallelMixin):
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank, targets and "
                              "blocks (lora_targets / lora_blocks)?")
+        if getattr(self, "dp", None) is not None:
+            self.dp.sync_weights()  # Native PSOFT basis must reach replicas before their first forward.
         cached = getattr(self, "_resume_state_cache", None)
         key = state_cache_key(state_dir)
         if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:

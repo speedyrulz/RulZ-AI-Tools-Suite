@@ -3067,6 +3067,8 @@ class Form:
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
+            psoft_svd=str(v("psoft_svd") or "lowrank"), psoft_svd_niter=int(v("psoft_svd_niter") or 10),
+            psoft_scales=bool(v("psoft_scales")), psoft_orthogonal=bool(v("psoft_orthogonal")),
             oft_block_size=int(v("oft_block_size") or 32), oft_constraint=float(v("oft_constraint") or 0.0),
             oft_scaled_lr=bool(v("oft_scaled_lr")), lr_alpha_scale=bool(v("lr_alpha_scale")),
             dora=bool(v("dora")),
@@ -8793,6 +8795,8 @@ RACE_LABELS = {
     "per_image_lr": "Per-image learning rate", "lora_rank": "LoRA rank", "lora_alpha": "LoRA alpha",
     "lora_targets": "LoRA layers", "lora_blocks": "LoRA blocks", "lora_dropout": "LoRA dropout",
     "network_type": "Adapter type", "lokr_factor": "LoKr factor", "oft_block_size": "OFT block size",
+    "psoft_svd": "PSOFT SVD", "psoft_svd_niter": "PSOFT SVD iterations", "psoft_scales": "PSOFT scale vectors",
+    "psoft_orthogonal": "PSOFT orthogonal",
     "oft_constraint": "OFT constraint", "dora": "DoRA", "caption_dropout": "Caption dropout",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
@@ -8992,8 +8996,8 @@ MODEL_GB["ltx25"] = {"bf16": 38.0, "int8": 19.0, "nvfp4": 11.0}
 STEP_HEADROOM_GB = 4.5  # set for the default run's adapter; a bigger one adds runplan.adapter_extra_gb on top
 H3_PLAN_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")  # planned by h3_recommendations (21 GB, 50 blocks)
 # Adapter keys of the wizard's picks that change what the adapter holds (runplan.adapter_gb reads them)
-ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "dora", "optimizer", "lora_ema",
-                     "lora_targets", "lora_blocks", "train_text_embedder", "keel_lookahead", "finetune")
+ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "psoft_scales", "dora", "optimizer",
+                     "lora_ema", "lora_targets", "lora_blocks", "train_text_embedder", "keel_lookahead", "finetune")
 
 
 def adapter_extra_gb(cfg: TrainConfig, overrides: dict | None = None) -> float:
@@ -9025,8 +9029,9 @@ def adapter_words(cfg: TrainConfig, overrides: dict | None = None) -> str:
         return "the race's largest configuration (its adapter, gradients, optimizer state and weight average)"
     kind = get("network_type")
     name = (f"LoKr (factor {get('lokr_factor')})" if kind == "lokr" else
-            f"OFT (block {get('oft_block_size')})" if kind == "oft" else f"rank-{get('lora_rank')} LoRA")
-    name += " with DoRA" if get("dora") and kind != "oft" else ""
+            f"OFT (block {get('oft_block_size')})" if kind == "oft" else
+            f"PSOFT (rank {get('lora_rank')})" if kind == "psoft" else f"rank-{get('lora_rank')} LoRA")
+    name += " with DoRA" if get("dora") and kind not in ("oft", "psoft") else ""
     average = " and weight average" if get("lora_ema") else ""
     return f"the {name}, its gradients and {get('optimizer')} state{average}"
 
@@ -10187,6 +10192,8 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
                                                        if cfg.oft_constraint > 0 else "")
     elif cfg.network_type == "lokr":
         adapter = f"LoKr, factor {cfg.lokr_factor}" + (" + DoRA" if cfg.dora else "")
+    elif cfg.network_type == "psoft":
+        adapter = f"PSOFT, rank {cfg.lora_rank}"
     else:
         adapter = f"LoRA, rank {cfg.lora_rank}, alpha {cfg.lora_alpha:g}" + (" + DoRA" if cfg.dora else "")
         if alpha_differs(cfg):  # the rate this run acts like at alpha = rank, where the optimizer takes the rate as set
@@ -10720,21 +10727,28 @@ LIKENESS_GROUPS = ("Likeness boosters", "Compare setups")  # extras that need li
 # a key of EVIDENCE; what / tested / cost: the explanation dialog (from the README's measurements, with its numbers)
 EXPERIMENTS = [
     {"key": "network_type", "group": "Adapter and optimizer", "title": "Adapter type", "off": "lora",
-     "control": "select", "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT"}, "evidence": "measured",
-     "short": "LoKr or OFT instead of a plain LoRA.",
+     "control": "select", "evidence": "measured",
+     "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT", "psoft": "PSOFT"},
+     "short": "LoKr, OFT or PSOFT instead of a plain LoRA.",
      "what": "A LoRA adds a small pair of matrices to each layer. LoKr uses a Kronecker pair instead (factor 8 by "
-             "default); OFT rotates each layer's output channels in blocks, which keeps the base model's structure.",
+             "default); OFT rotates each layer's output channels in blocks, which keeps the base model's structure. "
+             "PSOFT finds each layer's top singular directions once at the start and trains only a small rotation of "
+             "them; it is saved as a plain LoRA of the same rank.",
      "tested": "OFT is the one confirmed gain in RulZ AI Trainer's tests: 43.4 and 42.9 combined on two seeds, 14 to 15 "
                "points over its own base rows on face and body, on all 8 probe seeds, and still rising at step 2000. "
                "One small set of a generated character on Krea 2; the copy check crossed its limit once (0.59 at the "
                "last probe on one seed), so check the pictures. LoKr factor 8 tied plain here (29.5, one seed) with "
                "the lowest body score of the adapters, unlike Fizgig, who measured it as 'the highest likeness we've "
-               "ever measured, with noticeably more natural skin than standard LoRA on the same data'.",
+               "ever measured, with noticeably more natural skin than standard LoRA on the same data'. PSOFT has "
+               "not been tested on real weights: its rotation is limited to each layer's top directions, which may be "
+               "too narrow to learn a new face. It saves as a plain LoRA and races refuse it (run it as a separate "
+               "job).",
      "cost": "OFT: about 25% slower steps on Krea 2. LoKr: about 20% slower steps and files of about 400 MB on a 12B "
              "model. Neither loads in diffusers (both load in ComfyUI). Rank, alpha and LoRA+ do not apply. OFT "
-             "cannot be souped or post-hoc averaged."},
+             "cannot be souped or post-hoc averaged. PSOFT: an SVD of every targeted layer at the start of a fresh "
+             "run (minutes on a CPU for a 12B model)."},
     {"key": "dora", "group": "Adapter and optimizer", "title": "DoRA", "off": False, "control": "switch",
-     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value != "oft",
+     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value not in ("oft", "psoft"),
      "short": "Trains each weight's size and direction separately.",
      "what": "Splits every layer's weight into a direction, which the LoRA or LoKr changes, and a magnitude that "
              "trains on its own (weight-decomposed adaptation).",
@@ -12722,7 +12736,8 @@ def history_rows(runs: list[dict]) -> list[dict]:
         cfg, probes = r.get("config") or {}, r.get("probes") or {}
         adapter = ("fine-tune" if cfg.get("finetune") else f"OFT b{cfg.get('oft_block_size', 32)}"
                    if cfg.get("network_type") == "oft" else f"LoKr f{cfg.get('lokr_factor', 8)}"
-                   if cfg.get("network_type") == "lokr" else f"LoRA r{cfg.get('lora_rank', '?')}") \
+                   if cfg.get("network_type") == "lokr" else f"PSOFT r{cfg.get('lora_rank', '?')}"
+                   if cfg.get("network_type") == "psoft" else f"LoRA r{cfg.get('lora_rank', '?')}") \
             + (" + DoRA" if cfg.get("dora") else "")
         comb = probes.get("combined") or []
         src = r.get("source") or {}
@@ -19991,18 +20006,20 @@ def build_page(local: bool = True):
                     # ---- LoRA
                     with sections.section("Basics", "LoRA", "Adapter size, layers and blocks", "hub"):
                         with fields():
-                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT"},
+                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "psoft": "PSOFT"},
                                                           value=d.network_type, label="Adapter").classes("w-28") \
                                 .tooltip("LoRA: a rank-r pair per layer (rank, alpha). LoKr: a Kronecker pair, about "
                                          "1/64 of the weights at factor 8, which gave the highest likeness and more "
                                          "natural skin in Fizgig's tests, at ~20% slower steps. OFT: rotates each "
                                          "layer's output channels in blocks instead of adding to the weights, which "
                                          "keeps the base model's structure. LoKr and OFT are LyCORIS files that load "
-                                         "in ComfyUI; diffusers has no loader for them. Rank, alpha and LoRA+ are "
-                                         "LoRA-only.")
+                                         "in ComfyUI; diffusers has no loader for them. PSOFT: trains a small "
+                                         "rotation of each layer's top-rank singular directions (found once at the "
+                                         "start) and saves as a plain LoRA of that rank; untested. Alpha and LoRA+ "
+                                         "are LoRA-only.")
                             w["lora_rank"] = ui.number("Rank", value=d.lora_rank, min=1, max=256, precision=0) \
                                 .classes("w-28") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora")
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("lora", "psoft"))
                             w["lora_alpha"] = ui.number("Alpha", value=d.lora_alpha).classes("w-28") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
                                 .tooltip("Scales the LoRA's output by alpha / rank, so alpha equal to rank is a scale "
@@ -20033,8 +20050,30 @@ def build_page(local: bool = True):
                                          "input size that are <= the factor; w2 holds the rest. Lower = more "
                                          "capacity and bigger files (8: ~400 MB on a 12B model, 16: ~100 MB). "
                                          "Fizgig found no quality gain above 8.")
+                            w["psoft_svd"] = ui.select({"lowrank": "Fast (lowrank)", "full": "Exact (full SVD)"},
+                                                       value=d.psoft_svd, label="PSOFT SVD").classes("w-44") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("How each layer's top singular directions are found, once at the start of a "
+                                         "fresh run. Fast: a seeded approximation (seconds per layer on a CPU, "
+                                         "quicker on a GPU). Exact: the true directions, but much slower (144 s for "
+                                         "one 3072 x 3072 layer on a CPU).")
+                            w["psoft_svd_niter"] = ui.number("SVD iterations", value=d.psoft_svd_niter, min=1,
+                                                             precision=0).classes("w-32") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("Power iterations of the fast SVD (10 by default). More come closer to the "
+                                         "exact directions and take longer. The exact SVD ignores it.")
+                            w["psoft_scales"] = ui.checkbox("Scale vectors", value=d.psoft_scales) \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("Also train two vectors of rank values per layer that scale the rotation's "
+                                         "input and output (rank^2 + 2 x rank trained numbers per layer). Off: the "
+                                         "rotation alone.")
+                            w["psoft_orthogonal"] = ui.checkbox("Keep the rotation orthogonal (Cayley)",
+                                                                value=d.psoft_orthogonal) \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("Keep the rank x rank rotation orthogonal (a Cayley transform), as PSOFT's "
+                                         "paper does. Off: the layer learns a free matrix added to the identity.")
                             w["dora"] = ui.switch("DoRA", value=d.dora) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x != "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x not in ("oft", "psoft")) \
                                 .tooltip("Weight-decomposed LoRA / LoKr: each layer's weight is split into a "
                                          "direction (the adapter changes it) and a magnitude per input channel that "
                                          "trains on its own. Saved as dora_scale keys that ComfyUI applies; "
@@ -24292,11 +24331,14 @@ no cap on the most sensitive weights and no *Vote*, *Sensitivity quantile* or *M
 the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them
 against `keel` before relying on them.
 
-## Adapters: LoRA, LoKr, OFT and DoRA
+## Adapters: LoRA, LoKr, OFT, PSOFT and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a
 Kronecker pair (factor 8 is Fizgig's best measured likeness). **OFT**: rotates each layer's output channels in blocks
 (*OFT block size*, 32) instead of adding to the weights, which keeps the base model's structure; the OFT paper found
-better subject identity than LoRA and stable long runs. *OFT constraint* > 0 caps how far a layer rotates.
+better subject identity than LoRA and stable long runs. **PSOFT** (untested on real weights): finds each layer's top-rank
+singular directions once at the start (an SVD, logged with its time) and trains only a small rank x rank rotation of
+them; it saves as a plain LoRA of that rank, runs only from a state folder (not a LoRA file) and is refused in races,
+with DoRA, LoRA+ and a fine-tune. *OFT constraint* > 0 caps how far a layer rotates.
 *Scaled OFT lr* (experimental, untested) gives each block size its own learning rate so every size moves about as far
 per step as a block of 32 (block 32 itself unchanged). **DoRA**
 (a switch for LoRA and LoKr): a magnitude per input channel trains on its own while the adapter steers the
