@@ -163,6 +163,11 @@ CASES: tuple[Case, ...] = (
          compare="baseline",
          note="Untested on real weights. The SVD of every targeted layer runs at the start (its time is in "
               "train.log: 'PSOFT: SVD of N layers in S s'); read it beside the baseline's start-up time."),
+    Case("hra", "HRA (network_type hra): Householder reflections, saved as a plain LoRA",
+         overrides={"network_type": "hra", "lora_rank": 16, "dora": False, "lora_dropout": 0.0, "optimizer": "adamw"},
+         expect={"log": [r"HRA rank 16: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file should load in ComfyUI as a plain LoRA of the weight change."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,

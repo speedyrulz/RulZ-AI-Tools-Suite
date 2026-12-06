@@ -526,7 +526,7 @@ def cmd_files(args) -> int:
             if not re.fullmatch(r"state_\d+", folder.name) or folder.is_symlink() or not folder.is_dir():
                 continue
             state, lora = folder / "train_state.pt", folder / "lora.safetensors"
-            native = folder / "adapter_native.safetensors"  # a DeLoRA / PSOFT state's own tensors: carried when present
+            native = folder / "adapter_native.safetensors"  # a DeLoRA / PSOFT / HRA state's own tensors: carried
             if (state.is_file() and lora.is_file() and not state.is_symlink() and not lora.is_symlink()
                     and time.time() - state.stat().st_mtime >= 10):
                 states.append((int(folder.name[6:]), state, lora, native))
