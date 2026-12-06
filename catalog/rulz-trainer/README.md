@@ -575,7 +575,8 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   cannot read it, it is not loaded. An unmarked state that cannot be read safely is also refused unless you trust
   an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
   state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
-  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA, DeLoRA's or HRA's
+  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, BOFT stages, DoRA, DeLoRA's
+  or HRA's
   `adapter_native.safetensors` or target groups (a PSOFT run also its scale vectors and orthogonal setting; for
   PSOFT those and the rank are refused again when the state loads, whatever `resume_force` says, and its SVD
   settings may differ: the state's own basis is used),
@@ -2080,8 +2081,8 @@ trains every picture model's LoRA presets on these settings since 6 Nov 2026.
   shape are orthogonalized together in batched multiplies (a LoRA's hundreds of small matrices one at a time made
   the optimizer step the slow part), at most `2^26` numbers at a time, so a full fine-tune's large matrices go a few
   at a time.
-- **Every adapter.** LoRA and LoKr factors are matrices; OFT's rotation blocks are orthogonalized one block at a
-  time; PSOFT's r x r rotation is one matrix and its scale vectors are treated like DoRA's magnitudes; DoRA's magnitude vectors take their momentum scaled to the RMS a matrix gets (0.2 x lr). LoRA+ keeps its
+- **Every adapter.** LoRA and LoKr factors are matrices; OFT's rotation blocks (and BOFT's, [stages, blocks, b, b],
+  marked as a stack of b x b matrices on the parameter) are orthogonalized one block at a time; PSOFT's r x r rotation is one matrix and its scale vectors are treated like DoRA's magnitudes; DoRA's magnitude vectors take their momentum scaled to the RMS a matrix gets (0.2 x lr). LoRA+ keeps its
   meaning (`lora_up` steps `lora_plus_ratio` times further), the schedule, warm-up and per-image learning rate apply
   as with AdamW, and a full fine-tune can use it too (untested there; Fizgig keeps Adafactor for fine-tunes).
 - **Resume.** The state is one `momentum_buffer` per weight, as in `torch.optim.Muon`; a state of another optimizer is
@@ -2845,8 +2846,9 @@ too.
   the picture gets); a seed list; strengths from 0 to 2 (default 0.8, 1.0, 1.2). The size, steps, guidance and
   negative are the first run's sample settings, the same for every LoRA so the grid is fair. Strength scales the
   LoRA's change while rendering; 1.0 is exactly the probes' render, and no file is rewritten. At most 2000 pictures.
-- **Seed soups (optional):** average two or more of the ticked LoRA or LoKr files into one more contestant (exact for
-  LoRA files, the config's rank for LoKr; not OFT, DoRA or kohya files). The soup is saved in the test's folder.
+- **Seed soups (optional):** average two or more of the ticked LoRA, LoKr or LoHa files into one more contestant
+  (exact for LoRA files, the config's rank for LoKr, its square for LoHa; not OFT, DoRA, GLoRA or kohya files, and not
+  under a config with DoRA). The soup is saved in the test's folder.
 - **Where it runs:** this PC's GPUs (a GPU a training job uses cannot be picked, and the training queue waits while a
   test runs), or a vast.ai instance from the **Run on** list, which renders with the instance's own files and GPUs and
   is downloaded when it ends. Each test runs as its own process (`python -m rulztrainer.loratest run <folder>`), so the
@@ -3638,7 +3640,7 @@ data"; ~20% slower steps; files ~1/64 of the weights, about 400 MB on a 12B mode
 - EMA, the configuration race (one row `network_type=lokr, lokr_factor=8` against a LoRA row trains both on the same
   layers and lets the probes pick), the sampling model and data parallel all handle it.
 
-## OFT (`network_type: oft`) and DoRA (`dora`)
+## OFT (`network_type: oft`), BOFT (`network_type: boft`) and DoRA (`dora`)
 
 Two more adapters to race against LoRA and LoKr. Both save files ComfyUI's LoRA loader applies as they were trained:
 its own weight-adapter code, run on the saved keys, reproduces the training forward to about 1e-7 (plain and int8
@@ -3657,6 +3659,24 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   backgrounds in the probes, copy over 0.6 by step 200). At 5e-5 it held the face and was the only run that kept
   the full-body framing, second to Keel on likeness: on Qwen-Image 2.1 use about half Krea 2's lr
   ([test results](docs/experimental-test-results.md#qwen-image-21-optimizers-and-oft)).
+- **BOFT** (butterfly orthogonal fine-tuning; `network_type: boft`; since 4.62.0; **not yet tested on real weights**). OFT in
+  several stages: instead of one block-diagonal rotation, `boft_stages` (2) rotations are applied one after the other,
+  each after a shuffle of the channels, so stage k mixes channels across twice the span of stage k - 1 and the stages
+  together can move channels that one OFT's blocks never touch, with far fewer weights than one big block. Source:
+  Liu et al., "Parameter-Efficient Orthogonal Finetuning via Butterfly Factorization" (ICLR 2024); the files follow
+  LyCORIS' butterfly OFT (the same as HF PEFT's BOFT in method). It is OFT's closest relative, and OFT is the one
+  confirmed gain on Krea 2 ([test results](docs/experimental-test-results.md)), which is why it is worth a race row;
+  nobody has measured it here. Settings: `oft_block_size` (32, the largest even divisor of a layer's outputs up to it
+  that leaves the block count divisible by 2^(stages - 1); a layer that cannot have all the stages gets fewer, and one
+  log line says how many and which sizes), `oft_constraint` (the cap on the whole rotation), `oft_scaled_lr` (blocks
+  grouped by size, as for OFT) and `boft_stages`. Each stage costs about one OFT's weights, step time and activation
+  memory, so the cost grows with the stages. A layer with an odd number of outputs cannot be a BOFT layer: leave it
+  out of `lora_targets`. Keys: `<stem>.oft_blocks` [stages, blocks, size, size] (4-D) and always `<stem>.alpha` (the
+  cap, 0.0 for none: ComfyUI's BOFT adapter reads a missing alpha as an error and leaves the layer unpatched). They load
+  in ComfyUI's normal LoRA loader, which merges them into the weight exactly as trained (the tests reproduce its
+  `boft.py` merge); not in diffusers. ComfyUI's bypass loader also rotates the bias, which the merge and the training
+  forward do not: a bypass-loaded BOFT file differs there. Rank, alpha, LoRA+, DoRA, Hull, weight noise, soups and
+  post-hoc EMA do not apply, as for OFT; an OFT file does not load into a BOFT run or the reverse.
 - **DoRA** (weight-decomposed LoRA, on a LoRA or a LoKr). The merged weight is W' = (W + delta) * m / ||W + delta||
   per input column: the adapter steers the direction, and a magnitude m per input channel trains on its own (it
   starts at ||W||, so the layer is unchanged at step 0). The norm is computed every forward from the dequantized
@@ -3724,7 +3744,8 @@ adaptation via Householder reflection adaptation") ported from Hugging Face PEFT
 
 ## LoHa and GLoRA (`network_type: loha` / `glora`)
 
-Two more LyCORIS adapters, added as completeness options (new in 4.52.0). **Neither has been tested on real
+Two more LyCORIS adapters, added as completeness options (new in 4.52.0; the Wizard shows their Rank,
+Alpha and DoRA settings since 4.62.1). **Neither has been tested on real
 weights**: the CPU tests check the math against ComfyUI's own formulas, and small saved files (both kinds, with and
 without DoRA) load in ComfyUI's own adapter code with the same weight change; nothing has trained on a real model or
 been rendered in ComfyUI yet.
@@ -6353,6 +6374,7 @@ The dry run lists every setting it changes and its value before. `--set key=valu
 | `checkpoint_save_attention` | [keep attention outputs](#keep-attention-outputs-checkpoint_save_attention-experimental) | |
 | `normuon` | `optimizer: normuon` | |
 | `oft_scaled_lr` | `oft_scaled_lr` on OFT blocks of 64, with `optimizer: adamw` (the self-tuning optimizers ignore it) | |
+| `boft` | `network_type: boft` with `boft_stages: 2` (log: "BOFT block 32, 2 stages"; the step time and peak VRAM against the baseline are in the notes) | |
 | `oom_recovery` | [out-of-memory recovery](#when-something-goes-wrong): the run starts without gradient checkpointing so that it runs out of GPU memory, and the WebUI should start it again with it on | a card that holds the model without block swap |
 | `face_antelopev2` | likeness probes scored with `face_model: antelopev2` | `face_refs` in the base config |
 | `body_smplx_ratio` | `body_score: smplx_ratio` | `body_refs`, and NLF's model in `models/nlf` |
