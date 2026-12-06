@@ -581,7 +581,7 @@ def test_the_lora_tester_renders_a_loha_file_and_a_loha_soup(tmp_path):
 
 
 def test_the_wizard_shows_rank_and_alpha_for_loha_and_glora():
-    """The Wizard's Rank and Alpha settings show for every adapter that uses them (before 4.53.1 only plain LoRA did).
+    """The Wizard's Rank and Alpha settings show for every adapter that uses them (before 4.54.1 only plain LoRA did).
     DeLoRA has a rank but lambda instead of alpha."""
     webui = pytest.importorskip("webui")
     wz = webui.Wizard.__new__(webui.Wizard)

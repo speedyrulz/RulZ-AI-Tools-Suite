@@ -86,6 +86,9 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
     "LoRA rank & layers": (
         "lora_rank", "lora_alpha", "lora_targets", "lora_blocks", "train_text_embedder", "lora_dropout",
         "network_type", "lokr_factor", "oft_block_size", "oft_constraint", "oft_scaled_lr", "dora"),
+    # eva: one pass over the union of the EVA rows' layers; a row's lora_down starts as the first `rank` directions
+    # (eva_rho is the run's, and must be 1.0 in a race; eva_whiten is each row's own)
+    "LoRA start": ("lora_init", "eva_batches", "eva_tau", "eva_whiten"),
     "Data & augmentation": ("caption_dropout", "flip_augment", "crop_augment", "crop_augment_weight", "look_warmup",
                             "look_warmup_start", "look_warmup_epochs"),
     # read at every step: the run needs isolation on (the pairs and DOP captions are prepared once for everyone)
