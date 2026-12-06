@@ -33,6 +33,8 @@ import os
 import re
 from pathlib import Path
 
+from . import combined as CB
+
 
 # what an edit run (a dataset with control_dir) sets for itself before it is checked: the likeness probes and
 # everything that reads them are off (nothing scores how well an edit was learnt: the edit samples are judged by eye),
@@ -231,7 +233,8 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
     to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); OFT + LoRA that
-    plus the LoRA's rank * (in + out); BOFT m * out * b
+    plus the LoRA's rank * (in + out); the other combined kinds the sum of their parts (OFT + LoKr, LoRA + LoKr, OFT + LoRA
+    + LoKr: each part counted as its plain kind is, a part the kind lacks not at all); BOFT m * out * b
     per layer (m stages and block size b as boft.boft_shape gives them for that layer: m * n * b * b); LoHa two LoRA
     pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); PSOFT r * r (the rotation) + 2 r (the
     magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; HRA in * rank (its
@@ -254,9 +257,16 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             except ValueError:  # an odd output size: the run refuses the layer when it injects; no count for it here
                 continue
             total += m * out_f * size
-        elif kind == "oftlora":  # the rotation's blocks and the LoRA pair
-            size, _ = factorization(out_f, block)
-            total += out_f * size + int(rank) * (in_f + out_f)
+        elif CB.is_combined(kind):  # each part's tensors: the rotation's blocks, the LoRA pair, the Kronecker factors
+            if CB.has_part(kind, "oft"):
+                size, _ = factorization(out_f, block)
+                total += out_f * size
+            if CB.has_part(kind, "lora"):
+                total += int(rank) * (in_f + out_f)
+            if CB.has_part(kind, "lokr"):
+                a, c = factorization(out_f, factor)
+                b, d = factorization(in_f, factor)
+                total += a * b + c * d
         elif kind == "loha":
             total += 2 * int(rank) * (in_f + out_f)
         elif kind == "glora":
@@ -272,7 +282,7 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             total += int(rank) * (in_f + out_f)
         else:
             raise ValueError(f"unknown network_type {kind!r}")
-        if dora and kind not in ("oft", "boft", "hra", "oftlora"):
+        if dora and kind not in ("oft", "boft", "hra") + CB.COMBINED_KINDS:
             total += in_f
     return total
 
@@ -711,13 +721,18 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
     if str(saved_cfg.network_type) != str(current_cfg.network_type):
         refusals.append(f"the state was trained with network type {saved_cfg.network_type}, "
                         f"this run uses {current_cfg.network_type}")
-    if int(saved_cfg.lora_rank) != int(current_cfg.lora_rank):
+    # The LoKr combined kinds (oftlokr, loralokr, oftloralokr) are compared by their parts: the rank only with a LoRA part,
+    # the LoKr factor with a LoKr part, the OFT block size with an OFT part (a setting a kind does not use does not stop
+    # its resume). Every other kind (OFT + LoRA included) compares rank, factor and block size as before.
+    by_parts = str(current_cfg.network_type) in CB.COMBINED_KINDS and str(current_cfg.network_type) != "oftlora"
+    kind = str(current_cfg.network_type)
+    if (not by_parts or CB.has_part(kind, "lora")) and int(saved_cfg.lora_rank) != int(current_cfg.lora_rank):
         refusals.append(f"the state was trained with rank {int(saved_cfg.lora_rank)}, "
                         f"this run uses rank {int(current_cfg.lora_rank)}")
-    if int(saved_cfg.lokr_factor) != int(current_cfg.lokr_factor):
+    if (not by_parts or CB.has_part(kind, "lokr")) and int(saved_cfg.lokr_factor) != int(current_cfg.lokr_factor):
         refusals.append(f"the state was trained with LoKr factor {int(saved_cfg.lokr_factor)}, "
                         f"this run uses LoKr factor {int(current_cfg.lokr_factor)}")
-    if int(saved_cfg.oft_block_size) != int(current_cfg.oft_block_size):
+    if (not by_parts or CB.has_part(kind, "oft")) and int(saved_cfg.oft_block_size) != int(current_cfg.oft_block_size):
         refusals.append(f"the state was trained with OFT block size {int(saved_cfg.oft_block_size)}, "
                         f"this run uses OFT block size {int(current_cfg.oft_block_size)}")
     if (current_cfg.network_type == "boft" and saved_cfg.network_type == "boft"

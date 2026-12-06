@@ -68,7 +68,8 @@ export const CATALOG: CatalogApp[] = [
       'Likeness probes',
       'Multi-GPU and vast.ai fleet',
       'ComfyUI-ready LoRAs'
-    ]
+    ],
+    keywords: ['lora', 'loras', 'training', 'finetune', 'fine-tune']
   },
   {
     id: 'music-trainer',
@@ -98,7 +99,8 @@ export const CATALOG: CatalogApp[] = [
       'Launch opens a console and the WebUI in your browser. Closing the console stops it.',
       'Train only on music you have the rights to: your own, licensed, or public domain.'
     ],
-    highlights: ['ACE-Step 1.5 and Stable Audio 3', 'Players for every sample', 'ComfyUI-ready exports', 'Runs on a 16 GB GPU']
+    highlights: ['ACE-Step 1.5 and Stable Audio 3', 'Players for every sample', 'ComfyUI-ready exports', 'Runs on a 16 GB GPU'],
+    keywords: ['lora', 'loras', 'training', 'audio', 'songs', 'ace-step', 'stable audio']
   },
   {
     id: 'llm-trainer',
@@ -123,7 +125,8 @@ export const CATALOG: CatalogApp[] = [
       'Base models come from Hugging Face, for example Qwen3-8B (about 16 GB).',
       'Launch opens a console and the WebUI in your browser on port 7890. Closing the console stops it.'
     ],
-    highlights: ['One or two 16 GB GPUs', 'Two copies or Split model', 'Long agent sessions from LLM Suite', 'bf16, int8 and 4-bit bases', 'GGUF adapters for LLM Suite']
+    highlights: ['One or two 16 GB GPUs', 'Two copies or Split model', 'Long agent sessions from LLM Suite', 'bf16, int8 and 4-bit bases', 'GGUF adapters for LLM Suite'],
+    keywords: ['lora', 'loras', 'training', 'finetune', 'fine-tune', 'adapter', 'language model']
   },
   {
     id: 'trainer-optimizer',
@@ -168,7 +171,8 @@ export const CATALOG: CatalogApp[] = [
       'Queue locally or on vast.ai',
       'Analyse runs and propose fixes',
       'Ask Claude, Codex, Grok or Antigravity'
-    ]
+    ],
+    keywords: ['settings', 'config', 'recommendations', 'advisor']
   },
   {
     id: 'model-library',
@@ -209,7 +213,8 @@ export const CATALOG: CatalogApp[] = [
       'Civitai lookups send only the file’s SHA-256, and only when you ask or turn on automatic lookup.',
       'Settings and the index are kept in %APPDATA%\\RulZ-Model-Library, separate from the program.'
     ],
-    highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run', 'Safe rename, move and delete']
+    highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run', 'Safe rename, move and delete'],
+    keywords: ['models', 'checkpoints', 'safetensors', 'gguf', 'duplicates', 'civitai']
   },
   {
     id: 'image-organizer',
@@ -228,7 +233,8 @@ export const CATALOG: CatalogApp[] = [
     requirements: [],
     folderName: 'RulZ Image Organizer',
     notes: ['Library data is kept in %LOCALAPPDATA%\\RulZ Image Organizer, separate from the program.'],
-    highlights: ['Face grouping', 'Keeps your corrections', 'Search by expression & pose', 'HEIC support', 'Runs offline']
+    highlights: ['Face grouping', 'Keeps your corrections', 'Search by expression & pose', 'HEIC support', 'Runs offline'],
+    keywords: ['photos', 'faces', 'people', 'face recognition', 'gallery']
   },
   {
     id: 'image-tournament',
@@ -249,7 +255,8 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulZ Image Tournament',
     detect: ['%LOCALAPPDATA%\\Programs\\RulZ Image Tournament\\RulZ Image Tournament.exe'],
     notes: ['A single .exe. Settings and tournament progress are kept in %APPDATA%\\RulZ Image Tournament.'],
-    highlights: ['Side by side & split view', 'Synced zoom and pan', 'Undo', 'Resumes where you left off']
+    highlights: ['Side by side & split view', 'Synced zoom and pan', 'Undo', 'Resumes where you left off'],
+    keywords: ['compare', 'pick', 'best', 'versus', 'bracket']
   },
   {
     id: 'llm-suite',
@@ -286,7 +293,8 @@ export const CATALOG: CatalogApp[] = [
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
     phoneApp: 'writer-android',
-    highlights: ['GGUF model library', 'Chat with tools (MCP)', 'Speculative decoding', 'Local OpenAI/Anthropic API']
+    highlights: ['GGUF model library', 'Chat with tools (MCP)', 'Speculative decoding', 'Local OpenAI/Anthropic API'],
+    keywords: ['llama', 'llama.cpp', 'chat', 'gguf', 'server', 'api', 'writing']
   },
   {
     id: 'coding-agent',
@@ -319,7 +327,8 @@ export const CATALOG: CatalogApp[] = [
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
     phoneApp: 'coding-agent-android',
-    highlights: ['Plain-English app building', 'Asks before risky steps', 'Undo and task history', 'Runs fully local']
+    highlights: ['Plain-English app building', 'Asks before risky steps', 'Undo and task history', 'Runs fully local'],
+    keywords: ['code', 'coder', 'programming', 'developer', 'build apps']
   },
   {
     id: 'training-captioner',
@@ -366,7 +375,8 @@ export const CATALOG: CatalogApp[] = [
       'You also need a vision-capable GGUF model and its mmproj file (Qwen-VL, Gemma 3, MiniCPM-V…).',
       'Settings and saved prompts are kept in %APPDATA%\\RulzCaptioner, separate from the program.'
     ],
-    highlights: ['Editable caption grid', 'Multi-GPU parallel or split', 'Custom prompts', 'Any OpenAI-compatible server']
+    highlights: ['Editable caption grid', 'Multi-GPU parallel or split', 'Custom prompts', 'Any OpenAI-compatible server'],
+    keywords: ['caption', 'captions', 'tag', 'tagger', 'dataset', 'vlm']
   },
   {
     id: 'clip-extractor',
@@ -391,7 +401,8 @@ export const CATALOG: CatalogApp[] = [
       { id: 'nvidia', optional: true, note: 'For NVENC export' }
     ],
     folderName: 'RulZ Clip Extractor',
-    highlights: ['Frame-accurate', 'Lossless cuts', 'NVENC export', 'Crop & colour match', 'Distortion repair']
+    highlights: ['Frame-accurate', 'Lossless cuts', 'NVENC export', 'Crop & colour match', 'Distortion repair'],
+    keywords: ['trim', 'cut', 'cutter', 'editor', 'ffmpeg', 'crop']
   },
   {
     id: 'rulz-image-crawler',
@@ -448,7 +459,8 @@ export const CATALOG: CatalogApp[] = [
       'Launch opens a console window and the app in your browser. Closing the console stops it.',
       'Matched images are saved in the output folder inside the install folder.'
     ],
-    highlights: ['Websites or folders', 'Describe it in plain words', 'Full-size originals', 'Uses every GPU']
+    highlights: ['Websites or folders', 'Describe it in plain words', 'Full-size originals', 'Uses every GPU'],
+    keywords: ['scrape', 'scraper', 'download', 'website', 'spider']
   },
   {
     id: 'image-preparer',
@@ -490,7 +502,8 @@ export const CATALOG: CatalogApp[] = [
       'Auto crop is optional too: the first time you use it, the app offers to install CUDA PyTorch (shared with ' +
         'Best quality), Transformers and TorchVision (about 100 MB), and to download the SAM 3.1 model (1.7 GB).'
     ],
-    highlights: ['Color noise removal', 'JPEG artifact removal (fast or AI)', 'Auto crop with SAM 3.1', 'Shadow lift', 'Global + per-image']
+    highlights: ['Color noise removal', 'JPEG artifact removal (fast or AI)', 'Auto crop with SAM 3.1', 'Shadow lift', 'Global + per-image'],
+    keywords: ['denoise', 'jpeg', 'sharpen', 'crop', 'dataset', 'cleanup']
   },
   {
     id: 'image-grid',
@@ -511,7 +524,8 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulZ Image Grid',
     detect: ['%LOCALAPPDATA%\\Programs\\RulZ Image Grid\\RulZ Image Grid.exe'],
     notes: ['A single .exe. Settings are kept in %APPDATA%\\RulZ Image Grid.'],
-    highlights: ['Drag-and-drop layout', 'Row & column labels', 'Full-resolution export', 'PNG or JPG']
+    highlights: ['Drag-and-drop layout', 'Row & column labels', 'Full-resolution export', 'PNG or JPG'],
+    keywords: ['collage', 'contact sheet', 'montage', 'comparison', 'labels']
   },
   {
     id: 'hf-manager',
@@ -551,7 +565,8 @@ export const CATALOG: CatalogApp[] = [
         'separate from the program.',
       'Sending to vast.ai needs ssh (built into Windows 10 and 11) and your ssh key in your vast.ai account.'
     ],
-    highlights: ['Repos and buckets in one table', 'Move, copy, rename in one commit', 'Send to vast.ai', 'Bucket sync']
+    highlights: ['Repos and buckets in one table', 'Move, copy, rename in one commit', 'Send to vast.ai', 'Bucket sync'],
+    keywords: ['hf', 'hugging face', 'hub', 'upload', 'repos', 'buckets']
   },
   {
     id: 'comfyui-launcher',
@@ -576,7 +591,8 @@ export const CATALOG: CatalogApp[] = [
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
       'Closing the launcher stops the servers it started, unless you turned on close to tray.'
     ],
-    highlights: ['Several servers at once', 'Per-server GPU and arguments', 'Live log and GPU memory', 'RulZFlow page option']
+    highlights: ['Several servers at once', 'Per-server GPU and arguments', 'Live log and GPU memory', 'RulZFlow page option'],
+    keywords: ['comfy', 'wsl', 'servers']
   },
   {
     id: 'model-merger',
@@ -608,7 +624,8 @@ export const CATALOG: CatalogApp[] = [
       'Closing the app stops the server it started. Servers you started yourself are never stopped, cleared or unloaded.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
-    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL']
+    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
+    keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
   }
 ]
 

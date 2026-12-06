@@ -58,6 +58,22 @@ two halves could not share keys. Readers detect the kind by the prefixes, not by
 "oftlora", rulztrainer_oftlora_layout "1" say it too). No lora_adapter_metadata is written (diffusers cannot load it) and
 kohya is refused.
 
+OFT + LoKr, LoRA + LoKr and OFT + LoRA + LoKr (network_type "oftlokr" / "loralokr" / "oftloralokr"): the same idea over a
+set of parts (combined.py has the tables: COMBINED_PARTS, the layout of each kind and the prefix of each part). Parts apply
+in the order OFT, LoRA, LoKr; with y = W x + b and the multiplier m:
+    out = y + m (R - I)^T (y - b)       (an OFT part, exactly oftlora's)
+            + m s up(down(x))           (a LoRA part, s = alpha / rank)
+            + m kron(w1, w2) x          (a LoKr part, scale 1 always: its file says .alpha 1.0)
+Neither added change is rotated. Every part starts as the identity (blocks zero, lora_up zero, lokr_w2 zero; lora_down and
+lokr_w1 kaiming-uniform), so every tensor gets gradients from step 1. A kind without a LoRA part has no alpha / rank at
+all (scale 1). The merged weight, which ComfyUI reproduces: W' = W + m_oft (R - I)^T W + m_lora s up @ down + m_lokr
+kron(w1, w2). The file is ONE safetensors whose keys are "rz2_oft." / "rz2_lora." / "rz2_lokr." + the key a plain file of
+that part holds (layout "2": a second prefix family on purpose, so the OFT + LoRA Loader node 1.17.0 refuses these files
+instead of applying part of them); OFT + LoRA keeps layout 1 and the "rz_" prefixes byte for byte. Metadata:
+rulztrainer_network = the kind, rulztrainer_oftlora_layout = "1" or "2". Readers detect the kind from the prefixes and
+refuse a file they do not know (combined.classify). ComfyUI: the "RulZ OFT + LoRA + LoKr Loader" node (formerly "RulZ OFT +
+LoRA Loader"; ComfyUI-RulZnodes 1.18.0 or later reads all four kinds), strength per part. None has run on real weights.
+
 LoHa and GLoRA (network_type "loha" / "glora"; LyCORIS, read by ComfyUI as they are): lycoris_kinds.py has their math,
 shapes, init and keys. Both are scaled by alpha / rank like a LoRA.
 
@@ -91,6 +107,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import nn
 
+from . import combined as CB
 from . import delora as delora_mod
 from . import hra
 from . import lycoris_kinds as LY
@@ -109,9 +126,9 @@ FOLDED_ALPHA_KEY = "rulztrainer_lora_alpha"  # folded files: {module: alpha} the
 FORMAT_META_KEYS = ("rulztrainer_network", "ss_network_module", "ss_network_args", "rulztrainer_dora",
                     "lora_adapter_metadata", FOLDED_ALPHA_KEY, "rulztrainer_alpha", "rulztrainer_trained_as",
                     "rulztrainer_oftlora_layout")
-OFT_PREFIX = "rz_oft."  # an OFT + LoRA file's key prefixes (see the module docstring): the OFT half and the LoRA half
-LORA_PREFIX = "rz_lora."
-OFTLORA_LAYOUT = "1"  # rulztrainer_oftlora_layout: the version of that layout
+OFT_PREFIX = CB.PREFIXES["1"]["oft"]  # an OFT + LoRA file's key prefixes (layout 1, see the module docstring): the OFT
+LORA_PREFIX = CB.PREFIXES["1"]["lora"]  # half and the LoRA half; combined.py has every kind's prefixes (layout 2 has "rz2_")
+OFTLORA_LAYOUT = "1"  # rulztrainer_oftlora_layout of an OFT + LoRA file: the version of that layout ("2" for the LoKr kinds)
 # peft 0.21 LoraConfig fields: diffusers rebuilds the adapter config from the file metadata with LoraConfig(**these)
 PEFT_CONFIG_TEMPLATE = {
     "alora_invocation_tokens": None,
@@ -159,21 +176,24 @@ PEFT_CONFIG_TEMPLATE = {
 SAVE_DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
 
 
-KINDS = ("lora", "lokr", "oft", "boft") + LY.KINDS + ("delora", "psoft", "hra", "oftlora")  # LoHa and GLoRA:
+KINDS = ("lora", "lokr", "oft", "boft") + LY.KINDS + ("delora", "psoft", "hra") + CB.COMBINED_KINDS  # LoHa and GLoRA:
 #                                                                                 lycoris_kinds.py; DeLoRA: delora.py;
 #                                                                                 PSOFT: psoft.py; HRA: hra.py;
-#                                                                                 OFT + LoRA: the module docstring
+#                                                                                 combined kinds: combined.py
 CONVERTED_KINDS = ("delora", "psoft", "hra")  # trained as their own tensors, saved as the plain LoRA that holds the same
 #                                               change
+_PART_TENSORS = {"oft": ("oft_blocks",), "lora": ("lora_down", "lora_up"), "lokr": ("lokr_w1", "lokr_w2")}  # a combined
+#                                                                      kind's parts (combined.py) as tensor names
 PARTS = {"lora": ("lora_down", "lora_up"), "lokr": ("lokr_w1", "lokr_w2"), "oft": ("oft_blocks",),
          "boft": ("oft_blocks",), **LY.PARTS, "delora": ("delora_A", "delora_B", "delora_lambda"),
          "psoft": ("psoft_rot", "psoft_vb", "psoft_va"), "hra": ("hra_u",),
-         "oftlora": ("oft_blocks", "lora_down", "lora_up")}
+         **{kind: tuple(t for part in parts for t in _PART_TENSORS[part]) for kind, parts in CB.COMBINED_PARTS.items()}}
 DORA_KINDS = ("lora", "lokr") + LY.KINDS  # DoRA decomposes an added delta; OFT and BOFT rotate, HRA reflects (DeLoRA:
 #                                           refused; OFT + LoRA: refused, its rotation acts on the frozen output)
-SCALED_KINDS = ("lora", "oftlora") + LY.KINDS  # the kinds whose change is scaled by alpha / rank (LoKr, OFT, BOFT, DeLoRA,
-#                                      PSOFT and HRA train at scale 1; DeLoRA's strength is its lambda; OFT + LoRA scales
-#                                      its LoRA half only: the rotation has no alpha)
+SCALED_KINDS = ("lora",) + CB.combined_with("lora") + LY.KINDS  # the kinds whose change is scaled by alpha / rank (LoKr,
+#                                      OFT, BOFT, DeLoRA, PSOFT and HRA train at scale 1; DeLoRA's strength is its lambda; a
+#                                      combined kind with a LoRA part scales that part only: the rotation has no alpha and a
+#                                      LoKr part is applied at scale 1; OFT + LoKr has no LoRA part, so it is not here)
 ROTATION_KINDS = ("oft", "boft")  # rotate the layer's output and add nothing (use only where that is the meaning; OFT +
 #                                   LoRA rotates AND adds, so it is not here)
 
@@ -248,64 +268,95 @@ def plain_kind(kind: str) -> str:
     return "lora" if kind in CONVERTED_KINDS else kind
 
 
-def is_oftlora_key(key: str) -> bool:
-    """A tensor key of an OFT + LoRA file (either half's prefix)."""
-    return key.startswith((OFT_PREFIX, LORA_PREFIX))
+def is_combined_key(key: str) -> bool:
+    """A tensor key of a combined file (any layout, any part's prefix, known or not: combined.KEY_START)."""
+    return CB.is_combined_key(key)
 
 
-def oftlora_file_error(path, keys) -> str | None:
-    """Why a file's keys are not a well-formed OFT + LoRA file (None when they are, or when it is no such file): a key
-    with neither prefix next to prefixed ones, or one half missing."""
-    keys = list(keys)
-    prefixed = [k for k in keys if is_oftlora_key(k)]
-    if not prefixed:
-        return None
-    name = Path(str(path)).name
-    plain = [k for k in keys if not is_oftlora_key(k)]
-    if plain:
-        return (f"{name}: an OFT + LoRA file holds only rz_oft. / rz_lora. keys, but this one also has {len(plain)} "
-                f"without (e.g. {plain[0]})")
-    if not any(k.startswith(OFT_PREFIX) for k in keys) or not any(k.startswith(LORA_PREFIX) for k in keys):
-        half = "rz_lora." if any(k.startswith(OFT_PREFIX) for k in keys) else "rz_oft."
-        return f"{name}: an OFT + LoRA file needs both halves, and this one has no {half} keys"
-    return None
+is_oftlora_key = is_combined_key  # (its name before the LoKr kinds: an OFT + LoRA file's key, either half's prefix)
+
+
+def combined_file_error(path, keys, meta: dict | None = None) -> str | None:
+    """Why a file's keys are not a well-formed combined file (None when they are, or when it is no such file): an unknown
+    prefix, both layouts' keys, a key without a prefix, a set of parts no kind has, a metadata layout this version does not
+    know (combined.classify)."""
+    return CB.file_error(path, keys, meta)
+
+
+oftlora_file_error = combined_file_error
+
+
+def split_combined(state: dict, path="", meta: dict | None = None):
+    """(kind, {part: tensors with that part's prefix stripped}) of a combined file: for each part the keys a plain file of
+    it holds. None for a file without the prefixes. Raises ValueError for a malformed one (combined.classify)."""
+    return CB.split(state, path, meta)
 
 
 def split_oftlora(state: dict, path="") -> tuple[dict, dict] | None:
     """(OFT half, LoRA half) of an OFT + LoRA file's tensors, each with its prefix stripped: the keys a plain OFT file and
-    a plain LoRA file hold. None for a file without the prefixes (not an OFT + LoRA file). Raises ValueError for a
-    malformed one (oftlora_file_error)."""
-    why = oftlora_file_error(path, state)
-    if why:
-        raise ValueError(why)
-    oft = {k[len(OFT_PREFIX):]: v for k, v in state.items() if k.startswith(OFT_PREFIX)}
-    lora = {k[len(LORA_PREFIX):]: v for k, v in state.items() if k.startswith(LORA_PREFIX)}
-    return (oft, lora) if oft or lora else None
+    a plain LoRA file hold. None for a file without the prefixes (not a combined file). Raises ValueError for a malformed
+    one (combined.classify). A combined file of another kind gives the halves it has ({} for a missing one)."""
+    got = split_combined(state, path)
+    if got is None:
+        return None
+    return got[1].get("oft", {}), got[1].get("lora", {})
+
+
+def read_metadata_or_none(path) -> dict | None:
+    try:
+        return read_metadata(path)
+    except Exception:  # noqa: BLE001 (not a file we can open: the keys alone decide)
+        return None
 
 
 def refuse_oftlora_file(state, path, what: str) -> None:
-    """Raise for an OFT + LoRA file read as `what` (a sampling-only LoRA, a training adapter): its rotation acts on the
-    frozen output and its two halves are read together, neither of which these loaders do; they would find none of its
-    prefixed keys and attach nothing."""
-    if any(is_oftlora_key(k) for k in state):
-        raise ValueError(f"{Path(str(path)).name} is an OFT + LoRA file (rz_oft. / rz_lora. keys): it cannot be used as "
-                         f"{what}; only an OFT + LoRA run (network_type oftlora) or the RulZ OFT + LoRA Loader node in "
-                         "ComfyUI reads it")
+    """Raise for a combined file (OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr) read as `what` (a sampling-only
+    LoRA, a training adapter): its parts are read together and an OFT part acts on the frozen output, neither of which
+    these loaders do; they would find none of its prefixed keys and attach nothing."""
+    if any(is_combined_key(k) for k in state):
+        got = CB.classify(path, state, read_metadata_or_none(path))  # (a malformed file raises its own message)
+        kind = got[0]
+        raise ValueError(f"{Path(str(path)).name} is {CB.named(kind)} file ({CB.prefix_list(kind)} keys): it "
+                         f"cannot be used as {what}; only {CB.named(kind)} run (network_type {kind}) or "
+                         f"{CB.node_text(kind)} in ComfyUI reads it")
 
 
 def unprefixed_keys(keys) -> list[str]:
-    """Keys with an OFT + LoRA file's prefixes stripped (the plain keys of both halves, together), others as they are."""
-    return [k[len(OFT_PREFIX):] if k.startswith(OFT_PREFIX) else k[len(LORA_PREFIX):] if k.startswith(LORA_PREFIX) else k
-            for k in keys]
+    """Keys with a combined file's prefixes stripped (the plain keys of every part, together), others as they are."""
+    return [CB.strip_prefix(k) for k in keys]
+
+
+def meta_kind(kind: str) -> str:
+    """The kind whose numbers a file's ss_network_dim / ss_network_alpha hold: a combined kind without a LoRA part
+    (OFT + LoKr: no rank, no alpha) writes the rotation's block size and constraint, as a plain OFT file does; any other
+    kind is its own."""
+    return "oft" if CB.is_combined(kind) and not CB.has_part(kind, "lora") else kind
+
+
+def combined_parts(kind) -> tuple:
+    return CB.parts_of(kind)
+
+
+def has_part(kind, part: str) -> bool:
+    """Whether the adapter kind holds the plain part "oft", "lora" or "lokr": a combined kind by its parts, and the plain
+    kinds by themselves (OFT only "oft", LoRA only "lora", LoKr only "lokr")."""
+    return CB.has_part(kind, part) or kind == part
 
 
 def adapter_label(kind: str, rank: int = 16, alpha: float = 16.0, factor: int = 8, block: int = 32,
                   dora: bool = False, constraint: float = 0.0, stages: int = 2, delora_lambda: float = 15.0) -> str:
     """One adapter setup in words, for logs and the review: "LoRA rank 16, alpha 16 + DoRA", "OFT block 32",
-    "BOFT block 32, 2 stages", "DeLoRA rank 16, lambda 15", "OFT + LoRA block 32, rank 16, alpha 16"."""
-    if kind == "oftlora":
-        return (f"OFT + LoRA block {block}" + (f", constraint {constraint:g}" if constraint > 0 else "")
-                + f", rank {rank}, alpha {alpha:g}")
+    "BOFT block 32, 2 stages", "DeLoRA rank 16, lambda 15", "OFT + LoRA block 32, rank 16, alpha 16", "LoRA + LoKr rank 16,
+    alpha 16, factor 8"."""
+    if CB.is_combined(kind):  # "OFT + LoRA block 32, rank 16, alpha 16", "OFT + LoKr block 32, factor 8", ...
+        words = []
+        if CB.has_part(kind, "oft"):
+            words.append(f"block {block}" + (f", constraint {constraint:g}" if constraint > 0 else ""))
+        if CB.has_part(kind, "lora"):
+            words.append(f"rank {rank}, alpha {alpha:g}")
+        if CB.has_part(kind, "lokr"):
+            words.append(f"factor {factor}")
+        return f"{CB.display_name(kind)} " + ", ".join(words)
     if kind == "delora":
         return f"DeLoRA rank {rank}, lambda {delora_lambda:g}"
     if kind == "hra":
@@ -580,7 +631,7 @@ class LoRALinear(nn.Module):
     # ---- the adapter API (both kinds)
     def adapter_params(self) -> dict[str, nn.Parameter]:
         """The active kind's tensors by part name: {"lora_down", "lora_up"}, {"lokr_w1", "lokr_w2"} or
-        {"oft_blocks"} (OFT and BOFT), plus "dora_scale" with DoRA."""
+        {"oft_blocks"} (OFT and BOFT), plus "dora_scale" with DoRA; a combined kind's: its parts' together."""
         if self.kind == "lora":
             out = {"lora_down": self.lora_down.weight, "lora_up": self.lora_up.weight}
         elif self.kind == "lokr":
@@ -598,8 +649,10 @@ class LoRALinear(nn.Module):
             return out
         elif self.kind in ROTATION_KINDS:
             return {"oft_blocks": self.oft_blocks}
-        elif self.kind == "oftlora":  # the rotation and the LoRA pair, both trained (never DoRA)
-            return {"oft_blocks": self.oft_blocks, "lora_down": self.lora_down.weight, "lora_up": self.lora_up.weight}
+        elif CB.is_combined(self.kind):  # every part's tensors, all trained (never DoRA)
+            have = {"oft_blocks": self.oft_blocks, "lora_down": self.lora_down.weight, "lora_up": self.lora_up.weight,
+                    "lokr_w1": self.lokr_w1, "lokr_w2": self.lokr_w2}
+            return {t: have[t] for t in PARTS[self.kind]}
         else:
             raise _unknown_kind(self.kind)
         if self.dora:
@@ -640,10 +693,11 @@ class LoRALinear(nn.Module):
             m, n, size = boft_shape(self.out_features, int(block if block is not None else self.block),
                                     int(stages if stages is not None else self.stages))
             return {"oft_blocks": (m, n, size, size)}
-        elif kind == "oftlora":
-            n, size = oft_shape(self.out_features, int(block if block is not None else self.block))
-            r = int(rank if rank is not None else self.rank)
-            return {"oft_blocks": (n, size, size), "lora_down": (r, self.in_features), "lora_up": (self.out_features, r)}
+        elif CB.is_combined(kind):  # the plain shapes of each part
+            shapes = {}
+            for part in CB.parts_of(kind):
+                shapes.update(self.adapter_shapes(part, rank, factor, block, False, stages))
+            return shapes
         else:
             raise _unknown_kind(kind)
         if dora:
@@ -709,7 +763,7 @@ class LoRALinear(nn.Module):
             self.alpha, self.scale = float(self.rank), 1.0
         else:
             _psoft.drop_basis(self)  # (a mirror switched away from PSOFT: its fp32 basis is freed)
-            self.scale = self.alpha / self.rank if kind in SCALED_KINDS else 1.0  # (alpha / rank for the LoRA half of OFT + LoRA too)
+            self.scale = self.alpha / self.rank if kind in SCALED_KINDS else 1.0  # (alpha / rank for a combined kind's LoRA part too)
         dev = self.lora_down.weight.device
         empty = {"lora_down": (0, self.in_features), "lora_up": (self.out_features, 0), "lokr_w1": (0, 0),
                  "lokr_w2": (0, 0), "oft_blocks": (0, 0, 0), "dora_scale": (0,), **{p: (0, 0) for p in LY.ALL_PARTS},
@@ -761,9 +815,15 @@ class LoRALinear(nn.Module):
                                dense_weight(self.base).to(self.dora_scale.device) if self.kind == "glora" else None)
         if self.kind == "lokr":
             return torch.kron(self.lokr_w1.float(), self.lokr_w2.float()) * self.scale
-        if self.kind == "oftlora":
-            raise ValueError("an oftlora layer rotates the frozen output and adds a LoRA: its change is not one added "
-                             "weight (W' = W + (R - I)^T W + s up @ down per output block), so there is no delta_weight")
+        if CB.is_combined(self.kind):
+            if CB.has_part(self.kind, "oft"):
+                adds = " and ".join("a " + CB.display_name_of_part(p) for p in CB.parts_of(self.kind) if p != "oft")
+                raise ValueError(f"an {self.kind} layer rotates the frozen output and adds {adds}: its change is not one "
+                                 "added weight (W' = W + (R - I)^T W + the added parts, per output block), so there is "
+                                 "no delta_weight")
+            # LoRA + LoKr: a pure added weight, s up @ down + kron(w1, w2) (the LoKr part is never scaled)
+            return ((self.lora_up.weight.float() @ self.lora_down.weight.float()) * self.scale
+                    + torch.kron(self.lokr_w1.float(), self.lokr_w2.float()))
         raise ValueError(f"a {self.kind} adapter rotates the layer and has no added weight")
 
     def export_factors(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -824,21 +884,14 @@ class LoRALinear(nn.Module):
         if self.kind == "delora":  # the exact factors the file holds: linear(linear(x, A * w_norm), B * s)
             down, up = self.export_factors()
             return nn.functional.linear(nn.functional.linear(self.dropout(x), down.to(x.dtype)), up.to(x.dtype))
-        if self.kind in ("lora", "oftlora"):  # (OFT + LoRA: its LoRA half; the rotation is _rotated)
-            h = self.dropout(x)
-            tokens = (self.hull_arm.tokens(h) if self.hull_arm is not None and self.lora_down.weight.requires_grad
-                      and not self.rz_text_input else None)  # (gradless: no gains for weights that learn nothing
-            # from this batch; a text layer: none either)
-            if tokens is not None:
-                arm = (self.hull_arm.sink, self.lora_down.weight, self.lora_up.weight, *tokens)
-                u = HullBackward.apply(h, self.lora_down.weight.to(h.dtype), self.lora_up.weight.to(h.dtype), arm)
-                return u * self.scale if self.scale != 1.0 else u
-            h = nn.functional.linear(h, self.lora_down.weight.to(h.dtype))
-            u = nn.functional.linear(h, self.lora_up.weight.to(h.dtype))
-            if (self.face_sink is not None and u.requires_grad and self.lora_up.weight.requires_grad
-                    and not self.rz_text_input):
-                self._tap_face(h, u)
-            return u * self.scale if self.scale != 1.0 else u
+        if CB.is_combined(self.kind):  # the added parts, summed (an OFT part is _rotated, not added)
+            added = self._lora_added(x) if CB.has_part(self.kind, "lora") else None
+            if CB.has_part(self.kind, "lokr"):  # at scale 1 always (self.scale is the LoRA part's alpha / rank)
+                u = lokr_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype))
+                added = u if added is None else added + u
+            return added
+        if self.kind == "lora":
+            return self._lora_added(x)
         if self.kind == "loha":
             u = LY.loha_update(x, *(getattr(self, p).to(x.dtype) for p in LY.PARTS["loha"]))
             return u * self.scale if self.scale != 1.0 else u
@@ -846,6 +899,24 @@ class LoRALinear(nn.Module):
             u = lokr_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype))
             return u * self.scale if self.scale != 1.0 else u
         raise ValueError(f"a {self.kind} adapter adds no output through _added")
+
+    def _lora_added(self, x):
+        """The LoRA pair's output for input x (dropout, Hull's gains and Keel's face tap as for a plain LoRA; scaled by
+        alpha / rank, before the multiplier)."""
+        h = self.dropout(x)
+        tokens = (self.hull_arm.tokens(h) if self.hull_arm is not None and self.lora_down.weight.requires_grad
+                  and not self.rz_text_input else None)  # (gradless: no gains for weights that learn nothing
+        # from this batch; a text layer: none either)
+        if tokens is not None:
+            arm = (self.hull_arm.sink, self.lora_down.weight, self.lora_up.weight, *tokens)
+            u = HullBackward.apply(h, self.lora_down.weight.to(h.dtype), self.lora_up.weight.to(h.dtype), arm)
+            return u * self.scale if self.scale != 1.0 else u
+        h = nn.functional.linear(h, self.lora_down.weight.to(h.dtype))
+        u = nn.functional.linear(h, self.lora_up.weight.to(h.dtype))
+        if (self.face_sink is not None and u.requires_grad and self.lora_up.weight.requires_grad
+                and not self.rz_text_input):
+            self._tap_face(h, u)
+        return u * self.scale if self.scale != 1.0 else u
 
     def _glora_out(self, x):
         """GLoRA: the frozen layer on x + s a1 a2 x, plus s b1 b2 x (lycoris_kinds.glora_output), s = scale x the
@@ -998,8 +1069,10 @@ class LoRALinear(nn.Module):
             out = self._rotated(self.base(x), self.multiplier)
         elif self.kind == "boft":
             out = self._butterfly(self.base(x), self.multiplier)
-        elif self.kind == "oftlora":  # y + m (R - I)^T (y - b) + m s up(down(x)): the LoRA is not rotated, and the fused
-            out = self._rotated(self.base(x), self.multiplier)  # LoRA path (base + LoRA together) is not used
+        elif CB.is_combined(self.kind):  # y + m (R - I)^T (y - b) + m s up(down(x)) + m kron(w1, w2) x, each part when the
+            out = self.base(x)  # kind has it: nothing added is rotated, and the fused LoRA path (base + LoRA together) is
+            if CB.has_part(self.kind, "oft"):  # not used
+                out = self._rotated(out, self.multiplier)
             added = self._added(x)
             out = out + (added * self.multiplier if self.multiplier != 1.0 else added)
         elif self.kind == "hra":  # W' x with W' = W + s (W H - W): the input rotated by H^T, one frozen call
@@ -1324,9 +1397,9 @@ def lora_parameters(injected: dict[str, LoRALinear]):
 
 
 def lora_pairs(injected: dict[str, LoRALinear]) -> list[tuple[torch.Tensor, torch.Tensor]]:
-    """(lora_down, lora_up) of every LoRA-kind layer (OFT + LoRA's LoRA half too), for optimizers that precondition the
-    pair (Keel)."""
-    return [(m.lora_down.weight, m.lora_up.weight) for m in injected.values() if m.kind in ("lora", "oftlora")]
+    """(lora_down, lora_up) of every LoRA-kind layer (a combined kind's LoRA part too: one with a LoRA part), for
+    optimizers that precondition the pair (Keel)."""
+    return [(m.lora_down.weight, m.lora_up.weight) for m in injected.values() if has_part(m.kind, "lora")]
 
 
 OFT_LR_REFERENCE_BLOCK = 32  # oft_scaled_lr keeps this block size's lr (the default oft_block_size)
@@ -1343,19 +1416,22 @@ def oft_lr_scale(block: int) -> float:
 
 
 def lora_param_groups(injected: dict[str, LoRALinear], lr: float, plus_ratio: float = 0.0,
-                      oft_scaled: bool = False, oft_ratio: float = 1.0) -> list[dict]:
+                      oft_scaled: bool = False, oft_ratio: float = 1.0, lokr_ratio: float = 1.0) -> list[dict]:
     """Optimizer param groups. With LoRA+ (ratio > 1) the LoRA up matrices get lr x ratio in their own group; LoKr,
     OFT, BOFT and DoRA's magnitudes stay at lr (LoRA+ is a LoRA result). With oft_scaled, the rotation blocks of OFT
     and BOFT go in one group per block size at lr x oft_lr_scale(block) (named oft_b<size>; the biggest group first).
-    OFT + LoRA ("oftlora"): its LoRA half is a plain LoRA's (LoRA+ included); its rotation blocks train at lr x
-    oft_ratio (oftlora_oft_lr_ratio), times oft_lr_scale(block) with oft_scaled: a ratio other than 1 puts them in a
-    group of their own (named "oft", or oft_b<size> when scaled) after the LoRA ones."""
-    lora_kinds = ("lora", "oftlora")
-    downs = [m.lora_down.weight for m in injected.values() if m.kind in lora_kinds]
-    ups = [m.lora_up.weight for m in injected.values() if m.kind in lora_kinds]
-    lokr, oft = [], {}
+    A combined kind (combined.py: OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr): its LoRA part is a plain
+    LoRA's (LoRA+ included); its rotation blocks train at lr x oft_ratio (oftlora_oft_lr_ratio), times
+    oft_lr_scale(block) with oft_scaled: a ratio other than 1 puts them in a group of their own (named "oft", or
+    oft_b<size> when scaled) after the LoRA ones; its LoKr tensors train at lr x lokr_ratio (combined_lokr_lr_ratio):
+    a ratio other than 1 puts them in a group named "lokr" after those, else they stay in the base group as a plain
+    LoKr's do. The plain kinds ignore both ratios."""
+    downs = [m.lora_down.weight for m in injected.values() if has_part(m.kind, "lora")]
+    ups = [m.lora_up.weight for m in injected.values() if has_part(m.kind, "lora")]
+    lokr, oft, lokr_own = [], {}, []
     for m in injected.values():
-        ratio = float(oft_ratio) if m.kind == "oftlora" else 1.0
+        ratio = float(oft_ratio) if CB.has_part(m.kind, "oft") else 1.0
+        kratio = float(lokr_ratio) if CB.has_part(m.kind, "lokr") else 1.0
         for part, p in m.adapter_params().items():
             if part in ("lora_down", "lora_up"):
                 continue
@@ -1363,11 +1439,15 @@ def lora_param_groups(injected: dict[str, LoRALinear], lr: float, plus_ratio: fl
                 mark_block_stack(p)
             if part == "oft_blocks" and (oft_scaled or ratio != 1.0):  # OFT's [n, b, b] and BOFT's [m, n, b, b]: by b
                 oft.setdefault((int(p.shape[-1]) if oft_scaled else 0, ratio), []).append(p)
+            elif part in ("lokr_w1", "lokr_w2") and kratio != 1.0:
+                lokr_own.append(p)
             else:
                 lokr.append(p)
     scaled = [{"params": ps, "lr": lr * ratio * (oft_lr_scale(b) if oft_scaled else 1.0),
                "name": f"oft_b{b}" if oft_scaled else "oft"}
               for (b, ratio), ps in sorted(oft.items(), key=lambda kv: (-sum(p.numel() for p in kv[1]), kv[0]))]
+    if lokr_own:
+        scaled.append({"params": lokr_own, "lr": lr * float(lokr_ratio), "name": "lokr"})
     if plus_ratio and plus_ratio > 1.0 and ups:
         groups = [{"params": downs, "lr": lr, "name": "lora_down"}, {"params": ups, "lr": lr * plus_ratio, "name": "lora_up"}]
         if lokr:
@@ -1469,42 +1549,64 @@ def plain_view(injected: dict) -> dict:
     return {n: views[m.kind](m) if getattr(m, "kind", None) in CONVERTED_KINDS else m for n, m in injected.items()}
 
 
-def oftlora_views(injected: dict) -> tuple[dict, dict]:
-    """The two plain modules an OFT + LoRA layer holds, per layer: ({name: an OFT module}, {name: a LoRA module}), built
-    from its adapter_params (a wrapper, a race's view or a weight average's stub alike). What export_state_dict writes
-    for each half is what a plain OFT file and a plain LoRA file would hold."""
-    oft, lora = {}, {}
+def combined_views(injected: dict, kind: str | None = None) -> dict[str, dict]:
+    """The plain modules each layer of a combined kind holds, per part: {part: {name: a plain module}} for the kind's
+    parts ("oft": an OFT module, "lora": a LoRA module, "lokr": a LoKr one at alpha 1), built from each layer's
+    adapter_params (a wrapper, a race's view or a weight average's stub alike). What export_state_dict writes for each
+    part is what a plain file of that part would hold. A layer without a part's tensors gets no module for it."""
+    views: dict[str, dict] = {}
     for name, m in injected.items():
+        k = kind or m.kind
         params = m.adapter_params()
         trainable = getattr(m, "trainable", True)
-        rank = int(getattr(m, "rank", 0)) or (int(params["lora_down"].shape[0]) if "lora_down" in params else 0)
-        alpha = float(getattr(m, "alpha", rank))
-        oft[name] = SimpleNamespace(kind="oft", trainable=trainable, constraint=float(getattr(m, "constraint", 0.0)),
-                                    dora=False, multiplier=1.0, block=int(getattr(m, "block", 0)), rank=rank,
-                                    alpha=alpha, adapter_params=lambda p=params: {"oft_blocks": p["oft_blocks"]})
-        lora[name] = SimpleNamespace(kind="lora", trainable=trainable, dora=False, multiplier=1.0, rank=rank,
-                                     alpha=alpha, scale=getattr(m, "scale", alpha / rank if rank else 1.0),
-                                     adapter_params=lambda p=params: {"lora_down": p["lora_down"],
-                                                                      "lora_up": p["lora_up"]})
-    return oft, lora
+        if CB.has_part(k, "oft"):
+            views.setdefault("oft", {})[name] = SimpleNamespace(
+                kind="oft", trainable=trainable, constraint=float(getattr(m, "constraint", 0.0)), dora=False,
+                multiplier=1.0, block=int(getattr(m, "block", 0)), rank=int(getattr(m, "rank", 0)),
+                alpha=float(getattr(m, "alpha", 0.0)), adapter_params=lambda p=params: {"oft_blocks": p["oft_blocks"]})
+        if CB.has_part(k, "lora"):
+            rank = int(getattr(m, "rank", 0)) or (int(params["lora_down"].shape[0]) if "lora_down" in params else 0)
+            alpha = float(getattr(m, "alpha", rank))
+            views.setdefault("lora", {})[name] = SimpleNamespace(
+                kind="lora", trainable=trainable, dora=False, multiplier=1.0, rank=rank, alpha=alpha,
+                scale=getattr(m, "scale", alpha / rank if rank else 1.0),
+                adapter_params=lambda p=params: {"lora_down": p["lora_down"], "lora_up": p["lora_up"]})
+        if CB.has_part(k, "lokr"):
+            views.setdefault("lokr", {})[name] = SimpleNamespace(
+                kind="lokr", trainable=trainable, dora=False, multiplier=1.0, factor=int(getattr(m, "factor", 8)),
+                rank=int(getattr(m, "rank", 0)), alpha=1.0, scale=1.0,
+                adapter_params=lambda p=params: {"lokr_w1": p["lokr_w1"], "lokr_w2": p["lokr_w2"]})
+    return views
+
+
+def oftlora_views(injected: dict) -> tuple[dict, dict]:
+    """The two plain modules an OFT + LoRA layer holds, per layer: ({name: an OFT module}, {name: a LoRA module}) (the
+    OFT + LoRA case of combined_views)."""
+    views = combined_views(injected, "oftlora")
+    return views.get("oft", {}), views.get("lora", {})
 
 
 def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt: str = "comfy") -> dict[str, torch.Tensor]:
     if fmt not in LORA_FORMATS:
         raise ValueError(f"LoRA format must be one of {LORA_FORMATS}, got {fmt!r}")
     injected = plain_view(injected)
-    if any(getattr(m, "kind", None) == "oftlora" and getattr(m, "trainable", True) for m in injected.values()):
+    combined = next((m.kind for m in injected.values() if CB.is_combined(getattr(m, "kind", None))
+                     and getattr(m, "trainable", True)), None)
+    if combined is not None:
+        label = CB.display_name(combined)
         if fmt == "kohya":
-            raise ValueError("Kohya export is not available for OFT + LoRA (network_type oftlora): its file holds an OFT "
-                             "rotation next to the LoRA, which no kohya loader reads (use another lora_format)")
-        other = sorted(n for n, m in injected.items() if getattr(m, "trainable", True) and m.kind != "oftlora")
+            raise ValueError(f"Kohya export is not available for {label} (network_type {combined}): its file holds "
+                             f"{'an OFT rotation next to the LoRA' if combined == 'oftlora' else 'several adapters in one file'}"
+                             ", which no kohya loader reads (use another lora_format)")
+        other = sorted(n for n, m in injected.items() if getattr(m, "trainable", True) and m.kind != combined)
         if other:
-            raise ValueError(f"an OFT + LoRA file holds OFT + LoRA layers only; {other[0]} is a {injected[other[0]].kind} "
+            raise ValueError(f"an {label} file holds {label} layers only; {other[0]} is a {injected[other[0]].kind} "
                              "layer")
-        oft, lora = oftlora_views({n: m for n, m in injected.items() if getattr(m, "trainable", True)})
-        # each half as a plain file of its own would write it, its keys under the half's prefix
-        return {**{OFT_PREFIX + k: v for k, v in export_state_dict(oft, dtype, fmt).items()},
-                **{LORA_PREFIX + k: v for k, v in export_state_dict(lora, dtype, fmt).items()}}
+        views = combined_views({n: m for n, m in injected.items() if getattr(m, "trainable", True)}, combined)
+        # each part as a plain file of its own would write it, its keys under the part's prefix
+        return {k: v for part in CB.parts_of(combined)
+                for k, v in ((CB.prefix_of(combined, part) + key, t)
+                             for key, t in export_state_dict(views[part], dtype, fmt).items())}
     out = {}
     for name, m in injected.items():
         if not getattr(m, "trainable", True):
@@ -1615,11 +1717,12 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
         if ss_base_model_version is not None:
             meta["ss_base_model_version"] = str(ss_base_model_version)
     dora = any(getattr(m, "dora", False) for m in live)
-    if "oftlora" in kinds:  # one file, two halves under rz_oft. / rz_lora.: not a lycoris or a kohya file
+    combined = next((k for k in CB.COMBINED_KINDS if k in kinds), None)
+    if combined is not None:  # one file, every part under its prefix (rz_ / rz2_): not a lycoris or a kohya file
         if fmt == "kohya":
-            raise ValueError("Kohya export is not available for OFT + LoRA (network_type oftlora)")
-        meta["rulztrainer_network"] = "oftlora"
-        meta["rulztrainer_oftlora_layout"] = OFTLORA_LAYOUT
+            raise ValueError(f"Kohya export is not available for {CB.display_name(combined)} (network_type {combined})")
+        meta["rulztrainer_network"] = combined
+        meta["rulztrainer_oftlora_layout"] = CB.layout_of(combined)
     elif "lokr" in kinds:
         meta["rulztrainer_network"] = "lokr"
         meta["ss_network_module"] = "lycoris.kohya"
@@ -1659,12 +1762,12 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
         meta["rulztrainer_dora"] = "input axis: <stem>.dora_scale [1, in], ComfyUI's weight_decompose"
     if fmt == "peft" and "lora" in kinds:
         meta["lora_adapter_metadata"] = json.dumps(peft_adapter_metadata(injected), indent=2, sort_keys=True)
-    lora_half = "lora" in kinds or "oftlora" in kinds  # (OFT + LoRA's LoRA half is written in the run's format too)
+    lora_half = any(has_part(k, "lora") for k in kinds)  # (a combined kind's LoRA part is written in the run's format too)
     if fmt == "peft" and lora_half and "ss_network_dim" in meta:  # folded: read at alpha = rank
         meta["ss_network_alpha"] = meta["ss_network_dim"]
     if fmt in ("folded", "peft") and lora_half:  # what each lora_B was multiplied by (load_lora_weights)
         meta[FOLDED_ALPHA_KEY] = json.dumps({n: float(m.alpha) for n, m in injected.items()
-                                             if m.kind in ("lora", "oftlora") and getattr(m, "trainable", True)},
+                                             if has_part(m.kind, "lora") and getattr(m, "trainable", True)},
                                             sort_keys=True)
     if fmt == "comfy_ab" and lora_half:
         meta["rulztrainer_alpha"] = "folded into lora_B: read at alpha = rank"
@@ -1676,22 +1779,26 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
 def file_format(path) -> str:
     """The layout a LoRA file is saved in (one of LORA_FORMATS), for writing a file made from it the same way: peft
     (transformer.<module>.lora_A/B), folded or comfy_ab (diffusion_model.<module>.lora_A/B, alpha folded into lora_B;
-    folded keeps the alphas in its metadata), else comfy (lora_down/up, or LoKr). An OFT + LoRA file: the layout of its
-    LoRA half."""
+    folded keeps the alphas in its metadata), else comfy (lora_down/up, or LoKr). A combined file: the layout of its LoRA
+    part; one without a LoRA part (OFT + LoKr) holds the same keys in comfy, folded and comfy_ab, so only peft (its
+    "transformer." prefix) or comfy can be told."""
     with safe_open(str(path), "pt") as f:
         all_keys = list(f.keys())
         meta = f.metadata() or {}
-    if any(is_oftlora_key(k) for k in all_keys):  # OFT + LoRA: the layout of its LoRA half (keys read without the prefixes)
-        why = oftlora_file_error(path, all_keys)
-        if why:
-            raise ValueError(why)
-        all_keys = [k[len(LORA_PREFIX):] for k in all_keys if k.startswith(LORA_PREFIX)]
+    combined_plain = False
+    if any(is_combined_key(k) for k in all_keys):  # a combined file: its LoRA part's layout (keys read without the prefixes)
+        got = CB.classify(path, all_keys, meta)
+        if CB.has_part(got[0], "lora"):
+            all_keys = [CB.strip_prefix(k) for k in all_keys if CB.part_of_key(k)[1] == "lora"]
+        else:
+            all_keys, combined_plain = [CB.strip_prefix(k) for k in all_keys], True
     keys = [k for k in all_keys if k.endswith(".lora_A.weight")]
     if any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
            for k in all_keys):
         return "kohya"
     if not keys:  # LoHa / GLoRA keep their own key names in every layout: only the PEFT prefix tells peft apart
-        if any(k.startswith(PEFT_PREFIX) and k.endswith(LY.FILE_MARKERS) for k in all_keys):
+        if any(k.startswith(PEFT_PREFIX) and k.endswith(LY.FILE_MARKERS + ((".oft_blocks", ".lokr_w1") if combined_plain
+                                                                          else ())) for k in all_keys):
             return "peft"
         return "comfy"
     if any(k.startswith(PEFT_PREFIX) for k in keys):
@@ -1762,9 +1869,10 @@ def read_folded_alpha(path) -> dict | None:
 
 
 def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
-    """Load a previously exported LoRA (either format) into injected modules. Returns number of modules loaded. An OFT +
-    LoRA file (its keys under rz_oft. / rz_lora.) goes only into OFT + LoRA layers, and those take only such a file:
-    each half is read as the plain OFT and plain LoRA file it holds."""
+    """Load a previously exported LoRA (either format) into injected modules. Returns number of modules loaded. A combined
+    file (OFT + LoRA, OFT + LoKr, LoRA + LoKr or OFT + LoRA + LoKr: its keys under rz_ / rz2_ prefixes) goes only into
+    layers of the kind with the same parts, and those layers take only such a file: each part is read as the plain file
+    of that part it holds, and every layer must receive every one of its parts."""
     converted = sorted(n for n, m in injected.items() if m.kind in CONVERTED_KINDS)
     if converted:  # the file holds the converted change only: nothing the layer trains, and the forward would ignore it
         raise ValueError(f"cannot load {Path(str(path)).name} into {len(converted)} {injected[converted[0]].kind} "
@@ -1772,34 +1880,45 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
                          "parameters. A run continues from a training state folder (resume_state), and a render builds "
                          "plain LoRA layers (lora.plain_kind)")
     state = load_file(str(path))
-    halves = split_oftlora(state, path)
-    both = sorted(n for n, m in injected.items() if m.kind == "oftlora")
-    if halves is None and both:
-        raise ValueError(f"cannot load {Path(str(path)).name} into {len(both)} OFT + LoRA layers (e.g. {both[0]}): it is "
-                         "not an OFT + LoRA file (its keys do not carry the rz_oft. / rz_lora. prefixes). An OFT + LoRA "
-                         "run continues from an OFT + LoRA file or a training state folder, not from a plain OFT or LoRA "
-                         "file")
-    if halves is not None:
-        others = sorted(n for n, m in injected.items() if m.kind != "oftlora" and getattr(m, "trainable", True))
+    got = split_combined(state, path, read_metadata_or_none(path))
+    name = Path(str(path)).name
+    layer_kinds = sorted({m.kind for m in injected.values() if CB.is_combined(m.kind)})
+    if got is None and layer_kinds:
+        kind = layer_kinds[0]
+        n = sum(1 for m in injected.values() if m.kind == kind)
+        first = next(n_ for n_, m in injected.items() if m.kind == kind)
+        label = CB.display_name(kind)
+        raise ValueError(f"cannot load {name} into {n} {label} layers (e.g. {first}): it is "
+                         f"not {CB.named(kind)} file (its keys do not carry the {CB.prefix_list(kind)} prefixes). "
+                         f"{CB.named(kind)[0].upper() + CB.named(kind)[1:]} run continues from {CB.named(kind)} file or a training state "
+                         "folder, not from a plain OFT, LoRA or "
+                         "LoKr file")
+    if got is not None:
+        kind, parts = got
+        label = CB.display_name(kind)
+        others = sorted(n for n, m in injected.items() if m.kind != kind and getattr(m, "trainable", True))
         if others:
-            raise ValueError(f"cannot load {Path(str(path)).name} into {injected[others[0]].kind} layers (e.g. "
-                             f"{others[0]}): it is an OFT + LoRA file (an rz_oft. rotation and an rz_lora. LoRA); only "
-                             "network_type oftlora reads it")
-        oft_half, lora_half = halves
-        got_oft = _load_modules(injected, oft_half, path, role="oft")
-        got_lora = _load_modules(injected, lora_half, path, role="lora")
-        lone = sorted(set(got_oft) ^ set(got_lora))
+            raise ValueError(f"cannot load {name} into {injected[others[0]].kind} layers (e.g. "
+                             f"{others[0]}): it is {CB.named(kind)} file ({CB.prefix_list(kind)} keys); only "
+                             f"network_type {kind} reads it")
+        loaded = {part: _load_modules(injected, state_of, path, role=part) for part, state_of in parts.items()}
+        every = set().union(*loaded.values())
+        lone = sorted(every - set.intersection(*(set(v) for v in loaded.values())))
         if lone:
-            raise ValueError(f"{Path(str(path)).name}: layer {lone[0]} has only one half in the file ("
-                             f"{'rz_oft.' if lone[0] in got_oft else 'rz_lora.'} keys, no "
-                             f"{'rz_lora.' if lone[0] in got_oft else 'rz_oft.'} ones); {len(lone)} such layers")
-        return len(got_oft)
+            have = [CB.prefix_of(kind, p) for p in loaded if lone[0] in loaded[p]]
+            lack = [CB.prefix_of(kind, p) for p in loaded if lone[0] not in loaded[p]]
+            if len(loaded) == 2:  # (OFT + LoRA: its two halves)
+                raise ValueError(f"{name}: layer {lone[0]} has only one half in the file ({have[0]} keys, no "
+                                 f"{lack[0]} ones); {len(lone)} such layers")
+            raise ValueError(f"{name}: layer {lone[0]} has only some of its parts in the file ({', '.join(have)} keys, "
+                             f"no {', '.join(lack)} ones); {len(lone)} such layers")
+        return len(next(iter(loaded.values())))
     return len(_load_modules(injected, state, path))
 
 
 def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str | None = None) -> list[str]:
     """load_lora_weights' per-layer reader over one plain file's tensors; the names of the layers it loaded. `role` reads
-    an OFT + LoRA layer as that plain kind ("oft": its rotation; "lora": its LoRA pair)."""
+    a combined layer as that plain kind ("oft": its rotation; "lora": its LoRA pair; "lokr": its LoKr factors)."""
     kohya = any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
                 for k in state)
     kohya_names = {}
@@ -1840,7 +1959,7 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             if blocks.dim() != want or tuple(blocks.shape) != tuple(m.oft_blocks.shape):
                 have = "BOFT" if blocks.dim() == 4 else "OFT" if blocks.dim() == 3 else "an unknown"
                 raise ValueError(
-                    f"{'OFT + LoRA' if m.kind == 'oftlora' else m.kind.upper()} shape mismatch for {name}: the file's "
+                    f"{CB.display_name(m.kind) if CB.is_combined(m.kind) else m.kind.upper()} shape mismatch for {name}: the file's "
                     f"oft_blocks is {tuple(blocks.shape)} ({have} layout), this layer needs {tuple(m.oft_blocks.shape)}; "
                     + (f"oft_block_size {m.block} gives that" if kind == "oft" else
                        f"oft_block_size {m.block} and boft_stages {m.stages} give that"))

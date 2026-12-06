@@ -1,5 +1,5 @@
 import { ArrowUpCircle, Loader2, Moon, RefreshCw, Search, Settings, Sun, X } from 'lucide-react'
-import type { RefObject } from 'react'
+import type { KeyboardEvent, RefObject } from 'react'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
 import { updatable, useApps } from '../stores/apps'
@@ -12,7 +12,10 @@ export function TopBar({
   onQuery,
   onHome,
   onSettings,
-  searchRef
+  searchRef,
+  onSearchKeyDown,
+  onSearchFocus,
+  onSearchBlur
 }: {
   query: string
   onQuery: (q: string) => void
@@ -20,6 +23,10 @@ export function TopBar({
   onSettings: () => void
   /** The search box, so Ctrl+K can put the cursor in it. */
   searchRef: RefObject<HTMLInputElement | null>
+  /** Up / Down / Enter in the search box walk through the results. */
+  onSearchKeyDown: (e: KeyboardEvent<HTMLInputElement>) => void
+  onSearchFocus: () => void
+  onSearchBlur: () => void
 }) {
   const refreshing = useApps((s) => s.refreshing)
   const refresh = useApps((s) => s.refresh)
@@ -46,6 +53,9 @@ export function TopBar({
           ref={searchRef}
           value={query}
           onChange={(e) => onQuery(e.target.value)}
+          onKeyDown={onSearchKeyDown}
+          onFocus={onSearchFocus}
+          onBlur={onSearchBlur}
           placeholder="Search apps"
           aria-label="Search apps"
           title="Search apps (Ctrl+K)"

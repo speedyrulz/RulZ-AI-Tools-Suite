@@ -74,6 +74,11 @@ const PART_MAX_AGE_MS = 7 * 24 * 3600_000
 const LEFTOVER_MAX_AGE_MS = 3600_000
 /** How long quitting waits for cancelled jobs to stop their programs. */
 const CANCEL_WAIT_MS = 15_000
+/**
+ * A start of an app this soon after its last start is dropped: a second Enter or a double-click on Launch, before
+ * the app's window has come up, would open it twice. Later starts go through (some apps bring their window forward).
+ */
+export const LAUNCH_REPEAT_MS = 3000
 
 /** The last GitHub answers per app, with when each was fetched. Older launchers wrote `at` + bare entries. */
 interface LatestCache {
@@ -248,6 +253,8 @@ export class AppManager {
   private jobs = new Map<string, { state: JobState; abort: AbortController; done: Promise<void> }>()
   private logs = new Map<string, string[]>()
   private running = new Map<string, ChildProcess>()
+  /** When each app was last started (`performance.now()`), to drop a repeat right after it. */
+  private startedAt = new Map<string, number>()
   /** The screenshots shipped with the launcher, by app. */
   private screenshots = new Map<string, string[]>()
   private catalog: CatalogCache | null
@@ -1283,7 +1290,10 @@ export class AppManager {
 
   // ---------- Launch / remove ----------
 
-  /** Starts the app. `fromJob` is an install starting the app it has just finished. */
+  /**
+   * Starts the app. `fromJob` is an install starting the app it has just finished. A start within LAUNCH_REPEAT_MS
+   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click.
+   */
   async launch(appId: string, fromJob = false): Promise<void> {
     const app = this.app(appId)
     const info = this.o.store.getInstalled(appId)
@@ -1292,12 +1302,18 @@ export class AppManager {
     if (!fromJob && this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
     if (info.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Use Repair to run it again.`)
     if (!existsSync(info.launchPath)) throw new Error(`${info.launchPath} is missing. Reinstall ${app.name}.`)
+    // A clock that never goes back: a corrected system time must not hold an app back.
+    const now = performance.now()
+    const last = this.startedAt.get(appId)
+    if (last !== undefined && now - last < LAUNCH_REPEAT_MS) return
     const child = launchDetached(
       info.launchPath,
       info.launchArgs,
       info.dir,
       launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
     )
+    // From the check above to here nothing waits, so two starts sent together can't both get through.
+    this.startedAt.set(appId, now)
     // Counted as running at once: an update checking in the moment before Windows reports the start must see it.
     this.running.set(appId, child)
     const forget = (): void => {
@@ -1314,6 +1330,9 @@ export class AppManager {
       })
     } catch (e) {
       forget()
+      // A start that failed doesn't count: trying again at once must work, and show the error again. (An app that
+      // started and then closed still counts: a starter that hands over and exits is the usual case.)
+      if (this.startedAt.get(appId) === now) this.startedAt.delete(appId)
       throw e
     }
     this.changed()
