@@ -17989,6 +17989,60 @@ def fleet_machine_line(inst: dict) -> str:
     return " · ".join(parts)
 
 
+FLEET_MACHINE_BADGES = {"favorite": "Favorite machine", "ignored": "Machine ignored"}
+
+
+def fleet_machine_marks(rows, ignored, favorites) -> dict[int, dict]:
+    """{instance id: {"machine_id", "mark"}} for the vast.ai instance rows (the account snapshot's) that name their
+    machine. mark: "favorite", "ignored" or "" (the shared list of favorite and ignored vast.ai machines; a machine is
+    never on both)."""
+    out = {}
+    for r in rows or []:
+        iid, mid = r.get("id"), r.get("machine_id")
+        if iid is None or not mid:
+            continue
+        out[int(iid)] = {"machine_id": mid,
+                         "mark": "ignored" if mid in ignored else "favorite" if mid in favorites else ""}
+    return out
+
+
+def fleet_machine_menu_text(mark: str) -> tuple[str, str]:
+    """A Fleet card menu's two machine items for its machine's mark: (the favorite item, the ignore item)."""
+    return ("Remove the machine's favorite" if mark == "favorite" else "Favorite this machine…",
+            "Stop ignoring this machine" if mark == "ignored" else "Ignore this machine…")
+
+
+async def fleet_mark_machine(vast, iid, kind: str, rows: list[dict], warn, io=None) -> bool:
+    """A Fleet card's "Favorite this machine…" (kind "favorite") or "Ignore this machine…" ("ignore"): the machine the
+    instance runs on goes on that shared list (vast's own dialog asks for a note and says it worked), or off it when it
+    is on it already. The instance is not touched: it keeps running, billing and taking queued runs. rows: the account
+    snapshot's instances; vast.ai is asked once when they do not name the instance's machine. warn(text) says why
+    nothing could be done. True when vast's change was asked for."""
+    io = io or run.io_bound
+    row = next((r for r in rows or [] if r.get("id") == iid and r.get("machine_id")), None)
+    if row is None:  # the account watch has not seen it yet
+        try:
+            row = await io(vast.market_instance, iid)
+        except Exception as e:  # noqa: BLE001
+            warn(vastui.sentence(e, f"vast.ai could not be asked which machine instance {iid} runs on."))
+            return False
+    mid = (row or {}).get("machine_id")
+    if not mid:
+        warn(f"vast.ai does not say which machine instance {iid} runs on"
+             + ("." if row else ": it is not on your account now."))
+        return False
+    ignored, favorites = await io(vast.machine_marks)
+    gpu = vastui.machine_gpu_text(row)
+    if kind == "favorite":
+        await (vast.unfavorite_machine(mid) if mid in favorites
+               else vast.favorite_machine(mid, gpu, row.get("host_id"), row.get("dph_total")))
+    elif mid in ignored:
+        await vast.unignore_machine(mid)
+    else:
+        await vast.ignore_machine(mid, gpu, row.get("host_id"))
+    return True
+
+
 def fleet_event_text(e: dict) -> str:
     """An event as a sentence for the Fleet tab's list."""
     kind, job, on = e.get("kind"), e.get("job"), f"instance {e.get('instance')}"
@@ -18749,16 +18803,18 @@ async def confirm_clear_queue(detail: str) -> bool:
     return bool(go)
 
 
-def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None, *, train_form=None, goto=None):
+def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None, *, train_form=None, goto=None,
+                    vast=None):
     """Fleet: every vast.ai instance's run on one page, a queue whose next run goes to the first idle instance,
     the download rules, the watches, and every run on record. All of it is scripts/vast/rulz_fleet.py's Fleet;
-    this page draws its state and calls it."""
+    this page draws its state and calls it. vast: the page's vastui.VastUI (its account snapshot and the shared list
+    of favorite and ignored machines), None where there is none (on an instance)."""
     fl = fleet()
     import rulz_fleet
 
     charts = charts if charts is not None else ChartList({})  # the page's charts: fitted to the window and recoloured
     state: dict = {"shape": None, "cards": {}, "seen": {}, "dl": {}, "accept": {}, "render_wait": set(),
-                   "roots": None, "missing": None, "disk_busy": False}
+                   "roots": None, "missing": None, "disk_busy": False, "marks_at": 0.0}
 
     def cached_roots() -> list:
         """The downloads roots as the last background look found them (marker files are read off the page's thread,
@@ -19065,6 +19121,8 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                 w["dot"] = ui.element("span").classes("rz-dot")
                 ui.label(inst.get("label") or f"Instance {iid}").classes("text-base font-medium")
                 w["gpu"] = hint("")
+                w["mark"] = ui.label("").classes("rz-badge muted")  # its machine on the favorite / ignored list
+                w["mark"].visible = False
                 ui.space()
                 w["state"] = ui.label("").classes("text-sm font-medium")
             w["error"] = ui.label("").classes("rz-banner warning")
@@ -19102,12 +19160,44 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                     with ui.menu():
                         w["update_item"] = ui.menu_item("Update RulZ AI Trainer…")
                         w["reboot_item"] = ui.menu_item("Reboot the instance…")
+                        if vast is not None:  # the shared list every RulZ app that rents on vast.ai reads
+                            fav_text, ignore_text = fleet_machine_menu_text("")
+                            w["fav_item"] = ui.menu_item(fav_text, on_click=lambda i=iid: mark_machine(i, "favorite"))
+                            w["ignore_item"] = ui.menu_item(ignore_text,
+                                                            on_click=lambda i=iid: mark_machine(i, "ignore"))
                         ui.separator()
                         w["watch_item"] = ui.menu_item("")
                         ui.menu_item("Remove from the fleet", on_click=lambda i=iid: act(
                             fl.remove_instance, i, ok=f"Instance {i} removed; its runs stay on record"))
             make_render_controls(iid, w)
         return w
+
+    def account_instances() -> list[dict]:
+        """The vast.ai instances as the page's account watch last saw them (no call to vast.ai)."""
+        try:
+            return list(((vast.watch.snapshot().get("account") or {}).get("instances")) or [])
+        except Exception:  # noqa: BLE001 - no snapshot yet
+            return []
+
+    def paint_machine_marks(force: bool = False) -> None:
+        """Each card's machine badge and its menu's words: from the account snapshot and the shared machine list (a
+        small file), at most every 15 s unless forced."""
+        if vast is None or not state["cards"] or (not force and time.time() - state["marks_at"] < 15.0):
+            return
+        state["marks_at"] = time.time()
+        ignored, favorites = vast.machine_marks()
+        marks = fleet_machine_marks(account_instances(), ignored, favorites)
+        for iid, w in state["cards"].items():
+            mark = (marks.get(iid) or {}).get("mark", "")
+            w["mark"].text = FLEET_MACHINE_BADGES.get(mark, "")
+            w["mark"].visible = bool(mark)
+            if "fav_item" in w:
+                w["fav_item"].text, w["ignore_item"].text = fleet_machine_menu_text(mark)
+
+    async def mark_machine(iid, kind: str) -> None:
+        await fleet_mark_machine(vast, iid, kind, account_instances(),
+                                 lambda text: ui.notify(text, type="warning", multi_line=True))
+        paint_machine_marks(force=True)
 
     # ------------------------------------------- "Render on this PC" (the helper: rulztrainer.renderhelper)
     def render_pref(iid) -> dict:
@@ -20208,11 +20298,13 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         vast_note.text = f"vast.ai could not be asked: {view.get('discover_error')}"
         vast_note.visible = bool(view.get("discover_error"))
         instances = view["instances"]
-        if changed("instances", [{k: v for k, v in i.items() if k != "age"} for i in instances]):
+        drew = changed("instances", [{k: v for k, v in i.items() if k != "age"} for i in instances])
+        if drew:
             draw_instances(view)
         else:  # only the "seen 12 s ago" moved on
             for inst in instances:
                 state["cards"][inst["id"]]["machine"].text = fleet_machine_line(inst)
+        paint_machine_marks(force=force or drew)
         if changed("queue", [view["queue"], [(i["id"], i.get("label"), i.get("gpu"), i["state"]) for i in instances]]):
             draw_queue(view)
         if changed("settings", view["settings"]):
@@ -25108,7 +25200,7 @@ def build_page(local: bool = True):
             with ui.tab_panel(tab_fleet):
                 with ui.column().classes("rz-page gap-4"):
                     build_fleet_tab(form_config, charts, vast_ui.build_sends_card if vast_ui is not None else None,
-                                    train_form=f, goto=goto)
+                                    train_form=f, goto=goto, vast=vast_ui)
 
         # ------------------------------------------------------------ Rent GPUs
         if tab_rent is not None:
@@ -25532,7 +25624,10 @@ one can kill its run.
 in through vast.ai's Instance Portal (the same token as vast.ai's Open button). Its **⋮** menu has **Update
 RulZ AI Trainer…**, which shows the installed and the newest version first, then updates the code (and the requirements
 when they changed) and restarts its WebUI; it waits while a run is going. **Reboot the instance…** has vast.ai stop
-and start its container: the disk is kept, a run going there is killed (the dialog says so first).
+and start its container: the disk is kept, a run going there is killed (the dialog says so first). **Favorite this
+machine…** and **Ignore this machine…** put the machine the instance runs on in the shared list of favorite and ignored
+vast.ai machines (the Rent GPUs tab's), or take it off again; the instance keeps running, billing and taking queued
+runs. The card's title says **Favorite machine** or **Machine ignored**.
 
 ## Wizard
 New to LoRA training? The **Wizard** tab sets up a character / person LoRA (or a style or an object) in seven short
