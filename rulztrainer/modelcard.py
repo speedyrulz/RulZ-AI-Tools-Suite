@@ -354,6 +354,35 @@ def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
     return rows
 
 
+def _merged_lines(header: dict, cfg: dict) -> list[str]:
+    """The card's section on the LoRAs merged into the base model before training (rulztrainer_merged_loras): one line
+    per LoRA and strength, and that they are loaded first, at the same strengths; [] when nothing was merged."""
+    from .lora_merge import recorded
+
+    merged = recorded(header) or []
+    if not merged:
+        return []
+    out = ["## LoRAs merged into the base model", "",
+           "This LoRA was trained on the base model with these LoRAs merged into it first, in this order:", ""]
+    for e in merged:
+        sha = str(e.get("sha256") or "")[:12]
+        expert = str(e.get("expert") or "both")
+        try:
+            strength = f"{float(e.get('strength', 1.0)):g}"
+        except (TypeError, ValueError):
+            strength = "?"
+        out.append(f"- `{e.get('name') or '?'}` at strength {strength}"
+                   + (f", on the {expert}-noise expert" if expert != "both" else "")
+                   + (f" (sha256 {sha}...)" if sha else ""))
+    kind = _network(header, cfg)[0]
+    scaled = bool(header.get("rulztrainer_dora")) or kind in ("oft", "boft", "oftlora")
+    out += ["", "Load each of them first, in that order and at the same strength, then this LoRA after them: it holds "
+                "only what training added on that model." + (
+                    " A DoRA, OFT or BOFT LoRA (as this one is) rescales or rotates the weights it is applied to, so it "
+                    "reproduces its training only that way." if scaled else ""), ""]
+    return out
+
+
 def _fmt(v) -> str:
     return f"{v:.3f}".rstrip("0").rstrip(".") if isinstance(v, float) else str(v)
 
@@ -385,6 +414,7 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
                   "the strength (1.0 is a good start).",
                   f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
                   "as you do with the base model.", ""]
+    lines += _merged_lines(header, cfg)
     if "(trained as HRA" in _network(header, cfg)[1]:
         lines += ["This file was trained as HRA (Householder reflection adaptation) and saved as a plain LoRA of HRA's "
                   "weight change: it is exact for the base weights it was trained on and slightly off on a base of "
@@ -476,7 +506,7 @@ def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores
 
 HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_oftlora_layout", "rulztrainer_dora", "rulztrainer_alpha",
                "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_lora_init", "rulztrainer_config", "rulztrainer_trained_as", "lora_adapter_metadata", "license",
-               "license_link", "license_notice", "likeness_best"}
+               "license_link", "license_notice", "likeness_best", "rulztrainer_merged_loras"}
 
 def clean_header(header: dict, job_dir, scanner=None) -> dict:
     """A LoRA's metadata without anything personal: rulztrainer_config loses job_name and every private or path-like
@@ -497,6 +527,22 @@ def clean_header(header: dict, job_dir, scanner=None) -> dict:
             data.pop("job_name", None)
             data = _drop_hits(_clean(data), sc)
             out[k] = json.dumps(data)
+            continue
+        if k == "rulztrainer_merged_loras":  # each row's known fields; a file name that names the job or user: withheld
+            try:
+                data = json.loads(v)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(data, list):
+                continue
+            rows = []
+            for i, e in enumerate(r for r in data if isinstance(r, dict)):
+                name = Path(str(e.get("name") or "")).name
+                if not name or _is_path(name) or sc.hits(name, with_job=True):
+                    name = f"merged LoRA {i + 1}"
+                rows.append({"name": name, **{f: e[f] for f in ("bytes", "sha256", "strength", "expert") if f in e
+                                               and not sc.hits(str(e[f]), with_job=True)}})
+            out[k] = json.dumps(rows)
             continue
         v = str(v)
         if _is_path(v) or sc.hits(v, with_job=True):

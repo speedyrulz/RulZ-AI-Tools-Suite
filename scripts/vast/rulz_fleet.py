@@ -1508,8 +1508,17 @@ class Fleet:
                 value, was_json = text, False
             readers, owner = reading.get(key, ([effective], {"base"}))
             items = value if isinstance(value, list) else [value]
-            new = [stage(v, key, readers, f"{key} (Changes)", owner, "keep" if local == "keep" else "upload")
-                   for v in items]
+            mode = "keep" if local == "keep" else "upload"
+            field = rulz_plan._ROWS.get(key)  # (merge_loras: rows whose "path" is the file; the rest of a row stays)
+
+            def changed(v):
+                if not field:
+                    return stage(v, key, readers, f"{key} (Changes)", owner, mode)
+                if not isinstance(v, dict) or not isinstance(v.get(field), str):
+                    return v
+                path = stage(v[field], key, readers, f"{key} (Changes)", owner, mode)
+                return v if path == v[field] else {**v, field: path}
+            new = [changed(v) for v in items]
             if new != items:
                 value = new if isinstance(value, list) else new[0]
                 item = f"{key}=" + (json.dumps(value) if was_json else value)

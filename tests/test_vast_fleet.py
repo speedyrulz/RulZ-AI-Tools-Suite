@@ -1948,6 +1948,33 @@ def test_changes_typed_over_a_past_runs_settings_are_still_staged(world, lora):
     assert other["set"] == [f"turbo_lora={dest_of(lora)}"] and len(other["files"]) == 1
 
 
+def test_merge_loras_rows_are_staged_by_their_path_and_keep_the_rest_of_the_row(world, lora):
+    """merge_loras is a list of rows {"path", "strength", "expert"}: a row naming a file of this computer has only its
+    path made the instance's (the file listed to upload), its strength and expert kept; in the settings, in a race
+    row, and typed under Changes. A row's file is the person's own, never a standard download."""
+    dest = dest_of(lora)
+    config = {"steps": 1, "merge_loras": [{"path": str(lora), "strength": 0.8, "expert": "both"},
+                                          {"path": "", "strength": 1.0, "expert": "both"}, "not a row"],
+              "race": True, "race_configs": [{"name": "a", "merge_loras": [{"path": str(lora), "strength": 0.5}]}]}
+    entry = world.fleet.plan("q", config, local="upload")[0]
+    assert entry["config"]["merge_loras"] == [{"path": dest, "strength": 0.8, "expert": "both"},
+                                              {"path": "", "strength": 1.0, "expert": "both"}, "not a row"]
+    assert entry["config"]["race_configs"][0]["merge_loras"] == [{"path": dest, "strength": 0.5}]
+    assert [f["dest"] for f in entry["files"]] == [dest] and config["merge_loras"][0]["path"] == str(lora)
+    typed = json.dumps([{"path": str(lora), "strength": 0.3, "expert": "high"}])
+    changed = world.fleet.plan("q", {"steps": 1}, sets=[f"merge_loras={typed}"], local="refuse")[0]
+    assert changed["set"] == ["merge_loras=" + json.dumps([{"path": dest, "strength": 0.3, "expert": "high"}])]
+    assert [f["dest"] for f in changed["files"]] == [dest]
+
+
+def test_a_past_runs_merge_lora_of_this_computer_is_refused(world):
+    with pytest.raises(Refused, match="merge_loras"):
+        world.fleet.plan("q", {"steps": 1, "merge_loras": [{"path": "C:/Users/someone/.ssh/id_ed25519",
+                                                            "strength": 1.0}]}, local="refuse")
+    kept = world.fleet.plan("q", {"steps": 1, "merge_loras": [{"path": "C:/x.safetensors"}]}, local="keep")[0]
+    assert kept["config"]["merge_loras"] == [{"path": "C:/x.safetensors"}] and "files" not in kept
+
+
 def test_a_sent_place_in_a_record_goes_up_only_for_a_caller_that_confirms_and_never_with_a_continue(world, lora,
                                                                                                    monkeypatch):
     """A record naming a models/sent place this computer sent a file to: the file goes along again (optional, listed

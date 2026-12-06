@@ -142,8 +142,9 @@ Walks a config (a race's per-configuration settings included) and returns, witho
 - `files`: local model files and folders that the instance does not have: `transformer_file`, `transformer_file_2`
   (Wan 2.2 A14B's low-noise expert), `text_encoder_file`, `vae_file`, `tokenizer_path`, `model_path` when it is a
   local folder, `sample_model_path`, `turbo_lora`, `turbo_lora_2`, `sample_lora`, `training_adapter`, `resume_from`,
-  `finetune_resume`, `resume_state`, `nlf_model`, `sam3_model`, `soup_files[]`, `noise_files[]`, and any other
-  path-valued option found in `TrainConfig` (list it in `PATH_KEYS`; a test fails when a new TrainConfig field whose
+  `finetune_resume`, `resume_state`, `nlf_model`, `sam3_model`, `soup_files[]`, `noise_files[]`, `merge_loras[].path`
+  (only each row's `path` is rewritten to the uploaded copy; its `strength` and `expert` are kept, and a merge LoRA is
+  never a standard download), and any other path-valued option found in `TrainConfig` (list it in `PATH_KEYS`; a test fails when a new TrainConfig field whose
   name ends in `_file`, `_path`, `_dir`, `_files`, `_lora`, `_model`, `_state` or `_images`, a digit suffix such as
   `_2` included, is in neither `PATH_KEYS` nor `NOT_PATHS`). The pictures go like the references (`face_refs[]`,
   `body_refs[]`, `sample_start_images[]`, `sample_end_images[]`, `sample_reference_images[]`, whose items each hold
