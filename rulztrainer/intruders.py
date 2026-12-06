@@ -395,6 +395,9 @@ def load_base_model(cfg, quant: str | None = None, log_fn=None):
     cfg = dataclasses.replace(cfg, model_arch=arch.name)
     _log(log_fn, f"Loading {arch.label} ({_model_label(cfg)}, quant {cfg.transformer_quant}) on the CPU")
     model = arch.get_transformer(cfg, model_dir, device="cpu")
+    from . import lora_merge
+
+    lora_merge.require_merged(model, cfg, "the base model")  # (the run's merge_loras: the base the LoRA trained on)
     return model, {"model": _model_label(cfg), "quant": str(cfg.transformer_quant)}
 
 

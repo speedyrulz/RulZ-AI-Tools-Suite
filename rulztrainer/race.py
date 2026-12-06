@@ -280,6 +280,9 @@ def validate(cfg) -> None:
             raise ValueError(f"race configuration name '{name}' must be 1-40 letters, digits or _ . + -")
         names.append(name)
         bad = sorted(k for k in row_overrides(row) if k not in ALLOWED)
+        if "merge_loras" in bad:  # (one model under every configuration: what is merged into it is the race's)
+            raise ValueError(f"race configuration '{name}' changes merge_loras: the LoRAs merged into the model are "
+                             "the race's own, the same for every configuration (set them in the base settings)")
         if bad:
             raise ValueError(f"race configuration '{name}' changes settings a race shares: {', '.join(bad)} "
                              f"(a configuration may change: {', '.join(sorted(ALLOWED))})")

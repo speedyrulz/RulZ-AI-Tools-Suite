@@ -1447,6 +1447,10 @@ class TrainConfig:
     training_adapter: str = "auto"  # a LoRA on while training and off while sampling, never saved (ARCH_TRAINING_ADAPTER;
     #   Qwen-Image 2.1: Fizgig's): auto = the model family's (downloaded; the others have none), "" = none, or a path
     training_adapter_strength: float = 1.0
+    merge_loras: list[dict] = field(default_factory=list)  # LoRAs merged into the diffusion model's own weights as it
+    #   loads (before quantize-on-load), in list order: rows {"path": a .safetensors file, "strength": 1.0, "expert":
+    #   "both"} (expert "high" / "low": Wan 2.2 A14B only). In while training, sampling and probing; never part of
+    #   the saved LoRA, whose metadata names them (rulztrainer/lora_merge.py)
     zimage_variant: str = "auto"  # Z-Image only: auto (from the model's name: "turbo", not de-turbo) | base | turbo; sets
     #   the training adapter (Turbo only), the sample defaults and is_distilled
     # --- face similarity (character LoRAs) ---
