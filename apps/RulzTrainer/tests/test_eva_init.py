@@ -167,6 +167,18 @@ def test_collector_groups_qkv_and_not_a_different_tensor_and_settles(monkeypatch
     assert fits.count("q") == res.batches or fits.count("q") <= res.batches
 
 
+def test_a_shared_input_group_takes_its_largest_wanted_rank_at_rho_one():
+    """A race's pass (rho 1): q is in a rank-2 row's targets and k in a rank-5 row's. The q/k/v group must hand out
+    (and settle) 5 directions, as PEFT gives layers that share an input the largest max_components."""
+    model = Toy(rank=3, idle=0)
+    ranks = {"q": 2, "k": 5, "v": 2, "o": 3}
+    res = eva.collect(model.wrappers(), _batcher(model, scales=(8.0, 6.0, 4.5, 3.0, 2.0, 1.0)), rho=1.0, tau=0.99,
+                      max_batches=24, ranks=ranks)
+    assert res.ranks["q"] == res.ranks["k"] == res.ranks["v"] == 5 and res.ranks["o"] == 3
+    assert res.components["k"].shape[0] >= 5 and not res.unsettled
+    assert res.base == ranks
+
+
 def test_a_settled_group_stops_collecting(monkeypatch):
     class Two(nn.Module):
         def __init__(self):
