@@ -2856,17 +2856,16 @@ class Form:
         return preset_arch(preset, path)
 
     def follow_family_targets(self) -> None:
-        """On a model change, tick the new family's default LoRA targets, unless the user changed the ticks from
-        the previous family's defaults (their own choice stays)."""
+        """On a model change, tick the new family's default LoRA targets and train every block. Each family names its
+        layers and numbers its blocks its own way, so ticks, a block list and the photos' layers chosen for the
+        previous model do not carry over (a notice says so when they were not that model's defaults). Variants of one
+        family (Krea 2 Raw and Turbo) keep them; a loaded config or restored page brings its own."""
         family = self.effective_family()
         if family == self.target_family:
             return
-        if not self.loading and self.ticked_targets() == set(ARCH_DEFAULT_TARGETS[self.target_family]):
-            for t in TARGETS + list(EXTRA_TARGETS):
-                if self.w.get(f"target_{t}") is not None:
-                    self.w[f"target_{t}"].value = t in ARCH_DEFAULT_TARGETS[family]
-        # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
         if not self.loading:
+            self.reset_family_layers(self.target_family, family)
+            # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
             self.clear_foreign_sampling_files(family)
             self.follow_family_source(self.target_family, family)
             old_turbo = self.turbo_on()
@@ -2875,6 +2874,38 @@ class Form:
             self.set_quant_options(family)
             self.apply_family_support(family, notify=True)
         self.target_family = family
+        if not self.loading:
+            self.sync_video_data_preset()  # the Training data menu shows what the reset layers now match
+
+    def reset_family_layers(self, old_family: str, new_family: str) -> list[str]:
+        """Put the LoRA's layers back to the new family's defaults: its default target ticks, every block, and no
+        separate layers or blocks for photos. Returns what differed from the old family's defaults (and so was the
+        user's own choice), which a notice names."""
+        lost = []
+        if self.ticked_targets() != set(ARCH_DEFAULT_TARGETS.get(old_family, ())):
+            lost.append("Target layers")
+        for t in TARGETS + list(EXTRA_TARGETS):
+            if self.w.get(f"target_{t}") is not None:
+                self.w[f"target_{t}"].value = t in ARCH_DEFAULT_TARGETS[new_family]
+        for key, label, empty in (("lora_blocks", "Blocks to train", ""), ("still_lora_targets", "Layers photos train", []),
+                                  ("still_lora_blocks", "Blocks photos train", "")):
+            widget = self.w.get(key)
+            if widget is None:
+                continue
+            value = widget.value
+            if key == "lora_blocks" and str(value or "").strip().lower() in ("", "all", "*"):
+                value = ""  # every block already ("all" is how a block preset says it)
+            if value:
+                lost.append(label)
+            widget.value = empty
+        if lost:
+            text = (f"{', '.join(lost)} set to {capabilities.display_name(new_family)}'s defaults: the choices made for "
+                    f"{capabilities.display_name(old_family)} do not carry over to another model")
+            try:
+                ui.notify(text, type="info", multi_line=True)
+            except Exception:  # noqa: BLE001 - no page to show it on (a test, a page that went away)
+                pass
+        return lost
 
     def follow_family_source(self, old_family: str, new_family: str) -> None:
         """HF-only families (LTX-2.5) refuse model_source="files": picking one moves model_source to Hugging Face
@@ -20195,7 +20226,8 @@ def build_page(local: bool = True):
                                                           label="Model").classes("w-60") \
                                 .tooltip("The model family. With single files, pick the model the files belong to: "
                                          "anything left empty comes from it on Hugging Face, and the page's "
-                                         "model-specific settings (blocks, LoRA layers) follow it.")
+                                         "model-specific settings follow it: picking another model puts the target "
+                                         "layers and blocks back to that model's defaults.")
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)

@@ -101,10 +101,85 @@ def test_form_follows_the_family_default_targets():
     form.w["model_preset"].value = "Krea-2-Raw"
     form.follow_family_targets()
     assert form.ticked_targets() == set(webui.ARCH_DEFAULT_TARGETS["krea2"])
-    form.w["target_text_fusion"].value = False  # the user's own choice is kept on the next model change
-    form.w["model_preset"].value = "MOSS-Image-Base"
+    form.w["target_text_fusion"].value = False  # the user's own choice holds between variants of one family
+    form.w["model_preset"].value = "Krea-2-Turbo"
     form.follow_family_targets()
     assert "text_fusion" not in form.ticked_targets() and "attn_gate" in form.ticked_targets()
+    form.w["model_preset"].value = "MOSS-Image-Base"  # ... and not across families: MOSS gets its own defaults
+    form.follow_family_targets()
+    assert form.ticked_targets() == set(webui.ARCH_DEFAULT_TARGETS["moss_image"])
+
+
+def _layer_form(preset):
+    import webui
+
+    class Widget:
+        def __init__(self, value):
+            self.value = value
+
+    form = webui.Form()
+    form.w.update(model_preset=Widget(preset), model_path=Widget(""), lora_blocks=Widget(""),
+                  still_lora_targets=Widget([]), still_lora_blocks=Widget(""))
+    family = webui.preset_arch(preset, "")
+    for t in webui.TARGETS + list(webui.EXTRA_TARGETS):
+        form.w[f"target_{t}"] = Widget(t in webui.ARCH_DEFAULT_TARGETS[family])
+    form.target_family = family
+    for name in ("clear_foreign_sampling_files", "set_quant_options", "sync_video_data_preset"):
+        setattr(form, name, lambda *a, **kw: None)
+    form.follow_family_source = form.follow_family_turbo = lambda *a, **kw: None
+    form.follow_sample_defaults = lambda *a, **kw: None
+    form.turbo_on = lambda: False
+    form.apply_family_support = lambda *a, **kw: []
+    return form
+
+
+def test_switching_model_family_resets_the_users_own_layers():
+    """MiniMax H3 (video) with the user's own ticks, a block list and photo layers -> Krea 2: every one of them goes to
+    Krea 2's defaults (the bug: H3's ticks stayed on Krea 2)."""
+    pytest.importorskip("nicegui")
+    import webui
+
+    form = _layer_form("MiniMax-H3-FL2VA")
+    assert form.target_family == "minimax_h3"
+    form.w["target_q"].value = False
+    form.w["target_token_refiner"].value = True
+    form.w["lora_blocks"].value = "20-49"
+    form.w["still_lora_targets"].value = ["ffn_up_gate", "ffn_down"]
+    form.w["still_lora_blocks"].value = "20-49"
+    lost = form.reset_family_layers("minimax_h3", "krea2")
+    assert lost == ["Target layers", "Blocks to train", "Layers photos train", "Blocks photos train"]
+    assert form.ticked_targets() == set(webui.ARCH_DEFAULT_TARGETS["krea2"])
+    assert form.w["lora_blocks"].value == "" and form.w["still_lora_targets"].value == []
+    assert form.w["still_lora_blocks"].value == ""
+
+    form = _layer_form("MiniMax-H3-FL2VA")  # the same through the model menu's change
+    form.w["target_token_refiner"].value = True
+    form.w["lora_blocks"].value = "all"
+    form.w["model_preset"].value = "Krea-2-Raw"
+    form.follow_family_targets()
+    assert form.target_family == "krea2"
+    assert form.ticked_targets() == set(webui.ARCH_DEFAULT_TARGETS["krea2"]) and form.w["lora_blocks"].value == ""
+
+
+def test_layer_reset_names_nothing_when_the_old_model_had_its_defaults():
+    pytest.importorskip("nicegui")
+    form = _layer_form("MiniMax-H3-Image")
+    form.w["lora_blocks"].value = "all"  # a block preset's "every block" is not a choice to report
+    assert form.reset_family_layers("minimax_h3_image", "krea2") == []
+
+
+def test_loading_a_config_keeps_its_own_layers():
+    """from_config / restore fill the widgets with loading set: the model change they make must not reset the layers
+    they are loading."""
+    pytest.importorskip("nicegui")
+    form = _layer_form("MiniMax-H3-FL2VA")
+    form.w["target_q"].value = False
+    form.w["lora_blocks"].value = "20-49"
+    form.loading = True
+    form.w["model_preset"].value = "Krea-2-Raw"
+    form.follow_family_targets()
+    assert "q" not in form.ticked_targets() and form.w["lora_blocks"].value == "20-49"
+    assert form.target_family == "krea2"
 
 
 def test_compile_auto_rule():
