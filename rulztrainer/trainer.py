@@ -25,6 +25,7 @@ from . import atomic
 from . import attention
 from . import checkpointing as ckpt
 from . import compiling
+from . import delora as delora_mod
 from . import eva
 from . import history
 from . import int8_attention
@@ -2027,7 +2028,8 @@ class Trainer(RaceParallelMixin):
                                             include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                             blocks=blocks, names=self._lora_names(model, blocks),
                                             kind=cfg.network_type, factor=cfg.lokr_factor,
-                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                            delora_lambda=cfg.delora_lambda)
             # blocks the backward runs from (None = all); a UNet's blocks are no chain (skip connections), so the
             # backward always runs through all of them; an expert pair has no one chain of blocks (each expert is one)
             backprop = (lora_mod.backprop_blocks(model, injected, blocks)
@@ -2087,7 +2089,8 @@ class Trainer(RaceParallelMixin):
                                            include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                            blocks=blocks, names=self._lora_names(m, blocks),
                                            kind=cfg.network_type, factor=cfg.lokr_factor,
-                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                           delora_lambda=cfg.delora_lambda)
                 self._attach_training_adapter(m)
                 reps.append((m, inj, dev))
                 self.replicas.append((m, inj, dev))
@@ -2140,12 +2143,14 @@ class Trainer(RaceParallelMixin):
             n_params = sum(p.numel() for p in params)
             log.info("%s: %d modules, %.2fM trainable params%s", lora_mod.adapter_label(
                 cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size, cfg.dora,
-                cfg.oft_constraint), len(injected), n_params / 1e6,
+                cfg.oft_constraint, cfg.delora_lambda), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
                 " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
                 " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
                 " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
-                if cfg.network_type == "glora" else "")
+                if cfg.network_type == "glora" else
+                " (DeLoRA: untested on real weights; saved as a plain LoRA, resumes from the state folder)"
+                if cfg.network_type == "delora" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
@@ -3330,8 +3335,8 @@ class Trainer(RaceParallelMixin):
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
                                                                                                cfg.lora_rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint}.get(cfg.network_type,
-                                                                                      cfg.lora_alpha)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "delora": float(cfg.lora_rank)}
+                                        .get(cfg.network_type, cfg.lora_alpha)),  # (delora: the file is at scale 1)
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -3371,6 +3376,7 @@ class Trainer(RaceParallelMixin):
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
         lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
+        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)  # DeLoRA's own tensors (nothing otherwise)
         controller = getattr(self, "controller", None)
         align_state = align_opt_state = align_layer = id_loss_state = None
         try:
@@ -3642,7 +3648,10 @@ class Trainer(RaceParallelMixin):
             state_dir = state_dir.parent
         if getattr(self, "arch", None) is not None:  # (Anima: a state of the 2.9B's 40 blocks)
             self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
-        n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
+        if any(m.kind in lora_mod.CONVERTED_KINDS for m in (injected.values() if injected else ())):  # DeLoRA: its own file, not the LoRA's
+            n = delora_mod.load_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        else:
+            n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank, targets and "
                              "blocks (lora_targets / lora_blocks)?")
@@ -4293,6 +4302,10 @@ class Trainer(RaceParallelMixin):
 
     def _load_resume_lora(self, injected, path) -> int:
         """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
+        if any(m.kind in lora_mod.CONVERTED_KINDS for m in injected.values()):
+            raise ValueError(f"resume_from {Path(str(path)).name}: a {self.cfg.network_type} run cannot continue from a "
+                             "LoRA file, which holds only the converted change, not the layers' own parameters. Use "
+                             "resume_state with a state_<step> folder (it holds adapter_native.safetensors)")
         if self.pair is None:
             self.arch.check_lora_file(path, cfg=self.cfg)  # (Anima: not a LoRA of the 2.9B's 40 blocks, none on the adapter)
             if eva.wants_eva(self.cfg):  # an EVA LoRA has a rank per layer: the layers take the file's before it loads
@@ -5315,7 +5328,8 @@ class Trainer(RaceParallelMixin):
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                        names=self._lora_names(m, blocks), kind=cfg.network_type,
                                        factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                       constraint=cfg.oft_constraint, dora=cfg.dora)
+                                       constraint=cfg.oft_constraint, dora=cfg.dora,
+                                       delora_lambda=cfg.delora_lambda)
             source = self.race.wrappers if self.race is not None else self.injected
             if set(inj) != set(source):
                 raise ValueError("Sampling model has different LoRA targets than the training model")
