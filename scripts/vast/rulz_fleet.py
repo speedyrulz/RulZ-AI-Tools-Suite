@@ -1150,7 +1150,9 @@ class Fleet:
                             marker_file = Path(tmp) / "pulled.json"
                             marker_file.write_text(json.dumps(marker or {"v": 1, "run": key}), encoding="utf-8")
                             rulz_files.upload_file(target, marker_file, f"{state}/pulled.json")
-                            for name in ("lora.safetensors", "train_state.pt", "adapter_native.safetensors"):
+                            # train_state.pt last: the agent counts a folder with it as a complete state, so a
+                            # DeLoRA / PSOFT native file cut off mid-upload must not be followed by it
+                            for name in ("lora.safetensors", "adapter_native.safetensors", "train_state.pt"):
                                 if name == "adapter_native.safetensors" and not (folder / name).is_file():
                                     continue  # (only a DeLoRA or PSOFT state has it)
                                 rulz_files.upload_file(target, folder / name, f"{state}/{name}")
