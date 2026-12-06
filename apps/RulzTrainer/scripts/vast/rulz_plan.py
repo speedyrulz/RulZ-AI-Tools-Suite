@@ -121,6 +121,27 @@ def _hf_sources(datasets_root):
     return find
 
 
+def network_text(value) -> bool:
+    """rulz_fleet.network_path's rule (kept here: this module does not load the fleet): a Windows network or device
+    path, told by its text alone after the surrounding spaces (\\\\host\\share\\x, //host/share/x, \\\\?\\...,
+    \\\\.\\...)."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
+
+
+def _without_network(value):
+    """value with every network path in it (a text, or one inside a list or a row) replaced by ""."""
+    if isinstance(value, str):
+        return "" if network_text(value) else value
+    if isinstance(value, list):
+        return [_without_network(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _without_network(v) for k, v in value.items()}
+    return value
+
+
 def _standard(config, key, path, lexical=False):
     """Ask the trainer's own download planner, with this setting reset to its default. Wan 2.2 A14B's experts go as a
     pair: one of them is the standard file only when the other is its standard partner too (both reset; the trainer
@@ -134,17 +155,20 @@ def _standard(config, key, path, lexical=False):
         from rulztrainer.config import TrainConfig
         from rulztrainer.comfy_files import planned_downloads
         fields = TrainConfig.__dataclass_fields__
-        values = {k: v for k, v in config.items() if k in fields}
+        # (a network path is never handed to the planner, in any mode: it stats transformer_file to tell the family
+        # and sample_model_path for Anima, which on Windows reaches the host over SMB)
+        values = {k: _without_network(v) for k, v in config.items() if k in fields}
         values[key] = "auto" if key in {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"} else ""
         partner = _PAIRED.get(key)
-        partner_value = values.get(partner) if partner else None
+        partner_value = config.get(partner) if partner in fields else None  # (its name only is compared below)
         if partner_value:
             values[partner] = ""
         if lexical:
-            family = TrainConfig(**values).arch_name()  # (by the model's names; guess_arch_name would read the file)
-            if values.get("model_arch") in (None, "", "auto"):
-                values["model_arch"] = family
-            if family == "anima" and values.get("sample_model_path"):
+            arch = values.get("model_arch")
+            if not (isinstance(arch, str) and arch and arch != "auto"):  # (JSON may hold false, 0, [] or {} too)
+                # by the model's names (arch_name reads no file); guess_arch_name would read transformer_file's header
+                values["model_arch"] = TrainConfig(**dict(values, model_arch="auto")).arch_name()
+            if values["model_arch"] == "anima" and values.get("sample_model_path"):
                 return None
         planned = planned_downloads(TrainConfig(**values))
 

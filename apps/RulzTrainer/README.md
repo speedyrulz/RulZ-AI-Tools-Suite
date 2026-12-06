@@ -583,7 +583,8 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   the LoRA, because it keeps the optimizer as well as the weights, and each download is traffic off the instance.
   When a state is on this computer, **Past runs** and a vast.ai row of **Previous Runs** offer three buttons.
   *Continue on this PC* fills the Train tab with this PC's model and dataset paths (check them) and the same job
-  name, and does not start training. *Continue on an instance* asks you to pick an instance, then queues the run
+  name, and does not start training; settings the instance wrote (no config kept from your own Send) that name a
+  network path are not opened. *Continue on an instance* asks you to pick an instance, then queues the run
   there from that downloaded state. *Continue on the same instance* is shown when the run was lost and its instance
   is known, and asks that instance to carry on from the state still on it. The fleet also continues a lost run on
   that same instance by itself, at most 3 times, and never after Stop, Kill or a finished run. A state downloaded

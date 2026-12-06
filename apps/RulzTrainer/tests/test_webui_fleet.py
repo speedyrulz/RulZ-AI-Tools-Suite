@@ -722,6 +722,12 @@ def test_every_path_setting_of_a_record_is_checked_for_network_paths_by_its_text
         f"race_configs[0].turbo_lora ({share})"]
     assert webui.record_network_paths({"sample_lora": "C:/x", "output_dir": "output"}) == []
     assert webui.record_network_paths(None) == [] and webui.record_network_paths({"datasets": "x"}) == []
+    # settings no upload walks but the trainer reads and writes (RECORD_FOLDER_KEYS): compile_cache's folder
+    assert webui.RECORD_FOLDER_KEYS == ("compile_cache",)
+    assert webui.record_network_paths({"compile_cache": " //host/cache", "race_configs": [
+        {"compile_cache": share}]}) == ["compile_cache (//host/cache)", f"race_configs[0].compile_cache ({share})"]
+    assert webui.record_network_paths({"compile_cache": "auto"}) == []
+    assert webui.record_network_paths({"compile_cache": "off"}) == []
 
 
 @pytest.mark.parametrize("name", ["", " ", ".", "..", "a/b", "a\\b", "C:x", "C:\\out\\x", "//host/share/x",
@@ -738,9 +744,16 @@ def test_a_plain_recorded_job_name_passes():
 def test_a_records_network_paths_are_left_out_of_what_this_computer_looks_at():
     import rulz_fleet
 
+    import rulz_plan
+
     for value in ("\\\\host\\share\\out", "//host/share/out", "\\\\?\\C:\\out", "\\\\.\\pipe\\x", "/\\host\\x",
-                  "C:/out", "output", "/workspace/out", "", "\\out", None, 5):
+                  "C:/out", "output", "/workspace/out", "", "\\out", None, 5,
+                  " \\\\host\\share\\out", "\t//host/share/out ", "  C:/out", " \\out", "   "):
         assert webui.network_path_text(value) == (isinstance(value, str) and rulz_fleet.network_path(value)), value
+        assert rulz_plan.network_text(value) == webui.network_path_text(value), value
+    # (judged after the surrounding spaces, as the Train form strips them)
+    assert webui.network_path_text(" \\\\host\\share\\out") and rulz_fleet.network_path("\t//host/share/out ")
+    assert not webui.network_path_text("  C:/out") and not webui.network_path_text(" \\out")
     assert webui.record_lookup_paths("\\\\host\\share\\out", "D:/states/s1") == ("", "D:/states/s1")
     assert webui.record_lookup_paths("output", "//host/s/state") == ("output", "")
     # bound for the Fleet: the instance reads them, so this computer looks up none of them (a relative one too: it
@@ -778,3 +791,41 @@ def test_queue_again_on_the_fleet_asks_before_a_known_file_goes_along_again(tmp_
     with pytest.raises(rulz_fleet.Refused):
         asyncio.run(webui.fleet_again_flow(fl, "r", {"steps": 1, "sample_lora": str(lora)}, answer(True), io))
     assert asked == [] and len(fl.read()["queue"]["waiting"]) == 2
+
+
+# ---------------------------------------------------------------- round 5: Continue on this PC, ";" items
+
+
+def test_continue_on_this_pc_refuses_a_fleet_records_network_paths():
+    """Continue on this PC fills the form from the Fleet's record when no sends.json entry kept the config this
+    computer sent: the instance wrote those settings, so a network path in them is reported (and the form is not
+    filled). The config this computer sent (config_in) is its own; the record's resume_state is replaced by the
+    pulled state, a folder this computer downloaded."""
+    share = "\\\\host\\share\\x"
+    pulled = [{"path": "C:/pulls/job/state_000400"}]
+    record = {"job": "j", "config": {"dataset_dir": share, "resume_state": share, "compile_cache": f" {share}",
+                                     "sample_lora": "C:/mine.safetensors"}, "states_pulled": pulled}
+    assert webui.continue_pc_network_paths(record) == [f"dataset_dir ({share})", f"compile_cache ({share})"]
+    assert webui.continue_pc_network_paths(dict(record, states_pulled=[])) == [
+        f"dataset_dir ({share})", f"resume_state ({share})", f"compile_cache ({share})"]
+    sent = {"job": "j", "config_in": {"dataset_dir": "D:/sets/anna"}}
+    assert webui.continue_pc_network_paths(record, sent) == []  # (this computer's own config)
+    assert webui.continue_pc_network_paths(record, {"job": "j", "config_in": {}}) != []  # (an empty one is none)
+    assert webui.continue_pc_network_paths({"job": "j", "config": {"dataset_dir": "datasets/anna"}}) == []
+    assert webui.continue_pc_network_paths({}) == [] and webui.continue_pc_network_paths({"config": "x"}) == []
+    import inspect
+
+    src = inspect.getsource(webui.continue_on_this_pc)
+    assert src.index("far = continue_pc_network_paths(record, send)") < src.index("train_form.from_config(cfg)")
+
+
+def test_the_hf_zip_refresh_reads_each_path_of_an_item_of_several():
+    from rulztrainer import vastui
+
+    config = {"sample_reference_images": ["a.png; datasets/one/b.png", "", "datasets/two/c.png"],
+              "race_configs": [{"sample_reference_images": ["x.png;datasets/three/d.png"]}],
+              "sample_lora": "datasets/one/l.safetensors;x"}
+    assert vastui.hf_config_paths(config) == [
+        "datasets/one/l.safetensors;x", "a.png", "datasets/one/b.png", "datasets/two/c.png", "x.png",
+        "datasets/three/d.png"]
+    assert vastui._JOINED_SETTINGS == ("sample_reference_images",)

@@ -204,8 +204,9 @@ def folder_guard(path, label: str = "") -> None:
 def network_path(value) -> bool:
     """A Windows network or device path, told by its text alone: \\\\host\\share\\x, //host/share/x, \\\\?\\..., \\\\.\\...
     Such a string from the settings is never looked up or resolved here: on Windows that can reach the host over SMB
-    and hand it the person's credentials, and an instance can write one into a run's record."""
-    return isinstance(value, str) and len(value) >= 2 and value[0] in "\\/" and value[1] in "\\/"
+    and hand it the person's credentials, and an instance can write one into a run's record. Judged after the
+    surrounding spaces (the Train form strips them, so " \\\\host\\share" is a network path there)."""
+    return rulz_plan.network_text(value)
 
 
 def refuse_network(label: str, value) -> Refused:
@@ -349,17 +350,45 @@ def portal_url(scheme, ip, port, path, token) -> str:
     return url + (f"?token={urllib.parse.quote(str(token), safe='')}" if token else "")
 
 
+def path_pieces(value: str, key) -> list[str]:
+    """The paths one text of the setting `key` names: an item of several (rulz_plan._JOINED, sample_reference_images:
+    up to two separated by ";") piece by piece, without their surrounding spaces and the empty ones left out; any
+    other text is one path, as it is."""
+    if key in rulz_plan._JOINED and ";" in value:
+        return [p.strip() for p in value.split(";") if p.strip()]
+    return [value]
+
+
+def each_path(value: str, key, change) -> str:
+    """value with change(path) applied to each path it names (path_pieces): in an item of several, the pieces change
+    leaves alone stay exactly as they were (spaces and empty pieces too), the others are put back in their place."""
+    if not (key in rulz_plan._JOINED and ";" in value):
+        return change(value)
+    out = []
+    for piece in value.split(";"):
+        text = piece.strip()
+        new = change(text) if text else text
+        out.append(piece if new == text else new)
+    return ";".join(out)
+
+
 def repoint_dataset(config, name: str, new_name: str):
-    """config with its paths into datasets/<name> (as point_at_pushed wrote them) reading datasets/<new_name>."""
+    """config with its paths into datasets/<name> (as point_at_pushed wrote them) reading datasets/<new_name> (an
+    item of several paths, rulz_plan._JOINED, piece by piece)."""
     old = f"datasets/{name}"
 
-    def swap(value):
-        if isinstance(value, dict):
-            return {k: swap(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [swap(v) for v in value]
-        if isinstance(value, str) and (value == old or value.startswith(old + "/")):
+    def one(value):
+        if value == old or value.startswith(old + "/"):
             return f"datasets/{new_name}" + value[len(old):]
+        return value
+
+    def swap(value, key=None):
+        if isinstance(value, dict):
+            return {k: swap(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [swap(v, key) for v in value]
+        if isinstance(value, str):
+            return each_path(value, key, one)
         return value
 
     return swap(config)
@@ -393,18 +422,24 @@ def point_at_pushed(config, push, lexical: bool = False) -> dict:
     """A config whose paths into a pushed folder read where the folder lands on the instance: a dataset that is
     C:\\sets\\anna here is datasets/anna there, wherever the settings name it (the dataset, its face references).
     lexical: the settings came from an instance (Fleet.plan "refuse" / "keep"), so their paths are compared with the
-    folders by their text (lexical_path) and never looked up; the folders, this computer's own, may be."""
+    folders by their text (lexical_path) and never looked up; the folders, this computer's own, may be. An item of
+    several paths (rulz_plan._JOINED) is read piece by piece (each_path)."""
     if lexical:
         roots = [(form, Path(p).name) for p in push for form in own_forms(p)]
     else:
         roots = [(Path(p).resolve(), Path(p).name) for p in push]
 
-    def swap(value):
+    def swap(value, key=None):
         if isinstance(value, dict):
-            return {k: swap(v) for k, v in value.items()}
+            return {k: swap(v, k) for k, v in value.items()}
         if isinstance(value, list):
-            return [swap(v) for v in value]
-        if not isinstance(value, str) or not value or len(value) > 400 or "\n" in value or network_path(value):
+            return [swap(v, key) for v in value]
+        if isinstance(value, str):
+            return each_path(value, key, one)
+        return value
+
+    def one(value):
+        if not value or len(value) > 400 or "\n" in value or network_path(value):
             return value  # (a network path is never resolved: it stays, and staging refuses it)
         try:
             path = lexical_path(value) if lexical else Path(value).resolve()
@@ -505,15 +540,17 @@ def hf_zip_check(config, push, lexical: bool = False) -> tuple[list[str], list[s
             if rank[how] > rank.get(found.get(name), -1):
                 found[name] = how
 
-    def walk(value):
+    def walk(value, key=None):
         if isinstance(value, dict):
-            for v in value.values():
-                walk(v)
+            for k, v in value.items():
+                walk(v, k)
         elif isinstance(value, list):
             for v in value:
-                walk(v)
-        elif isinstance(value, str) and value and len(value) <= 400 and "\n" not in value:
-            note(value, False)
+                walk(v, key)
+        elif isinstance(value, str) and value:
+            for piece in path_pieces(value, key):  # (an item of several paths, rulz_plan._JOINED: each of them)
+                if len(piece) <= 400 and "\n" not in piece:
+                    note(piece, False)
 
     walk(config)
     for p in push:
@@ -1746,7 +1783,8 @@ class Fleet:
             try:
                 state = self.found_there(snap, entry["job"], entry.get("uncertain_at"), snap.get("polled")) \
                     if snap and snap.get("ok") else ""
-            except (AttributeError, TypeError, ValueError):  # a look this computer cannot read: asked again later
+            except (AttributeError, TypeError, ValueError, OverflowError):  # a look this computer cannot read: asked
+                # again later (OverflowError: a JSON number too large for a float, its "now")
                 state = ""
             if not state:
                 continue
@@ -1935,7 +1973,8 @@ class Fleet:
             return None
         try:
             return self.found_there(snap, job, since, asked)
-        except (AttributeError, TypeError, ValueError):  # a look this computer cannot read: it may be there
+        except (AttributeError, TypeError, ValueError, OverflowError):  # a look this computer cannot read: it may
+            # be there (OverflowError: a JSON number too large for a float, its "now")
             return None
 
     def dispatch(self, inst: dict, entry: dict, snap: dict) -> None:

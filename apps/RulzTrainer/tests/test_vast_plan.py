@@ -349,3 +349,41 @@ def test_a_base_model_only_a_race_row_reads_is_told_standard_by_that_rows_settin
     assert [f["keys"] for f in plan.files] == [["transformer_file"]] and plan.files[0]["standard"]
     assert apply(plan, {})["transformer_file"] == ""
     assert plan_send(dict(config, race=False), tmp_path).files == []  # (no race: nothing reads it)
+
+
+# ---------------------------------------------------------------- round 5: the standard check looks nothing up
+
+
+def test_the_standard_check_hands_the_planner_no_network_path_and_reads_no_file_by_lexical(monkeypatch, tmp_path):
+    """_standard never gives the trainer's planner a network path (it stats transformer_file to tell the family, and
+    Anima's sample_model_path), in any mode; lexical (a record from an instance) also sets model_arch by the names
+    whatever falsy or odd value JSON gave it, so no file is opened."""
+    import rulz_plan
+    from rulztrainer import archs
+
+    read = []
+    monkeypatch.setattr(archs, "arch_from_transformer_file", lambda path: read.append(path))
+    share = "\\\\host\\share\\t.safetensors"
+    lora = tmp_path / "x.safetensors"
+    for lexical in (False, True):
+        rulz_plan._standard({"model_source": "files", "transformer_file": f" {share}", "model_arch": "auto"},
+                            "sample_lora", lora, lexical)
+    assert read == []  # (the network path was taken out before the planner saw it)
+    for arch in (False, 0, [], {}, None, "", "auto"):
+        rulz_plan._standard({"model_source": "files", "transformer_file": "C:/models/t.safetensors",
+                             "model_arch": arch}, "sample_lora", lora, lexical=True)
+    assert read == []
+    rulz_plan._standard({"model_source": "files", "transformer_file": "C:/models/t.safetensors"}, "sample_lora", lora)
+    assert read and set(read) == {"C:/models/t.safetensors"}  # (the person's own: the family may come from the file)
+
+
+def test_network_paths_are_taken_out_of_a_config_by_their_text():
+    import rulz_plan
+
+    share = "\\\\host\\share\\x"
+    assert rulz_plan._without_network({"a": share, "b": [" //host/y", "C:/z", {"path": share, "strength": 1}],
+                                       "c": 5, "d": "auto"}) == {"a": "", "b": ["", "C:/z", {"path": "",
+                                                                                           "strength": 1}],
+                                                                 "c": 5, "d": "auto"}
+    assert rulz_plan.network_text(" \\\\host\\x") and not rulz_plan.network_text("\\x")
+    assert not rulz_plan.network_text(None) and not rulz_plan.network_text("C:/x")
