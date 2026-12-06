@@ -747,3 +747,23 @@ def test_prodigyplus_ignores_lora_plus_without_a_lora_part():
     for kind in ("oftlora", "loralokr", "oftloralokr", "lora"):
         with pytest.raises(ValueError, match="lora_plus_ratio's"):
             TrainConfig(network_type=kind, **kw).validate()
+
+
+def test_model_card_says_where_the_node_goes():
+    import json
+
+    from rulztrainer import lora_merge, modelcard
+
+    opts = modelcard.CardOptions(source_lora="x.safetensors", title="X", repo_file="x.safetensors")
+    merged = {lora_merge.META_KEY: json.dumps([{"name": "a.safetensors", "strength": 0.6}])}
+    for kind, parts in CB.COMBINED_PARTS.items():
+        cfg = {"network_type": kind, "lora_rank": 8}
+        plain = modelcard.build_body({}, cfg, opts, {}, None, 0)
+        after = modelcard.build_body(merged, cfg, opts, {}, None, 0)
+        assert CB.NODE in plain and f"ComfyUI-RulZnodes {CB.NODE_VERSION[kind]} or later" in plain
+        assert ("straight after the model loader" in plain) == ("oft" in parts)
+        # trained on merged LoRAs: an OFT part comes after them, never straight after the model loader
+        assert "straight after the model loader" not in after
+        assert ("after the LoRAs listed under" in after) == ("oft" in parts)
+        assert "a.safetensors` at strength 0.6" in after
+        assert ("rescales or rotates the weights" in after) == ("oft" in parts)
