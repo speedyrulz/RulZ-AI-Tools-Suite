@@ -1734,8 +1734,11 @@ class Fleet:
         for entry in list(q["waiting"]):
             held = entry.get("uncertain")
             snap = snaps.get(held) if held else None
-            state = self.found_there(snap, entry["job"], entry.get("uncertain_at"), snap.get("polled")) \
-                if snap and snap.get("ok") else ""
+            try:
+                state = self.found_there(snap, entry["job"], entry.get("uncertain_at"), snap.get("polled")) \
+                    if snap and snap.get("ok") else ""
+            except (AttributeError, TypeError, ValueError):  # a look this computer cannot read: asked again later
+                state = ""
             if not state:
                 continue
             q["waiting"].remove(entry)
@@ -1921,7 +1924,10 @@ class Fleet:
             snap = target.agent_json("snapshot")
         except (SystemExit, remote.Unreachable, ValueError, OSError, subprocess.SubprocessError):
             return None
-        return self.found_there(snap, job, since, asked)
+        try:
+            return self.found_there(snap, job, since, asked)
+        except (AttributeError, TypeError, ValueError):  # a look this computer cannot read: it may be there
+            return None
 
     def dispatch(self, inst: dict, entry: dict, snap: dict) -> None:
         """Send a queued run to an instance: its dataset first when it is not there, then the run into that
@@ -1955,6 +1961,8 @@ class Fleet:
                 try:
                     reply = json.loads(done.stdout or b"{}")
                 except ValueError:
+                    reply = {}
+                if not isinstance(reply, dict):  # (the instance may answer anything: a list is no state)
                     reply = {}
                 message = (done.stderr or b"").decode("utf-8", "replace").strip()[-400:] \
                     or str(reply.get("message") or "")

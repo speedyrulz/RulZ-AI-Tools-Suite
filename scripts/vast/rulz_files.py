@@ -472,7 +472,8 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                         sent += batch_bytes
                         there += batch_bytes
                         say(there)
-                        retry.ok()
+                        if batch_bytes:  # (only moving data clears the drop count: a copy of empty files moves
+                            retry.ok()   # none, and would let an instance that drops the rest go on for ever)
                     except SystemExit:  # the copy dropped; the next pass asks what arrived
                         retry.failed("a copy of small files did not get through")
                         failed = True

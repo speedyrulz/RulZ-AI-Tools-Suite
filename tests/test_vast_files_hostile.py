@@ -169,3 +169,25 @@ def test_an_instance_that_keeps_asking_for_the_same_folder_is_stopped(tmp_path, 
         tree(remote, root, sender)
     through = sum(b for n, b in enumerate(calls, 1) if n % 2)
     assert e.value.kind == "remote" and 2 * 1200 - 600 < through <= 2 * 1200 + PIECE and len(calls) > 4
+
+
+def test_a_copy_of_empty_files_does_not_clear_the_drop_count(tmp_path, monkeypatch):
+    """As above, but the copy that gets through holds only an empty file: it moves no bytes, so it neither counts
+    toward the cap nor clears the drop count, and the copy that drops each pass ends the upload once MAX_FAILURES
+    drops are reached (it would otherwise go on for ever)."""
+    monkeypatch.setattr(rr, "STATE", tmp_path / "state")
+    root = tmp_path / "set"
+    (root / "a").mkdir(parents=True)
+    (root / "b").mkdir()
+    (root / "a" / "x.txt").write_bytes(b"")
+    (root / "b" / "y.png").write_bytes(b"x" * 600)
+    calls = []
+
+    def sender(remote, items, where, **kw):
+        calls.append(where)
+        if where.endswith("/b"):
+            raise SystemExit("dropped")
+    remote = Scripted(lambda args, n: (0, {"done": False, "missing": ["a/x.txt", "b/y.png"]}))
+    with pytest.raises(files.FilesError) as e:
+        tree(remote, root, sender)
+    assert e.value.kind == "ssh" and len(calls) <= 2 * (files.MAX_FAILURES + 1)

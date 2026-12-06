@@ -5848,14 +5848,15 @@ def record_lookup_paths(output_dir, resume_state, instance: bool = False) -> tup
     """A recorded run's output_dir and resume_state as free_job_name may look at them: a network path is left out
     (""), never looked up here (network_path_text). instance: the run goes to the Fleet, where the instance reads
     them, so this computer looks up none with a drive or a root either (a mapped drive is another computer's share,
-    /workspace/... the instance's own): only a relative one, under this computer's own folder."""
+    /workspace/... the instance's own): only a relative one that stays under this computer's own folder (no "..")."""
     from pathlib import PurePosixPath, PureWindowsPath
 
     def kept(value):
         if network_path_text(value):
             return ""
         if instance and isinstance(value, str) and (PureWindowsPath(value).drive or PureWindowsPath(value).root
-                                                    or PurePosixPath(value).root):
+                                                    or PurePosixPath(value).root
+                                                    or ".." in PureWindowsPath(value).parts):
             return ""
         return value
 

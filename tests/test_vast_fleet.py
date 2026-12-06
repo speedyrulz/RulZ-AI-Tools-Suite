@@ -2510,6 +2510,36 @@ def test_anything_the_upload_raises_ends_as_a_refusal_never_a_stuck_entry(world,
     assert "The run's files could not be sent: TypeError" in world.kinds("dispatch_failed")[0]["error"]
 
 
+def test_a_start_answer_that_is_not_an_object_is_no_state_and_no_stuck_entry(world):
+    """The instance may answer the start with any JSON (here a list): it is read as no state, so the run is refused
+    there like any start that did not say running or queued, and dispatch never fails on it and leaves the entry in
+    "active"."""
+    world.fleet.set_instance(2, enabled=False)
+    one = world.machines["1"]
+    answer = one.answer
+    one.answer = lambda args, config: (0, [], b"") if args[0] == "start" else answer(args, config)
+    world.fleet.enqueue("q", {"steps": 1})
+    world.tick()
+    st = world.fleet.read()
+    assert st["queue"]["active"] == [] and "dispatching" not in st["instances"]["1"]
+    assert [e["job"] for e in world.kinds("dispatch_failed")] == ["q"] and world.kinds("dispatched") == []
+
+
+@pytest.mark.parametrize("snap", [[], "x", {"queue": ["x"]}, {"queue": {"waiting": "x"}},
+                                  {"queue": {"recent": [1]}}], ids=repr)
+def test_a_look_this_computer_cannot_read_never_settles_an_uncertain_start(world, snap):
+    """Whether a start whose answer was lost got there is asked with a look (snapshot), which the instance writes: a
+    look of the wrong shape says neither yes nor no (landed: None, the run stays that instance's until it can be
+    asked) and never raises out of dispatch or the tick's settling."""
+    target = SimpleNamespace(agent_json=lambda *a: snap)
+    assert world.fleet.landed(target, "q1", since=0.0) is None
+    st = {"queue": {"waiting": [{"job": "q1", "uncertain": "1", "uncertain_at": 0.0}], "active": [], "recent": []},
+          "instances": {}}
+    world.fleet.settle_uncertain(st, {"1": {"ok": True, "polled": 1.0, **(snap if isinstance(snap, dict) else {}),
+                                            **({} if isinstance(snap, dict) else {"queue": snap})}})
+    assert [e["job"] for e in st["queue"]["waiting"]] == ["q1"]
+
+
 def test_an_instance_that_keeps_asking_for_the_same_bytes_is_not_tried_again_on_the_next_ticks(world, lora):
     """rulz_files' cap ends one upload; the refusal ("remote") moves the run on, so the same instance is not handed
     the same upload again tick after tick (here the only instance: the run is set aside)."""

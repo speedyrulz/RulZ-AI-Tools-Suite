@@ -714,7 +714,8 @@ def test_a_records_network_paths_are_left_out_of_what_this_computer_looks_at():
     assert webui.record_lookup_paths("\\\\host\\share\\out", "D:/states/s1") == ("", "D:/states/s1")
     assert webui.record_lookup_paths("output", "//host/s/state") == ("output", "")
     # bound for the Fleet: the instance reads them, so this computer looks up only a relative one
-    for far in ("Z:\\out", "Z:out", "D:/states/s1", "/workspace/output", "\\out", "\\\\host\\share\\out"):
+    for far in ("Z:\\out", "Z:out", "D:/states/s1", "/workspace/output", "\\out", "\\\\host\\share\\out",
+                "../../elsewhere", "output\\..\\..\\x", "output/../../x"):
         assert webui.record_lookup_paths(far, far, instance=True) == ("", "")
     assert webui.record_lookup_paths("output", "output/job/state_1", instance=True) == ("output", "output/job/state_1")
 
