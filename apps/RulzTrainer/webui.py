@@ -20226,7 +20226,8 @@ def build_page(local: bool = True):
                                                           label="Model").classes("w-60") \
                                 .tooltip("The model family. With single files, pick the model the files belong to: "
                                          "anything left empty comes from it on Hugging Face, and the page's "
-                                         "model-specific settings (blocks, LoRA layers) follow it.")
+                                         "model-specific settings follow it: picking another model puts the target "
+                                         "layers and blocks back to that model's defaults.")
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
