@@ -203,7 +203,7 @@ def test_export_keys_and_metadata(tmp_path):
     assert L.adapter_label("boft", block=32, stages=2) == "BOFT block 32, 2 stages"
     assert L.adapter_label("boft", block=16, stages=3, constraint=0.5) == "BOFT block 16, 3 stages, constraint 0.5"
     with pytest.raises(ValueError, match="network_type"):
-        L.adapter_label("loha")
+        L.adapter_label("no_such_kind")
 
 
 def test_save_load_round_trip_and_the_oft_boft_refusals(tmp_path):
@@ -253,7 +253,7 @@ def test_switching_between_oft_and_boft_starts_fresh_weights():
     m.set_kind("boft", stages=1)
     assert m.oft_blocks.shape == (1, 4, 16, 16)
     with pytest.raises(ValueError, match="network_type"):
-        m.set_kind("loha")
+        m.set_kind("no_such_kind")
 
 
 def test_mirror_and_lora_state_carry_the_stages():
@@ -430,7 +430,7 @@ def test_the_memory_plan_counts_every_layers_own_stages():
         p.numel() for p in L.lora_parameters(inj))
     assert adapter_params(shapes[:2], "oft", block=32) == sum(o * L.oft_shape(o, 32)[1] for o, _ in shapes[:2])
     with pytest.raises(ValueError, match="network_type"):
-        adapter_params(shapes, "loha")
+        adapter_params(shapes, "no_such_kind")
 
 
 # ---------------------------------------------------------------- files: soup, post-hoc EMA, loratest, race
@@ -539,3 +539,14 @@ def test_saved_metadata_names_boft_stages_only_for_a_boft_run():
     assert "boft_stages" not in public_config(TrainConfig(model_arch="krea2"))  # a LoRA file: the settings as before
     assert "boft_stages" not in public_config(TrainConfig(model_arch="krea2", network_type="oft"))
     assert public_config(TrainConfig(model_arch="krea2", network_type="boft", boft_stages=3))["boft_stages"] == 3
+
+
+def test_race_rows_keep_dora_on_every_kind_but_the_rotations():
+    from rulztrainer import race
+
+    def variant(kind):
+        cfg = SimpleNamespace(lora_rank=4, lora_alpha=4.0, lora_dropout=0.0, network_type=kind, lokr_factor=4,
+                              oft_block_size=16, oft_constraint=0.0, boft_stages=2, dora=True)
+        return race.Variant(0, kind, cfg, {}, ["0"])
+
+    assert {k: variant(k).dora for k in L.KINDS} == {k: k not in ("oft", "boft") for k in L.KINDS}

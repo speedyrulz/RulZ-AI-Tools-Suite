@@ -228,8 +228,9 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
     to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); BOFT m * out * b
-    per layer (m stages and block size b as boft.boft_shape gives them for that layer: m * n * b * b); DoRA adds a
-    magnitude per input on LoRA and LoKr."""
+    per layer (m stages and block size b as boft.boft_shape gives them for that layer: m * n * b * b); LoHa two LoRA
+    pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); DoRA adds a magnitude per input on every
+    kind but OFT and BOFT."""
     from .boft import boft_shape
     from .lora import factorization
 
@@ -248,11 +249,15 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             except ValueError:  # an odd output size: the run refuses the layer when it injects; no count for it here
                 continue
             total += m * out_f * size
+        elif kind == "loha":
+            total += 2 * int(rank) * (in_f + out_f)
+        elif kind == "glora":
+            total += int(rank) * 2 * in_f + int(rank) * (in_f + out_f)
         elif kind == "lora":
             total += int(rank) * (in_f + out_f)
         else:
             raise ValueError(f"unknown network_type {kind!r}")
-        if dora and kind in ("lora", "lokr"):
+        if dora and kind not in ("oft", "boft"):
             total += in_f
     return total
 
