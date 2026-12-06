@@ -23,10 +23,11 @@ from __future__ import annotations
 import torch
 
 MODES = ("relative", "absolute")
-NOISE_KINDS = ("lora", "lokr", "loha", "glora", "delora")  # the adapter kinds whose tensors are plain weights
-#                                                            (DeLoRA: A and B)
-SKIPPED_PARTS = ("dora_scale", "delora_lambda")  # a magnitude (DoRA's vector, DeLoRA's one number per layer: relative
-#                                                  noise on it is sigma x lambda), not a weight update
+NOISE_KINDS = ("lora", "lokr", "loha", "glora", "delora", "psoft")  # the adapter kinds whose tensors are plain
+#                                                                    weights (DeLoRA: A and B; PSOFT: its rotation)
+# a magnitude, not a weight update: DoRA's vector, DeLoRA's one number per layer (relative noise on it is sigma x
+# lambda), PSOFT's vectors (start at 1: relative noise on them would move every rotated subspace from step 1)
+SKIPPED_PARTS = ("dora_scale", "delora_lambda", "psoft_vb", "psoft_va")
 
 
 def noise_seed(seed: int, step: int) -> int:

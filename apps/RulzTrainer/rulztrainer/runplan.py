@@ -224,13 +224,14 @@ def bytes_per_param(optimizer: str, ema: bool, polarity_history: int = 8, lookah
 
 
 def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, block: int = 32,
-                   dora: bool = False, stages: int = 2) -> int:
+                   dora: bool = False, stages: int = 2, psoft_scales: bool = True) -> int:
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
     to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); BOFT m * out * b
     per layer (m stages and block size b as boft.boft_shape gives them for that layer: m * n * b * b); LoHa two LoRA
-    pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); DoRA adds a magnitude per input on every
-    kind but OFT and BOFT."""
+    pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); PSOFT r * r (the rotation) + 2 r (the
+    magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; DoRA adds a
+    magnitude per input on LoRA, LoKr, LoHa and GLoRA."""
     from .boft import boft_shape
     from .lora import factorization
 
@@ -255,6 +256,9 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             total += int(rank) * 2 * in_f + int(rank) * (in_f + out_f)
         elif kind == "delora":  # A [r, in], B [out, r] and lambda
             total += int(rank) * (in_f + out_f) + 1
+        elif kind == "psoft":
+            r = psoft_rank(rank, in_f, out_f)
+            total += r * r + (2 * r if psoft_scales else 0)
         elif kind == "lora":
             total += int(rank) * (in_f + out_f)
         else:
@@ -262,6 +266,20 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         if dora and kind not in ("oft", "boft"):
             total += in_f
     return total
+
+
+PSOFT_BASIS_BYTES = 4.0  # psoft.set_basis keeps the frozen basis in fp32
+
+
+def psoft_rank(rank: int, in_f: int, out_f: int) -> int:
+    """The rank a PSOFT layer gets (psoft.clamp_rank, without importing torch here)."""
+    return max(1, min(int(rank), int(in_f), int(out_f)))
+
+
+def psoft_basis_gb(shapes, rank: int) -> float:
+    """GB of PSOFT's frozen SVD basis, A [r, in] and B [out, r] per layer in fp32, on the adapter's device. It has no
+    gradient and no optimizer state, so adapter_params does not count it."""
+    return sum(psoft_rank(rank, i, o) * (i + o) for o, i in shapes) * PSOFT_BASIS_BYTES / 1e9
 
 
 @functools.lru_cache(maxsize=64)
@@ -328,15 +346,17 @@ def _adapter_gb(cfg, o: dict) -> float:
     kind = str(get("network_type", "lora") or "lora")
     n = adapter_params(shapes, kind, int(get("lora_rank", 16) or 16), int(get("lokr_factor", 8) or 8),
                        int(get("oft_block_size", 32) or 32), bool(get("dora", False)),
-                       int(get("boft_stages", 2) or 2))
-    n *= expert_count(fam, get("wan_experts", "both"))  # (both experts' adapters stay on the GPU)
+                       int(get("boft_stages", 2) or 2), bool(get("psoft_scales", True)))
+    experts = expert_count(fam, get("wan_experts", "both"))
+    n *= experts  # (both experts' adapters stay on the GPU)
     opt = str(get("optimizer", "adamw") or "adamw").lower()
     if (get("isolation", False) and float(get("dop_weight", 0) or 0) > 0 and opt in _AUTOMAGIC
             and not get("isolation_keep_optimizer", False)):
         opt = "adamw"  # (config.effective_optimizer: isolation trains an Automagic pick with AdamW)
     per = bytes_per_param(opt, float(get("lora_ema", 0) or 0) > 0,
                           int(get("automagic_polarity_history", 8) or 8), bool(get("keel_lookahead", False)))
-    return n * per / 1e9
+    basis = psoft_basis_gb(shapes, int(get("lora_rank", 16) or 16)) * experts if kind == "psoft" else 0.0
+    return n * per / 1e9 + basis
 
 
 def base_adapter_gb(family: str) -> float:
@@ -401,6 +421,9 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
             raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: a DeLoRA run resumes from the "
                              "state folder's native file (copy the whole folder), not from lora.safetensors, which "
                              "holds only the converted change.")
+        if getattr(cfg, "network_type", "") == "psoft" and not (state / "adapter_native.safetensors").is_file():
+            raise ValueError(f"Resume folder {state} was not saved by a PSOFT run (it has no adapter_native.safetensors): "
+                             "PSOFT continues only from a state folder that holds its rotation and basis")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:
@@ -421,6 +444,9 @@ _RESUME_REFUSE = (
     ("dora", "DoRA"),
     ("targets", "target groups"),
 )
+# PSOFT's settings a state must share when the run is PSOFT (only then compared: other runs do not read them). Its SVD
+# settings may differ: a resumed run uses the state's own basis (psoft.load_native keeps the state's SVD settings)
+_RESUME_PSOFT = (("psoft_scales", "PSOFT magnitude vectors"), ("psoft_orthogonal", "PSOFT orthogonal"))
 # A different file or quantization is a warning: a run trained int8 on an instance may continue here on nvfp4.
 _RESUME_QUANT = (
     ("transformer_quant", "quantization"),
@@ -665,6 +691,11 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
     if bool(saved_cfg.dora) != bool(current_cfg.dora):
         refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
                         f"this run has DoRA {'on' if current_cfg.dora else 'off'}")
+    if str(current_cfg.network_type) == "psoft":
+        for key, label in _RESUME_PSOFT:
+            old, new = getattr(saved_cfg, key), getattr(current_cfg, key)
+            if old != new:
+                refusals.append(f"the state was trained with {label} {old}, this run uses {label} {new}")
     warnings = []
     for key, label in _RESUME_QUANT:
         old, new = str(getattr(saved_cfg, key) or "").strip(), str(getattr(current_cfg, key) or "").strip()

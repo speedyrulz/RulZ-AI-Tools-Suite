@@ -252,6 +252,8 @@ def _network(c: dict) -> str:
         return f"OFT, block {c.get('oft_block_size')}"
     if kind == "boft":
         return f"BOFT, block {c.get('oft_block_size')}, {c.get('boft_stages', 2)} stages"
+    if kind == "psoft":
+        return f"PSOFT, rank {c.get('lora_rank')}"
     if kind == "lokr":
         return f"LoKr, factor {c.get('lokr_factor')}"
     if kind == "delora":

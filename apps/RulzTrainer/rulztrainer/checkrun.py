@@ -164,6 +164,13 @@ CASES: tuple[Case, ...] = (
          note="Each stage adds about one OFT's step time and activation memory: the step time and peak VRAM against "
               "the baseline are in the notes. A layer with an odd number of outputs refuses the run (name it out of "
               "lora_targets)."),
+    Case("psoft", "PSOFT (network_type: psoft) at rank 16: the SVD of every layer, then a rotation inside its basis",
+         overrides={"network_type": "psoft", "lora_rank": 16, "dora": False, "lora_plus_ratio": 0.0, "finetune": False,
+                    "resume_from": "", "optimizer": "adamw", "multi_gpu": "off"},
+         expect={"log": [r"\d+ modules, [\d.]+M trainable params \(PSOFT: a rotation inside"]},
+         compare="baseline",
+         note="Untested on real weights. The SVD of every targeted layer runs at the start (its time is in "
+              "train.log: 'PSOFT: SVD of N layers in S s'); read it beside the baseline's start-up time."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,
