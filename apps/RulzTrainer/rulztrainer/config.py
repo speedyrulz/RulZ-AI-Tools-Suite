@@ -67,12 +67,13 @@ def effective_optimizer(cfg):
 
 
 SELF_SETTING_RATE = AUTOMAGIC + ("hull",)  # the learning_rate field is not the rate their weights get (Hull's step is hull_rho)
+ROTATION_KINDS = ("oft", "boft")  # lora.ROTATION_KINDS (config stays free of torch): rotate, add nothing
 ALPHA_LR_WARN_FACTOR = 3.0  # the alpha = rank equivalent this many times above or below the recommendation draws a warning
 
 
 def alpha_scaled_lora(cfg) -> bool:
     """Whether alpha / rank scales this run's updates: a plain LoRA (DoRA included). A full fine-tune has no adapter;
-    LoKr and OFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for kind "lora" only)."""
+    LoKr, OFT and BOFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for kind "lora" only)."""
     return cfg.network_type == "lora" and not cfg.finetune and cfg.lora_rank > 0
 
 
@@ -105,7 +106,7 @@ def lr_at_alpha_rank(cfg) -> float | None:
     """The learning rate this run acts like at alpha = rank (RulZ AI Trainer's convention, scale 1):
     learning_rate x alpha / rank. LoRA's update is scaled by alpha / rank, so alpha only changes the effective rate.
     With lr_alpha_scale on (and applying) the run trains at learning_rate x rank / alpha, so it acts like
-    learning_rate itself. None where it does not apply: a fine-tune, LoKr / OFT, and an optimizer that sets its own
+    learning_rate itself. None where it does not apply: a fine-tune, LoKr / OFT / BOFT, and an optimizer that sets its own
     rate (Automagic, Keel, Hull), whose learning_rate field is not the rate the weights get."""
     name, lr, _ = effective_optimizer(cfg)  # (isolation trains an Automagic / Keel pick with AdamW at its own rate)
     if not alpha_scaled_lora(cfg) or name in SELF_SETTING_RATE:
@@ -118,7 +119,7 @@ def lr_at_alpha_rank(cfg) -> float | None:
 def alpha_scale_reason(cfg) -> str:
     """Why lr_alpha_scale does nothing for this config (the WebUI greys the checkbox with it), "" when it applies."""
     if cfg.network_type != "lora" or cfg.finetune:
-        return "Only a plain LoRA has an alpha scale (a fine-tune, LoKr and OFT train at scale 1)."
+        return "Only a plain LoRA has an alpha scale (a fine-tune, LoKr, OFT and BOFT train at scale 1)."
     if not alpha_differs(cfg):
         return "Alpha equals rank, so there is nothing to scale."
     name = effective_optimizer(cfg)[0]
@@ -131,9 +132,9 @@ def weight_noise_reason(cfg) -> str:
     """Why weight_noise does nothing for this config (the WebUI greys its controls with it), "" when it applies."""
     if cfg.finetune:
         return "A fine-tune trains the model's own weights, not a LoRA, so there is no adapter to add noise to."
-    if cfg.network_type == "oft":
-        return ("OFT trains rotation generators (skew-symmetric blocks), not plain weights, so noise is not added "
-                "to them.")
+    if cfg.network_type in ROTATION_KINDS:
+        return (f"{cfg.network_type.upper()} trains rotation generators (skew-symmetric blocks), not plain weights, "
+                "so noise is not added to them.")
     return ""
 
 
@@ -1196,7 +1197,7 @@ class TrainConfig:
     keep_states: int = 1  # rolling number of state folders to keep; 0 = keep all
     resume_state: str = ""  # path to a state_XXXXXX directory to resume training from
     # off: resuming refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA
-    # or target groups (runplan.resume_identity). On: those differences are warnings and the run still starts.
+    # BOFT stages or target groups (runplan.resume_identity). On: those differences are warnings and the run still starts.
     # A different transformer file or quantization only warns either way, so an int8 run can continue on nvfp4.
     resume_force: bool = False
     # a run that ends because GPU or system memory ran out is started again by the WebUI, at most this many times
@@ -1225,12 +1226,12 @@ class TrainConfig:
     #                               rank / alpha (weight decay divided by the same), so a LoRA whose alpha differs
     #                               from its rank behaves like one at alpha = rank (config.alpha_lr_factor). Off:
     #                               learning_rate is the rate the optimizer gets. No effect where the optimizer sets
-    #                               its own rate (Automagic, Keel, Hull), on a fine-tune, LoKr / OFT or alpha = rank
+    #                               its own rate (Automagic, Keel, Hull), on a fine-tune, LoKr / OFT / BOFT or alpha = rank
     weight_noise: float = 0.0  # LoRA / LoKr: after every optimizer step, add Gaussian noise of this sigma to the
     #                            adapter's own weights (weightnoise.py; ported from ai-toolkit-perceptual, whose
     #                            authors report better likeness and less overcooking on small datasets: not yet
     #                            measured here). 0 = off, 0 to 0.1; 0.0125 is the port's pick (relative). No effect
-    #                            on a fine-tune or OFT (config.weight_noise_reason)
+    #                            on a fine-tune, OFT or BOFT (config.weight_noise_reason)
     weight_noise_mode: str = "relative"  # relative: sigma x each tensor's own RMS (a zero LoRA-up gets none until it
     #                                      learns) | absolute: sigma as it is
     weight_noise_bound_norm: bool = False  # scale each tensor back to its pre-noise norm, so the noise cannot grow it
@@ -1465,10 +1466,15 @@ class TrainConfig:
     # --- identity training: LoRA+ ---
     lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/4
     network_type: str = "lora"  # lora | lokr (LyCORIS Kronecker factors: w1 up to lokr_factor square, w2 the rest) |
-    #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks)
+    #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks) |
+    #                             boft (butterfly OFT: oft in boft_stages stages)
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in <= this (8: Fizgig's default)
     oft_block_size: int = 32  # OFT: rotation block size (the largest divisor of each layer's outputs <= this)
     oft_constraint: float = 0.0  # OFT: cap on the rotation's size (COFT; the file's .alpha); 0 = none
+    # BOFT: butterfly stages (each mixes channels across twice the span of the one before; a layer without enough even
+    # blocks gets fewer); reuses oft_block_size, oft_constraint and oft_scaled_lr. Each stage costs about one OFT's
+    # step time and activation memory.
+    boft_stages: int = 2
     # OFT: an lr per block size, sqrt(31 / (block - 1)) x learning_rate, so a block of any size moves about as far per
     # step as a block of 32 (OneTrainer's Scaled OFT, as an lr factor: the saved file is unchanged). Off: one lr, and
     # bigger blocks step further (64: about 2x 16's). Experimental; not with the self-tuning optimizers or hull.
@@ -1792,7 +1798,7 @@ class TrainConfig:
         if self.hull_ns_iters < 1 or self.hull_damping <= 0:
             raise ValueError("hull_ns_iters must be at least 1 and hull_damping above 0")
         if self.network_type != "lora" or self.dora or self.finetune:
-            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, OFT, DoRA or fine-tune")
+            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, OFT, BOFT, DoRA or fine-tune")
         if self.likeness_lr_control or self.likeness_curriculum:
             raise ValueError("optimizer hull: nothing driven by a score may raise its step, so likeness_lr_control and "
                              "likeness_curriculum are refused")
@@ -2159,8 +2165,11 @@ class TrainConfig:
             raise ValueError(f"network_type must be one of {NETWORK_KINDS}, got {self.network_type!r}")
         if self.oft_block_size < 2 or self.oft_constraint < 0:
             raise ValueError("oft_block_size must be 2 or more and oft_constraint 0 (off) or more")
-        if self.dora and self.network_type == "oft":
-            raise ValueError("dora works on a LoRA or a LoKr; OFT rotates the weights instead (turn one off)")
+        if self.boft_stages < 1:
+            raise ValueError("boft_stages must be 1 or more")
+        if self.dora and self.network_type in ROTATION_KINDS:
+            raise ValueError(f"dora works on a LoRA or a LoKr; {self.network_type.upper()} rotates the weights "
+                             "instead (turn one off)")
         if self.dora and self.finetune:
             raise ValueError("dora is an adapter option; a fine-tune trains the weights themselves (turn one off)")
         if self.oom_retries < 0:
@@ -2590,7 +2599,7 @@ class TrainConfig:
     def validate_finetune(self) -> None:
         """What a full fine-tune cannot combine with (finetune.py)."""
         if self.optimizer.lower() == "came":
-            raise ValueError("optimizer came is for LoRA, LoKr and OFT runs, not a full fine-tune (its fp32 first moment costs 4 bytes per weight, and finetune.py plans no memory for it); use adafactor")
+            raise ValueError("optimizer came is for LoRA, LoKr, OFT and BOFT runs, not a full fine-tune (its fp32 first moment costs 4 bytes per weight, and finetune.py plans no memory for it); use adafactor")
         if self.race:
             raise ValueError("finetune and race cannot be combined (race LoRA configurations, then fine-tune the "
                              "winner's settings)")

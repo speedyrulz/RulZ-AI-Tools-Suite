@@ -13,7 +13,7 @@ side by side) or as its best rank-r approximation (an SVD, finetune.lowrank_fact
 ingredients share and drops the ones only one of them has. Where they disagree the average is smaller than each of
 them, so a soup can act like a lower LoRA strength: `strength` scales it back, and the greedy soup tries a few.
 
-OFT and DoRA files change the weights through the base weights themselves, so they cannot be averaged from the files
+OFT, BOFT and DoRA files change the weights through the base weights themselves, so they cannot be averaged from the files
 alone: not supported.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ def read_ingredient(path) -> dict[str, tuple]:
 
     state = load_file(str(path))
     if any(k.endswith((".oft_blocks", ".dora_scale")) for k in state):
-        raise ValueError(f"{Path(path).name}: OFT and DoRA change the weights through the base weights, so they "
+        raise ValueError(f"{Path(path).name}: OFT, BOFT and DoRA change the weights through the base weights, so they "
                          "cannot be averaged from the files alone; soup LoRA or LoKr files")
     peft = read_peft_metadata(path)
     entries = parse_comfy_lora(state, default_alpha=peft.get("lora_alpha"), alpha_pattern=peft.get("alpha_pattern"))

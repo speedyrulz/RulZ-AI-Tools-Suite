@@ -39,6 +39,13 @@ merged weight R^T W per block; the bias is not rotated. oft_constraint > 0 (COFT
 is saved as the .alpha key, which ComfyUI reads as that cap. Blocks start at zero (R = I). Applied to the frozen
 layer's output, so it works on quantized weights as they are.
 
+BOFT (network_type "boft", LyCORIS butterfly OFT as ComfyUI's boft.py reads it; the math is in boft.py): OFT in
+boft_stages stages, oft_blocks [m, n, b, b] (b the largest even divisor of out <= oft_block_size that leaves n
+divisible by 2**(m - 1); a layer that cannot have all stages gets fewer, logged once). Each stage rotates the
+channels after a shuffle, so the stages together mix channels across 2**(m - 1) blocks; the file keys are OFT's
+(<stem>.oft_blocks, but 4-D) plus an always-present <stem>.alpha (the cap, 0.0 for none: boft.py reads a missing
+alpha as an error and leaves the layer unpatched). ComfyUI applies R, not R^T, and the strength blends each stage.
+
 DoRA (dora: true, on LoRA or LoKr; weight-decomposed): the merged weight is W' = V * diag(m / ||V||_col) with
 V = W + delta and the norm per input column, i.e. the layer sees its input scaled by g = m / ||V||_col. ComfyUI's
 weight_decompose normalizes by the merged weight only on this input axis (on the output axis it divides by the
@@ -61,6 +68,7 @@ from safetensors.torch import load_file
 from torch import nn
 
 from .atomic import save_safetensors
+from .boft import boft_delta, boft_shape
 
 log = logging.getLogger("rulztrainer")
 
@@ -119,9 +127,24 @@ PEFT_CONFIG_TEMPLATE = {
 SAVE_DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
 
 
-KINDS = ("lora", "lokr", "oft")
-PARTS = {"lora": ("lora_down", "lora_up"), "lokr": ("lokr_w1", "lokr_w2"), "oft": ("oft_blocks",)}
-DORA_KINDS = ("lora", "lokr")  # DoRA decomposes an added delta; OFT rotates instead
+KINDS = ("lora", "lokr", "oft", "boft")
+PARTS = {"lora": ("lora_down", "lora_up"), "lokr": ("lokr_w1", "lokr_w2"), "oft": ("oft_blocks",),
+         "boft": ("oft_blocks",)}
+DORA_KINDS = ("lora", "lokr")  # DoRA decomposes an added delta; OFT and BOFT rotate instead
+ROTATION_KINDS = ("oft", "boft")  # rotate the layer's output and add nothing (use only where that is the meaning)
+
+
+def _unknown_kind(kind) -> ValueError:
+    return ValueError(f"network_type must be one of {KINDS}, got {kind!r}")
+
+
+def mark_block_stack(p: torch.Tensor) -> torch.Tensor:
+    """The marker optimizers read to tell a rotation parameter from a convolution weight: the attribute
+    `rz_block_stack` on the oft_blocks Parameter. OFT's [n, b, b] and BOFT's [m, n, b, b] are stacks of b x b matrices
+    (Muon orthogonalizes each on its own); a 4-D fine-tune weight [out, in, kh, kw] is one matrix (out x the rest).
+    Set when the wrapper is built and again where optimizers get their parameters (a deep copy drops attributes)."""
+    p.rz_block_stack = True
+    return p
 DORA_EPS = torch.finfo(torch.float32).eps  # what ComfyUI adds to the norm (it patches in fp32)
 
 
@@ -177,11 +200,19 @@ def dense_weight(base: nn.Module) -> torch.Tensor:
 
 
 def adapter_label(kind: str, rank: int = 16, alpha: float = 16.0, factor: int = 8, block: int = 32,
-                  dora: bool = False, constraint: float = 0.0) -> str:
-    """One adapter setup in words, for logs and the review: "LoRA rank 16, alpha 16 + DoRA", "OFT block 32"."""
+                  dora: bool = False, constraint: float = 0.0, stages: int = 2) -> str:
+    """One adapter setup in words, for logs and the review: "LoRA rank 16, alpha 16 + DoRA", "OFT block 32",
+    "BOFT block 32, 2 stages"."""
     if kind == "oft":
         return f"OFT block {block}" + (f", constraint {constraint:g}" if constraint > 0 else "")
-    text = f"LoKr factor {factor}" if kind == "lokr" else f"LoRA rank {rank}, alpha {alpha:g}"
+    if kind == "boft":
+        return (f"BOFT block {block}, {stages} stages" + (f", constraint {constraint:g}" if constraint > 0 else ""))
+    if kind == "lokr":
+        text = f"LoKr factor {factor}"
+    elif kind == "lora":
+        text = f"LoRA rank {rank}, alpha {alpha:g}"
+    else:
+        raise _unknown_kind(kind)
     return text + (" + DoRA" if dora else "")
 
 
@@ -206,8 +237,10 @@ def _apply_extras(x, out, extras, extra_biases):
         first, second = first.to(x.device, x.dtype, non_blocking=True), second.to(x.device, x.dtype, non_blocking=True)
         if kind == "lora":
             update = nn.functional.linear(nn.functional.linear(x, first), second)
-        else:
+        elif kind == "lokr":
             update = lokr_update(x, first, second)
+        else:
+            raise ValueError(f"a sampling-only extra is a LoRA or a LoKr, not {kind!r}")
         out = out + (update * scale if scale != 1.0 else update)
     for bias, scale in extra_biases:
         bias = bias.to(out.device, out.dtype, non_blocking=True)
@@ -347,15 +380,17 @@ def arm_hull(injected: dict, arm: HullArm | None) -> None:
 
 class LoRALinear(nn.Module):
     """Wraps a Linear (plain or QuantLinear) with a trainable adapter in fp32: a LoRA pair (kind "lora"), a LoKr
-    Kronecker pair ("lokr") or OFT rotation blocks ("oft"), with DoRA's magnitude (dora_scale) on LoRA and LoKr when
-    `dora` is on; plus frozen extras (sampling-only LoRA / LoKr files). The inactive kinds' tensors are empty; a
+    Kronecker pair ("lokr"), OFT rotation blocks ("oft") or BOFT's butterfly stages ("boft", oft_blocks 4-D), with
+    DoRA's magnitude (dora_scale) on LoRA and LoKr when `dora` is on; plus frozen extras (sampling-only LoRA / LoKr
+    files). The inactive kinds' tensors are empty; a
     configuration race switches kinds on the same wrapper (set_kind)."""
 
     def __init__(self, base: nn.Module, rank: int, alpha: float, dropout: float = 0.0, trainable: bool = True,
-                 kind: str = "lora", factor: int = 8, block: int = 32, constraint: float = 0.0, dora: bool = False):
+                 kind: str = "lora", factor: int = 8, block: int = 32, constraint: float = 0.0, dora: bool = False,
+                 stages: int = 2):
         super().__init__()
         if kind not in KINDS:
-            raise ValueError(f"network_type must be one of {KINDS}, got {kind!r}")
+            raise _unknown_kind(kind)
         self.base = base
         self.in_features, self.out_features = base.in_features, base.out_features
         self.compute_dtype = getattr(base, "compute_dtype", None) or base.weight.dtype
@@ -371,9 +406,9 @@ class LoRALinear(nn.Module):
         b, d = factorization(self.in_features, self.factor)
         self.lokr_w1 = nn.Parameter(torch.empty(a, b))
         self.lokr_w2 = nn.Parameter(torch.empty(c, d))
-        self.block, self.constraint = int(block), float(constraint)
+        self.block, self.constraint, self.stages = int(block), float(constraint), int(stages)
         self.dora = bool(dora) and kind in DORA_KINDS
-        self.oft_blocks = nn.Parameter(torch.empty(*self.adapter_shapes("oft")["oft_blocks"]))
+        self.oft_blocks = mark_block_stack(nn.Parameter(torch.empty(*self.adapter_shapes("oft")["oft_blocks"])))
         self.dora_scale = nn.Parameter(torch.empty(self.in_features if self.dora else 0))
         self.w_col_norm: torch.Tensor | None = None  # ||W|| per input column (CPU fp32), DoRA's starting magnitude
         self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
@@ -412,20 +447,24 @@ class LoRALinear(nn.Module):
     # ---- the adapter API (both kinds)
     def adapter_params(self) -> dict[str, nn.Parameter]:
         """The active kind's tensors by part name: {"lora_down", "lora_up"}, {"lokr_w1", "lokr_w2"} or
-        {"oft_blocks"}, plus "dora_scale" with DoRA."""
+        {"oft_blocks"} (OFT and BOFT), plus "dora_scale" with DoRA."""
         if self.kind == "lora":
             out = {"lora_down": self.lora_down.weight, "lora_up": self.lora_up.weight}
         elif self.kind == "lokr":
             out = {"lokr_w1": self.lokr_w1, "lokr_w2": self.lokr_w2}
-        else:
+        elif self.kind in ROTATION_KINDS:
             return {"oft_blocks": self.oft_blocks}
+        else:
+            raise _unknown_kind(self.kind)
         if self.dora:
             out["dora_scale"] = self.dora_scale
         return out
 
     def adapter_shapes(self, kind: str, rank: int | None = None, factor: int | None = None,
-                       block: int | None = None, dora: bool | None = None) -> dict[str, tuple]:
-        """The tensor shapes of a kind on this layer (rank / factor / block / dora default to the wrapper's)."""
+                       block: int | None = None, dora: bool | None = None,
+                       stages: int | None = None) -> dict[str, tuple]:
+        """The tensor shapes of a kind on this layer (rank / factor / block / dora / stages default to the wrapper's;
+        BOFT's oft_blocks is 4-D [m, n, b, b], OFT's 3-D [n, b, b])."""
         dora = (self.dora if dora is None else bool(dora)) and kind in DORA_KINDS
         if kind == "lora":
             r = int(rank if rank is not None else self.rank)
@@ -435,9 +474,15 @@ class LoRALinear(nn.Module):
             a, c = factorization(self.out_features, f)
             b, d = factorization(self.in_features, f)
             out = {"lokr_w1": (a, b), "lokr_w2": (c, d)}
-        else:
+        elif kind == "oft":
             n, size = oft_shape(self.out_features, int(block if block is not None else self.block))
             return {"oft_blocks": (n, size, size)}
+        elif kind == "boft":
+            m, n, size = boft_shape(self.out_features, int(block if block is not None else self.block),
+                                    int(stages if stages is not None else self.stages))
+            return {"oft_blocks": (m, n, size, size)}
+        else:
+            raise _unknown_kind(kind)
         if dora:
             out["dora_scale"] = (self.in_features,)
         return out
@@ -450,11 +495,11 @@ class LoRALinear(nn.Module):
         return self.w_col_norm
 
     def init_parts(self, kind: str, rank: int | None = None, factor: int | None = None, block: int | None = None,
-                   dora: bool | None = None, generator=None) -> dict[str, torch.Tensor]:
+                   dora: bool | None = None, generator=None, stages: int | None = None) -> dict[str, torch.Tensor]:
         """Fresh CPU fp32 weights of a kind on this layer: a LoRA's down and a LoKr's w1 kaiming-uniform, its other
-        factor zero (delta 0); OFT blocks zero (R = I); DoRA's magnitude ||W|| per input column (scale 1)."""
+        factor zero (delta 0); OFT and BOFT blocks zero (R = I); DoRA's magnitude ||W|| per input column (scale 1)."""
         out = {}
-        for part, shape in self.adapter_shapes(kind, rank, factor, block, dora).items():
+        for part, shape in self.adapter_shapes(kind, rank, factor, block, dora, stages).items():
             if part in ("lora_down", "lokr_w1"):
                 w = torch.empty(shape)
                 nn.init.kaiming_uniform_(w, a=math.sqrt(5), generator=generator)
@@ -473,14 +518,18 @@ class LoRALinear(nn.Module):
             params[part].data = w.to(params[part].device)
 
     @torch.no_grad()
-    def set_kind(self, kind: str, dora: bool | None = None, block: int | None = None) -> None:
-        """Make `kind` (with or without DoRA, with this OFT block size) the active adapter; the inactive tensors are
-        freed (empty). The active ones keep their data when their shape still fits, else they are fresh (init)."""
+    def set_kind(self, kind: str, dora: bool | None = None, block: int | None = None,
+                 stages: int | None = None) -> None:
+        """Make `kind` (with or without DoRA, with this OFT / BOFT block size and BOFT stages) the active adapter; the
+        inactive tensors are freed (empty). The active ones keep their data when their shape still fits (OFT's
+        3-D blocks never fit BOFT's 4-D), else they are fresh (init)."""
         if kind not in KINDS:
-            raise ValueError(f"network_type must be one of {KINDS}, got {kind!r}")
+            raise _unknown_kind(kind)
         self.kind = kind
         if block is not None:
             self.block = int(block)
+        if stages is not None:
+            self.stages = int(stages)
         self.dora = (self.dora if dora is None else bool(dora)) and kind in DORA_KINDS
         dev = self.lora_down.weight.device
         empty = {"lora_down": (0, self.in_features), "lora_up": (self.out_features, 0), "lokr_w1": (0, 0),
@@ -500,7 +549,9 @@ class LoRALinear(nn.Module):
         """The added weight [out, in] of a LoRA / LoKr in fp32 (its scale applied), as ComfyUI merges it."""
         if self.kind == "lora":
             return (self.lora_up.weight.float() @ self.lora_down.weight.float()) * self.scale
-        return torch.kron(self.lokr_w1.float(), self.lokr_w2.float()) * self.scale
+        if self.kind == "lokr":
+            return torch.kron(self.lokr_w1.float(), self.lokr_w2.float()) * self.scale
+        raise ValueError(f"a {self.kind} adapter rotates the layer and has no added weight")
 
     def dora_input_scale(self) -> torch.Tensor:
         """DoRA's per-input-column scale m / ||W + delta||_col [in]; the norm is computed without gradient (the
@@ -528,12 +579,14 @@ class LoRALinear(nn.Module):
             up, down = self.lora_up.weight.float(), self.lora_down.weight.float()
             cross = ((up.t() @ w) * down).sum(0) * s
             d_sq = (((up.t() @ up) @ down) * down).sum(0) * (s * s)
-        else:
+        elif self.kind == "lokr":
             w1, w2 = self.lokr_w1.float(), self.lokr_w2.float()
             (a, b), (c, d) = w1.shape, w2.shape
             t = torch.einsum("ikjl,ij->kjl", w.reshape(a, c, b, d), w1)  # [c, b, d]: 1/a of the weight
             cross = torch.einsum("kjl,kl->jl", t, w2).reshape(-1) * s
             d_sq = torch.outer(w1.square().sum(0), w2.square().sum(0)).reshape(-1) * (s * s)
+        else:
+            raise ValueError(f"DoRA works on a LoRA or a LoKr, not {self.kind}")
         return (w_sq + 2.0 * cross + d_sq).clamp_min(0.0).sqrt()
 
     def _added(self, x):
@@ -553,8 +606,10 @@ class LoRALinear(nn.Module):
                     and not self.rz_text_input):
                 self._tap_face(h, u)
             return u * self.scale if self.scale != 1.0 else u
-        u = lokr_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype))
-        return u * self.scale if self.scale != 1.0 else u
+        if self.kind == "lokr":
+            u = lokr_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype))
+            return u * self.scale if self.scale != 1.0 else u
+        raise ValueError(f"a {self.kind} adapter rotates the layer and adds no output")
 
     def _tap_face(self, h: torch.Tensor, u: torch.Tensor) -> None:
         """Keel's face-token gain: a hook on this forward's LoRA output hands the optimizer, in the backward, the
@@ -625,6 +680,13 @@ class LoRALinear(nn.Module):
         delta = torch.einsum("knm,...kn->...km", rot.to(y.dtype), yb.reshape(*yb.shape[:-1], n, size))
         return y + delta.reshape(y.shape)
 
+    def _butterfly(self, y, multiplier: float):
+        """BOFT: the frozen output y with its channels rotated in stages (boft.py, R not R^T): y + d, d the stages'
+        accumulated change of y - bias (the bias is not rotated, as in ComfyUI's merge)."""
+        bias = self.base.bias
+        yb = y - bias.to(y.dtype) if bias is not None else y
+        return y + boft_delta(yb, self.oft_blocks, self.constraint, multiplier)
+
     @torch.no_grad()
     def stage_extras(self) -> None:
         """Copy the extras to where the frozen layer's weights are, in the compute dtype, once per render round (a
@@ -672,16 +734,20 @@ class LoRALinear(nn.Module):
             out = self.base(x)
         elif self.kind == "oft":
             out = self._rotated(self.base(x), self.multiplier)
+        elif self.kind == "boft":
+            out = self._butterfly(self.base(x), self.multiplier)
         elif self.dora:  # W' x = (W + delta)(g x): the frozen layer and the delta both see the scaled input
             h = x * self.dora_input_scale().to(x.dtype)
             out = self.base(h) + self._added(h)
             if self.multiplier != 1.0:  # ComfyUI's strength: W + s (W' - W)
                 plain = self.base(x)
                 out = plain + (out - plain) * self.multiplier
-        else:
+        elif self.kind in ("lora", "lokr"):
             out = self.base(x)
             added = self._added(x)
             out = out + (added * self.multiplier if self.multiplier != 1.0 else added)
+        else:
+            raise _unknown_kind(self.kind)
         if self.extras_enabled:
             out = _apply_extras(x, out, *self._live_extras(x))
         elif self.train_down is not None:
@@ -754,14 +820,21 @@ def backprop_blocks(model: nn.Module, injected: dict, blocks: list[int] | None) 
 
 
 def _wrap(model: nn.Module, name: str, rank: int, alpha: float, dropout: float = 0.0, trainable: bool = True,
-          kind: str = "lora", factor: int = 8, block: int = 32, constraint: float = 0.0, dora: bool = False):
+          kind: str = "lora", factor: int = 8, block: int = 32, constraint: float = 0.0, dora: bool = False,
+          stages: int = 2):
     module = model.get_submodule(name)
     if isinstance(module, LoRALinear):
         return module
     parent_name, _, child = name.rpartition(".")
     parent = model.get_submodule(parent_name) if parent_name else model
     device = module.weight.device if hasattr(module, "weight") else "cpu"
-    wrapper = LoRALinear(module, rank, alpha, dropout, trainable, kind, factor, block, constraint, dora).to(device)
+    try:
+        wrapper = LoRALinear(module, rank, alpha, dropout, trainable, kind, factor, block, constraint, dora,
+                             stages).to(device)
+    except ValueError as e:
+        if kind != "boft":
+            raise
+        raise ValueError(f"{name}: {e}. Leave this layer out of lora_targets, or use another network_type") from e
     setattr(parent, child, wrapper)
     return wrapper
 
@@ -771,13 +844,24 @@ def _is_linear_like(m: nn.Module) -> bool:
                                         and not isinstance(m, LoRALinear))
 
 
+def _note_fewer_stages(injected: dict, stages: int) -> None:
+    """One log line when BOFT layers got fewer stages than asked: how many, and their output sizes."""
+    few = {n: m for n, m in injected.items() if m.kind == "boft" and m.oft_blocks.shape[0] < int(stages)}
+    if few:
+        log.info("BOFT: %d of %d layers have fewer than %d stages (an output size without enough even blocks): "
+                 "output sizes %s", len(few), len(injected), int(stages),
+                 ", ".join(f"{o} ({k} stages)" for o, k in sorted({(m.out_features, m.oft_blocks.shape[0])
+                                                                   for m in few.values()})))
+
+
 def inject_lora(model: nn.Module, rank: int, alpha: float, targets: Iterable[str],
                 include_text_embedder: bool = False, dropout: float = 0.0,
                 blocks: Iterable[int] | None = None, names: Iterable[str] | None = None,
                 kind: str = "lora", factor: int = 8, block: int = 32, constraint: float = 0.0,
-                dora: bool = False) -> dict[str, LoRALinear]:
-    """Replace matching Linear modules in-place with trainable adapter wrappers (kind "lora", "lokr" or "oft"; dora
-    on LoRA / LoKr). Returns {name: LoRALinear}.
+                dora: bool = False, stages: int = 2) -> dict[str, LoRALinear]:
+    """Replace matching Linear modules in-place with trainable adapter wrappers (kind "lora", "lokr", "oft" or
+    "boft"; dora on LoRA / LoKr). Returns {name: LoRALinear}. BOFT layers that cannot have all `stages` get fewer
+    (one log line says how many and which sizes); an odd output size raises, naming the layer.
 
     names: the exact module names to wrap (Arch.lora_module_names); without it the MOSS-Image layout rules below
     apply. blocks: DiT block indices to train (None = all). Blocks outside the set get no LoRA; autograd then skips
@@ -789,10 +873,11 @@ def inject_lora(model: nn.Module, rank: int, alpha: float, targets: Iterable[str
         for name, module in list(model.named_modules()):
             if name in wanted and _is_linear_like(module):
                 injected[name] = _wrap(model, name, rank, alpha, dropout, trainable=True, kind=kind, factor=factor,
-                                       block=block, constraint=constraint, dora=dora)
+                                       block=block, constraint=constraint, dora=dora, stages=stages)
         missing = wanted - set(injected)
         if missing:
             raise ValueError(f"LoRA targets not found in the model: {sorted(missing)[:5]}")
+        _note_fewer_stages(injected, stages)
         return injected
     targets = set(targets)
     block_set = None if blocks is None else set(int(b) for b in blocks)
@@ -812,7 +897,8 @@ def inject_lora(model: nn.Module, rank: int, alpha: float, targets: Iterable[str
         else:
             continue
         injected[name] = _wrap(model, name, rank, alpha, dropout, trainable=True, kind=kind, factor=factor,
-                               block=block, constraint=constraint, dora=dora)
+                               block=block, constraint=constraint, dora=dora, stages=stages)
+    _note_fewer_stages(injected, stages)
     return injected
 
 
@@ -823,8 +909,9 @@ def mirror_lora(src: dict, dst: dict) -> None:
     for name, s in src.items():
         d = dst[name]
         dora, block = getattr(s, "dora", False), getattr(s, "block", d.block)
-        if (d.kind, d.dora, d.block) != (s.kind, dora, block):
-            d.set_kind(s.kind, dora=dora, block=block)
+        stages = getattr(s, "stages", d.stages)
+        if (d.kind, d.dora, d.block, d.stages) != (s.kind, dora, block, stages):
+            d.set_kind(s.kind, dora=dora, block=block, stages=stages)
         dps = d.adapter_params()
         for part, sp in s.adapter_params().items():
             dp = dps[part]
@@ -833,6 +920,7 @@ def mirror_lora(src: dict, dst: dict) -> None:
             dp.copy_(sp, non_blocking=True)
         d.alpha, d.scale, d.rank, d.factor = s.alpha, s.scale, s.rank, s.factor
         d.constraint = getattr(s, "constraint", 0.0)
+        d.stages = stages
         if d.trainable != s.trainable:
             d.trainable = s.trainable
         if getattr(d.dropout, "p", 0.0) != getattr(s.dropout, "p", 0.0):
@@ -843,6 +931,7 @@ def lora_state(injected: dict) -> dict:
     """Every wrapper's LoRA state as plain data on the CPU (tensors, numbers, strings: torch.load weights_only reads
     it), what mirror_lora copies; lora_snapshots turns it back into something mirror_lora takes as a source."""
     return {name: {"kind": m.kind, "dora": bool(getattr(m, "dora", False)), "block": m.block,
+                   "stages": int(getattr(m, "stages", 2)),
                    "params": {k: p.detach().to("cpu", copy=True) for k, p in m.adapter_params().items()},
                    "alpha": m.alpha, "scale": m.scale, "rank": m.rank, "factor": m.factor,
                    "constraint": float(getattr(m, "constraint", 0.0)), "trainable": m.trainable,
@@ -854,6 +943,7 @@ class LoraSnapshot:
 
     def __init__(self, d: dict):
         self.kind, self.dora, self.block, self.params = d["kind"], d["dora"], d["block"], d["params"]
+        self.stages = int(d.get("stages", 2))  # a state saved before BOFT has no stages (only OFT's 3-D blocks)
         self.alpha, self.scale, self.rank, self.factor = d["alpha"], d["scale"], d["rank"], d["factor"]
         self.constraint, self.trainable = d["constraint"], d["trainable"]
         self.dropout = nn.Dropout(d["dropout"]) if d["dropout"] > 0 else nn.Identity()
@@ -910,7 +1000,10 @@ def disarm_face_tap(injected: dict) -> None:
 
 def lora_parameters(injected: dict[str, LoRALinear]):
     for m in injected.values():
-        yield from m.adapter_params().values()
+        for part, p in m.adapter_params().items():
+            if part == "oft_blocks":
+                mark_block_stack(p)
+            yield p
 
 
 def lora_pairs(injected: dict[str, LoRALinear]) -> list[tuple[torch.Tensor, torch.Tensor]]:
@@ -934,8 +1027,8 @@ def oft_lr_scale(block: int) -> float:
 def lora_param_groups(injected: dict[str, LoRALinear], lr: float, plus_ratio: float = 0.0,
                       oft_scaled: bool = False) -> list[dict]:
     """Optimizer param groups. With LoRA+ (ratio > 1) the LoRA up matrices get lr x ratio in their own group; LoKr,
-    OFT and DoRA's magnitudes stay at lr (LoRA+ is a LoRA result). With oft_scaled, OFT's rotation blocks go in one
-    group per block size at lr x oft_lr_scale(block) (named oft_b<size>; the biggest group first)."""
+    OFT, BOFT and DoRA's magnitudes stay at lr (LoRA+ is a LoRA result). With oft_scaled, the rotation blocks of OFT
+    and BOFT go in one group per block size at lr x oft_lr_scale(block) (named oft_b<size>; the biggest group first)."""
     downs = [m.lora_down.weight for m in injected.values() if m.kind == "lora"]
     ups = [m.lora_up.weight for m in injected.values() if m.kind == "lora"]
     lokr, oft = [], {}
@@ -943,7 +1036,9 @@ def lora_param_groups(injected: dict[str, LoRALinear], lr: float, plus_ratio: fl
         for part, p in m.adapter_params().items():
             if part in ("lora_down", "lora_up"):
                 continue
-            if oft_scaled and part == "oft_blocks":
+            if part == "oft_blocks":
+                mark_block_stack(p)
+            if oft_scaled and part == "oft_blocks":  # OFT's [n, b, b] and BOFT's [m, n, b, b]: grouped by b
                 oft.setdefault(int(p.shape[-1]), []).append(p)
             else:
                 lokr.append(p)
@@ -962,7 +1057,8 @@ def lora_param_groups_by(injected: dict[str, LoRALinear], lr: float, group_of) -
     """One param group per layer type (group_of(module name) -> type), for optimizers that adapt one lr per group."""
     groups: dict[str, list] = {}
     for name, m in injected.items():
-        groups.setdefault(group_of(name), []).extend(m.adapter_params().values())
+        for part, p in m.adapter_params().items():
+            groups.setdefault(group_of(name), []).append(mark_block_stack(p) if part == "oft_blocks" else p)
     return [{"params": ps, "lr": lr, "name": g} for g, ps in sorted(groups.items())]
 
 
@@ -1016,7 +1112,7 @@ def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt
             continue  # a race's switched-off layer (empty tensors)
         if fmt == "kohya":
             if (m.kind != "lora" or set(m.adapter_params()) != {"lora_down", "lora_up"}
-                    or getattr(m, "dora", False)):
+                    or getattr(m, "dora", False)):  # (OFT and BOFT: oft_blocks only)
                 raise ValueError(f"Kohya export supports only plain LoRA tensors: {name}")
             if (getattr(m, "scale", m.alpha / m.rank) != m.alpha / m.rank
                     or getattr(m, "multiplier", 1.0) != 1.0):
@@ -1040,10 +1136,16 @@ def export_state_dict(injected: dict[str, LoRALinear], dtype=torch.bfloat16, fmt
             if getattr(m, "constraint", 0.0) > 0:
                 out[f"{key}.alpha"] = torch.tensor(float(m.constraint), dtype=torch.float32)
             continue
+        if m.kind == "boft":  # 4-D oft_blocks [m, n, b, b]; .alpha always (the cap, 0.0 = none): boft.py reads a
+            out[f"{key}.oft_blocks"] = parts["oft_blocks"]  # missing alpha as an error and leaves the layer unpatched
+            out[f"{key}.alpha"] = torch.tensor(float(getattr(m, "constraint", 0.0)), dtype=torch.float32)
+            continue
         if m.kind == "lokr":  # LyCORIS keys
             out[f"{key}.lokr_w1"], out[f"{key}.lokr_w2"] = parts["lokr_w1"], parts["lokr_w2"]
             out[f"{key}.alpha"] = torch.tensor(1.0, dtype=torch.float32)  # full factors: no scaling
             continue
+        if m.kind != "lora":
+            raise _unknown_kind(m.kind)
         down, up = parts["lora_down"], parts["lora_up"]
         if fmt in ("folded", "comfy_ab", "peft"):  # peft: ComfyUI reads no alpha from the metadata, so scale 1
             # alpha / rank folded into lora_B, from the full-precision weight; the stubs a fine-tune extraction, a race
@@ -1117,6 +1219,15 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
         meta["ss_network_args"] = json.dumps({"algo": "diag-oft", "block_size": max(m.block for m in live
                                                                                      if m.kind == "oft"),
                                               "constraint": max(float(getattr(m, "constraint", 0.0)) for m in live)})
+    elif "boft" in kinds:  # LyCORIS' butterfly OFT (its algo name in ss_network_args)
+        boft = [m for m in live if m.kind == "boft"]
+        meta["rulztrainer_network"] = "boft"
+        meta["ss_network_module"] = "lycoris.kohya"
+        shapes = [m.adapter_params()["oft_blocks"].shape for m in boft]  # (stubs of a weight average have no block)
+        meta["ss_network_args"] = json.dumps({
+            "algo": "boft", "block_size": max(int(getattr(m, "block", 0)) or int(sh[-1]) for m, sh in zip(boft, shapes)),
+            "constraint": max(float(getattr(m, "constraint", 0.0)) for m in boft),
+            "boft_stages": max(int(getattr(m, "stages", 0)) or int(sh[0]) for m, sh in zip(boft, shapes))})
     elif dora:
         meta["rulztrainer_network"] = "lora"
         meta["ss_network_args"] = json.dumps({"dora_wd": True, "wd_on_output": False})
@@ -1250,13 +1361,18 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
             else:
                 with torch.no_grad():
                     m.dora_scale.copy_(scale.reshape(-1).float())
-        if m.kind == "oft":
+        if m.kind in ROTATION_KINDS:  # OFT: 3-D [n, b, b]; BOFT: 4-D [m, n, b, b]; one never reads the other's file
             blocks = state.get(f"{stem}.oft_blocks") if stem else None
             if blocks is None:
                 continue
-            if tuple(blocks.shape) != tuple(m.oft_blocks.shape):
-                raise ValueError(f"OFT shape mismatch for {name}: file has {tuple(blocks.shape)}, oft_block_size "
-                                 f"{m.block} gives {tuple(m.oft_blocks.shape)}")
+            want = 3 if m.kind == "oft" else 4
+            if blocks.dim() != want or tuple(blocks.shape) != tuple(m.oft_blocks.shape):
+                have = "BOFT" if blocks.dim() == 4 else "OFT" if blocks.dim() == 3 else "an unknown"
+                raise ValueError(
+                    f"{m.kind.upper()} shape mismatch for {name}: the file's oft_blocks is {tuple(blocks.shape)} "
+                    f"({have} layout), this layer needs {tuple(m.oft_blocks.shape)}; "
+                    + (f"oft_block_size {m.block} gives that" if m.kind == "oft" else
+                       f"oft_block_size {m.block} and boft_stages {m.stages} give that"))
             with torch.no_grad():
                 m.oft_blocks.copy_(blocks.float())
             alpha = state.get(f"{stem}.alpha")
@@ -1276,6 +1392,8 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
                 m.lokr_w2.copy_(w2.float())
             loaded += 1
             continue
+        if m.kind != "lora":
+            raise _unknown_kind(m.kind)
         if peft:  # transformer.<module> (PEFT) or diffusion_model.<module> (folded; comfy_ab: alpha = rank)
             key = stem if folded is not None and stem else next(
                 (p + name for p in (PEFT_PREFIX, COMFY_PREFIX) if f"{p}{name}.lora_A.weight" in state), PEFT_PREFIX + name)

@@ -156,6 +156,14 @@ CASES: tuple[Case, ...] = (
                  "unexercised": [[r"oft_scaled_lr is ignored with (\S+)",
                                   "oft_scaled_lr is ignored with the optimizer {0}"]]},
          note="The optimizer is set to adamw for this run: the self-tuning optimizers and hull ignore the setting."),
+    Case("boft", "BOFT, OFT in butterfly stages (network_type: boft, boft_stages: 2)",
+         overrides={"network_type": "boft", "oft_block_size": 32, "boft_stages": 2, "dora": False},
+         expect={"log": [r"BOFT block 32, 2 stages: \d+ modules, [\d.]+M trainable params \(BOFT: output channels "
+                         r"rotated in butterfly stages\)"]},
+         compare="baseline",
+         note="Each stage adds about one OFT's step time and activation memory: the step time and peak VRAM against "
+              "the baseline are in the notes. A layer with an odd number of outputs refuses the run (name it out of "
+              "lora_targets)."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,
@@ -481,7 +489,7 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
                                     names=arch.lora_module_names(model, lora_targets, blocks,
                                                                  cfg.train_text_embedder),
                                     kind=cfg.network_type, factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                    constraint=cfg.oft_constraint, dora=cfg.dora)
+                                    constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages)
     if lora_mod.load_lora_weights(injected, lora_path) == 0:
         raise ValueError(f"{lora_path}: none of its layers fit the model")
     model.eval()

@@ -2022,7 +2022,8 @@ class Trainer(RaceParallelMixin):
                                             include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                             blocks=blocks, names=self._lora_names(model, blocks),
                                             kind=cfg.network_type, factor=cfg.lokr_factor,
-                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                            stages=cfg.boft_stages)
             # blocks the backward runs from (None = all); a UNet's blocks are no chain (skip connections), so the
             # backward always runs through all of them; an expert pair has no one chain of blocks (each expert is one)
             backprop = (lora_mod.backprop_blocks(model, injected, blocks)
@@ -2082,7 +2083,8 @@ class Trainer(RaceParallelMixin):
                                            include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                            blocks=blocks, names=self._lora_names(m, blocks),
                                            kind=cfg.network_type, factor=cfg.lokr_factor,
-                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                           stages=cfg.boft_stages)
                 self._attach_training_adapter(m)
                 reps.append((m, inj, dev))
                 self.replicas.append((m, inj, dev))
@@ -2124,9 +2126,10 @@ class Trainer(RaceParallelMixin):
             n_params = sum(p.numel() for p in params)
             log.info("%s: %d modules, %.2fM trainable params%s", lora_mod.adapter_label(
                 cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size, cfg.dora,
-                cfg.oft_constraint), len(injected), n_params / 1e6,
+                cfg.oft_constraint, cfg.boft_stages), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
-                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else "")
+                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
+                " (BOFT: output channels rotated in butterfly stages)" if cfg.network_type == "boft" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
@@ -3287,10 +3290,10 @@ class Trainer(RaceParallelMixin):
         name = f"{cfg.job_name}{tag}.safetensors" if final else f"{cfg.job_name}{tag}_{step:06d}.safetensors"
         path = self.job_dir / name
         meta = {"ss_base_model": base_model_name(cfg),
-                "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
-                                                                                               cfg.lora_rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint}.get(cfg.network_type,
-                                                                                      cfg.lora_alpha)),
+                "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size,
+                                      "boft": cfg.oft_block_size}.get(cfg.network_type, cfg.lora_rank)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint,
+                                       "boft": cfg.oft_constraint}.get(cfg.network_type, cfg.lora_alpha)),
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -4810,8 +4813,8 @@ class Trainer(RaceParallelMixin):
         sched = self.race.schedule
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
-        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block}.get(v.kind, v.rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint}.get(v.kind, v.alpha)),
+        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block, "boft": v.block}.get(v.kind, v.rank)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "boft": v.constraint}.get(v.kind, v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
                 "ss_steps": str(v.state.get("step", 0))}
         if v is self.race.active and not self.race_parallel:
@@ -4938,7 +4941,7 @@ class Trainer(RaceParallelMixin):
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
-            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type == "oft":
+            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type in lora_mod.ROTATION_KINDS:
                 log.warning("oft_scaled_lr is ignored with %s (it sets its own step sizes)", cfg.optimizer)
             groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
             named = {g["name"]: g for g in groups}
@@ -4947,8 +4950,12 @@ class Trainer(RaceParallelMixin):
                          cfg.lora_plus_ratio, named["lora_down"]["lr"])
             oft_groups = [g for g in groups if g["name"].startswith("oft_b")]
             if oft_groups:
-                log.info("Scaled OFT (experimental): %s", ", ".join(
-                    f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                if cfg.network_type == "boft":  # BOFT's blocks are grouped by their block size too
+                    log.info("Scaled BOFT (experimental): %s", ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                else:
+                    log.info("Scaled OFT (experimental): %s", ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
         hull = self._hull_inputs(injected) if cfg.optimizer.lower() == "hull" else {}
         optimizer = build_optimizer(cfg, groups, pairs=lora_mod.lora_pairs(injected), **hull)
         return optimizer, build_scheduler(cfg, optimizer)
@@ -5144,7 +5151,7 @@ class Trainer(RaceParallelMixin):
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                        names=self._lora_names(m, blocks), kind=cfg.network_type,
                                        factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                       constraint=cfg.oft_constraint, dora=cfg.dora)
+                                       constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages)
             source = self.race.wrappers if self.race is not None else self.injected
             if set(inj) != set(source):
                 raise ValueError("Sampling model has different LoRA targets than the training model")
