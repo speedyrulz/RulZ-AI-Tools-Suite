@@ -247,7 +247,8 @@ def agent_call(remote, *args: str, config: bytes | None = None) -> tuple[int, di
 
 class _Retry:
     """The consecutive-failure budget of one transfer: MAX_FAILURES drops in a row end it; ok() starts it again (a
-    file: each piece that gets through; a folder: only fewer files missing than ever before, upload_tree)."""
+    file: each piece that gets through; a folder: the first answer, then only fewer files missing than ever before,
+    upload_tree)."""
 
     def __init__(self, sleep, cancel):
         self.failures, self.sleep, self.cancel = 0, sleep, cancel
@@ -264,7 +265,7 @@ class _Retry:
         self.failures = 0
 
     def ask(self, remote, *args: str, config: bytes | None = None):
-        """agent_call until it gets through (an answer does not clear the count: only moving data does)."""
+        """agent_call until it gets through (an answer does not clear the count: the caller's ok() does)."""
         while True:
             _check(self.cancel)
             try:
@@ -317,9 +318,9 @@ def _too_much(sent: int, more: int, total: int, piece: int, what: str) -> None:
     """Refused before `more` bytes go up when that would take the bytes that got through (`sent`) past twice the
     total and a piece: the instance keeps asking for the same bytes. (Drops are not counted: MAX_FAILURES in a row
     end the transfer as "ssh". In a file a piece that gets through starts that count again, so an instance that
-    drops pieces on purpose can make at most about MAX_FAILURES times that many bytes go out; in a folder only fewer
-    files missing than ever before does, at most once per file. A large file of a folder counts once here per time
-    it is asked for, and upload_file caps its own pieces the same way.)"""
+    drops pieces on purpose can make at most about MAX_FAILURES times that many bytes go out; in a folder the first
+    answer does, then only fewer files missing than ever before, at most once per file. A large file of a folder
+    counts once here per time it is asked for, and upload_file caps its own pieces the same way.)"""
     if sent + more > 2 * total + piece:
         raise FilesError(f"{what}: the instance keeps asking for the same bytes, so the upload stopped "
                          f"({sent} bytes got through for {total}).", "remote")
@@ -405,10 +406,11 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                 sender=None, large: int = LARGE, target: dict | None = None) -> dict:
     """Put a local folder at models/sent/<tree digest12>/<name>/ (hidden files and folders left out). Files of `large`
     bytes or more go through upload_file one by one; the rest through rulz_remote.send (staged, in batches by folder).
-    A drop is asked about again (`file-state --tree` says which files are missing) up to MAX_FAILURES in a row: only
-    fewer files missing than ever before starts that count again. progress(bytes there, total). Returns {"kind": "folder", "dest", "size", "sha256" (tree digest), "files": count,
-    "skipped"}. FilesError "remote" when an answer of the instance can't be used or it keeps asking for the same files
-    (more than 2 x the folder's size + a piece got through)."""
+    A drop is asked about again (`file-state --tree` says which files are missing) up to MAX_FAILURES in a row: the
+    first answer, then only fewer files missing than ever before, starts that count again. progress(bytes there,
+    total). Returns {"kind": "folder", "dest", "size", "sha256" (tree digest), "files": count, "skipped"}.
+    FilesError "remote" when an answer of the instance can't be used or it keeps asking for the same files (more than
+    2 x the folder's size + a piece got through)."""
     sender = sender or rr.send
     plan = target or target_for(path, home=home, cancel=cancel)
     dest, files, total = plan["dest"], plan["files"], plan["size"]
@@ -427,10 +429,11 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
     while True:
         _, state = retry.ask(remote, "file-state", dest, "--tree", config=config)
         missing = _tree_state(state, by_rel)
-        if fewest is not None and len(missing) < fewest:
-            # real progress: fewer files missing than ever before, so the drops so far were the connection's. Only
-            # this clears the drop count, never a copy that got through: an instance that says the files are missing
-            # again after every copy (one small copy through, the next dropped, each pass) runs out of drops
+        if fewest is None or len(missing) < fewest:
+            # the first answer (the asks before it dropped, not the copies), then only real progress: fewer files
+            # missing than ever before, so the drops so far were the connection's. Never a copy that got through: an
+            # instance that says the files are missing again after every copy (one small copy through, the next
+            # dropped, each pass) runs out of drops
             retry.ok()
         fewest = len(missing) if fewest is None else min(fewest, len(missing))
         there = total - sum(f["size"] for f in missing)
@@ -480,7 +483,7 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                                progress=sent_bytes)
                         sent += batch_bytes
                         there += batch_bytes
-                        say(there)  # (the drop count is cleared only by fewer files missing: top of the pass)
+                        say(there)  # (the drop count is cleared only at the top of the pass: see there)
                     except SystemExit:  # the copy dropped; the next pass asks what arrived
                         retry.failed("a copy of small files did not get through")
                         failed = True

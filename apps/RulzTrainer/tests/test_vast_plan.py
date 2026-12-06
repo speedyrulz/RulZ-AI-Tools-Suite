@@ -363,11 +363,11 @@ def test_the_standard_check_hands_the_planner_no_network_path_and_reads_no_file_
 
     read = []
     monkeypatch.setattr(archs, "arch_from_transformer_file", lambda path: read.append(path))
-    share = "\\\\host\\share\\t.safetensors"
+    share = "\\\\host\\share\\qwen_image_2.1_bf16.safetensors"  # (a name that tells the family: the planner is asked)
     lora = tmp_path / "x.safetensors"
     for lexical in (False, True):
         rulz_plan._standard({"model_source": "files", "transformer_file": f" {share}", "model_arch": "auto"},
-                            "sample_lora", lora, lexical)
+                            "text_encoder_file", lora, lexical)
     assert read == []  # (the network path was taken out before the planner saw it)
     for arch in (False, 0, [], {}, None, "", "auto"):
         rulz_plan._standard({"model_source": "files", "transformer_file": "C:/models/t.safetensors",
@@ -385,5 +385,10 @@ def test_network_paths_are_taken_out_of_a_config_by_their_text():
                                        "c": 5, "d": "auto"}) == {"a": "", "b": ["", "C:/z", {"path": "",
                                                                                            "strength": 1}],
                                                                  "c": 5, "d": "auto"}
+    # an item of several paths (_JOINED): each piece on its own, the local ones and the separators kept
+    assert rulz_plan._without_network(["C:/a.png; " + share, share + ";C:/b.png"], True) == ["C:/a.png;", ";C:/b.png"]
+    assert rulz_plan._without_network({"sample_reference_images": ["C:/a.png; " + share],
+                                       "face_refs": ["C:/a.png; " + share]}) == {
+        "sample_reference_images": ["C:/a.png;"], "face_refs": ["C:/a.png; " + share]}  # (not joined: one path)
     assert rulz_plan.network_text(" \\\\host\\x") and not rulz_plan.network_text("\\x")
     assert not rulz_plan.network_text(None) and not rulz_plan.network_text("C:/x")

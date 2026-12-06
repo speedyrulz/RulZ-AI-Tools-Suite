@@ -2679,6 +2679,91 @@ def test_the_standard_check_of_the_persons_settings_never_reads_a_network_model_
     assert no_config_lookups == []
 
 
+QWEN_TE, QWEN_VAE = "qwen3vl_8b_int8_convrot.safetensors", "qwen_image_2.1_vae_bf16.safetensors"  # (standard files)
+MOSS_TE, MOSS_VAE = "qwen3.5_9b_int8_convrot.safetensors", "flux2-vae_small.safetensors"  # (the fallback family's)
+
+
+@pytest.mark.parametrize("lexical", [False, True])
+def test_a_network_model_file_still_tells_the_family_by_its_name(tmp_path, no_config_lookups, lexical):
+    """The planner never gets a network transformer_file, but its name still tells the family (model_arch auto):
+    a local text encoder / VAE named as that family's standard file is judged standard, the fallback family's is not,
+    and the share is never looked up (Send and a record from an instance alike)."""
+    config = {"steps": 1, "model_source": "files", "model_arch": "auto",
+              "transformer_file": f"\\\\nas\\{SENTINEL}\\qwen_image_2.1_bf16.safetensors"}
+    te = rulz_plan._standard(config, "text_encoder_file", tmp_path / QWEN_TE, lexical)
+    assert te and te["repo"] == "Comfy-Org/Qwen-Image-2.1" and te["file"].endswith(QWEN_TE)
+    assert rulz_plan._standard(config, "vae_file", tmp_path / QWEN_VAE, lexical)
+    assert rulz_plan._standard(config, "text_encoder_file", tmp_path / MOSS_TE, lexical) is None
+    assert rulz_plan._standard(config, "vae_file", tmp_path / MOSS_VAE, lexical) is None
+    assert no_config_lookups == []
+
+
+@pytest.mark.parametrize("lexical", [False, True])
+@pytest.mark.parametrize("where,source", [("transformer_file", "files"), ("model_path", "hf")])
+def test_a_network_model_file_whose_name_tells_no_family_makes_no_file_standard(tmp_path, no_config_lookups,
+                                                                                 lexical, where, source):
+    """A network model file or folder whose name tells no family: no file is judged standard on a guessed family
+    (the fallback family's standard names included), and the share is never looked up."""
+    config = {"steps": 1, "model_source": source, "model_arch": "auto",
+              where: f"\\\\nas\\{SENTINEL}\\my_model.safetensors"}
+    for key, name in (("text_encoder_file", MOSS_TE), ("vae_file", MOSS_VAE), ("text_encoder_file", QWEN_TE),
+                      ("turbo_lora", "8-steps-dmd-lora.safetensors")):
+        assert rulz_plan._standard(config, key, tmp_path / name, lexical) is None, key
+    assert no_config_lookups == []
+
+
+def test_a_local_transformer_file_still_names_its_family_beside_network_settings(monkeypatch, tmp_path,
+                                                                                no_config_lookups):
+    """The person's own Send: a network path in a setting that tells no family (here the output folder) leaves the
+    local transformer file's header to name the family, as before; with a network model_path beside it, the header
+    first and the names as written only when the header tells none."""
+    from rulztrainer import archs
+
+    asked, header = [], ["qwen_image21"]
+
+    def read_header(path):
+        asked.append(path)
+        return header[0]
+    monkeypatch.setattr(archs, "arch_from_transformer_file", read_header)
+    local = str(tmp_path / "my_model.safetensors")
+    config = {"steps": 1, "model_source": "files", "model_arch": "auto", "transformer_file": local,
+              "output_dir": f"\\\\nas\\{SENTINEL}\\out"}
+    assert rulz_plan._standard(config, "text_encoder_file", tmp_path / QWEN_TE)
+    assert asked and set(asked) == {local}  # (the planner asks the local header, maybe more than once)
+    config = dict(config, model_path=f"\\\\nas\\{SENTINEL}\\FLUX.2-klein-base-9B")
+    before = len(asked)
+    assert rulz_plan._standard(config, "text_encoder_file", tmp_path / QWEN_TE)  # (the header wins)
+    assert len(asked) > before
+    header[0] = None
+    klein_te = tmp_path / "qwen_3_8b_fp8mixed.safetensors"  # (FLUX.2 Klein 9B's standard text encoder)
+    assert rulz_plan._standard(config, "text_encoder_file", klein_te)  # (Klein by the share's name, as written)
+    assert rulz_plan._standard(config, "text_encoder_file", tmp_path / QWEN_TE) is None
+    assert set(asked) == {local} and no_config_lookups == []
+
+
+QWEN_TURBO = "qwen_image_2.1_turbo_lora_avg_rank_178_bf16.safetensors"  # (turbo_lora auto's file for Qwen-Image)
+
+
+@pytest.mark.parametrize("lexical", [False, True])
+@pytest.mark.parametrize("arch", ["auto", "qwen_image21"])
+@pytest.mark.parametrize("where", ["transformer_file", "sample_model_path"])
+def test_a_network_model_never_makes_a_file_standard_on_a_guessed_variant(tmp_path, no_config_lookups, lexical,
+                                                                          arch, where):
+    """turbo_lora auto plans no turbo LoRA for a Turbo model (by its name): with that model on a share the planner
+    never sees the name, so a turbo LoRA (or sample_lora / training_adapter) is never judged standard; the share is
+    never looked up. The same LoRA beside a local base model stays standard (the control)."""
+    turbo = tmp_path / QWEN_TURBO
+    config = {"steps": 1, "model_source": "files", "model_arch": arch,
+              "transformer_file": "C:/models/qwen_image_2.1_bf16.safetensors",
+              where: f"\\\\nas\\{SENTINEL}\\Qwen-Image-2.1-Turbo.safetensors"}
+    for key in ("turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"):
+        assert rulz_plan._standard(config, key, turbo, lexical) is None, key
+    assert no_config_lookups == []
+    local = dict(config, model_arch="qwen_image21", transformer_file="C:/models/qwen_image_2.1_bf16.safetensors")
+    local.pop("sample_model_path", None)
+    assert rulz_plan._standard(local, "turbo_lora", turbo, lexical)
+
+
 # ---------------------------------------------------------------- round 5: items of several paths (";")
 
 

@@ -240,3 +240,35 @@ def test_drops_with_real_progress_still_go_on_past_max_failures_in_all(tmp_path,
     out = files.upload_tree(Scripted(respond), root, sleep=lambda s: None, home=tmp_path / "home", sender=sender)
     drops = len(calls) // 2
     assert out["files"] == len(names) and arrived == set(names) and drops > files.MAX_FAILURES
+
+
+def test_drops_before_the_first_answer_are_not_carried_into_the_copies(tmp_path, monkeypatch):
+    """The first `file-state --tree` ask drops MAX_FAILURES times and then gets through: that first answer starts the
+    drop count again (the asks dropped, not the copies), so the first folder's copy going through and the second's
+    dropping once is one drop, and the next pass (one file fewer missing) sends the rest."""
+    monkeypatch.setattr(rr, "STATE", tmp_path / "state")
+    root = tmp_path / "set"
+    names = ["a/x.png", "b/y.png"]
+    for rel in names:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"x" * 10)
+    arrived, calls = set(), []
+
+    def sender(remote, items, where, **kw):
+        calls.append(where)
+        if where.endswith("/b") and calls.count(where) == 1:
+            raise SystemExit("dropped")
+        arrived.add(where.rsplit("/", 1)[-1] + "/" + items[0][1])
+
+    def respond(args, n):
+        if n <= files.MAX_FAILURES:
+            return rr.SSH_FAILED, None  # (the first file-state asks: dropped)
+        if args[0] == "file-state":
+            missing = [r for r in names if r not in arrived]
+            return 0, {"done": not missing, "missing": missing}
+        return 0, {"state": "done"}
+    remote = Scripted(respond)
+    out = files.upload_tree(remote, root, sleep=lambda s: None, home=tmp_path / "home", sender=sender)
+    assert out["files"] == 2 and arrived == set(names)
+    assert [c[-1] for c in calls] == ["a", "b", "b"]  # (a went, b dropped, then b went)
+    assert [c[0] for c in remote.calls[files.MAX_FAILURES:]] == ["file-state"] * 3 + ["file-done"]
