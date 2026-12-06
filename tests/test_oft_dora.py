@@ -191,7 +191,7 @@ def test_race_switches_mirror_and_optimizer_groups():
 def test_config_checks():
     TrainConfig(network_type="oft", oft_block_size=32).validate()
     TrainConfig(network_type="lokr", dora=True).validate()
-    for bad, match in ((dict(network_type="loha"), "network_type"), (dict(network_type="oft", dora=True), "dora"),
+    for bad, match in ((dict(network_type="banana"), "network_type"), (dict(network_type="oft", dora=True), "dora"),
                        (dict(oft_block_size=1), "oft_block_size"), (dict(dora=True, finetune=True), "dora")):
         with pytest.raises(ValueError, match=match):
             TrainConfig(**bad).validate()
