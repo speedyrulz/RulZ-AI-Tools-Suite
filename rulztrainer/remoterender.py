@@ -42,7 +42,7 @@ FILE_FIELDS = ("transformer_file", "vae_file", "turbo_lora", "sample_lora", "sam
 # package-relative files whose bytes decide what a render looks like; the family's own folder is added by
 # render_sources. trainer.py holds _render_round / SampleSlot, dataset.py text_cache_path (where the embeds are read)
 RENDER_SOURCES = ["probeworker.py", "remoterender.py", "trainer.py", "archs.py", "sampler.py", "clips.py",
-                  "dataset.py", "lora.py", "boft.py", "delora.py", "psoft.py", "hra.py", "quant.py", "attention.py",
+                  "dataset.py", "lora.py", "combined.py", "boft.py", "delora.py", "psoft.py", "hra.py", "quant.py", "attention.py",
                   "int8_attention.py",
                   "multigpu.py"]
 FAMILY_DIRS = {"moss_image": "moss", "fibo2": "fibo", "krea2": "krea2", "qwen_image21": "qwen21",

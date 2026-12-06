@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from . import capabilities as _capabilities
+from . import combined as _combined
 from . import promptcheck as _promptcheck
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
 
@@ -122,8 +123,9 @@ KIND_LABELS = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}
 def alpha_scaled_lora(cfg) -> bool:
     """Whether alpha / rank scales this run's updates: a plain LoRA, LoHa or GLoRA (DoRA included). A full fine-tune
     has no adapter; LoKr, OFT, BOFT, DeLoRA, PSOFT and HRA train at scale 1 whatever lora_alpha says (lora.py: scale =
-    alpha / rank for lora.SCALED_KINDS only). OFT + LoRA scales its LoRA half by alpha / rank, but is not here on
-    purpose: lr_alpha_scale's one rate factor would also scale the rotation's, so it does nothing for it."""
+    alpha / rank for lora.SCALED_KINDS only). A combined kind (OFT + LoRA, LoRA + LoKr, OFT + LoRA + LoKr) scales its
+    LoRA part by alpha / rank, but is not here on purpose: lr_alpha_scale's one rate factor would also scale the other
+    parts' rates, so it does nothing for them; OFT + LoKr has no alpha at all."""
     return cfg.network_type in ALPHA_SCALED_KINDS and not cfg.finetune and cfg.lora_rank > 0
 
 
@@ -171,6 +173,17 @@ def alpha_scale_reason(cfg) -> str:
     if cfg.network_type == "oftlora":
         return ("OFT + LoRA scales only its LoRA half by alpha / rank, and one learning rate trains both halves: "
                 "scaling it would move the rotation too (set the rotation's rate with oftlora_oft_lr_ratio instead).")
+    if _combined.is_combined(cfg.network_type):
+        name = _combined.display_name(cfg.network_type)
+        if not _combined.has_part(cfg.network_type, "lora"):
+            return f"{name} has no LoRA part, so it has no alpha scale: alpha and rank do nothing for it."
+        others = " and ".join(("the rotation" if p == "oft" else "the LoKr factors")
+                              for p in _combined.parts_of(cfg.network_type) if p != "lora")
+        rates = " and ".join(("the rotation's rate with oftlora_oft_lr_ratio" if p == "oft" else
+                              "LoKr's with combined_lokr_lr_ratio")
+                             for p in _combined.parts_of(cfg.network_type) if p != "lora")
+        return (f"{name} scales only its LoRA part by alpha / rank, and one learning rate trains all of its parts: "
+                f"scaling it would move {others} too (set {rates} instead).")
     if cfg.network_type not in ALPHA_SCALED_KINDS or cfg.finetune:
         return ("Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT, BOFT, DeLoRA, PSOFT and "
                 "HRA "
@@ -1549,6 +1562,9 @@ class TrainConfig:
     #                             oftlora (an OFT rotation of the layer's output and a LoRA added, trained together and
     #                             saved as one file with rz_oft. / rz_lora. key prefixes; lora_rank, lora_alpha and the
     #                             oft_* settings both apply; oftlora_oft_lr_ratio sets the rotation's lr) |
+    #                             oftlokr | loralokr | oftloralokr (the same over OFT + LoKr, LoRA + LoKr and OFT + LoRA +
+    #                             LoKr: nothing added is rotated; each kind uses the settings of its parts: lora_rank /
+    #                             lora_alpha, lokr_factor, oft_*; one file with rz2_ prefixes; combined.py) |
     #                             loha (LyCORIS: Hadamard product of two rank-lora_rank pairs) | glora (LyCORIS: a change
     #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py) |
     #                             delora (PEFT's DeLoRA, delora.py: direction and strength trained apart; saved as a
@@ -1571,6 +1587,9 @@ class TrainConfig:
     # OFT + LoRA (network_type oftlora): the rotation blocks' lr is learning_rate x this (x oft_scaled_lr's factor), the
     # LoRA half's is learning_rate (LoRA+ applies to it). 1 = one rate for both. Not with the self-tuning optimizers.
     oftlora_oft_lr_ratio: float = 1.0
+    # The combined kinds with a LoKr part (oftlokr, loralokr, oftloralokr): the LoKr tensors' lr is learning_rate x this; the
+    # LoRA part's is learning_rate (LoRA+ applies to it). 1 = one rate for them. Not with the self-tuning optimizers.
+    combined_lokr_lr_ratio: float = 1.0
     delora_lambda: float = 15.0  # DeLoRA: lambda's start, the size of the change per layer in the column-norm-scaled
     #                              frame (PEFT's default 15; PEFT's image benchmark trained it at lr 1e-3, 10-100x a LoRA's)
     psoft_svd: str = "lowrank"  # PSOFT: the SVD that finds each layer's top-r basis: lowrank (seeded, fast) | full
@@ -1927,19 +1946,25 @@ class TrainConfig:
             raise ValueError(f"optimizer {self.optimizer} is refused with delora: "
                              f"{DELORA_REFUSED_OPTIMIZERS[self.optimizer.lower()]}")
 
-    def validate_oftlora(self) -> None:
-        """network_type oftlora (an OFT rotation and a LoRA trained together; lora.py): what it cannot be combined with.
-        A race may hold oftlora rows next to lora and oft ones (race.Variant switches kinds on shared layers)."""
+    def validate_combined(self) -> None:
+        """A combined network_type (oftlora, oftlokr, loralokr, oftloralokr: several adapters trained together; lora.py,
+        combined.py): what it cannot be combined with. A race may hold combined rows next to lora, lokr and oft ones
+        (race.Variant switches kinds on shared layers)."""
+        kind = self.network_type
+        name = _combined.display_name(kind)
         if self.dora:
-            raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; OFT + LoRA rotates the layer's output instead "
-                             "(turn one off)")
+            if kind == "oftlora":
+                raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; OFT + LoRA rotates the layer's output "
+                                 "instead (turn one off)")
+            raise ValueError(f"dora works on a LoRA, LoKr, LoHa or GLoRA on its own; {name} trains several adapters "
+                             "together and has no DoRA (turn one off)")
         if self.finetune:
-            raise ValueError("network_type oftlora is an adapter; a fine-tune trains the weights themselves (turn one "
+            raise ValueError(f"network_type {kind} is an adapter; a fine-tune trains the weights themselves (turn one "
                              "off)")
-        if self.lora_rank < 1:
-            raise ValueError("network_type oftlora needs lora_rank of 1 or more (its LoRA half)")
+        if _combined.has_part(kind, "lora") and self.lora_rank < 1:
+            raise ValueError(f"network_type {kind} needs lora_rank of 1 or more (its LoRA part)")
         if self.optimizer.lower() == "hull":
-            raise ValueError("optimizer hull trains plain LoRA pairs only: it does not run with OFT + LoRA")
+            raise ValueError(f"optimizer hull trains plain LoRA pairs only: it does not run with {name}")
 
     def validate_hull(self) -> None:
         if not self.hull_rho > 0:
@@ -1955,7 +1980,8 @@ class TrainConfig:
         if self.hull_ns_iters < 1 or self.hull_damping <= 0:
             raise ValueError("hull_ns_iters must be at least 1 and hull_damping above 0")
         if self.network_type != "lora" or self.dora or self.finetune:
-            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, BOFT, OFT + LoRA, DeLoRA, PSOFT, HRA, DoRA "
+            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, BOFT, OFT + LoRA, OFT + LoKr, "
+                             "LoRA + LoKr, OFT + LoRA + LoKr, DeLoRA, PSOFT, HRA, DoRA "
                              "or "
                              "fine-tune")
         if self.likeness_lr_control or self.likeness_curriculum:
@@ -2013,11 +2039,14 @@ class TrainConfig:
         if self.per_image_lr or self.likeness_lr_control:
             raise ValueError("optimizer prodigyplus finds its own rate, so per_image_lr and likeness_lr_control (which "
                              "move the rate from outside) are refused: turn them off")
-        if self.lora_plus_ratio > 1.0 or self.oft_scaled_lr or (self.network_type == "oftlora"
-                                                                 and self.oftlora_oft_lr_ratio != 1.0):
+        if ((self.lora_plus_ratio > 1.0 and (not _combined.is_combined(self.network_type)
+                                             or _combined.has_part(self.network_type, "lora")))
+                or self.oft_scaled_lr
+                or (_combined.has_part(self.network_type, "oft") and self.oftlora_oft_lr_ratio != 1.0)
+                or (_combined.has_part(self.network_type, "lokr") and self.combined_lokr_lr_ratio != 1.0)):
             raise ValueError("optimizer prodigyplus estimates a rate for each parameter group, which would cancel "
-                             "lora_plus_ratio's, oft_scaled_lr's and oftlora_oft_lr_ratio's different rates: set them "
-                             "to 0 / off / 1")
+                             "lora_plus_ratio's, oft_scaled_lr's, oftlora_oft_lr_ratio's and combined_lokr_lr_ratio's "
+                             "different rates: set them to 0 / off / 1")
         if self.weight_noise > 0:
             raise ValueError("optimizer prodigyplus: weight_noise changes the weights outside the optimizer, and "
                              "Schedule-Free's average would carry the noise: set weight_noise to 0")
@@ -2452,8 +2481,11 @@ class TrainConfig:
         if not self.oftlora_oft_lr_ratio > 0:
             raise ValueError(f"oftlora_oft_lr_ratio must be above 0 (1 = the rotation trains at the LoRA's rate), got "
                              f"{self.oftlora_oft_lr_ratio!r}")
-        if self.network_type == "oftlora":
-            self.validate_oftlora()
+        if not self.combined_lokr_lr_ratio > 0:
+            raise ValueError(f"combined_lokr_lr_ratio must be above 0 (1 = the LoKr tensors train at the LoRA's rate), "
+                             f"got {self.combined_lokr_lr_ratio!r}")
+        if _combined.is_combined(self.network_type):
+            self.validate_combined()
         if self.network_type == "delora":
             self.validate_delora()
         if self.dora and self.network_type in ROTATION_KINDS:

@@ -463,22 +463,24 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         for f in files:
             if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr", "loha") or _cfg_get(f["cfg"], "dora"):
                 raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA, LoKr and LoHa "
-                                f"files (GLoRA, OFT + LoRA, OFT, BOFT and DoRA need one device); {f['id']} is not one")
+                                f"files (GLoRA, OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr, OFT, BOFT and DoRA need "
+                                f"one device); {f['id']} is not one")
 
     def file_kind(path: Path) -> str:
-        """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT, OFT + LoRA or DoRA), "glora", or "" (comfy / PEFT LoRA, LoKr
-        or LoHa): from the key names only."""
+        """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT, a combined file or DoRA), "glora", or "" (comfy / PEFT LoRA,
+        LoKr or LoHa): from the key names only."""
         from safetensors import safe_open
 
         from . import lycoris_kinds as LY
+        from .combined import is_combined_key
 
         try:
             with safe_open(str(path), framework="pt") as f:
                 keys = list(f.keys())
         except Exception:  # noqa: BLE001 - not readable here: the run reports it when it loads
             return ""
-        if any(k.endswith((".oft_blocks", ".dora_scale")) for k in keys):
-            return "oft_dora"
+        if any(k.endswith((".oft_blocks", ".dora_scale")) or is_combined_key(k) for k in keys):  # (a LoRA + LoKr file has
+            return "oft_dora"  # no oft_blocks, but its prefixed keys are no plain LoRA's either)
         if "glora" in LY.file_entries(set(keys)).values():
             return "glora"
         return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
@@ -492,7 +494,7 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])
             if kind:
-                what = {"kohya": "kohya", "glora": "GLoRA"}.get(kind, "OFT / BOFT / OFT + LoRA / DoRA")
+                what = {"kohya": "kohya", "glora": "GLoRA"}.get(kind, "OFT / BOFT / combined (OFT, LoRA, LoKr) / DoRA")
                 raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {what}"
                                 " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr / "
                                 "LoHa files")
@@ -706,34 +708,63 @@ def blank_slots(injected: dict) -> None:
 
 
 def rotation_layout(path: Path) -> tuple[str, int, int] | None:
-    """(kind, block size, stages) of an OFT, BOFT or OFT + LoRA file, read from its oft_blocks tensors (3-D: OFT [n, b,
-    b]; 4-D: BOFT [m, n, b, b]), not from any config: the largest b and (BOFT) the largest m over its layers, which
-    reproduce each layer's own shape (oft_shape / boft_shape give every layer the largest block size up to the
-    block, and the most stages up to the stages, that fit it). An OFT + LoRA file (its keys under rz_oft. / rz_lora.)
-    is kind "oftlora": its rotation is the 3-D one. None when the file has no oft_blocks; stages is 0 for OFT and OFT +
-    LoRA."""
+    """(kind, block size, stages) of an OFT, BOFT or combined file with an OFT part, read from its oft_blocks tensors (3-D:
+    OFT [n, b, b]; 4-D: BOFT [m, n, b, b]), not from any config: the largest b and (BOFT) the largest m over its layers,
+    which reproduce each layer's own shape (oft_shape / boft_shape give every layer the largest block size up to the
+    block, and the most stages up to the stages, that fit it). A combined file (OFT + LoRA, OFT + LoKr, OFT + LoRA +
+    LoKr: its keys under rz_ / rz2_ prefixes) gives its own kind, with the rotation its 3-D one. None when the file has
+    no oft_blocks; stages is 0 for OFT and the combined kinds."""
     from safetensors import safe_open
 
-    from .lora import OFT_PREFIX, is_oftlora_key
+    from . import combined as CB
 
     with safe_open(str(path), framework="pt") as f:
         keys = list(f.keys())
-        both = any(is_oftlora_key(k) for k in keys)
+        got = CB.classify(path, keys, f.metadata() or {})  # (a malformed combined file raises its own message)
+        combined = got[0] if got else None
         shapes = [tuple(f.get_slice(k).get_shape()) for k in keys
-                  if k.endswith(".oft_blocks") and (not both or k.startswith(OFT_PREFIX))]
+                  if k.endswith(".oft_blocks") and (combined is None or CB.part_of_key(k)[1] == "oft")]
     if not shapes:
         return None
     dims = {len(s) for s in shapes}
-    if both:
+    if combined is not None:
         if dims != {3}:
-            raise ValueError(f"{path}: an OFT + LoRA file's rz_oft. blocks are all 3-D ([n, b, b]), these are "
-                             f"{sorted(dims)}-D")
-        return "oftlora", max(s[-1] for s in shapes), 0
+            raise ValueError(f"{path}: an {CB.display_name(combined)} file's oft_blocks are all 3-D ([n, b, b]), these "
+                             f"are {sorted(dims)}-D")
+        return combined, max(s[-1] for s in shapes), 0
     if dims == {3}:
         return "oft", max(s[-1] for s in shapes), 0
     if dims == {4}:
         return "boft", max(s[-1] for s in shapes), max(s[0] for s in shapes)
     raise ValueError(f"{path}: its oft_blocks tensors are not all 3-D (OFT) or all 4-D (BOFT): {sorted(dims)}")
+
+
+def combined_layout(path: Path) -> tuple[str, dict] | None:
+    """(kind, {"block", "rank", "factor"}) of a combined file, read from its tensors' shapes (a part the kind lacks is
+    None): the block size (the largest b of its oft_blocks), the rank (the largest first dimension of its LoRA pairs) and
+    the LoKr factor (the largest side of its w1 factors, which gives every layer its own w1 again: factorization takes
+    the largest divisor up to the factor). None for a file with no combined keys."""
+    from safetensors import safe_open
+
+    from . import combined as CB
+
+    with safe_open(str(path), framework="pt") as f:
+        keys = list(f.keys())
+        got = CB.classify(path, keys, f.metadata() or {})
+        if got is None:
+            return None
+        kind = got[0]
+        block = rank = factor = None
+        for k in keys:
+            shape = tuple(f.get_slice(k).get_shape())
+            part = CB.part_of_key(k)[1]
+            if part == "oft" and k.endswith(".oft_blocks"):
+                block = max(block or 0, shape[-1])
+            elif part == "lora" and k.endswith((".lora_down.weight", ".lora_A.weight")):
+                rank = max(rank or 0, shape[0])
+            elif part == "lokr" and k.endswith(".lokr_w1"):
+                factor = max(factor or 0, *shape)
+    return kind, {"block": block, "rank": rank, "factor": factor}
 
 
 def payload_from_file(path: Path, cfg: dict, strength: float) -> bytes:
@@ -814,13 +845,22 @@ class LocalRunner:
         # load_lora_weights raises on a rank mismatch and a soup may have resized the slots: back to the config's rank
         lora.mirror_lora(lora.lora_snapshots(self.pristine), inj)
         blank_slots(inj)
-        layout = rotation_layout(path)
-        if layout is not None:  # an OFT / BOFT file: the slots take its kind, block size and stages, not the config's
+        combo = combined_layout(path)
+        layout = None if combo is not None else rotation_layout(path)
+        if combo is not None:  # a combined file: the slots take its kind and its parts' sizes (block, rank, LoKr factor)
+            kind, dims = combo
+            for m in inj.values():
+                if dims["rank"]:  # (before the switch: the shapes follow the rank and the factor)
+                    m.rank = int(dims["rank"])
+                if dims["factor"]:
+                    m.factor = int(dims["factor"])
+                m.set_kind(kind, block=dims["block"] or m.block)
+        elif layout is not None:  # an OFT / BOFT file: the slots take its kind, block size and stages, not the config's
             kind, block, stages = layout
             for m in inj.values():
                 m.set_kind(kind, block=block, stages=stages or m.stages)
-        else:  # no rotation in the file: slots an OFT / BOFT / OFT + LoRA config built take this contestant's own kind
-            rotations = lora.ROTATION_KINDS + ("oftlora",)  # (a DoRA LoRA would otherwise be read into rotation layers)
+        else:  # no rotation in the file: slots an OFT / BOFT / combined config built take this contestant's own kind
+            rotations = lora.ROTATION_KINDS + lora.CB.COMBINED_KINDS  # (a DoRA LoRA would otherwise be read into those layers)
             want = str(_cfg_get(cfg, "network_type"))
             if want not in rotations:
                 for m in inj.values():
