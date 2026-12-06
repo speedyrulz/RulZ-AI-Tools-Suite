@@ -291,6 +291,10 @@ def validate(cfg) -> None:
         if vcfg.network_type == "delora":  # a race parks each configuration's weights and switches kinds on shared layers
             raise ValueError(f"race configuration '{name}': delora cannot be raced (its layers hold a fixed column "
                              "norm buffer and save through a converted view): run it on its own")
+        if vcfg.optimizer.lower() == "prodigyplus":  # (a row's validate() has the race switch off: it is said here)
+            raise ValueError(f"race configuration '{name}': optimizer prodigyplus cannot be raced (a race parks and "
+                             "swaps each configuration's weights, which would leave its Schedule-Free average behind): "
+                             "race the others, then train the winner's settings with prodigyplus")
     drop_lowest = getattr(cfg, "race_drop_lowest", True) and not follow
     if not drop_lowest and cfg.steps % cfg.probe_every:
         raise ValueError(f"without dropping the lowest every configuration trains to the last step and is probed "

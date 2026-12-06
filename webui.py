@@ -32,7 +32,7 @@ from fastapi import Request
 from nicegui import app, background_tasks, run, ui
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, WAN_EXPERTS,
@@ -869,6 +869,9 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
         for n in ("transformer_file", "text_encoder_file", "vae_file"):
             if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
                 return f"{n} not found: {getattr(cfg, n)!r}"
+    lost = cfg.missing_turbo_lora_files()  # before the model loads: attaching it would fail after the whole load
+    if lost:
+        return f"Not started: {'; '.join(lost)} not found. Pick the file again, or set Turbo LoRA to auto or none."
     if recovery_note is None:  # out-of-memory recovery carries the same run on in its own folder
         taken = job_name_refusal(cfg, _waiting_job_names())
         if taken:
@@ -3221,7 +3224,8 @@ class Form:
             lr_cycles=num("lr_cycles", int), adam_beta1=num("adam_beta1", float), adam_beta2=num("adam_beta2", float),
             adam_eps=num("adam_eps", float),
             max_grad_norm=float(v("max_grad_norm")), timestep_sampling=v("timestep_sampling"),
-            weight_decay=num("weight_decay", float), sample_skip_layer=num("sample_skip_layer", int),
+            weight_decay=num("weight_decay", float), prodigyplus_args=s("prodigyplus_args"),
+            sample_skip_layer=num("sample_skip_layer", int),
             automagic_min_lr=float(v("automagic_min_lr")), automagic_max_lr=float(v("automagic_max_lr")),
             automagic_lr_reset=bool(v("automagic_lr_reset")),
             automagic_lr_reset_to=num("automagic_lr_reset_to", float),
@@ -4685,6 +4689,17 @@ def sync_alpha_scale(cfg, boxes, why) -> None:
     why.visible = bool(reason)
 
 
+PRODIGYPLUS_LOCKS = {"learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}  # what prodigyplus needs in these boxes
+PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy-plus-schedule-free; never run on a "
+                    "real model here) finds its own learning rate, so the Learning rate box is a multiplier locked to "
+                    "1.0, and it averages its weights instead of following a schedule: saves, samples and probes use "
+                    "that average, so the weight average (EMA) and the gradient clip are off and locked, and the "
+                    "schedule and warm-up do nothing. It cannot be raced, trained on a split model or used for a "
+                    "full fine-tune, and takes neither LoRA+, per-image learning rate, likeness lr control, weight "
+                    "noise nor the reward stage. It keeps a full-precision copy of every weight (about 4.4 bytes a "
+                    "weight of optimizer state).")
+
+
 def schedule_reason(cfg) -> str:
     """Why the learning-rate schedule, warm-up and final share do nothing for this config (the Train tab greys them
     with it), "" when they act. Automagic and Keel set their own rate: build_scheduler holds the factor at 1. Hull is
@@ -4693,6 +4708,8 @@ def schedule_reason(cfg) -> str:
     name = effective_optimizer(cfg)[0]
     if name in AUTOMAGIC:
         return "Automagic and Keel set their own learning rate, so the schedule and warm-up do nothing."
+    if name in SCHEDULE_FREE:
+        return "prodigyplus finds its own learning rate and averages its weights, so the schedule and warm-up do nothing."
     return ""
 
 
@@ -9869,7 +9886,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                            "state than AdamW")
     else:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory")
-        if cfg.optimizer not in AUTOMAGIC:  # it sets its own rate per layer type
+        if cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE:  # it sets its own rate per layer type
             r["learning_rate"] = (1e-4, "the usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy")
             if qwen and cfg.network_type == "lora":
                 # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
@@ -10516,7 +10533,7 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         if low:
             out.append((f"{row_name}: " if row_name else "") + ELEMENT_BOOST_TOO_SMALL.format(mp=low))
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
-    if kind and cfg.optimizer not in AUTOMAGIC and cfg.learning_rate > 0:
+    if kind and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
         if cfg.finetune and cfg.arch_name() == "zimage" and abs(cfg.learning_rate - ZIMAGE_FINETUNE_LR) < 1e-12:
             pass  # the wizard's own Z-Image fine-tune rate (Fizgig's), not a mistake
@@ -10590,6 +10607,9 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                            ("text_encoder_file", "Text encoder"), ("vae_file", "VAE")):
             if getattr(cfg, key) and not Path(getattr(cfg, key)).is_file():
                 out.append(("error", f"{label} file not found: {getattr(cfg, key)}"))
+    for lost in cfg.missing_turbo_lora_files():  # (a Send to vast.ai uploads these from this PC too)
+        out.append(("error", f"Turbo LoRA file not found ({lost}). Pick the file again, or set Turbo LoRA to auto or "
+                             "none."))
     if "edit-turbo" in cfg.model_path.lower():
         out.append(("warning", "FIBO-2.0-edit-turbo is a distilled model. Train on FIBO-2.0-dev: its LoRAs load "
                                "onto Edit Turbo."))
@@ -21178,7 +21198,9 @@ def build_page(local: bool = True):
                                 .classes("w-40") \
                                 .tooltip("adamw and adamw8bit (8-bit state, less memory) are the standard; adafactor is "
                                          "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic4 and the keel family tune "
-                                         "their own learning rate; hull moves each layer by a share of its own weight.")
+                                         "their own learning rate; hull moves each layer by a share of its own weight; "
+                                         "prodigyplus (Prodigy + Schedule-Free, untested here) finds its own rate and "
+                                         "averages its weights instead of following a schedule.")
                             # a family rule can hang on the optimizer (SDXL's Keel face gain): check them again
                             w["optimizer"].on_value_change(
                                 lambda _: None if getattr(f, "family_released", False) else f.apply_family_support())
@@ -21311,6 +21333,16 @@ def build_page(local: bool = True):
                                                             step=0.1).classes("w-32") \
                                 .bind_visibility_from(w["hull_regions"], "value", lambda x: x == "parts") \
                                 .tooltip("How much harder body cells push the update. 1 changes nothing.")
+                        with ui.column().classes("w-full gap-2").bind_visibility_from(
+                                w["optimizer"], "value", lambda x: x in SCHEDULE_FREE):
+                            hint(PRODIGYPLUS_NOTE)
+                            w["prodigyplus_args"] = ui.input("Optimizer options (prodigyplus)",
+                                                             value=d.prodigyplus_args).classes("w-[40rem]") \
+                                .tooltip("key=value words, values as in Python (True, 1e-5, None, 0.9,0.99). The default "
+                                         "is Fizgig's recipe without bias correction: add use_bias_correction=True for "
+                                         "its warm-up, which on a run of a few hundred steps kept the rate at its start "
+                                         "in Fizgig's test. The Weight decay field sets weight_decay; the learning rate "
+                                         "(1.0) is locked.")
                         with ui.column().classes("w-full gap-2").bind_visibility_from(
                                 w["optimizer"], "value", lambda x: x in AUTOMAGIC):
                             hint("Automagic tunes its own learning rate: the learning rate above is its start, and the "
@@ -21709,6 +21741,27 @@ def build_page(local: bool = True):
                                              "(LoKr, high rank) or blocks are swapped, which saves up to about 1 GB on "
                                              "the card with the same numbers; On: always in system memory; Off: always "
                                              "on the card.")
+                        prodigyplus_held: dict = {}  # what the form held before prodigyplus locked its three boxes
+
+                        def sync_prodigyplus(_=None):
+                            """prodigyplus: Learning rate 1.0, Weight average 0 and Max grad norm 0, each locked while it
+                            is the optimizer (config.validate_prodigyplus refuses any other value); leaving it puts the
+                            earlier values back, unless the box has been given another value since."""
+                            on = (w["optimizer"].value or "") in SCHEDULE_FREE
+                            if on and not prodigyplus_held:
+                                for key, locked in PRODIGYPLUS_LOCKS.items():
+                                    prodigyplus_held[key] = w[key].value
+                                    w[key].value = locked
+                                    w[key].disable()  # (the note under Optimizer says why)
+                            elif not on and prodigyplus_held:
+                                for key, locked in PRODIGYPLUS_LOCKS.items():
+                                    w[key].enable()
+                                    if w[key].value == locked and prodigyplus_held.get(key) is not None:
+                                        w[key].value = prodigyplus_held[key]
+                                prodigyplus_held.clear()
+
+                        w["optimizer"].on_value_change(sync_prodigyplus)
+                        sync_prodigyplus()
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
                         hint("End a line with --seed 77 to render that prompt on seed 77 every time")
