@@ -154,6 +154,8 @@ def _refusal_of_key(key: str) -> str | None:
         return "a DoRA file (DoRA rescales the merged weight's columns, so no LoRA can hold its change)"
     if ".lokr_" in key:
         return "a LoKr file"
+    if key.startswith(("rz_oft.", "rz_lora.")):  # (lora.OFT_PREFIX / LORA_PREFIX: before the ".oft_" test below)
+        return "an OFT + LoRA file"
     if ".boft_" in key:
         return "a BOFT file"
     if ".oft_" in key:
@@ -203,8 +205,9 @@ def _scan(path) -> dict:
         if why:
             raise IntruderError(f"{name}: {why} ({key})")
     network = str(meta.get("rulztrainer_network") or "")
-    if network in ("lokr", "oft"):
-        raise IntruderError(f"{name}: a {'LoKr' if network == 'lokr' else 'OFT'} file (its metadata says so)")
+    if network in ("lokr", "oft", "oftlora"):
+        raise IntruderError(f"{name}: a {'LoKr' if network == 'lokr' else 'OFT + LoRA' if network == 'oftlora' else 'OFT'} "
+                            "file (its metadata says so)")
     if meta.get("rulztrainer_dora") or '"dora_wd": true' in str(meta.get("ss_network_args", "")).lower():
         raise IntruderError(f"{name}: a DoRA file (DoRA rescales the merged weight's columns, so no LoRA can hold "
                             "its change)")
