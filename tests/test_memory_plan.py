@@ -28,13 +28,17 @@ def test_a_bigger_adapter_adds_more_than_a_small_one():
     low = runplan.adapter_extra_gb(krea(lora_rank=8))
     high = runplan.adapter_extra_gb(krea(lora_rank=64))
     lokr = runplan.adapter_extra_gb(krea(network_type="lokr", lokr_factor=8))
-    assert low == 0.0 and high > 2.0 and lokr > 2.0
+    # (LoKr factor 8: 1.98 GB, its 0.8 GB average kept in system memory by ema_on_cpu auto)
+    assert low == 0.0 and high > 2.0 and lokr > 1.9
     # Fizgig's count for LoKr factor 8 on Krea 2: about 200M parameters
     n = runplan.adapter_params(runplan.target_shapes("krea2", tuple(krea().resolved_lora_targets())), "lokr", factor=8)
     assert 150e6 < n < 250e6
     # a lighter optimizer or no weight average holds less
     assert runplan.adapter_extra_gb(krea(lora_rank=64, optimizer="adamw8bit")) < high
-    assert runplan.adapter_extra_gb(krea(lora_rank=64, lora_ema=0.0)) < high
+    # (with the average on the card: auto keeps rank 64's 0.9 GB one in system memory, where it costs the card nothing)
+    assert runplan.adapter_extra_gb(krea(lora_rank=64, lora_ema=0.0)) < runplan.adapter_extra_gb(
+        krea(lora_rank=64, ema_on_cpu="off"))
+    assert runplan.adapter_extra_gb(krea(lora_rank=64, lora_ema=0.0)) == pytest.approx(high)
     # a fine-tune has no adapter
     assert runplan.adapter_extra_gb(krea(finetune=True)) == 0.0
 
@@ -115,13 +119,20 @@ def test_a_race_counts_its_largest_configuration():
     """One configuration is on the GPU at a time, and a row may change the adapter: the plan is for the largest."""
     rows = [{"name": "small", "lora_rank": 16}, {"name": "big", "network_type": "lokr", "lokr_factor": 8}]
     race = krea(race=True, race_configs=rows)
-    lokr = runplan.adapter_extra_gb(krea(network_type="lokr", lokr_factor=8))
+    # a race keeps its averages on the card (trainer._make_ema allow_cpu=False), so it counts like ema_on_cpu off
+    lokr = runplan.adapter_extra_gb(krea(network_type="lokr", lokr_factor=8, ema_on_cpu="off"))
     assert runplan.adapter_extra_gb(race) == pytest.approx(lokr) and lokr > 2.0
+    # alone, auto keeps the LoKr factor 8 average (about 0.8 GB) in system memory, off the card's count
+    alone = runplan.adapter_extra_gb(krea(network_type="lokr", lokr_factor=8))
+    assert alone == pytest.approx(lokr - 0.8, abs=0.1)
+    assert runplan.adapter_extra_gb(krea(race=True, race_configs=rows, ema_on_cpu="on")) == pytest.approx(lokr)
     assert runplan.adapter_extra_gb(krea(race_configs=rows)) == 0.0  # the rows are there, the race is off
     # a row's own value beats one of the wizard's picks; the others get the pick
     rows = [{"name": "avg", "lora_ema": 0.98, "lora_rank": 64}, {"name": "plain", "lora_rank": 64}]
     race = krea(race=True, race_configs=rows)
-    assert runplan.adapter_gb(race, {"lora_ema": 0.0}) == pytest.approx(runplan.adapter_gb(krea(lora_rank=64)))
+    # (a race row keeps its average on the card, so it counts like a lone run with ema_on_cpu off)
+    assert runplan.adapter_gb(race, {"lora_ema": 0.0}) == pytest.approx(
+        runplan.adapter_gb(krea(lora_rank=64, ema_on_cpu="off")))
     # rows the race itself would refuse do not break the plan
     assert runplan.adapter_extra_gb(krea(race=True, race_configs=[{"name": "x", "no_such_setting": 1}])) >= 0.0
 
