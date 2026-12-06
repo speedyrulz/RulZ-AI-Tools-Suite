@@ -3610,8 +3610,10 @@ while EVA only sets A). The PCA is ported from PEFT's EVA (Apache-2.0).
   row (`seed`) still gets the same EVA directions: only a plain row's A is random per seed. Non-EVA rows are
   bit-identical to a run without EVA.
 - **Files with per-layer ranks.** Saving, the LoRA tester and check run, soups, post-hoc EMA, the sampling model,
-  probes and data-parallel replicas all handle them; ComfyUI reads them as written (checked on a mixed-rank file
-  against the trainer's own deltas, to 1e-5).
+  probes and data-parallel replicas all handle them; ComfyUI reads them as written (checked on a mixed-rank file in
+  the comfy, peft, folded, comfy_ab and kohya formats: exactly the trainer's own weight change). Post-hoc EMA without
+  a rank saves every layer at the largest rank among the inputs (a bigger file, nothing lost); give it a rank for a
+  smaller one.
 - **Not yet tested on real weights.** The evidence for EVA is from language models (the paper's main results are
   language generation and understanding, plus image classification); nobody has published it on a diffusion
   transformer, and this has been run only on tiny models in the tests. Treat it as an experiment: race it

@@ -18,7 +18,13 @@ convergence test of PEFT's SVDHook, and PEFT's rank distribution. Where this dif
   - layers that read one and the same tensor (q, k, v) share one PCA and one rank, found in the first forward by
     identity (or equal content) while the tensors are alive, not by hashing the inputs in a separate forward;
   - a layer's input rows are capped (EVA_MAX_ROWS, a seeded random subset), because a video batch has far more tokens
-    than a language-model batch.
+    than a language-model batch;
+  - smaller numeric choices: the exact SVD once 2 x the components reach the matrix's smaller side (svd_lowrank's q
+    cannot pass it), the incremental mean-correction row in fp32 (PEFT's can promote to fp64), and whitening divides
+    by the square root of max(singular value, 1e-12) (PEFT by the unclamped value);
+  - at rho 1 a group keeps the most components any of its layers wants; above 1 the rank of a group costs one per
+    layer in it, so groups of different sizes may leave a rank or two of the budget unspent (PEFT counts each shared
+    input once).
 Nothing here touches the random streams, the batches or any state of the training that follows: the trainer builds the
 pass's batches from its own generators (Trainer._eva_batches).
 """
@@ -93,11 +99,13 @@ class IncrementalPCA:
 
     @torch.no_grad()
     def partial_fit(self, data: torch.Tensor, copy: bool = True) -> "IncrementalPCA":
-        """Fit one batch [rows, features]. copy=False: `data` is fp32 and the caller's to be overwritten."""
+        """Fit one batch [rows, features]. copy=False: `data` is fp32 and the caller's to be overwritten. The batch is
+        centred in place below, so with copy an fp32 batch is cloned first (detach() and .to() hand back the caller's
+        storage, and a hook's batch is the layer's live input)."""
         x = data.detach()
-        x = x.to(torch.float32)
-        if copy and x is data:
+        if copy and x.dtype == torch.float32:
             x = x.clone()
+        x = x.to(torch.float32)
         n, f = x.shape
         k = self.n_components
         first = self.components_ is None

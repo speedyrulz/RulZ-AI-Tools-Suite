@@ -121,6 +121,28 @@ def test_pca_is_repeatable_and_leaves_the_random_stream_alone():
     assert torch.equal(a, b)
 
 
+def test_pca_leaves_an_fp32_batch_and_the_layer_inputs_alone():
+    x = _data(200, 30, [9, 5, 3], 3)
+    keep = x.clone()
+    pca = eva.IncrementalPCA(4)
+    pca.partial_fit(x)
+    pca.partial_fit(x)  # (the later batches' path centres in place too)
+    assert torch.equal(x, keep)
+    model = Toy(rank=3, idle=0)  # fp32 layers: the hook's batch is the layer's live fp32 input
+    same = []
+
+    def run(i):
+        xi = _data(256, 16, (8.0, 4.0, 2.0), i)
+        before = xi.clone()
+        with torch.no_grad():
+            model(xi)
+        same.append(torch.equal(xi, before))
+        return True
+
+    eva.collect(model.wrappers(), run, rho=1.0, max_batches=3)
+    assert same and all(same)
+
+
 # ---------------------------------------------------------------- 2. the rank distribution
 
 
