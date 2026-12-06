@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeHome, categoryOrder, cleanOrder, homeCounts, homeOrder, matchesQuery, moveInOrder, neighbors } from '@shared/arrange'
+import { arrangeHome, categoryOrder, cleanOrder, homeCounts, homeOrder, moveInOrder, neighbors } from '@shared/arrange'
 import { CATALOG, CATEGORIES } from '@shared/catalog'
+import { rankBySearch, searchScore } from '@shared/search'
 import type { AppView, InstalledInfo } from '@shared/types'
 
 const INSTALLED: InstalledInfo = {
@@ -103,18 +104,29 @@ describe('arrangeHome', () => {
     expect(arrangeHome(views(), 'updates', '')).toEqual([])
   })
 
-  it('a search lists its matches in one block, apps whose name matches first', () => {
-    const [section, ...more] = arrangeHome(views(['llm-suite']), 'all', 'image')
+  it('a search lists its matches in one block, best match first', () => {
+    const all = views(['llm-suite'])
+    const [section, ...more] = arrangeHome(all, 'all', 'image')
     expect(more).toEqual([])
+    expect(section.id).toBe('results')
     expect(section.title).toBeNull()
-    const inName = section.views.map((v) => v.app.name.toLowerCase().includes('image'))
+    // The order is the search module's ranking, whatever is installed.
+    expect(ids(section.views)).toEqual(ids(rankBySearch(all, 'image', (v) => v.app)))
+    const scores = section.views.map((v) => searchScore(v.app, 'image')!)
+    expect(scores).toEqual([...scores].sort((a, b) => a - b))
     // Both kinds are there (Rulz Training Captioner only has "image" in its text), and every name match comes first.
+    const inName = section.views.map((v) => v.app.name.toLowerCase().includes('image'))
     expect(inName).toContain(true)
     expect(inName).toContain(false)
     expect(inName.lastIndexOf(true)).toBeLessThan(inName.indexOf(false))
     expect(ids(section.views)).toContain('image-grid')
     expect(ids(section.views)).toContain('training-captioner')
     expect(arrangeHome(views(), 'all', 'no such app anywhere')).toEqual([])
+  })
+
+  it('a search ignores the saved order and the sections, and a blank search is no search', () => {
+    expect(ids(arrangeHome(views(), 'all', 'lora').flatMap((s) => s.views)).slice(0, 3)).toEqual(['rulz-trainer', 'music-trainer', 'llm-trainer'])
+    expect(arrangeHome(views(), 'all', '   ').length).toBeGreaterThan(1)
   })
 
   it('a search and a filter both apply', () => {
@@ -168,26 +180,6 @@ describe('neighbors', () => {
     expect(neighbors(['a'], 'a')).toBeNull()
     expect(neighbors([], 'a')).toBeNull()
     expect(neighbors(['a', 'b'], 'z')).toBeNull()
-  })
-})
-
-describe('matchesQuery', () => {
-  const trainer = CATALOG.find((a) => a.id === 'rulz-trainer')!
-
-  it('needs every word, in any order and any case, anywhere in the app text', () => {
-    expect(matchesQuery(trainer, '')).toBe(true)
-    expect(matchesQuery(trainer, '   ')).toBe(true)
-    expect(matchesQuery(trainer, 'LORA')).toBe(true)
-    expect(matchesQuery(trainer, 'wizard lora')).toBe(true)
-    expect(matchesQuery(trainer, 'lora spreadsheet')).toBe(false)
-    // The category and the highlights count too.
-    expect(matchesQuery(trainer, 'ai training')).toBe(true)
-    expect(matchesQuery(trainer, 'fleet')).toBe(true)
-    // Tabs and runs of spaces separate words like one space does.
-    expect(matchesQuery(trainer, '  wizard \t  lora  ')).toBe(true)
-    // A word that is only in the tagline.
-    expect(trainer.description).not.toContain('guided')
-    expect(matchesQuery(trainer, 'guided')).toBe(true)
   })
 })
 

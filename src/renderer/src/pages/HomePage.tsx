@@ -1,6 +1,6 @@
 import { GripVertical, LayoutGrid, List, SearchX, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { arrangeHome, homeCounts, moveInOrder, type HomeFilter } from '@shared/arrange'
+import { homeCounts, moveInOrder, type HomeFilter, type HomeSection } from '@shared/arrange'
 import type { AppView } from '@shared/types'
 import { AppCard, AppRow } from '../components/AppCard'
 import { PhoneAppButton } from '../components/PhoneAppQr'
@@ -10,16 +10,24 @@ import { act, useApps } from '../stores/apps'
 
 export function HomePage({
   apps,
+  sections,
   query,
   onQuery,
   onOpen,
-  onInstall
+  onInstall,
+  highlightId,
+  enterHint
 }: {
   apps: AppView[]
+  /** What to show, arranged once by the app (the search box's keys walk through the same list). */
+  sections: HomeSection[]
   query: string
   onQuery: (q: string) => void
   onOpen: (id: string) => void
   onInstall: (id: string) => void
+  /** The search result Enter would act on, and what it would do. */
+  highlightId: string | null
+  enterHint: 'launch' | 'open' | null
 }) {
   const theme = useApps((s) => s.theme)
   const filter = useApps((s) => s.homeFilter)
@@ -30,7 +38,6 @@ export function HomePage({
 
   const counts = useMemo(() => homeCounts(apps), [apps])
   const installedOrder = useApps((s) => s.settings?.installedOrder)
-  const sections = useMemo(() => arrangeHome(apps, filter, query, installedOrder), [apps, filter, query, installedOrder])
   const shown = sections.reduce((n, s) => n + s.views.length, 0)
   const searching = !!query.trim()
   const Item = view === 'list' ? AppRow : AppCard
@@ -157,6 +164,7 @@ export function HomePage({
                       showCategory={!s.id.startsWith('cat:')}
                       onOpen={() => onOpen(id)}
                       onInstall={() => onInstall(id)}
+                      enterHint={id === highlightId ? (enterHint ?? undefined) : undefined}
                     />
                   )
                   // Only the installed tiles, and not in search results, can be moved.

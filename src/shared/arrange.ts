@@ -1,5 +1,6 @@
 import { CATEGORIES } from './catalog'
-import type { AppView, CatalogApp } from './types'
+import { rankBySearch, searchWords } from './search'
+import type { AppView } from './types'
 
 // How the home page lays the apps out: which ones a filter and a search leave, and the sections they go in.
 
@@ -40,18 +41,6 @@ export function homeCounts(apps: AppView[]): HomeCounts {
     updates: apps.filter(hasUpdate).length,
     categories: categoryOrder(apps).map((name) => ({ name, count: apps.filter((v) => v.app.category === name).length }))
   }
-}
-
-function searchWords(query: string): string[] {
-  return query.toLowerCase().split(/\s+/).filter(Boolean)
-}
-
-/** Every word of the search must appear somewhere in the app's name, tagline, description, category or highlights. */
-export function matchesQuery(app: CatalogApp, query: string): boolean {
-  const words = searchWords(query)
-  if (!words.length) return true
-  const text = [app.name, app.tagline, app.description, app.category, ...app.highlights].join(' ').toLowerCase()
-  return words.every((w) => text.includes(w))
 }
 
 function matchesFilter(view: AppView, filter: HomeFilter): boolean {
@@ -101,25 +90,18 @@ export function moveInOrder(order: string[] | undefined, shownIds: string[], id:
   return result
 }
 
-/** Keeps the order, with the apps that pass the test moved to the front. */
-function first(views: AppView[], test: (v: AppView) => boolean): AppView[] {
-  return [...views.filter(test), ...views.filter((v) => !test(v))]
-}
-
 /**
  * The sections of the home page. With no filter and no search: the installed apps, then the others by category.
  * The installed apps follow the user's saved order. A category filter lists that whole category, installed apps
- * first. A search lists its matches in one block, the apps whose name matches first.
+ * first. A search lists its matches in one block, the best match first (see search.ts).
  */
 export function arrangeHome(apps: AppView[], filter: HomeFilter, query: string, installedOrder?: string[]): HomeSection[] {
-  const words = searchWords(query)
-  const shown = apps.filter((v) => matchesFilter(v, filter) && matchesQuery(v.app, query))
-  if (!shown.length) return []
-
-  if (words.length) {
-    const inName = (v: AppView): boolean => words.every((w) => v.app.name.toLowerCase().includes(w))
-    return [{ id: 'results', title: null, views: first(shown, inName) }]
+  const shown = apps.filter((v) => matchesFilter(v, filter))
+  if (searchWords(query).length) {
+    const views = rankBySearch(shown, query, (v) => v.app)
+    return views.length ? [{ id: 'results', title: null, views }] : []
   }
+  if (!shown.length) return []
 
   if (filter.startsWith('cat:')) {
     const name = filter.slice(4)

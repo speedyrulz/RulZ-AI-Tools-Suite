@@ -135,3 +135,36 @@ describe('installedOrder', () => {
     expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).installedOrder).toBeUndefined()
   })
 })
+
+describe('windowState', () => {
+  const good = { x: 10, y: 20, width: 1200, height: 800, maximized: true }
+
+  it('loads without nonsense and keeps the other settings', async () => {
+    for (const bad of ['big', { x: 'a', y: 0, width: 1200, height: 800, maximized: false }, null, [1, 2]]) {
+      await writeFile(join(dir, 'settings.json'), JSON.stringify({ windowState: bad, closeOnLaunch: true }))
+      const store = new Store(dir)
+      await store.init()
+      expect(store.getSettings().windowState, JSON.stringify(bad)).toBeUndefined()
+      expect('windowState' in store.getSettings()).toBe(false)
+      expect(store.getSettings().closeOnLaunch).toBe(true)
+    }
+  })
+
+  it('survives a load when valid', async () => {
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ windowState: good }))
+    const store = new Store(dir)
+    await store.init()
+    expect(store.getSettings().windowState).toEqual(good)
+  })
+
+  it('updateSettings drops an invalid value and writes the clean form of a valid one', async () => {
+    const store = new Store(dir)
+    await store.init()
+    await store.updateSettings({ windowState: { x: 'a' } as never })
+    expect('windowState' in store.getSettings()).toBe(false)
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).windowState).toBeUndefined()
+    await store.updateSettings({ windowState: { x: 10.4, y: 20, width: 5, height: 800.6, maximized: 1, extra: 1 } as never })
+    const onDisk = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+    expect(onDisk.windowState).toEqual({ x: 10, y: 20, width: 1000, height: 801, maximized: false })
+  })
+})

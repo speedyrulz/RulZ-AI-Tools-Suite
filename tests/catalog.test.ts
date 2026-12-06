@@ -27,6 +27,17 @@ describe('catalog', () => {
     expect(app.launch.target).not.toMatch(/^[\\/]|^[a-z]:/i)
   })
 
+  it.each(CATALOG.map((a) => [a.id, a] as const))('%s has clean search keywords', (_id, app) => {
+    if (app.keywords === undefined) return
+    expect(app.keywords.length).toBeGreaterThan(0)
+    for (const k of app.keywords) {
+      expect(k).toBeTruthy()
+      expect(k).toBe(k.trim())
+      expect(k).toBe(k.toLowerCase())
+    }
+    expect(new Set(app.keywords).size).toBe(app.keywords.length)
+  })
+
   it('lists screenshots as images only', () => {
     for (const app of CATALOG) {
       const dir = join(CATALOG_DIR, app.id, 'screenshots')
