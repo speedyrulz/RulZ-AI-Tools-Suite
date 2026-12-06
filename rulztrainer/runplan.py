@@ -240,6 +240,8 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "oft":
             size, _ = factorization(out_f, block)
             total += out_f * size
+        elif kind == "delora":  # A [r, in], B [out, r] and lambda
+            total += int(rank) * (in_f + out_f) + 1
         else:
             total += int(rank) * (in_f + out_f)
         if dora and kind in ("lora", "lokr"):
@@ -378,6 +380,11 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
     if state.is_file():
         state = state.parent
     if is_state(state):
+        if (getattr(cfg, "network_type", "") == "delora"
+                and not (state / "adapter_native.safetensors").is_file()):  # (a DeLoRA run's own tensors)
+            raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: a DeLoRA run resumes from the "
+                             "state folder's native file (copy the whole folder), not from lora.safetensors, which "
+                             "holds only the converted change.")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:

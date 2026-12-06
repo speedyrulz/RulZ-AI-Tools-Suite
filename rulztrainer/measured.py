@@ -168,8 +168,9 @@ def adapter_words(row: dict) -> str:
         return "fine-tune"
     kind = row.get("network_type", "lora")
     name = (f"LoKr f{row.get('lokr_factor')}" if kind == "lokr" else f"OFT b{row.get('oft_block_size')}"
-            if kind == "oft" else f"LoRA r{row.get('lora_rank')}")
-    return name + (" DoRA" if row.get("dora") and kind != "oft" else "") + (" (race)" if row.get("race") else "")
+            if kind == "oft" else f"DeLoRA r{row.get('lora_rank')}" if kind == "delora"
+            else f"LoRA r{row.get('lora_rank')}")
+    return name + (" DoRA" if row.get("dora") and kind in ("lora", "lokr") else "") + (" (race)" if row.get("race") else "")
 
 
 # ---------------------------------------------------------------- the start-of-run measurement (checkpointing)
