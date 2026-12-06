@@ -387,6 +387,18 @@ def base_adapter_gb(family: str) -> float:
             * bytes_per_param(BASE_OPTIMIZER, BASE_EMA) / 1e9)
 
 
+def thinning_extra_gb(cfg, platform: str | None = None) -> float:
+    """GB the memory plan counts on top for background_kept (thinning.py) on Windows: a token count that changes every
+    step leaves spare memory in the allocator (Fizgig's quant.thinning_extra_gb, measured up to 1 GB on Krea 2). 0
+    with all, or on another platform. platform: sys.platform when None (the plan is for this PC's GPUs)."""
+    import sys
+
+    value = cfg.get("background_kept", "all") if isinstance(cfg, dict) else getattr(cfg, "background_kept", "all")
+    if str(value or "all") == "all":
+        return 0.0
+    return 1.0 if (platform or sys.platform) == "win32" else 0.0
+
+
 def adapter_extra_gb(cfg, overrides: dict | None = None) -> float:
     """GB this run's adapter holds beyond what the default run's does (never below 0); 0 when it cannot be counted."""
     try:

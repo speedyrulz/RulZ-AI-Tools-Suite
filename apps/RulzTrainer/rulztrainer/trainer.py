@@ -35,6 +35,7 @@ from . import profiling
 from . import psoft as psoft_mod
 from . import race as race_mod
 from . import sampleprompts as SP
+from . import thinning
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
 from . import weightnoise
 from .trainclock import Clock
@@ -1526,6 +1527,10 @@ class Trainer(RaceParallelMixin):
                                  "%.2g", counts, rcfg.face_loss_weight, rcfg.body_loss_weight,
                                  rcfg.background_loss_weight)
             self.status.update(regions=counts)
+            if thinning.share(getattr(cfg, "background_kept", "all")) is not None:
+                backend = ("SAM 3" if sam_gpu or (holder and person_fn == getattr(holder[0], "person_mask", None))
+                           else "MediaPipe's landmark hull" if person_fn is not None else "none")
+                self._log_background_kept(items, backend)
             for obj in holder:
                 unload_model(obj.model if hasattr(obj, "model") else obj)
             free_cuda()
@@ -1886,11 +1891,14 @@ class Trainer(RaceParallelMixin):
             self._close_probe_worker()
             self._close_remote()
 
-    def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None):
+    def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None, keep=None):
         """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the
-        model then returns (video, audio) predictions; without it, the video prediction alone."""
+        model then returns (video, audio) predictions; without it, the video prediction alone. keep: background_kept's
+        image-token indices (Krea 2 only, thinning.py): the prediction is then [1, C, 1, K], the kept tokens'."""
         if self.cfg.has_edit_data() and edit_batch and refs is None:
             raise RuntimeError("edit batch is missing reference latents")
+        if keep is not None:
+            return model(noisy, t, embeds, mask, token_keep=keep, **self.arch.model_kwargs(refs))
         if getattr(self.arch, "i2v", False):  # Wan 2.2 I2V-A14B: `refs` holds the batch's first-frame condition
             if refs is None:
                 raise RuntimeError("an image-to-video batch is missing its first-frame condition")
@@ -2390,6 +2398,8 @@ class Trainer(RaceParallelMixin):
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
         self.recent_step_times = step_times  # (sweep_split sizes a sweep from them)
         self.slowwatch = SlowWatch()  # steps getting slower than at their fastest (slowwatch.py)
+        thin_frac = thinning.share(getattr(cfg, "background_kept", "all"))  # background_kept (Krea 2): None = all
+        self.thin_stats = thinning.Stats(cfg.background_kept) if thin_frac is not None else None
         self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
@@ -2442,8 +2452,10 @@ class Trainer(RaceParallelMixin):
                 audio_in = ((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16)
                 audio_target = a_noise - a_lat
             audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
+            # background_kept (thinning.py): the image tokens this step runs, drawn with the batch in the main loop
+            keep = getattr(regions, "keep", None) if regions is not None else None
             out = self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
-                                edit_batch=any(it.ref is not None for it in batch), audio=audio_in)
+                                edit_batch=any(it.ref is not None for it in batch), audio=audio_in, keep=keep)
             pred_audio = None
             if isinstance(out, tuple):
                 out, pred_audio = out
@@ -2455,7 +2467,11 @@ class Trainer(RaceParallelMixin):
                 aux = self._alignment_losses(cfg, taps, batch, regions, use_attn, use_align)
             elif use_face or use_hull:
                 taps.stop()
-            sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
+            if keep is not None:  # the loss over the kept cells only ([B, C, 1, K], like the prediction)
+                sq = elementwise_loss(cfg.loss_type, pred, thinning.take(target, keep), thinning.take(latents, keep),
+                                      thinning.take(noise, keep), sigma)
+            else:
+                sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
             region_obs = class_w = None
             watch = self.region_watch
             parts = [rm.parts for rm in regions.meta] if regions is not None else None
@@ -2469,6 +2485,8 @@ class Trainer(RaceParallelMixin):
                         parts, [regionwatch.merge_gains(fixed, g) for g in steered or [None] * len(batch)], sq)
             if regions is not None and cfg.region_weights:  # region-weighted loss: face > person > background (mean 1)
                 wmap = regions.weight.to(rdev)
+                if keep is not None:  # the kept cells' weights, back to mean 1 over them (Fizgig's weighted_loss)
+                    wmap = thinning.kept_weight(wmap, keep)
                 if class_w is not None:  # with steering: multiplied, then back to mean 1 per sample
                     wmap = wmap * class_w
                     wmap = wmap / wmap.mean(dim=(1, 2, 3), keepdim=True).clamp_min(1e-6)
@@ -2490,15 +2508,17 @@ class Trainer(RaceParallelMixin):
                 try:
                     with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
                         return self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
-                                             edit_batch=any(it.ref is not None for it in batch)).float()
+                                             edit_batch=any(it.ref is not None for it in batch), keep=keep).float()
                 finally:  # an out-of-memory retry must not train with the LoRA switched off
                     lora_mod.set_multiplier(rinj, 1.0)
 
-            if (regions is not None and cfg.region_weights and cfg.region_prior_weight > 0
-                    and bool(regions.prior.any())):
+            prior_cells = None
+            if regions is not None and cfg.region_weights and cfg.region_prior_weight > 0:
+                prior_cells = regions.prior if keep is None else thinning.take(regions.prior, keep)  # (kept cells)
+            if prior_cells is not None and bool(prior_cells.any()):
                 # prior preservation: keep background cells close to what the base model (LoRA off) predicts
                 base_pred = lora_off_pred()
-                pm = regions.prior.to(rdev).float()
+                pm = prior_cells.to(rdev).float()
                 prior = ((pred - base_pred).pow(2) * pm).sum(dim=(1, 2, 3)) / (pm.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
                 per = per + cfg.region_prior_weight * prior
             if watch is not None and watch.prior_weight > 0 and parts is not None and self.ft is None:
@@ -2576,8 +2596,18 @@ class Trainer(RaceParallelMixin):
             for job in entry[1]:
                 t0 = time.perf_counter()
                 res = work(job)  # its .item() waits for the GPU, so this is the batch's own time
-                out.append((res, time.perf_counter() - t0, job[2][0, 0].numel()))  # latent cells (all frames)
+                keep = getattr(job[7], "keep", None) if job[7] is not None else None
+                # latent cells (all frames); background_kept: the cells that ran
+                out.append((res, time.perf_counter() - t0, job[2][0, 0].numel() if keep is None else keep.numel()))
             return out
+
+        def job_elements(job) -> int:
+            """The latent elements a batch trains (SlowWatch divides the step's time by them): on a background_kept
+            batch only its kept cells ran, so a thinned step is not counted as faster per element than it is."""
+            keep = getattr(job[7], "keep", None) if job[7] is not None else None
+            if keep is None:
+                return int(getattr(job[2], "numel", lambda: 0)())
+            return int(job[2].shape[0] * job[2].shape[1] * keep.numel())
 
         def ft_rotate(at_step: int) -> None:
             """A fine-tune's next window: the trained one written back, the next one up, a fresh optimizer."""
@@ -2682,6 +2712,8 @@ class Trainer(RaceParallelMixin):
                                                     expert=(self.pair.active, self.pair.boundary)
                                                     if self.pair is not None else None)
                     noise = torch.randn(latents.shape, generator=gen)
+                    if thin_frac is not None and regions is not None:  # background_kept: its own generator, so
+                        self._draw_keep(regions, embeds.shape[1], thin_frac, step + 1, bk)  # `gen` is untouched
                     audio = getattr(loaded, "audio", None)  # a batch with sound: its own noise, drawn after the video's
                     sound = (audio, torch.randn(audio.shape, generator=gen)) if audio is not None else None
                     if not audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch (the noise is still
@@ -2690,7 +2722,7 @@ class Trainer(RaceParallelMixin):
                     job = (self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1, n_total,
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
-            step_elements = sum(int(getattr(j[2], "numel", lambda: 0)()) for jobs in per_rep for j in jobs)  # latents trained
+            step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)  # latents trained (the kept ones)
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -3390,6 +3422,8 @@ class Trainer(RaceParallelMixin):
                 "ss_blocks": cfg.lora_blocks or "all"}
         if self.ema is not None:
             meta["rulztrainer_ema"] = f"{cfg.lora_ema:g}"
+        if thinning.share(getattr(cfg, "background_kept", "all")) is not None:
+            meta["rulztrainer_background_kept"] = str(cfg.background_kept)
         if self.race is not None:
             v = self.race.active
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
@@ -4611,7 +4645,8 @@ class Trainer(RaceParallelMixin):
                              after[d].get("num_ooms", 0) - counters0[d].get("num_ooms", 0)) for d in devices}
                 clear_grads()  # after the except block, so its traceback no longer holds the failed step's tensors
                 free_cuda()
-                return ckpt.verify_outcomes(searching, stats, oom, identity_loss=self.id_loss is not None)
+                return ckpt.verify_outcomes(searching, stats, oom, identity_loss=self.id_loss is not None,
+                                            thinning=thinning.share(getattr(cfg, "background_kept", "all")) is not None)
 
             if self.compiled:
                 measure(0)  # compile first: the peaks below are then the compiled blocks' own, not compilation's
@@ -4631,7 +4666,8 @@ class Trainer(RaceParallelMixin):
                 peak_one = one[d][0]
                 free, total = torch.cuda.mem_get_info(d)
                 budget = min(free + torch.cuda.memory_reserved(d), total) - ckpt.memory_margin(
-                    total, identity_loss=self.id_loss is not None)
+                    total, identity_loss=self.id_loss is not None,
+                    thinning=thinning.share(getattr(cfg, "background_kept", "all")) is not None)
                 predicted[d] = ckpt.choose_kept_blocks(n, peak_one, per_block, budget)
                 per_gpu[d] = (n, peak_one, per_block, budget, total)
             # Above the measured counts the prediction is an extrapolation, and activation_offload makes the slope
@@ -6055,6 +6091,52 @@ class Trainer(RaceParallelMixin):
         if self.cfg.resolution_step_up:
             return f"{side_to_mp(side):g} MP (stage {self.res_stage + 1}/{len(self.sides)})"
         return describe_sides(self.cfg)
+
+    def _log_background_kept(self, items, backend: str) -> None:
+        """background_kept's start-of-run line: how many pictures have a person mask to thin around (read from the
+        region maps' metadata alone), and which backend made the masks built this run."""
+        from . import regions as R
+
+        cfg = self.cfg
+        n_all = n_person = 0
+        for it in items:
+            path = getattr(it, "region_path", None)
+            if path is None or getattr(it, "frames", 1) > 1:
+                continue
+            n_all += 1
+            meta = R._map_meta(path) if path.exists() else None
+            n_person += bool(meta and meta.get("has_person") == "1")
+        if n_person == 0:
+            log.warning("background_kept %s has no person masks to thin around (person masks: %s): every step runs "
+                        "every token", cfg.background_kept, backend)
+            return
+        log.info("Background kept: %s, re-drawn every step (the person and a %d-cell ring always run); %d of %d "
+                 "pictures have a person mask (person masks: %s) and are thinned, the others train whole",
+                 thinning.WORDS.get(cfg.background_kept, cfg.background_kept), thinning.RING, n_person, n_all,
+                 backend)
+
+    def _draw_keep(self, regions, text_len: int, frac: float, step: int, bk: int) -> None:
+        """background_kept: set regions.keep, this batch's kept image tokens (thinning.pick), or None when it trains
+        whole: no person mask in its region map (a face box alone, nothing found, a regularisation picture's uniform
+        map), or nothing would be left out. Drawn on the CPU maps from a generator of its own (thinning.draw_seed), so
+        the run's noise and sigmas are the same as with all, and a resume or a retried step draws the same tokens."""
+        stats = self.thin_stats
+        regions.keep = None
+        if len(regions.meta) != 1 or not regions.meta[0].has_person:
+            if stats is not None:
+                stats.whole += 1
+            return
+        subject = ~regions.prior[0, 0]  # the person's cells and the face box (regions.build_weight_map)
+        gen = torch.Generator().manual_seed(thinning.draw_seed(self.cfg.seed, step, bk))
+        keep = thinning.pick(subject, text_len, frac, gen)
+        regions.keep = keep
+        total = int(subject.numel())
+        kept = total if keep is None else int(keep.numel())
+        weight = 1.0 if keep is None else thinning.kept_weight_share(regions.weight, keep)
+        if stats is not None:
+            stats.add(kept, total, float(subject.float().mean()), weight)
+            if stats.due():
+                log.info("%s", stats.line(kept, total, text_len, weight))
 
     def _slow_check(self, step: int, seconds: float, elements: int, counts: bool) -> None:
         """Feed a finished step to the slowdown watch; on a new level, log it and tell the status. Off for races (their

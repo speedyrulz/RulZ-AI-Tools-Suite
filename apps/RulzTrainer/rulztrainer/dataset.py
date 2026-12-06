@@ -106,6 +106,9 @@ class RegionBatch:
     meta: list  # per-sample RegionMap (face cells, kps, has_person)
     text_paths: list = field(default_factory=list)  # per sample: the cached text it trained on (caption dropout too)
     batch_index: int = -1  # Element boost: batches trained before this one (-1: not set)
+    # background_kept (thinning.py): this step's kept image-token indices, set by the training loop on the batch it
+    # drew (a fresh RegionBatch per load_batch call); None: every token runs
+    keep: torch.Tensor | None = None
 
 
 def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tuple[int, int]:

@@ -1526,6 +1526,9 @@ class TrainConfig:
     face_margin: float = 0.25  # face box dilation as a fraction of its size
     region_feather_cells: int = 1  # 3x3 averaging passes on the cell map (0 = hard edges)
     region_prior_weight: float = 0.0  # background cells regularised toward the base model's prediction (0 = off)
+    background_kept: str = "all"  # all | half | quarter: background tokens sent through the model per step (Krea 2,
+    #                               needs region_weights, batch 1; thinning.py): the person, a 2-cell ring and this
+    #                               share of the rest run; samples and probes always run every token
     # --- identity training: timesteps ---
     content_power: float = 3.0  # timestep_sampling=content/style: sigma = u^p (content) or 1 - u^p (style)
     sigma_min: float = 0.0  # training sigma range (rescaled after timestep_shift; 0..1)
@@ -2018,6 +2021,58 @@ class TrainConfig:
         except (ValueError, TypeError) as e:
             raise ValueError(f"prodigyplus_args: {e}") from e
 
+    def validate_background_kept(self) -> None:
+        """background_kept (thinning.py): raises ValueError naming the setting to change and its value (nothing is
+        checked while it is all). Every refusal is a setting that reads the whole token grid or the full prediction."""
+        value = str(self.background_kept or "all")
+        if value not in ("all", "half", "quarter"):
+            raise ValueError(f"background_kept must be all, half or quarter, got {self.background_kept!r}")
+        self.background_kept = value
+        if value == "all":
+            return
+        fam = self.family()
+        why = f"background_kept {value} "
+        if fam != "krea2":
+            raise ValueError(why + "is available for Krea 2 only so far: set background_kept: all")
+        checks = [
+            (not self.region_weights, "thins around the region maps' person mask and takes the region-weighted loss "
+                                      "over the kept cells: set region_weights: true"),
+            (int(self.batch_size) != 1, "draws one set of tokens per picture: set batch_size: 1 (gradient_accumulation "
+                                        "can stand in for a larger batch)"),
+            (int(self.train_frames) > 1, "is for stills: set train_frames: 1"),
+            (self.loss_type != "mse", "takes the loss over scattered cells, which the band loss cannot split into "
+                                      "frequency bands: set loss_type: mse"),
+            (bool(self.attn_localize), "leaves image tokens out of the attention it reads: set attn_localize: false"),
+            (bool(self.id_align), "leaves image tokens out of the states it reads: set id_align: false"),
+            (bool(self.body_align), "leaves image tokens out of the states it reads: set body_align: false"),
+            (effective_optimizer(self)[0] in KEEL and self.keel_face_gain > 0,
+             "leaves image tokens out of the face-token tap: set keel_face_gain: 0"),
+            (self.wants_parts(), "leaves image tokens out of Hull's region gains: set hull_regions: off"),
+            (self.id_loss_weight > 0, "predicts only the kept cells, and the identity loss decodes the whole picture: "
+                                      "set id_loss_weight: 0"),
+            (bool(self.region_watch), "takes the loss over the kept cells, and the region watch reads every cell's: "
+                                      "set region_watch: false"),
+            (bool(self.region_steer), "takes the loss over the kept cells, and region steering weights every cell: "
+                                      "set region_steer: false"),
+            (bool(str(self.region_class_weights or "").strip()),
+             "takes the loss over the kept cells, and region_class_weights weights every cell: set "
+             "region_class_weights to empty"),
+            (bool(self.element_boost), "takes the loss over the kept cells, and Element boost weights every cell: set "
+                                       "element_boost: false"),
+            (bool(self.isolation), "takes the loss over the kept cells, and Isolation's pair masks and trigger-free "
+                                   "pass weight the whole picture: set isolation: false"),
+            (bool(self.race), "is not a race setting yet (each configuration would share it): set race: false and "
+                              "run Off and the thinned run one after another"),
+            (self.multi_gpu == "data_parallel", "changes the token count every step, and data parallel steps never "
+                                                "compile a new shape: set multi_gpu: off or model_split"),
+            (bool(self.race and self.race_parallel), "changes the token count every step: set race_parallel: false"),
+            (self.has_edit_data(), "would leave the edit pairs' reference tokens unmatched: take the edit pairs out of "
+                                   "the dataset or set background_kept: all"),
+        ]
+        for bad, text in checks:
+            if bad:
+                raise ValueError(why + text)
+
     def validate_element_boost(self) -> None:
         """Element boost: raises ValueError with what to change (nothing is checked while it is off)."""
         from .elementboost import parse_areas
@@ -2226,6 +2281,7 @@ class TrainConfig:
             raise ValueError(f"zimage_variant must be one of {', '.join(ZIMAGE_VARIANTS)}, got {self.zimage_variant!r}")
         for msg in _capabilities.violations(self.family(), self).values():
             raise ValueError(msg)  # every family's table (capabilities.py), the same one the WebUI greys out
+        self.validate_background_kept()
         if self.family() == "zimage":
             self.validate_zimage()
         if self.family() == "anima":
