@@ -1209,6 +1209,9 @@ class TrainConfig:
     #                                 gradient accumulation. Untested on a GPU
     lora_save_dtype: str = "bf16"  # bf16 | fp16 | fp32 for the exported LoRA files
     lora_ema: float = 0.98  # weight average (EMA) decay per image for saves, samples and probes; 0 = off (see ema.py)
+    ema_on_cpu: str = "auto"  # where the average's fp32 copy of the adapter lives: auto (system memory when it is
+    #                           256 MiB or more, or 32 MiB with block_swap) | on (system memory on a GPU run) | off
+    #                           (on the card). Same numbers; the update runs on a CPU thread while the next step trains
     save_state: bool = True  # also save optimizer/scheduler/RNG state (resumable), and the final state with it
     save_state_every: int = 0  # steps between state saves; 0 = same as save_every
     keep_states: int = 1  # rolling number of state folders to keep; 0 = keep all
@@ -2322,6 +2325,8 @@ class TrainConfig:
             raise ValueError(f"remote_render must be auto or off, got {self.remote_render!r}")
         if not 0.0 <= self.lora_ema < 1.0:
             raise ValueError(f"lora_ema must be 0 (off) or a decay below 1, got {self.lora_ema!r}")
+        if str(self.ema_on_cpu).lower() not in ("auto", "on", "off"):
+            raise ValueError(f"ema_on_cpu must be auto, on or off, got {self.ema_on_cpu!r}")
         if not 0.0 <= self.weight_noise <= 0.1:
             raise ValueError(f"weight_noise must be 0 (off) to 0.1, got {self.weight_noise!r}")
         if self.weight_noise_mode not in ("relative", "absolute"):

@@ -156,6 +156,12 @@ checkpoint thresholds, the race, block audit, resolution step-up), and marks eac
 rank 32 with the style-friendly `logsnr` timestep sampler and mirrored copies on; an object starts from the generic
 concept values (rank 16, 1e-4) with mirrored copies on, which you should turn off if the object is not symmetric (text,
 a logo). The object values are starting values, not measured; the Qwen-Image 2.1 and Klein recipes are the models' own.
+Since 4.61.0 a style trains on **CAME at a fixed 5e-5** on MOSS-Image, Anima, Qwen-Image 2.1, FLUX 3 Klein, Krea 2,
+Z-Image Turbo, SDXL, MiniMax H3 Image and MiniMax H3, after Fizgig's Style presets (on an 8-picture papercut set, Muon
+at 5e-5 learned no style on MOSS-Image in 50 epochs while CAME had it by epoch 20; on H3 Image and H3 CAME brought
+people into the style where Automagic v3 left them nearly photographic). Z-Image Base keeps Muon at 1.5e-4, where CAME
+learned no style. Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the wizard's earlier style pick),
+and **CAME has not run on a real model in RulZ AI Trainer yet**; other models keep their earlier style picks.
 **There is no automatic likeness score** (a planned automatic look score did not pass its measurement), so you pick the
 best checkpoint by eye: from the samples, on the **Test LoRAs** tab, or with **Blind compare** on **Previous Runs**.
 The Samples page then has no likeness-check controls, and the Extras page leaves out the likeness boosters and the
@@ -1414,6 +1420,15 @@ accumulation or number of GPUs; it warms up over the first few hundred images an
 run. Training states keep the raw weights in `lora.safetensors` and the average beside them, so a resume continues
 both; a state without one starts the average from the resumed weights. The average costs one fp32 copy of the LoRA
 (about 0.2 GB at rank 16) and under a millisecond or two per step.
+
+**Where the average is kept (`ema_on_cpu`, since 4.61.0): `auto` (default), `on` or `off`.** With `on` the fp32 copy
+lives in system memory: after each step the weights are copied into pinned memory without waiting, and a background
+thread averages them while the next step trains, with the same numbers as on the card. `auto` does that when the copy
+is at least 256 MiB (a LoKr factor 8 on Krea 2 is about 0.8 GB), or at least 32 MiB when blocks are swapped; a rank-16
+LoRA's copy stays on the card. `off` keeps it on the card as before. A race keeps its averages on the card. The memory
+plan leaves an average kept in system memory out of the card's count (the 256 MiB rule only). Fizgig measured about
+1 GB less on a 16 GB card this way; **it has not run on a GPU in RulZ AI Trainer yet** (CPU tests only). The training
+log's weight average line says where it was kept and why.
 
 The default follows [Fizgig](https://github.com/shootthesound/Fizgig)'s measurement on MiniMax H3 (4-way A/B, 50
 epochs, same dataset and seed): decay 0.98 scored 61.5% likeness over epochs 41-50 against 56.5% without an average,
@@ -3998,6 +4013,14 @@ person, other characters for a character, other pictures in the genre for a styl
 datasets, so the model's idea of that kind of thing is held in place while the subject trains. After Fizgig's
 Regularisation dataset (November 2026). **Unmeasured**: Fizgig published no numbers for it and no run here has
 compared a LoRA with and without one, so treat it as something to try, not as a known gain.
+
+**A new dataset clears the last run's subject settings (since 4.61.0).** On the Train tab, ticking a dataset when
+none is ticked and it was not among the last picks (you replaced the folder) sets the regularisation folder and its
+settings, LoRA Isolation and its settings back to their defaults and drops face and body reference lines that are not
+inside a picked folder, with a note saying what was cleared. Adding a second folder beside a ticked one, ticking the
+same folder again, Reset, the wizard, a loaded config, a queue entry and the settings restored when the page opens
+change nothing. Ticking the new folder before unticking the old one counts as adding a subject, so nothing is cleared
+then.
 
 | Setting | Default | What it does |
 |---|---|---|

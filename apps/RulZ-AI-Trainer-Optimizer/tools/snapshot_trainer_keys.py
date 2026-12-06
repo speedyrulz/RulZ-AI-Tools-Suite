@@ -19,7 +19,7 @@ def main():
                 'block_swap_compile', 'activation_offload', 'checkpoint_save_attention', 'device', 'multi_gpu',
                 'devices', 'dp_balance', 'compile_model', 'cache_dir', 'sample_model_path',
                 'sample_model_quant', 'text_encoder_device', 'split_plan', 'parallel_jobs',
-                'body_device', 'probe_device'}
+                'body_device', 'probe_device', 'ema_on_cpu'}
     model_keys = tuple(k for k in keys if k in explicit or k.endswith('_quant')
                        or k.startswith(('int8_', 'nvfp4_')))
     values = {'TRAINER_VERSION': __version__, 'KEYS': keys, 'DEFAULTS': defaults,
