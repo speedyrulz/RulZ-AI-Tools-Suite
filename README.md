@@ -1298,6 +1298,14 @@ and a run cannot disagree. There are two kinds:
 Configuration-race rows are not greyed out (they are free text); a row that sets a refused value is stopped by the same
 check when the race starts.
 
+Since 4.65.1, picking a model of another family on the Train tab puts the LoRA's layers back to that model's defaults:
+the *Target layers* boxes tick the new model's default groups, *Blocks to train* goes back to every block, and a video
+model's *Layers photos train* and *Blocks photos train* are emptied. Each model names its layers and numbers its blocks
+its own way, so choices made for the previous model do not carry over (before, ticks you had changed stayed, so a switch
+from MiniMax H3 to Krea 2 kept H3's ticks). A message names what was reset when it was not the old model's defaults.
+Switching between variants of one model (Krea-2-Raw and Krea-2-Turbo) keeps your ticks, and loading a config or a
+previous run brings its own.
+
 ## Training resolutions and resolution step-up
 
 *Training resolutions* is a list of megapixel values (`resolutions: [0.25, 1.0, 4.0]` in YAML; the WebUI offers
