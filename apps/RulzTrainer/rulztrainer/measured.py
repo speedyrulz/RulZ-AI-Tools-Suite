@@ -176,8 +176,9 @@ def adapter_words(row: dict) -> str:
     elif kind == "boft":
         name = f"BOFT b{row.get('oft_block_size')} x{row.get('boft_stages', 2)}"
     else:
-        name = f"{ {'loha': 'LoHa', 'glora': 'GLoRA'}.get(kind, 'LoRA') } r{row.get('lora_rank')}"
-    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft") else "") + (" (race)" if row.get("race") else "")
+        name = f"{ {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA'}.get(kind, 'LoRA') } r{row.get('lora_rank')}"
+    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "delora") else "") + (
+        " (race)" if row.get("race") else "")
 
 
 # ---------------------------------------------------------------- the start-of-run measurement (checkpointing)

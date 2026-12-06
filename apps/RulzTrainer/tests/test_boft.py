@@ -549,4 +549,5 @@ def test_race_rows_keep_dora_on_every_kind_but_the_rotations():
                               oft_block_size=16, oft_constraint=0.0, boft_stages=2, dora=True)
         return race.Variant(0, kind, cfg, {}, ["0"])
 
-    assert {k: variant(k).dora for k in L.KINDS} == {k: k not in ("oft", "boft") for k in L.KINDS}
+    raced = [k for k in L.KINDS if k not in L.CONVERTED_KINDS]  # (a race refuses DeLoRA before any row is built)
+    assert {k: variant(k).dora for k in raced} == {k: k not in ("oft", "boft") for k in raced}

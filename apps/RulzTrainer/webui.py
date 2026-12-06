@@ -3070,7 +3070,7 @@ class Form:
             oft_block_size=int(v("oft_block_size") or 32), oft_constraint=float(v("oft_constraint") or 0.0),
             boft_stages=int(v("boft_stages") or 2),
             oft_scaled_lr=bool(v("oft_scaled_lr")), lr_alpha_scale=bool(v("lr_alpha_scale")),
-            dora=bool(v("dora")),
+            delora_lambda=float(v("delora_lambda") or 15.0), dora=bool(v("dora")),
             finetune=bool(v("finetune")), finetune_rotate_epochs=float(v("finetune_rotate_epochs") or 1),
             finetune_window_gb=float(v("finetune_window_gb") or 0), finetune_reserve_gb=float(v("finetune_reserve_gb") or 0),
             finetune_extract_ranks=parse_ranks(v("finetune_extract_ranks")),
@@ -8795,7 +8795,8 @@ RACE_LABELS = {
     "per_image_lr": "Per-image learning rate", "lora_rank": "LoRA rank", "lora_alpha": "LoRA alpha",
     "lora_targets": "LoRA layers", "lora_blocks": "LoRA blocks", "lora_dropout": "LoRA dropout",
     "network_type": "Adapter type", "lokr_factor": "LoKr factor", "oft_block_size": "OFT block size",
-    "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "dora": "DoRA", "caption_dropout": "Caption dropout",
+    "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "delora_lambda": "DeLoRA lambda", "dora": "DoRA",
+    "caption_dropout": "Caption dropout",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
     "selftrain_images": "Self-training pictures", "selftrain_min_likeness": "Self-training likeness floor",
@@ -8996,7 +8997,9 @@ STEP_HEADROOM_GB = 4.5  # set for the default run's adapter; a bigger one adds r
 H3_PLAN_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")  # planned by h3_recommendations (21 GB, 50 blocks)
 # Adapter keys of the wizard's picks that change what the adapter holds (runplan.adapter_gb reads them)
 ADAPTER_NAMES = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}  # the adapters that use rank and alpha (lora.SCALED_KINDS)
-ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "dora", "optimizer", "lora_ema",
+RANK_NAMES = {**ADAPTER_NAMES, "delora": "DeLoRA"}  # the adapters with a rank (DeLoRA has no alpha: lambda instead)
+ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "delora_lambda", "dora",
+                     "optimizer", "lora_ema",
                      "lora_targets", "lora_blocks", "train_text_embedder", "keel_lookahead", "finetune")
 
 
@@ -9031,8 +9034,8 @@ def adapter_words(cfg: TrainConfig, overrides: dict | None = None) -> str:
     name = (f"LoKr (factor {get('lokr_factor')})" if kind == "lokr" else
             f"OFT (block {get('oft_block_size')})" if kind == "oft" else
             f"BOFT (block {get('oft_block_size')}, {get('boft_stages')} stages)" if kind == "boft" else
-            f"rank-{get('lora_rank')} {ADAPTER_NAMES.get(kind, 'LoRA')}")
-    name += " with DoRA" if get("dora") and kind not in ("oft", "boft") else ""
+            f"rank-{get('lora_rank')} {RANK_NAMES.get(kind, 'LoRA')}")
+    name += " with DoRA" if get("dora") and kind not in ("oft", "boft", "delora") else ""
     average = " and weight average" if get("lora_ema") else ""
     return f"the {name}, its gradients and {get('optimizer')} state{average}"
 
@@ -10196,6 +10199,8 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
             f", constraint {cfg.oft_constraint:g}" if cfg.oft_constraint > 0 else "")
     elif cfg.network_type == "lokr":
         adapter = f"LoKr, factor {cfg.lokr_factor}" + (" + DoRA" if cfg.dora else "")
+    elif cfg.network_type == "delora":
+        adapter = f"DeLoRA, rank {cfg.lora_rank}, lambda {cfg.delora_lambda:g} (saved as a plain LoRA)"
     else:
         adapter = (f"{ADAPTER_NAMES.get(cfg.network_type, 'LoRA')}, rank {cfg.lora_rank}, alpha {cfg.lora_alpha:g}"
                    + (" + DoRA" if cfg.dora else ""))
@@ -10755,7 +10760,7 @@ EXPERIMENTS = [
              "activation memory (2 stages: about twice OFT's extra); it loads in ComfyUI's normal LoRA loader, not in "
              "diffusers, and cannot be souped either."},
     {"key": "dora", "group": "Adapter and optimizer", "title": "DoRA", "off": False, "control": "switch",
-     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value not in ("oft", "boft"),
+     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value not in ("oft", "boft", "delora"),
      "short": "Trains each weight's size and direction separately.",
      "what": "Splits every layer's weight into a direction, which the LoRA, LoKr, LoHa or GLoRA changes, and a magnitude that "
              "trains on its own (weight-decomposed adaptation).",
@@ -12664,7 +12669,9 @@ class Wizard:
              + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
             ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
                          + (f", LoRA rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}" if cfg.network_type == "lora"
-                            and not cfg.finetune else "")
+                            and not cfg.finetune else
+                            f", DeLoRA rank {cfg.lora_rank} / lambda {cfg.delora_lambda:g}"
+                            if cfg.network_type == "delora" and not cfg.finetune else "")
                          + ((f" (scaled to alpha = rank: trains at {trained_optimizer(cfg)[1]:.1e})"
                              if trained_optimizer(cfg)[1] != effective_optimizer(cfg)[1] else
                              f" (acts like lr {lr_at_alpha_rank(cfg):.1e} at alpha = rank)")
@@ -12745,7 +12752,7 @@ def history_rows(runs: list[dict]) -> list[dict]:
                    if cfg.get("network_type") == "oft" else f"BOFT b{cfg.get('oft_block_size', 32)} x{cfg.get('boft_stages', 2)}"
                    if cfg.get("network_type") == "boft" else f"LoKr f{cfg.get('lokr_factor', 8)}"
                    if cfg.get("network_type") == "lokr" else
-                   f"{ADAPTER_NAMES.get(cfg.get('network_type'), 'LoRA')} r{cfg.get('lora_rank', '?')}") \
+                   f"{RANK_NAMES.get(cfg.get('network_type'), 'LoRA')} r{cfg.get('lora_rank', '?')}") \
             + (" + DoRA" if cfg.get("dora") else "")
         comb = probes.get("combined") or []
         src = r.get("source") or {}
@@ -20022,7 +20029,7 @@ def build_page(local: bool = True):
                     with sections.section("Basics", "LoRA", "Adapter size, layers and blocks", "hub"):
                         with fields():
                             w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT",
-                                                           "loha": "LoHa", "glora": "GLoRA"},
+                                                           "loha": "LoHa", "glora": "GLoRA", "delora": "DeLoRA"},
                                                           value=d.network_type, label="Adapter").classes("w-28") \
                                 .tooltip("LoRA: a rank-r pair per layer (rank, alpha). LoKr: a Kronecker pair, about "
                                          "1/64 of the weights at factor 8, which gave the highest likeness and more "
@@ -20035,10 +20042,19 @@ def build_page(local: bool = True):
                                          "(untested; the rank must stay below every targeted layer's smaller side). "
                                          "LoKr, OFT, BOFT, LoHa and GLoRA are LyCORIS files that load in ComfyUI; "
                                          "diffusers has no loader for them. LoRA, LoHa and GLoRA use rank and alpha; "
-                                         "LoRA+ is LoRA-only.")
+                                         "LoRA+ is LoRA-only. DeLoRA (PEFT, Bini et al. 2025): learns each rank "
+                                         "component's direction and its strength apart, the strength capped by lambda; "
+                                         "the file is a plain LoRA that every loader reads. PEFT used an lr 10-100x a "
+                                         "LoRA's (1e-3). Untested on real weights.")
                             w["lora_rank"] = ui.number("Rank", value=d.lora_rank, min=1, max=256, precision=0) \
                                 .classes("w-28") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ADAPTER_NAMES)
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in RANK_NAMES)
+                            w["delora_lambda"] = ui.number("DeLoRA lambda", value=d.delora_lambda, min=0.01,
+                                                           step=1).classes("w-36") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "delora") \
+                                .tooltip("The size of each layer's change, in the frame scaled by the base weight's "
+                                         "column norms (PEFT's default 15). Alpha does nothing for DeLoRA. PEFT "
+                                         "trained it at lr 1e-3 (10-100x a LoRA's): set the learning rate for that.")
                             w["lora_alpha"] = ui.number("Alpha", value=d.lora_alpha).classes("w-28") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x in ADAPTER_NAMES) \
                                 .tooltip("Scales the adapter's output by alpha / rank, so alpha equal to rank is a "
@@ -20078,7 +20094,8 @@ def build_page(local: bool = True):
                                          "capacity and bigger files (8: ~400 MB on a 12B model, 16: ~100 MB). "
                                          "Fizgig found no quality gain above 8.")
                             w["dora"] = ui.switch("DoRA", value=d.dora) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x not in ("oft", "boft")) \
+                                .bind_visibility_from(w["network_type"], "value",
+                                                      lambda x: x not in ("oft", "boft", "delora")) \
                                 .tooltip("Weight-decomposed LoRA / LoKr / LoHa / GLoRA: each layer's weight is split into a "
                                          "direction (the adapter changes it) and a magnitude per input channel that "
                                          "trains on its own. Saved as dora_scale keys that ComfyUI applies; "

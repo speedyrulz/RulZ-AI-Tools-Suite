@@ -569,7 +569,7 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   cannot read it, it is not loaded. An unmarked state that cannot be read safely is also refused unless you trust
   an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
   state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
-  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, BOFT stages, DoRA or target groups,
+  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, BOFT stages, DoRA, DeLoRA's `adapter_native.safetensors` or target groups,
   unless you turn on *Resume even when the model, rank or targets differ* (`resume_force`), which makes those
   warnings. The model family and target groups are checked again after automatic model detection. A different
   transformer file or quantization only warns, so a run trained int8 on an instance can
@@ -1271,7 +1271,7 @@ and a run cannot disagree. There are two kinds:
   no `keel_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
   with the reason. Today these are SDXL's (see [SDXL](#sdxl)) and clip frames above 1 on a model that is not a video
   model (only MiniMax H3 and PAN 2 are), and Anima's: no full fine-tune, no text projection, no quantized text encoder
-  (see [Anima](#anima)), where LoKr, OFT and DoRA are refused too (the LoRA file is kohya's plain layout).
+  (see [Anima](#anima)), where LoKr, OFT, DeLoRA and DoRA are refused too (the LoRA file is kohya's plain layout).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -1440,7 +1440,7 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
   gradients get none. It has its own random generator, seeded from the run's seed and the step, so turning it on
   changes no other random draw (data order, timesteps, dropout), and a resumed run draws the same noise as an
   uninterrupted one.
-- **Where it applies.** LoRA, LoKr, LoHa and GLoRA tensors only. DoRA's magnitude vector is left alone. It does nothing on OFT
+- **Where it applies.** LoRA, LoKr, LoHa, GLoRA and DeLoRA (its A and B, not lambda) tensors only. DoRA's magnitude vector is left alone. It does nothing on OFT
   (rotation generators, not plain weights) or on a full fine-tune, and the WebUI greys the controls there with the
   reason.
 - **Racing.** `weight_noise`, `weight_noise_mode` and `weight_noise_bound_norm` can vary per configuration in a race,
@@ -2076,7 +2076,7 @@ already even), so a LoRA's `lora_down` is evened out per input feature and `lora
 block stays about as it was. OneTrainer's Muon has it on by default. Costs one more fp32 number per row next to the
 momentum. Never run in a real training here: race `normuon` against `muon` and `adamw8bit` before relying on it.
 
-**CAME (`optimizer: came`, for LoRA, LoKr and OFT; not yet tested on a real model in RulZ AI Trainer).** CAME
+**CAME (`optimizer: came`, for LoRA, LoKr, OFT and DeLoRA; not yet tested on a real model in RulZ AI Trainer).** CAME
 (Luo et al. 2023, "Confidence-guided Adaptive Memory Efficient Optimization") is Adafactor's factored second moment
 plus a first moment, with each step scaled down where that first moment disagrees with the current update (the
 "confidence"). It keeps one fp32 number per weight and small row and column statistics, so its state is about
@@ -2192,7 +2192,7 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   reports better quality and stability on a 6-image SD 1.5 fine-tune, and that equal rates for both factors then
   suffice (LoRA+ is not needed). `keel_gauge_eps` (0.01) is the solve's floor as a fraction of the larger Gram's
   mean diagonal: `lora_up` starts at zero, so the still-small factor is scaled by about the identity until it has
-  grown. The solves run in `step()`, after gradient clipping; LoKr, OFT and a fine-tune have no pairs, so there Keel
+  grown. The solves run in `step()`, after gradient clipping; LoKr, OFT, DeLoRA and a fine-tune have no pairs, so there Keel
   is Automagic 4 (the log says so). Since 4.11.0 the pairs are done in batches, not one at a time: pairs of the same
   shape are stacked (at most 256 MB at once), their r x r matrices inverted together and applied with one batched
   matrix multiply, the cautious mask on the stack. Same results to rounding (5e-7 to 3e-6 relative). One pair at a
@@ -3681,6 +3681,52 @@ LoHa too. ComfyUI's weight adapters (`loha.py`, `glora.py`) read the files as sa
   rank r squared LoRA, saved as a LoRA) and used as a sampling-only `turbo_lora` / `sample_lora` or a training adapter;
   a GLoRA file cannot
   (its change needs the base weights), and neither can a Tucker LoHa.
+
+## DeLoRA (`network_type: delora`, experimental, untested on real weights)
+
+DeLoRA (Bini et al. 2025, "Decoupling Angles and Strength in Low-rank Adaptation") trains a LoRA's direction and its
+strength apart. Each rank component is normalized by the norms of its own A row and B column, so only its direction
+counts, and one number per layer, `delora_lambda`, bounds how large the whole change can get, scaled per input column
+by the frozen weight's column norms. The change cannot grow past that bound, so the paper expects less drift on
+prompts the training set does not cover; PEFT's own image benchmark (below) did not show that. The math follows PEFT 0.22.0's `delora` tuner (`rulztrainer/delora.py` credits it);
+the tests check the forward and the weight change against PEFT's own formula line by line.
+
+- **Settings.** `lora_rank` and `delora_lambda` (default 15, PEFT's). `lora_alpha` is ignored. Trained per layer:
+  `delora_A` [r, in] (kaiming-uniform), `delora_B` [out, r] (zeros, so the layer starts unchanged) and one
+  `delora_lambda`. The column norms come from the dequantized weight, so an int8 / fp8 base works (PEFT itself refuses
+  quantized layers). `lora_dropout` is applied to the input, as PEFT's `module_dropout` is.
+- **Learning rate.** B starts at zero and A / B are only directions, so a DeLoRA wants a much higher rate than a LoRA:
+  PEFT's benchmark used 1e-3 where its LoRA used 1e-4. Start 10 to 100 times a LoRA's.
+- **The saved file is a plain LoRA.** `<stem>.lora_down.weight` = A x column norms and `<stem>.lora_up.weight` =
+  B x its per-component scale, so up @ down is exactly the trained weight change; alpha is written equal to the rank
+  (scale 1). That holds in every format (ComfyUI, PEFT, folded, comfy_ab, kohya): any loader that reads a LoRA reads it,
+  and the metadata says `rulztrainer_network: lora` plus `rulztrainer_trained_as` (kind, rank, starting lambda). A soup
+  or post-hoc EMA made from such files does not inherit that key.
+- **Resume.** The LoRA file cannot continue a DeLoRA run (the converted factors lose lambda and the directions'
+  scales). `state_<step>/adapter_native.safetensors` next to `lora.safetensors` holds the DeLoRA tensors and the column
+  norms in fp32, and `resume_state` continues exactly from it; a state folder without that file is refused, as is
+  `resume_from` with a DeLoRA run's LoRA file alone. Pulled and sent states carry the file too.
+- **Refused.** `network_type: delora` with DoRA, a full fine-tune, LoRA+ (`lora_plus_ratio` > 1), Keel face gain
+  with a Keel optimizer, LoRA Isolation's Hull, races (a race row cannot be `delora`), and on SDXL and Anima (their
+  adapter list is LoRA only). Weight decay applies to every part, lambda included, as in PEFT; weight noise acts on A
+  and B only.
+- **Rendering.** The check run and the LoRA tester read the saved file as the plain LoRA it is. Probes, samples and
+  remote renders of a running job use the DeLoRA wrappers' exact factors (the same numbers the file holds).
+- **The change is lambda-sized from the first step.** Each component is normalized, so as soon as B has left zero (its
+  column norms only have to pass PEFT's 1e-4 floor) the weight change is about lambda x ||W||_F / sqrt(rank x in) for
+  random directions, whatever the learning rate: 0.24 x ||W|| on the CPU toy layer used here (256 in, 192 out, rank 16,
+  lambda 15), which is 0.064 x lambda, and the unit test checks that size at two very different B scales. The learning
+  rate then only turns the directions (and lambda itself, which moved by under 0.1 of its 15 in 100 steps); it does not
+  grow the change, so it is a rate of rotation, not of strength. So a lambda far above the default, or a layer with a
+  small rank and a small input size, starts far from the base; lower lambda to make the change smaller. Measured over 100 steps with Muon, NorMuon, AdamW, Adafactor, CAME, Automagic 3 and 4, Keel and Keel 3 on
+  that layer (weight decay 0.01, a rank-4 target change): the size after step 1 is the same for all of them (0.063 to
+  0.064 x lambda), except Automagic 4 and Keel, whose first step moves nothing, and it
+  drifts to 0.08 to 0.14 x lambda by step 100 as the directions align. All stayed finite.
+- **PEFT's own image benchmark** (FLUX.2 Klein base 4B, 750 steps, one run each, a DreamBooth-style "cat pillow" set):
+  DeLoRA (rank 32, lambda 15, lr 1e-3) test DINO similarity 0.539 and drift 0.461, against LoRA (lr 1e-4) 0.697 / 0.262
+  and OFT 0.708 / 0.262. Drift is (1 - the DINO cosine similarity between base and adapted images for unrelated
+  prompts) / 2, so higher means more change to unrelated prompts; DeLoRA's validation score at step 700 was 0.665, so a
+  single run is noisy. Nothing here has been run on real weights in RulZ AI Trainer.
 
 ## LoRA Isolation (`isolation`)
 
@@ -5793,7 +5839,7 @@ ComfyUI's `custom_nodes` and load `workflows/RulzTrainer Likeness Scoring.json`;
 |---|---|
 | Gradient checkpointing | on |
 | Batch size | 1 (use gradient accumulation instead) |
-| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested), or `came` (Adafactor-style factored statistics plus a confidence-guided first moment; LoRA, LoKr and OFT only; steps run larger than AdamW's at the same rate, so use about 5e-5; untested on a real model) |
+| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested), or `came` (Adafactor-style factored statistics plus a confidence-guided first moment; LoRA, LoKr, OFT and DeLoRA; steps run larger than AdamW's at the same rate, so use about 5e-5; untested on a real model) |
 | Resolution | 1024 |
 | Text encoder device | `auto` (spreads over all GPUs + CPU during caching only) |
 | Max caption tokens | 512 to 1024 unless you train on very long prompts |
