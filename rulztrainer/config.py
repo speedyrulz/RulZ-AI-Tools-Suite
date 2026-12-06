@@ -50,6 +50,7 @@ KEEL = ("keel", "keel_fb", "keel3", "keel3_fb")  # Keel and its face-and-body ve
 KEEL_FB = ("keel_fb", "keel3_fb")  # the face-and-body versions
 KEEL_ON_A3 = ("keel3", "keel3_fb")  # Keel on Automagic 3: no sensitivity balance, no vote setting, no max lr change
 KEEL_CONSENSUS_MODES = ("auto", "sign", "magnitude")
+DELORA_REFUSED_OPTIMIZERS = {}  # optimizer -> why it is refused with network_type delora (see config.validate_delora)
 
 
 def effective_optimizer(cfg):
@@ -124,7 +125,8 @@ def lr_at_alpha_rank(cfg) -> float | None:
 def alpha_scale_reason(cfg) -> str:
     """Why lr_alpha_scale does nothing for this config (the WebUI greys the checkbox with it), "" when it applies."""
     if cfg.network_type not in ALPHA_SCALED_KINDS or cfg.finetune:
-        return "Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT and BOFT train at scale 1)."
+        return ("Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT, BOFT and DeLoRA train "
+                "at scale 1).")
     if not alpha_differs(cfg):
         return "Alpha equals rank, so there is nothing to scale."
     name = effective_optimizer(cfg)[0]
@@ -137,6 +139,8 @@ def weight_noise_reason(cfg) -> str:
     """Why weight_noise does nothing for this config (the WebUI greys its controls with it), "" when it applies."""
     if cfg.finetune:
         return "A fine-tune trains the model's own weights, not a LoRA, so there is no adapter to add noise to."
+    if cfg.network_type == "delora":
+        return ""  # A and B get the noise; lambda (one number per layer) is left alone (weightnoise.SKIPPED_PARTS)
     if cfg.network_type in ROTATION_KINDS:
         return (f"{cfg.network_type.upper()} trains rotation generators (skew-symmetric blocks), not plain weights, "
                 "so noise is not added to them.")
@@ -1481,7 +1485,9 @@ class TrainConfig:
     #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks) |
     #                             boft (butterfly OFT: oft in boft_stages stages) |
     #                             loha (LyCORIS: Hadamard product of two rank-lora_rank pairs) | glora (LyCORIS: a change
-    #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py)
+    #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py) |
+    #                             delora (PEFT's DeLoRA, delora.py: direction and strength trained apart; saved as a
+    #                             plain LoRA at scale 1, so lora_alpha does nothing)
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in <= this (8: Fizgig's default)
     oft_block_size: int = 32  # OFT: rotation block size (the largest divisor of each layer's outputs <= this)
     oft_constraint: float = 0.0  # OFT: cap on the rotation's size (COFT; the file's .alpha); 0 = none
@@ -1493,6 +1499,8 @@ class TrainConfig:
     # step as a block of 32 (OneTrainer's Scaled OFT, as an lr factor: the saved file is unchanged). Off: one lr, and
     # bigger blocks step further (64: about 2x 16's). Experimental; not with the self-tuning optimizers or hull.
     oft_scaled_lr: bool = False
+    delora_lambda: float = 15.0  # DeLoRA: lambda's start, the size of the change per layer in the column-norm-scaled
+    #                              frame (PEFT's default 15; PEFT's image benchmark trained it at lr 1e-3, 10-100x a LoRA's)
     dora: bool = False  # DoRA on a LoRA, LoKr, LoHa or GLoRA: the weight split into a trained magnitude and a direction
     # --- identity training: automatic crops ---
     crop_augment: str = "none"  # none | face | face+bust: add face / bust crops of each image as extra items
@@ -1802,6 +1810,25 @@ class TrainConfig:
     def steps_in_backward(self) -> bool:
         """A fine-tune whose optimizer steps each layer inside the backward pass (finetune_step_in_backward)."""
         return bool(self.finetune and self.finetune_step_in_backward)
+
+    def validate_delora(self) -> None:
+        """network_type delora: what it cannot be combined with (see delora.py). A race switches kinds on shared
+        wrappers: race.validate refuses a DeLoRA configuration."""
+        if not self.delora_lambda > 0:
+            raise ValueError(f"delora_lambda must be above 0 (PEFT's default is 15), got {self.delora_lambda!r}")
+        if self.dora:
+            raise ValueError("dora does not combine with delora: DeLoRA already learns a strength apart from the "
+                             "direction (turn one off)")
+        if self.finetune:
+            raise ValueError("delora is an adapter; a fine-tune trains the weights themselves (turn one off)")
+        if self.lora_plus_ratio and self.lora_plus_ratio > 1.0:
+            raise ValueError("lora_plus_ratio is a LoRA result (a higher lr for lora_up); DeLoRA has no lora_up: set "
+                             "lora_plus_ratio to 0")
+        if self.keel_face_gain > 0 and effective_optimizer(self)[0] in KEEL:
+            raise ValueError("keel_face_gain taps lora_up's gradient, which DeLoRA does not have: set it to 0")
+        if self.optimizer.lower() in DELORA_REFUSED_OPTIMIZERS:
+            raise ValueError(f"optimizer {self.optimizer} is refused with delora: "
+                             f"{DELORA_REFUSED_OPTIMIZERS[self.optimizer.lower()]}")
 
     def validate_hull(self) -> None:
         if not self.hull_rho > 0:
@@ -2188,6 +2215,8 @@ class TrainConfig:
             raise ValueError("oft_block_size must be 2 or more and oft_constraint 0 (off) or more")
         if self.boft_stages < 1:
             raise ValueError("boft_stages must be 1 or more")
+        if self.network_type == "delora":
+            self.validate_delora()
         if self.dora and self.network_type in ROTATION_KINDS:
             raise ValueError(f"dora works on a LoRA, LoKr, LoHa or GLoRA; {self.network_type.upper()} rotates the "
                              "weights instead (turn one off)")

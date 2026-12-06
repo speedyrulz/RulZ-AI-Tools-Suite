@@ -450,7 +450,8 @@ class Renderer:
                                                  include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                                  names=tr._lora_names(m, blocks), kind=cfg.network_type,
                                                  factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                                 constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages)
+                                                 constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages,
+                                                 delora_lambda=cfg.delora_lambda)
             tr._attach_sampling_loras(m)
             vae = tr.arch.get_vae(cfg, mdir)
             self.slot = SampleSlot(m, device, vae)
@@ -494,7 +495,8 @@ class Renderer:
                                        include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                        blocks=blocks, names=tr._lora_names(m, blocks), kind=cfg.network_type,
                                        factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                       constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages)
+                                       constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages,
+                                       delora_lambda=cfg.delora_lambda)
         tr._attach_training_adapter(m)  # on while the sampling LoRAs are off, as in training
         m.eval()
         arch = tr.arch

@@ -246,6 +246,12 @@ def _base_model_id(value) -> str | None:
 
 def _network(header: dict, cfg: dict) -> tuple[str, str]:
     kind = str(cfg.get("network_type") or "lora").lower()
+    try:
+        trained = str(json.loads(header.get("rulztrainer_trained_as") or "{}").get("kind") or "")
+    except (TypeError, ValueError, AttributeError):
+        trained = ""
+    if kind == "delora" or trained == "delora":  # a converted kind: the file is a plain LoRA of the DeLoRA's change
+        return "lora", "LoRA (trained as DeLoRA)"
     dora = bool(cfg.get("dora"))
     label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT", "loha": "LoHa", "glora": "GLoRA"}.get(kind, kind)
     if dora and kind == "lora":
@@ -425,7 +431,7 @@ def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores
 # ---------------------------------------------------------------- the cleaned copy and the images
 
 HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_dora", "rulztrainer_alpha",
-               "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_config", "lora_adapter_metadata", "license",
+               "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_config", "rulztrainer_trained_as", "lora_adapter_metadata", "license",
                "license_link", "license_notice", "likeness_best"}
 
 def clean_header(header: dict, job_dir, scanner=None) -> dict:
