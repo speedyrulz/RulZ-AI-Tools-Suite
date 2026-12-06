@@ -26,6 +26,7 @@ from . import attention
 from . import checkpointing as ckpt
 from . import compiling
 from . import delora as delora_mod
+from . import eva
 from . import hra as hra_mod
 from . import history
 from . import int8_attention
@@ -2135,6 +2136,7 @@ class Trainer(RaceParallelMixin):
             log.warning("checkpoint_save_attention is experimental: checkpointed blocks keep their "
                         "attention outputs, so the backward's recompute skips attention. Check the step time and peak "
                         "VRAM against a run without it")
+        self._eva_start(cfg, items, injected, model)  # lora_init: eva (eva.py): before the optimizer and any compile
         if self.ft is not None:
             params, optimizer, scheduler = self._finetune_setup(cfg, items)
         elif self.race_rows is None:
@@ -3934,10 +3936,126 @@ class Trainer(RaceParallelMixin):
             return [Path(path)]
         return ckptnames.checkpoint_files(path, self._trained_experts())
 
+    def _lora_init_meta(self, cfg=None) -> dict:
+        """rulztrainer_lora_init for a file of an EVA run (eva.metadata); nothing for a default run's."""
+        meta = (eva.metadata(cfg or self.cfg, getattr(self, "eva_result", None))
+                if getattr(self, "ft", None) is None else None)
+        return {"rulztrainer_lora_init": json.dumps(meta)} if meta else {}
+
+    # ------------------------------------------------------------ lora_init: eva (eva.py)
+
+    def _eva_start(self, cfg, items, injected, model) -> None:
+        """The EVA start: a pass over the data reads each LoRA layer's inputs, and the layers start from their top
+        principal directions (eva.py). Once, after the adapter, block swap, model split and activation offload are in
+        place and before the optimizer and any compile. It leaves the run's batches, noise and random streams as they
+        would be without it. A race runs one pass for its EVA rows (their lora_down is set in _race_setup)."""
+        rows = [(n, v) for n, v, _ in self.race_rows if eva.wants_eva(v)] if self.race_rows is not None else None
+        if self.ft is not None or cfg.soup_files or cfg.noise_files:
+            return
+        if rows is None and not eva.wants_eva(cfg):
+            return
+        if rows is not None and not rows:
+            return
+        if self.pair is not None:
+            raise ValueError("lora_init: eva does not work on the Wan 2.2 A14B expert pair yet: set lora_init to default")
+        if rows is None and (cfg.resume_from or cfg.resume_state):
+            if cfg.resume_state:  # the state's LoRA has its own ranks: the layers take them before the optimizer is built
+                path = state_folder(cfg.resume_state) / "lora.safetensors"
+                resized = lora_mod.fit_ranks_to_file(injected, path)
+                log.info("lora_init eva: %d layers take the ranks of %s", resized, path)
+            log.info("lora_init eva: resuming, so the start pass is skipped (the LoRA's own weights carry on)")
+            return
+        self.status.update(stage="EVA start (reading the data)")
+        if rows is None:
+            wrappers, ranks, rho = injected, None, float(cfg.eva_rho)
+            batches, tau = int(cfg.eva_batches), float(cfg.eva_tau)
+        else:  # the union of the EVA rows' layers, each wanting the most directions any row takes there
+            ranks = {}
+            for (name, vcfg, _), (_, names) in zip(self.race_rows, self.race_layouts):
+                if eva.wants_eva(vcfg):
+                    for nm in names:
+                        ranks[nm] = max(ranks.get(nm, 0), int(vcfg.lora_rank))
+            wrappers = {nm: injected[nm] for nm in ranks if nm in injected}
+            rho = 1.0
+            batches = max(int(v.eva_batches) for _, v in rows)
+            tau = max(float(v.eva_tau) for _, v in rows)
+        pool = list(items)
+        if not pool:
+            raise ValueError("lora_init: eva has no training pictures to read")
+        devs = [d for d in self.devices if str(d).startswith("cuda")]
+        cuda = [torch.device(d).index or 0 for d in devs]
+        audio_seed = placeholder_seed(model)  # MiniMax H3's placeholder noise counter: the pass must not move it
+        run = self._eva_batches(cfg, pool, model)
+        try:
+            with torch.random.fork_rng(devices=cuda):
+                res = eva.collect(wrappers, run, rho=rho, tau=tau, max_batches=batches, seed=cfg.seed + eva.EVA_SEED_OFFSET,
+                                  devices=self.devices, ranks=ranks)
+        finally:
+            if audio_seed is not None and hasattr(model, "audio_noise_seed"):
+                model.audio_noise_seed = audio_seed
+        if rows is None:
+            stats = eva.apply_eva(res, injected, cfg.eva_whiten)
+            eva.log_result(res, stats, cfg.eva_whiten)
+            res.components.clear()  # copied into the adapters: the directions would hold device memory all run
+            res.singular.clear()
+        else:
+            eva.log_result(res, {}, False, applied=False)
+            seen = {}
+            for nm, t in list(res.components.items()):  # parked on the CPU: the rows copy from there
+                res.components[nm] = seen.setdefault(id(t), t.detach().to("cpu"))
+            seen = {}
+            for nm, t in list(res.singular.items()):
+                res.singular[nm] = seen.setdefault(id(t), t.detach().to("cpu"))
+            self.eva_race = res
+        self.eva_result = res
+        self.status.update(eva=eva.summary(res))
+
+    def _eva_batches(self, cfg, pool, model):
+        """run(i): batch i of the start pass, forwarded once with no gradient. Its batches, noise levels and noise come
+        from generators of its own (seeded cfg.seed + eva.EVA_SEED_OFFSET), a fresh timestep deck and its own batcher over
+        the subject's pictures, so the run's batch order, sigmas, noise and RNG streams are untouched."""
+        sides = cfg.training_sides()
+        if cfg.resolution_step_up:
+            pool = items_for_side(pool, sides[0])
+        seed = cfg.seed + eva.EVA_SEED_OFFSET
+        it = iter(BucketBatcher(pool, cfg.batch_size, seed))
+        rng, gen = random.Random(seed), torch.Generator("cpu").manual_seed(seed)
+        strata = TimestepStrata(self.ts_strata.n) if getattr(self, "ts_strata", None) is not None else None
+        dev = self.devices[0]
+
+        def run(i: int) -> bool:
+            batch = next(it)
+            loaded = load_batch(batch, cfg, rng)
+            latents, embeds, mask, _ = loaded
+            refs = loaded.ref_latents
+            if getattr(loaded, "condition", None) is not None:  # an image-to-video family: its first-frame condition
+                refs = loaded.condition
+            sigma, _ = draw_sigmas(cfg, latents.shape[0], gen, self.ts_logit_shift, sigma_tokens(self.arch, latents),
+                                   self.arch, None, strata)
+            noise = torch.randn(latents.shape, generator=gen)
+            audio = getattr(loaded, "audio", None)
+            audio_noise = torch.randn(audio.shape, generator=gen) if audio is not None else None
+            latents, noise = latents.to(dev, torch.float32), noise.to(dev)
+            embeds, mask, sigma = embeds.to(dev), mask.to(dev), sigma.to(dev)
+            s = sigma.view(-1, *([1] * (latents.ndim - 1)))
+            noisy_in = ((1 - s) * latents + s * noise).to(torch.bfloat16)
+            refs = refs.to(dev, noisy_in.dtype) if refs is not None else None
+            audio_in = None
+            if audio is not None and audio_trains(cfg):
+                sa = sigma.view(-1, 1, 1)
+                audio_in = ((1 - sa) * audio.to(dev, torch.float32) + sa * audio_noise.to(dev)).to(torch.bfloat16)
+            with torch.no_grad(), self._still_mask(self.replicas[0][1], batch, sound=audio_in is not None):
+                self._forward(model, noisy_in, sigma * 1000.0, embeds, mask, refs,
+                              edit_batch=any(x.ref is not None for x in batch), audio=audio_in)
+            return True
+
+        return run
+
     def _save_adapter(self, injected, path, metadata: dict, dtype) -> list[Path]:
         """save_lora, once per file: an expert pair writes each trained expert's adapter, its names as one expert's
         (ComfyUI's and the Lightning LoRA's: diffusion_model.blocks.N...), into <stem>_high_noise / _low_noise with
         its expert and the boundary in the metadata. Returns the files written."""
+        metadata = {**metadata, **self._lora_init_meta()}
         if self.pair is None:
             lora_mod.save_lora(injected, path, metadata=metadata, dtype=dtype, fmt=self.arch.lora_format)
             return [Path(path)]
@@ -4199,6 +4317,10 @@ class Trainer(RaceParallelMixin):
                              "resume_state with a state_<step> folder (it holds adapter_native.safetensors)")
         if self.pair is None:
             self.arch.check_lora_file(path, cfg=self.cfg)  # (Anima: not a LoRA of the 2.9B's 40 blocks, none on the adapter)
+            if eva.wants_eva(self.cfg):  # an EVA LoRA has a rank per layer: the layers take the file's before it loads
+                resized = lora_mod.fit_ranks_to_file(injected, path)
+                if resized:
+                    log.info("lora_init eva: %d layers take the ranks of %s", resized, Path(str(path)).name)
             n = lora_mod.load_lora_weights(injected, path)
             self._check_resume_cover(injected, path, n)
             return n
@@ -4609,6 +4731,10 @@ class Trainer(RaceParallelMixin):
         for i, ((name, vcfg, over), (_, names)) in enumerate(zip(self.race_rows, self.race_layouts)):
             v = race_mod.Variant(i, name, vcfg, over, names)
             v.init_lora(wrappers, vcfg.seed)  # the run's seed unless the row sets its own
+            if eva.wants_eva(vcfg) and getattr(self, "eva_race", None) is not None:  # lora_down: the data's directions
+                started = eva.init_variant(v, self.eva_race, bool(vcfg.eva_whiten))
+                log.info("Race configuration %s: lora_init eva, %d of %d layers start from the data's directions "
+                         "(the rest keep the default start)", name, started, len(names))
             v.state["items"] = race_mod.variant_items(items, vcfg, self.race_region_dirs.get(name))
             v.state["controller"] = LikenessController(vcfg, **self._controller_ceilings())
             n_w = v.n_weights
@@ -4880,7 +5006,7 @@ class Trainer(RaceParallelMixin):
         meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block}.get(v.kind, v.rank)),
                 "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "hra": float(v.rank)}.get(v.kind, v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
-                "ss_steps": str(v.state.get("step", 0))}
+                "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg)}
         if v is self.race.active and not self.race_parallel:
             with self._averaged():
                 lora_mod.save_lora(v.state["injected"], path, metadata=meta, dtype=cfg.lora_save_dtype,
