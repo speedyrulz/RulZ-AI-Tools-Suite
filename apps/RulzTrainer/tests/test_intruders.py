@@ -665,25 +665,30 @@ def test_options_reach_the_job(run, monkeypatch):
     assert re.search(r"-k7-t0\.4", rep["outs"][0])
 
 
-def test_the_lora_tester_refuses_an_intruder_reduced_kohya_file_up_front(tmp_path):
-    """A kohya output with intruders found has rank r + k on those layers, and the tester loads kohya files into slots
-    of the run's rank (load_lora_weights refuses another): validate says so before a test starts, instead of the
-    test failing on that contestant. One with no directions added (same ranks) and comfy outputs still pass."""
+def test_the_lora_tester_loads_an_intruder_reduced_kohya_file_exactly(run, tmp_path):
+    """A kohya output (SDXL, Anima) with intruders found has rank r + k on those layers. The tester loads kohya files
+    with LocalRunner.use's file route: slots made at the run's rank, lora.fit_ranks_to_file (each layer to the file's
+    rank and alpha, since EVA), then lora.load_lora_weights. Through that route every layer's change is the one
+    ComfyUI's loader reads from the file, and validate lets the file into a test."""
     import test_loratest as TL  # the tester's own spec helpers (tests/ is on sys.path under pytest)
 
     from rulztrainer import loratest as T
 
+    src = write_lora(run.dir / "job_000100.safetensors", make_spec(), "kohya")
+    out = Path(reduce(run, src, lambdas=(0.75,))["outs"][0])
+    assert lora.file_format(out) == "kohya" and json.loads(lora.read_metadata(out)["rulztrainer_intruders"])[
+        "directions"] == 1
+    inj = lora.inject_lora(fake_model(base_weights()), 4, 4.0, [], names=NAMES)  # the run's rank, as the Renderer makes
+    assert lora.fit_ranks_to_file(inj, out) == 3  # q 5, k 2, up 3: none of them is the run's 4
+    assert lora.load_lora_weights(inj, out) == len(NAMES)
+    want = deltas(out)
+    for n in NAMES:
+        assert torch.allclose(inj[n].delta_weight().float(), want[n.replace(".", "_")], atol=1e-5), n
+    assert inj[NAMES[0]].rank == 5
+    # and the tester's spec check lets such a file in
     spec = TL.make_spec(tmp_path)
     path = tmp_path / spec["contestants"][0]["lora"]
-
-    def kohya_with(meta):
-        TL.kohya_file(path, ["unet.a.q"])
-        save_file(load_file(str(path)), str(path), metadata=meta)
-
-    kohya_with({"rulztrainer_intruders": json.dumps({"directions": 3, "lambda": 0.75})})
-    with pytest.raises(T.SpecError, match="intruder-reduced kohya file.*ComfyUI"):
-        T.validate(spec, tmp_path)
-    kohya_with({"rulztrainer_intruders": json.dumps({"directions": 0, "lambda": 0.75})})
-    T.validate(spec, tmp_path)  # nothing found: the same ranks as the run, which loads
-    kohya_with({})
-    T.validate(spec, tmp_path)  # a plain kohya file, as before
+    TL.kohya_file(path, ["unet.a.q"])
+    save_file(load_file(str(path)), str(path),
+              metadata={"rulztrainer_intruders": json.dumps({"directions": 3, "lambda": 0.75})})
+    T.validate(spec, tmp_path)
