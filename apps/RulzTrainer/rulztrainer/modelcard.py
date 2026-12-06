@@ -254,8 +254,10 @@ def _network(header: dict, cfg: dict) -> tuple[str, str]:
         return "lora", "LoRA (trained as DeLoRA)"
     if kind == "psoft" or trained == "psoft":  # a converted kind: the file is a plain LoRA of rank r
         return "lora", f"LoRA (trained as PSOFT, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
+    if kind == "hra" or trained == "hra":  # a converted kind: the file is a plain LoRA of HRA's weight change
+        return "lora", f"LoRA (trained as HRA, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
     dora = bool(cfg.get("dora"))
-    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "loha": "LoHa", "glora": "GLoRA"}.get(kind, kind)
+    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT", "loha": "LoHa", "glora": "GLoRA"}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -267,7 +269,7 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     is an HF repo id and the model comes from the hub."""
     h = dict(header)
     kind = str(cfg_json.get("network_type") or cfg.get("network_type") or "lora").lower()
-    size_key = {"lokr": "lokr_factor", "oft": "oft_block_size"}.get(kind, "lora_rank")
+    size_key = {"lokr": "lokr_factor", "oft": "oft_block_size", "boft": "oft_block_size"}.get(kind, "lora_rank")
 
     def put(key, value):
         if str(h.get(key) or "").strip() or value is None or isinstance(value, (bool, list, dict)):
@@ -370,6 +372,10 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
               "the strength (1.0 is a good start).",
               f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
               "as you do with the base model.", ""]
+    if "(trained as HRA" in _network(header, cfg)[1]:
+        lines += ["This file was trained as HRA (Householder reflection adaptation) and saved as a plain LoRA of HRA's "
+                  "weight change: it is exact for the base weights it was trained on and slightly off on a base of "
+                  "another precision.", ""]
     notice = str(header.get("license_notice") or "").strip()
     if notice:
         lines += ["## License notice", "", notice, ""]

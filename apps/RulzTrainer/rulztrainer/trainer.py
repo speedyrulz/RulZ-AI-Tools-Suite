@@ -27,6 +27,7 @@ from . import checkpointing as ckpt
 from . import compiling
 from . import delora as delora_mod
 from . import eva
+from . import hra as hra_mod
 from . import history
 from . import int8_attention
 from . import lora as lora_mod
@@ -37,7 +38,7 @@ from . import sampleprompts as SP
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
 from . import weightnoise
 from .trainclock import Clock
-from .ema import LoraEMA
+from .ema import LoraEMA, ema_placement
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
     alpha_lr_factor, _saved_alpha_cfg, \
@@ -1159,6 +1160,7 @@ class Trainer(RaceParallelMixin):
         self.kept: dict[int, list[int]] = {}  # id(model copy) -> blocks keeping their activations
         self.ema = None  # LoraEMA: the weight average saves, samples and probes use (lora_ema)
         self.resumed_ema = None  # its state from a resumed training state
+        self.ema_placement_why = ""  # why the average is where it is (the setup log line)
         self.resumed_alignment = None
         self.resumed_id_loss = None
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
@@ -2030,7 +2032,7 @@ class Trainer(RaceParallelMixin):
                                             blocks=blocks, names=self._lora_names(model, blocks),
                                             kind=cfg.network_type, factor=cfg.lokr_factor,
                                             block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
-                                            delora_lambda=cfg.delora_lambda)
+                                            stages=cfg.boft_stages, delora_lambda=cfg.delora_lambda)
             # blocks the backward runs from (None = all); a UNet's blocks are no chain (skip connections), so the
             # backward always runs through all of them; an expert pair has no one chain of blocks (each expert is one)
             backprop = (lora_mod.backprop_blocks(model, injected, blocks)
@@ -2096,7 +2098,7 @@ class Trainer(RaceParallelMixin):
                                            blocks=blocks, names=self._lora_names(m, blocks),
                                            kind=cfg.network_type, factor=cfg.lokr_factor,
                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
-                                           delora_lambda=cfg.delora_lambda)
+                                           stages=cfg.boft_stages, delora_lambda=cfg.delora_lambda)
                 self._attach_training_adapter(m)
                 reps.append((m, inj, dev))
                 self.replicas.append((m, inj, dev))
@@ -2149,16 +2151,19 @@ class Trainer(RaceParallelMixin):
             n_params = sum(p.numel() for p in params)
             log.info("%s: %d modules, %.2fM trainable params%s", lora_mod.adapter_label(
                 cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size, cfg.dora,
-                cfg.oft_constraint, cfg.delora_lambda), len(injected), n_params / 1e6,
+                cfg.oft_constraint, cfg.boft_stages, cfg.delora_lambda), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
                 " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
+                " (BOFT: output channels rotated in butterfly stages)" if cfg.network_type == "boft" else
                 " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
                 " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
                 if cfg.network_type == "glora" else
                 " (DeLoRA: untested on real weights; saved as a plain LoRA, resumes from the state folder)"
                 if cfg.network_type == "delora" else
                 " (PSOFT: a rotation inside each layer's top-r singular directions)" if cfg.network_type == "psoft"
-                else "")
+                else
+                " (HRA: Householder reflections on the layer's input; untested on real weights; saved as a plain LoRA "
+                "of the weight change, resumes from the state folder)" if cfg.network_type == "hra" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
@@ -2171,16 +2176,18 @@ class Trainer(RaceParallelMixin):
         if cfg.lora_ema > 0 and self.race_rows is None and self.ft is None:
             per_step = cfg.batch_size * cfg.gradient_accumulation * len(self.replicas)
             self.ema = self._make_ema(cfg, injected)
-            if hasattr(optimizer, "bind_ema"):
-                optimizer.bind_ema(self.ema)
+            if hasattr(optimizer, "bind_ema"):  # (Hull moves the shadow with its factors: ema.shadow waits for the
+                optimizer.bind_ema(self.ema)  # update in flight, so that works with the average in system memory too)
             if self.resumed_ema is not None:
                 self.ema.load_state_dict(self.resumed_ema)
                 log.info("Weight average restored from the training state (%d images averaged)", self.ema.images)
             elif cfg.resume_state:
                 log.info("Weight average starts from the resumed weights (the state has none)")
             log.info("Weight average (EMA) of the LoRA for saves, samples and probes: decay %g per image (%.4f per "
-                     "step of %d images), %.0f MB", cfg.lora_ema, self.ema.steady_step_decay(per_step), per_step,
-                     self.ema.nbytes() / 2**20)
+                     "step of %d images), %.0f MB, kept %s", cfg.lora_ema, self.ema.steady_step_decay(per_step),
+                     per_step, self.ema.nbytes() / 2**20,
+                     f"in system memory ({self.ema_placement_why})" if self.ema.on_cpu
+                     else f"on the GPU ({self.ema_placement_why})")
         if self.balancer is not None and self.resumed_dp_counts and len(self.resumed_dp_counts) == self.balancer.n:
             self.balancer.counts, self.balancer.decided_at = list(self.resumed_dp_counts), step
             log.info("Data parallel balance from the training state: %s batches per step",
@@ -3341,11 +3348,13 @@ class Trainer(RaceParallelMixin):
         name = f"{cfg.job_name}{tag}.safetensors" if final else f"{cfg.job_name}{tag}_{step:06d}.safetensors"
         path = self.job_dir / name
         meta = {"ss_base_model": base_model_name(cfg),
-                "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
-                                                                                               cfg.lora_rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "delora": float(cfg.lora_rank),
-                                         "psoft": float(cfg.lora_rank)}.get(cfg.network_type, cfg.lora_alpha)),
-                # (delora, psoft: the file is a plain LoRA at scale 1)
+                "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size,
+                                      "boft": cfg.oft_block_size}.get(cfg.network_type, cfg.lora_rank)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "boft": cfg.oft_constraint,
+                                         "delora": float(cfg.lora_rank), "psoft": float(cfg.lora_rank),
+                                         "hra": float(cfg.lora_rank)}
+                                        .get(cfg.network_type, cfg.lora_alpha)),
+                # (delora, psoft, hra: the file is a plain LoRA at scale 1)
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -3385,8 +3394,11 @@ class Trainer(RaceParallelMixin):
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
         lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
-        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)  # DeLoRA's own tensors (nothing otherwise)
-        psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)  # PSOFT's rotation and basis (before train_state.pt)
+        # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
+        # before train_state.pt)
+        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)
+        hra_mod.save_native(injected, state_dir / hra_mod.NATIVE_FILE)
         controller = getattr(self, "controller", None)
         align_state = align_opt_state = align_layer = id_loss_state = None
         try:
@@ -3661,8 +3673,10 @@ class Trainer(RaceParallelMixin):
         kinds = {getattr(m, "kind", "") for m in (injected.values() if hasattr(injected, "values") else ())}
         if "psoft" in kinds:  # PSOFT: the native rotation and basis, no SVD
             n = psoft_mod.load_native(injected, state_dir / psoft_mod.NATIVE_FILE)
-        elif kinds & set(lora_mod.CONVERTED_KINDS):  # DeLoRA: its own file, not the LoRA's
+        elif "delora" in kinds:  # DeLoRA: its own file, not the LoRA's (which holds only the converted change)
             n = delora_mod.load_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        elif "hra" in kinds:
+            n = hra_mod.load_native(injected, state_dir / hra_mod.NATIVE_FILE)
         else:
             n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
@@ -4810,7 +4824,7 @@ class Trainer(RaceParallelMixin):
         st["injected"] = v.master if self.race_parallel else {name: self.race.wrappers[name] for name in v.names}
         st["params"] = list(lora_mod.lora_parameters(st["injected"]))
         st["optimizer"], st["scheduler"] = self._make_optimizer(cfg, st["injected"])
-        st["ema"] = self._make_ema(cfg, st["injected"])
+        st["ema"] = self._make_ema(cfg, st["injected"], allow_cpu=False)
         if hasattr(st["optimizer"], "bind_ema"):
             st["optimizer"].bind_ema(st["ema"])
         st["rng"], st["gen"] = random.Random(cfg.seed), torch.Generator("cpu").manual_seed(cfg.seed)
@@ -5009,8 +5023,9 @@ class Trainer(RaceParallelMixin):
         sched = self.race.schedule
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
-        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block}.get(v.kind, v.rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint}.get(v.kind, v.alpha)),
+        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block, "boft": v.block}.get(v.kind, v.rank)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "boft": v.constraint,
+                                         "hra": float(v.rank)}.get(v.kind, v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
                 "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg)}
         if v is self.race.active and not self.race_parallel:
@@ -5137,7 +5152,7 @@ class Trainer(RaceParallelMixin):
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
-            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type == "oft":
+            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type in lora_mod.ROTATION_KINDS:
                 log.warning("oft_scaled_lr is ignored with %s (it sets its own step sizes)", cfg.optimizer)
             groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
             named = {g["name"]: g for g in groups}
@@ -5146,8 +5161,12 @@ class Trainer(RaceParallelMixin):
                          cfg.lora_plus_ratio, named["lora_down"]["lr"])
             oft_groups = [g for g in groups if g["name"].startswith("oft_b")]
             if oft_groups:
-                log.info("Scaled OFT (experimental): %s", ", ".join(
-                    f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                if cfg.network_type == "boft":  # BOFT's blocks are grouped by their block size too
+                    log.info("Scaled BOFT (experimental): %s", ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                else:
+                    log.info("Scaled OFT (experimental): %s", ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
         hull = self._hull_inputs(injected) if cfg.optimizer.lower() == "hull" else {}
         optimizer = build_optimizer(cfg, groups, pairs=lora_mod.lora_pairs(injected), **hull)
         return optimizer, build_scheduler(cfg, optimizer)
@@ -5177,11 +5196,20 @@ class Trainer(RaceParallelMixin):
                 elif rcfg.wants_parts():
                     log.warning("%sHull regions were on, but no step was gained: this ran as plain Hull", who)
 
-    def _make_ema(self, cfg, injected):
+    def _make_ema(self, cfg, injected, allow_cpu: bool = True):
+        """The weight average. Its fp32 copy goes to system memory by the ema_on_cpu rule (ema.ema_placement); a race
+        keeps every configuration's on the card (allow_cpu False: it parks them on the CPU between turns itself)."""
         if cfg.lora_ema <= 0:
             return None
         per_step = cfg.batch_size * cfg.gradient_accumulation * (1 if self.race_parallel else len(self.replicas))
-        return LoraEMA(injected, cfg.lora_ema, total_images=cfg.steps * per_step)
+        params = [p for m in injected.values() for p in m.adapter_params().values()]
+        on_cpu, why = ema_placement(cfg.ema_on_cpu, 4 * sum(p.numel() for p in params),
+                                    swaps_blocks=getattr(self, "block_swap", None) is not None,
+                                    cuda=allow_cpu and any(p.is_cuda for p in params))
+        if not allow_cpu and str(cfg.ema_on_cpu).lower() == "on":
+            why = "a race keeps its averages on the card"
+        self.ema_placement_why = why
+        return LoraEMA(injected, cfg.lora_ema, total_images=cfg.steps * per_step, on_cpu=on_cpu)
 
     def _balance(self, step: int) -> None:
         """dp_balance: take a new split of the batches when the measured speeds call for one, and once point out
@@ -5343,7 +5371,7 @@ class Trainer(RaceParallelMixin):
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                        names=self._lora_names(m, blocks), kind=cfg.network_type,
                                        factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                       constraint=cfg.oft_constraint, dora=cfg.dora,
+                                       constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages,
                                        delora_lambda=cfg.delora_lambda)
             source = self.race.wrappers if self.race is not None else self.injected
             if set(inj) != set(source):

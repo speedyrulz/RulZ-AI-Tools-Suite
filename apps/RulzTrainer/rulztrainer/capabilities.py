@@ -126,8 +126,8 @@ _SDXL = [
     _forbid("loss_weighting", "sigma_sqrt is a flow-matching weight with no meaning for SDXL's epsilon / "
                               "v-prediction loss; use none or min_snr", "sigma_sqrt", default="none"),
     _only("finetune", "SDXL trains a LoRA only here", False),
-    _only("network_type", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; use lora or psoft (which "
-                          "saves as one)", "lora", "psoft"),
+    _only("network_type", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; use lora, psoft or hra (which "
+                          "save as one)", "lora", "psoft", "hra"),
     _only("dora", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
     _only("train_text_embedder", "SDXL has no text projection inside its UNet, and its text encoders are not "
                                  "trained", False),
@@ -157,7 +157,7 @@ _SDXL.append(_only("resolution_shift", "SDXL trains on the model's own timesteps
 
 # Wan 2.2 TI2V-5B (rulztrainer.wan22): everything PAN 2 trains with, checked on the port without weights (block swap
 # and the model split through model.layers / split_tail_modules, compile_blocks, int8 / nvfp4 on the blocks' linears,
-# LoRA / LoKr / LoHa / GLoRA / OFT / DoRA and fine-tune on the block linears, the text projection with train_text_embedder, gradient
+# LoRA / LoKr / LoHa / GLoRA / OFT / BOFT / DoRA and fine-tune on the block linears, the text projection with train_text_embedder, gradient
 # checkpointing, the alignment taps on stills). Only the text length is its own: UMT5 always encodes 512 tokens, the
 # length Wan was trained with (WanPipeline's max_sequence_length), so max_token_length is not read.
 _WAN22 = [_only("max_token_length", "Wan 2.2 always encodes 512 UMT5 tokens, the length it was trained with", 1024,
@@ -276,7 +276,7 @@ _ANIMA = [
                                 "or none", "auto", "none"),
     # the file is kohya's plain lora_down / lora_up layout (lora.export_state_dict refuses the rest when it saves)
     _only("network_type", "Anima's LoRA file is kohya's plain lora_down / lora_up layout, as sd-scripts writes it; use "
-                          "lora or psoft (which saves as one)", "lora", "psoft"),
+                          "lora, psoft or hra (which save as one)", "lora", "psoft", "hra"),
     _only("dora", "Anima's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
 ]
 

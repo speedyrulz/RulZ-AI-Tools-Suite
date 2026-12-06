@@ -42,7 +42,8 @@ FILE_FIELDS = ("transformer_file", "vae_file", "turbo_lora", "sample_lora", "sam
 # package-relative files whose bytes decide what a render looks like; the family's own folder is added by
 # render_sources. trainer.py holds _render_round / SampleSlot, dataset.py text_cache_path (where the embeds are read)
 RENDER_SOURCES = ["probeworker.py", "remoterender.py", "trainer.py", "archs.py", "sampler.py", "clips.py",
-                  "dataset.py", "lora.py", "delora.py", "psoft.py", "quant.py", "attention.py", "int8_attention.py",
+                  "dataset.py", "lora.py", "boft.py", "delora.py", "psoft.py", "hra.py", "quant.py", "attention.py",
+                  "int8_attention.py",
                   "multigpu.py"]
 FAMILY_DIRS = {"moss_image": "moss", "fibo2": "fibo", "krea2": "krea2", "qwen_image21": "qwen21",
                "flux3_klein": "flux3", "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4",
@@ -59,7 +60,7 @@ FAMILY_EXTRA_DIRS = {"wan22_5b": ("pan2",), "ltx2": ("pan2", "moss"), "ltx25": (
 RECIPE_FIELDS = ("model_arch", "model_source", "model_path", "model_file_quant", "transformer_quant",
                  "sample_model_path", "sample_model_quant", "turbo_lora", "turbo_lora_strength", "sample_lora",
                  "sample_lora_strength", "lora_rank", "lora_alpha", "lora_targets", "lora_blocks", "network_type",
-                 "lokr_factor", "oft_block_size", "oft_constraint", "dora", "train_text_embedder",
+                 "lokr_factor", "oft_block_size", "oft_constraint", "boft_stages", "dora", "train_text_embedder",
                  "attention_backend", "sample_int8_attention", "sample_speed_boost", "int8_matmul", "int8_backward",
                  "nvfp4_matmul", "nvfp4_backward",
                  "max_token_length", "sample_width", "sample_height", "sample_steps", "sample_cfg", "sample_shift",
@@ -110,7 +111,9 @@ def recipe_hash(cfg_dict: dict, files: dict) -> str:
     def pair(v):
         return [v.get("name"), v.get("size")] if isinstance(v, dict) else list(v)[:2]
 
-    blob = {"cfg": {k: cfg_dict.get(k) for k in RECIPE_FIELDS},
+    # (boft_stages only counts for a BOFT adapter, so every other recipe keeps the hash it had)
+    blob = {"cfg": {k: cfg_dict.get(k) for k in RECIPE_FIELDS
+                    if k != "boft_stages" or cfg_dict.get("network_type") == "boft"},
             "files": {k: pair(v) for k, v in sorted((files or {}).items())}}
     return hashlib.sha256(json.dumps(blob, sort_keys=True, default=str).encode()).hexdigest()[:16]
 

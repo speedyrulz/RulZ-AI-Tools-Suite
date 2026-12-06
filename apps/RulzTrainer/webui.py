@@ -2438,11 +2438,24 @@ class DatasetPicker:
     config's `datasets` list (the ticked rows) and .selected their paths, so the Form, the wizard and the Dataset tab
     use it like any other widget."""
 
+    # what _track keeps (instance values replace these; they stand in for a picker made without __init__)
+    _now: frozenset = frozenset()
+    _run: frozenset = frozenset()
+    _gap_anchor: frozenset = frozenset()
+    user_listeners: tuple = ()
+
     def __init__(self, on_change=None):
         self.rows: dict[str, dict] = {}
         self.on_change = on_change
         self.listeners: list = []  # called when rows are added or removed (the wizard's dataset choices)
         self.tick_listeners: list = []  # called when a row is ticked or unticked or its settings change
+        # called with (the folders of the last picks, the newly picked paths) when a person's click in the browser
+        # picks a folder after none was picked and none of the last picks is picked again: a new training (see
+        # _user_ticked). Never called for a value set by the program (restore, Reset, the wizard, a loaded config)
+        self.user_listeners: list = []
+        self._now: set[str] = set()  # the keys picked as of the last change
+        self._run: set[str] = set()  # every key picked during the current (or last) run of non-empty picks
+        self._gap_anchor: set[str] = set()  # _run of the run before the one that began last (empty: none before)
         self._show_edit: bool = False
         self._show_probe: bool = False  # the per-person probe prompts: shown while LoRA Isolation is on
         self.counts: dict = {}  # path -> (images, captioned), as the last set_counts had them
@@ -2592,6 +2605,9 @@ class DatasetPicker:
             el.bind_enabled_from(use, "value")
         for el in (use, res, rep, wt, smp, trig, cls, kind, ctrl, pface, pbody):
             el.on_value_change(lambda _: self.changed())
+        # the browser's own event: the program setting the tick never sends it, a person's click does (after the
+        # element's own handler, which has already set the value and run changed())
+        use.on("update:model-value", lambda e, k=key: self._user_ticked(k, e.args), [None])
         self.rows[key] = {"path": path, "row": row, "use": use, "info": info, "res": res, "rep": rep, "trig": trig,
                           "cls": cls, "kind": kind, "wt": wt, "smp": smp, "ctrl": ctrl, "pface": pface,
                           "pbody": pbody}
@@ -2642,11 +2658,106 @@ class DatasetPicker:
         else:
             r["info"].classes(remove="rz-warn")
 
+    def _track(self) -> None:
+        """Keeps what _user_ticked needs: the picks of the current run of non-empty picks, and those of the run
+        before it. Safe to call any number of times for one change."""
+        cur = {k for k, r in self.rows.items() if r["use"].value}
+        if cur and not self._now:  # a run of picks begins: the last run's picks become the ones to compare with
+            self._gap_anchor = self._run
+            self._run = set()
+        if cur:
+            self._run |= cur
+        self._now = cur
+
+    def _user_ticked(self, key: str, new=None) -> None:
+        """A person ticked or unticked a row in the browser. Calls user_listeners when that starts a new training:
+        the row is picked, no other row is, and none of the folders picked last time (before everything was
+        unticked) is picked now. Adding a folder beside a picked one, unticking and re-ticking the same folder
+        are not a new training."""
+        row = self.rows.get(key)
+        if row is None:
+            return
+        if not (new if isinstance(new, bool) else bool(row["use"].value)):
+            return
+        if any(r["use"].value for k, r in self.rows.items() if k != key):
+            return
+        prev = set(self._gap_anchor)
+        if prev and key not in prev:
+            for fn in self.user_listeners:
+                fn(prev, self.selected)
+
     def changed(self) -> None:
+        self._track()
         for fn in self.tick_listeners:
             fn()
         if self.on_change is not None:
             self.on_change()
+
+
+SUBJECT_REG_KEYS = ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
+SUBJECT_ISOLATION_KEYS = ("isolation", "isolation_class", "isolation_kind", "dop_weight", "dop_every",
+                          "isolation_pairs", "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")
+
+
+def _inside_any(path: str, folders: list[str]) -> bool:
+    """Whether `path` is one of the folders or lies inside one (slash style, case on Windows and a trailing slash
+    do not matter; a relative path is read from the working folder, as the trainer does)."""
+    def norm(p: str) -> str:
+        return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip().strip('"'))))
+
+    me = norm(path)
+    for folder in folders:
+        base = norm(folder)
+        if me == base or me.startswith(base.rstrip("/\\") + os.sep):
+            return True
+    return False
+
+
+def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
+    """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
+    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
+    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
+    cleared, in words ([] when there was nothing to clear)."""
+    dflt = TrainConfig()
+    cleared: list[str] = []
+
+    def reset(keys) -> dict[str, bool]:
+        changed = {}
+        for k in keys:
+            el = w.get(k)
+            if el is None:
+                continue
+            cur, want = el.value, getattr(dflt, k)
+            if cur == want or (cur in (None, "") and want in (None, "")):
+                continue
+            el.value = want
+            changed[k] = True
+        return changed
+
+    reg = reset(SUBJECT_REG_KEYS)
+    if reg:
+        cleared.append("the regularisation folder" if "reg_dir" in reg else "the regularisation settings")
+    iso = reset(SUBJECT_ISOLATION_KEYS)
+    if iso:
+        cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
+    for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
+        el = w.get(key)
+        if el is None:
+            continue
+        value = el.value
+        lines = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
+        lines = [x for x in lines if x.strip()]
+        kept = [x for x in lines if _inside_any(x, picked)]
+        if len(kept) != len(lines):
+            el.value = kept if isinstance(value, (list, tuple)) else "\n".join(kept)
+            cleared.append(name)
+    return cleared
+
+
+def new_training_note(cleared: list[str]) -> str:
+    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
+    words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
+    return f"New dataset: cleared {words} from the last run."
 
 
 def add_ref_path(text: str, path: str) -> str:
@@ -3071,6 +3182,7 @@ class Form:
             psoft_svd_niter=int(10 if v("psoft_svd_niter") in (None, "") else v("psoft_svd_niter")),
             psoft_scales=bool(v("psoft_scales")), psoft_orthogonal=bool(v("psoft_orthogonal")),
             oft_block_size=int(v("oft_block_size") or 32), oft_constraint=float(v("oft_constraint") or 0.0),
+            boft_stages=int(v("boft_stages") or 2),
             oft_scaled_lr=bool(v("oft_scaled_lr")), lr_alpha_scale=bool(v("lr_alpha_scale")),
             delora_lambda=float(v("delora_lambda") or 15.0), dora=bool(v("dora")), lora_init=v("lora_init") or "default",
             eva_batches=int(v("eva_batches") or 32), eva_rho=float(v("eva_rho") or 2.0),
@@ -3089,6 +3201,7 @@ class Form:
                                             or []) if t],
             still_lora_blocks=s("still_lora_blocks") if "still_lora_blocks" in self.w else "",
             lora_save_dtype=v("lora_save_dtype"), lora_ema=num("lora_ema", float),
+            **({"ema_on_cpu": v("ema_on_cpu") or "auto"} if "ema_on_cpu" in self.w else {}),
             weight_noise=num("weight_noise", float), weight_noise_mode=v("weight_noise_mode") or "relative",
             weight_noise_bound_norm=bool(v("weight_noise_bound_norm")),
             save_state=bool(v("save_state")), resume_state=s("resume_state"),
@@ -4536,7 +4649,8 @@ def hint(text: str = "", warn: bool = False):
 
 ALPHA_SCALE_TIP = ("Trains at the learning rate x rank / alpha (weight decay divided by the same factor), so a LoRA "
                    "whose alpha differs from its rank acts like one at alpha = rank. Close to that, not identical, "
-                   "with Adam-type optimizers. Does nothing with Automagic, Keel or Hull, a fine-tune, LoKr, OFT, or "
+                   "with Adam-type optimizers. Does nothing with Automagic, Keel or Hull, a fine-tune, LoKr, OFT, BOFT, "
+                   "HRA, or "
                    "when alpha equals rank. Off: the learning rate is used as set.")
 
 
@@ -4551,8 +4665,11 @@ WEIGHT_NOISE_BOUND_TIP = ("After the noise, scales each weight tensor back to th
 
 
 def sync_weight_noise(cfg, boxes, why) -> None:
-    """Grey out the weight noise controls where it does nothing (a fine-tune, OFT) and say why in `why` (a hint)."""
+    """Grey out the weight noise controls where it does nothing (a fine-tune, OFT, BOFT, HRA) and say why in `why` (a
+    hint)."""
     reason = weight_noise_reason(cfg)
+    if not reason and cfg.network_type == "hra":
+        reason = "HRA trains Householder vectors, not plain weights, so noise is not added to them."
     for box in boxes:
         (box.disable if reason else box.enable)()
     why.text = reason
@@ -8767,7 +8884,7 @@ RACE_LABELS = {
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
-    "lora_ema": "Weight average", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
+    "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
     "weight_noise_bound_norm": "Weight noise norm bound", "timestep_sampling": "Timestep sampling", "resolution_shift": "Resolution shift",
     "loss_weighting": "Loss weighting",
     "loss_type": "Loss type",
@@ -8801,8 +8918,8 @@ RACE_LABELS = {
     "network_type": "Adapter type", "lokr_factor": "LoKr factor", "oft_block_size": "OFT block size",
     "psoft_svd": "PSOFT SVD", "psoft_svd_niter": "PSOFT SVD iterations", "psoft_scales": "PSOFT scale vectors",
     "psoft_orthogonal": "PSOFT orthogonal",
-    "oft_constraint": "OFT constraint", "delora_lambda": "DeLoRA lambda", "dora": "DoRA", "lora_init": "LoRA start",
-    "eva_batches": "EVA batches", "eva_tau": "EVA settle tau", "eva_whiten": "EVA whiten",
+    "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "delora_lambda": "DeLoRA lambda", "dora": "DoRA",
+    "lora_init": "LoRA start", "eva_batches": "EVA batches", "eva_tau": "EVA settle tau", "eva_whiten": "EVA whiten",
     "caption_dropout": "Caption dropout",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
@@ -9004,10 +9121,11 @@ STEP_HEADROOM_GB = 4.5  # set for the default run's adapter; a bigger one adds r
 H3_PLAN_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")  # planned by h3_recommendations (21 GB, 50 blocks)
 # Adapter keys of the wizard's picks that change what the adapter holds (runplan.adapter_gb reads them)
 ADAPTER_NAMES = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}  # the adapters that use rank and alpha (lora.SCALED_KINDS)
-RANK_NAMES = {**ADAPTER_NAMES, "delora": "DeLoRA", "psoft": "PSOFT"}  # the adapters with a rank (DeLoRA and PSOFT have
-#                                                                     no alpha: lambda, scale 1)
-ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "delora_lambda", "psoft_scales",
-                     "dora", "optimizer", "lora_ema", "lora_targets", "lora_blocks", "train_text_embedder", "keel_lookahead", "finetune")
+RANK_NAMES = {**ADAPTER_NAMES, "delora": "DeLoRA", "psoft": "PSOFT", "hra": "HRA"}  # the adapters with a rank
+#                                                         (DeLoRA, PSOFT and HRA have no alpha: lambda, scale 1)
+ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "delora_lambda",
+                     "psoft_scales", "dora", "optimizer", "lora_ema", "lora_targets", "lora_blocks",
+                     "train_text_embedder", "keel_lookahead", "finetune")
 
 
 def adapter_extra_gb(cfg: TrainConfig, overrides: dict | None = None) -> float:
@@ -9040,8 +9158,9 @@ def adapter_words(cfg: TrainConfig, overrides: dict | None = None) -> str:
     kind = get("network_type")
     name = (f"LoKr (factor {get('lokr_factor')})" if kind == "lokr" else
             f"OFT (block {get('oft_block_size')})" if kind == "oft" else
+            f"BOFT (block {get('oft_block_size')}, {get('boft_stages')} stages)" if kind == "boft" else
             f"rank-{get('lora_rank')} {RANK_NAMES.get(kind, 'LoRA')}")
-    name += " with DoRA" if get("dora") and kind not in ("oft", "delora", "psoft") else ""
+    name += " with DoRA" if get("dora") and kind not in ("oft", "boft", "delora", "psoft", "hra") else ""
     average = " and weight average" if get("lora_ema") else ""
     return f"the {name}, its gradients and {get('optimizer')} state{average}"
 
@@ -9452,6 +9571,22 @@ ZIMAGE_FINETUNE_LR = 5e-5
 # after Fizgig: MiniMax-H3-Image's fine-tune preset (families/minimax_image.py ft_learning_rate=5e-5, Adafactor): its pod
 # test (53-photo person set, 0.25 MP) found 3e-5 kept quality but barely moved the face by epoch 6. Untested here.
 H3_IMAGE_FINETUNE_LR = 5e-5
+# after Fizgig's Style presets: CAME at a fixed 5e-5 on these models (his test on an 8-picture papercut style set; the
+# per-family evidence is in the text below). Z-Image Base is the exception: it keeps Muon at 1.5e-4. Untested here.
+STYLE_CAME_LR = 5e-5
+STYLE_CAME_EVIDENCE = {
+    "moss_image": "on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20",
+    "anima": "on Anima CAME had the style by epoch 10",
+    "sdxl": "on SDXL CAME had the style by epoch 20",
+    "minimax_h3_image": "on MiniMax H3 Image CAME brought people into the style by epoch 20 where Automagic v3 left "
+                        "them nearly photographic",
+    "minimax_h3": "on MiniMax H3 (video) CAME brought people into the style by epoch 20 where Automagic v3 left them "
+                  "nearly photographic",
+}
+STYLE_CAME_FAMILIES = ("moss_image", "anima", "qwen_image21", "flux3_klein", "krea2", "zimage", "sdxl",
+                       "minimax_h3_image", "minimax_h3")
+STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (what this Wizard picked "
+                     "for a style before), and CAME has not run on a real model in RulZ AI Trainer yet")
 
 
 def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict], data: dict | None,
@@ -9737,8 +9872,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         if cfg.optimizer not in AUTOMAGIC:  # it sets its own rate per layer type
             r["learning_rate"] = (1e-4, "the usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy")
             if qwen and cfg.network_type == "lora":
-                r["learning_rate"] = ((1.5e-4, "Fizgig's Qwen-Image 2.1 style preset (rank 16)") if goal == "style" else
-                                      (2e-4, "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too "
+                # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
+                r["learning_rate"] = ((2e-4, "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too "
                                              "(not measured on objects): rank 8 from 2e-4") if goal == "object" else
                                       (2e-4, "Fizgig's fastest-to-likeness Qwen-Image 2.1 recipe: rank 8 from 2e-4"))
             if qwen and cfg.network_type == "oft":
@@ -9787,13 +9922,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                   + k2_note)
             r["lora_alpha"] = (float(rank), "alpha equal to rank keeps the adapter's scale at 1")
     if anima and not cfg.finetune:
-        if goal == "style":
-            r["optimizer"] = ("adamw8bit", "AdamW8bit at 5e-5 for an Anima style (rank 16). Fizgig's Anima Style preset "
-                                           "uses CAME at 5e-5, which this recipe does not offer: AdamW8bit, the wizard's "
-                                           "usual optimizer, stands in for it (CAME can be picked by hand)" + an_note)
-            r["learning_rate"] = (5e-5, "Fizgig's Anima Style preset rate (community reports: styles at 5e-5; the "
-                                        "model card's own light-touch rate is 2e-5)" + an_note)
-        else:
+        if goal != "style":  # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
             r["optimizer"] = ("muon", "Fizgig trains every picture model's LoRA presets on Muon, Anima's Character preset "
                                       "too (rank 16, 1e-4, 50 epochs): it takes AdamW's learning rate as it is" + an_note)
             r["learning_rate"] = (1e-4, "Fizgig's Anima Character preset: community values for characters at rank 8-16 "
@@ -10072,6 +10201,25 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         ph3_recommendations(cfg, r, goal, gpus, vram, character)
     elif cfg.arch_name() == "minimax_h3_image":
         h3image_recommendations(cfg, r, goal, gpus, vram, character)
+    if goal == "style" and not cfg.finetune and cfg.arch_name() in STYLE_CAME_FAMILIES:
+        if zimage and not zi_turbo:  # Fizgig's exception: CAME at 5e-5 learned no style on Z-Image Base
+            r["optimizer"] = ("muon", "Fizgig's Z-Image Base Style preset keeps Muon: in his papercut test CAME at 5e-5 "
+                                      "learned no style on Base (its Style preset moved to CAME for the other models)"
+                              + zi_note)
+            r["learning_rate"] = (1.5e-4, "Fizgig's Z-Image Base Style preset rate, 1.5e-4 with Muon (it takes AdamW's "
+                                          "learning rate as it is)" + zi_note)
+        else:
+            why = STYLE_CAME_EVIDENCE.get(cfg.arch_name())
+            r["optimizer"] = ("came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model"
+                              + (f" (his papercut test, 8 pictures: {why})" if why else
+                                 " (his papercut test on 8 pictures ran on MOSS-Image, Anima, SDXL and the H3 models; "
+                                 "the same preset covers this one)")
+                              + STYLE_CAME_CAVEAT)
+            r["learning_rate"] = (STYLE_CAME_LR, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run "
+                                                 "larger than AdamW's at the same rate (4 to 30 times on his "
+                                                 "LoRA-shaped test), so AdamW's 1e-4 can overtrain"
+                                  + (" (the Anima model card's own light-touch rate is 2e-5)" if anima else "")
+                                  + (an_note if anima else ""))
     if wan22_14b:
         r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is "
                                        "allowed and keeps a sensitivity reference per expert, but is untested on "
@@ -10200,6 +10348,11 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
     elif cfg.network_type == "oft":
         adapter = f"OFT, block {cfg.oft_block_size}" + (f", constraint {cfg.oft_constraint:g}"
                                                        if cfg.oft_constraint > 0 else "")
+    elif cfg.network_type == "boft":
+        adapter = f"BOFT, block {cfg.oft_block_size}, {cfg.boft_stages} stages" + (
+            f", constraint {cfg.oft_constraint:g}" if cfg.oft_constraint > 0 else "")
+    elif cfg.network_type == "hra":
+        adapter = f"HRA, rank {cfg.lora_rank} (saves as a plain LoRA)"
     elif cfg.network_type == "lokr":
         adapter = f"LoKr, factor {cfg.lokr_factor}" + (" + DoRA" if cfg.dora else "")
     elif cfg.network_type == "delora":
@@ -10740,32 +10893,45 @@ LIKENESS_GROUPS = ("Likeness boosters", "Compare setups")  # extras that need li
 # a key of EVIDENCE; what / tested / cost: the explanation dialog (from the README's measurements, with its numbers)
 EXPERIMENTS = [
     {"key": "network_type", "group": "Adapter and optimizer", "title": "Adapter type", "off": "lora",
-     "control": "select", "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT",
+     "control": "select", "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT (untested)",
                                       "loha": "LoHa (untested)", "glora": "GLoRA (untested)",
-                                      "psoft": "PSOFT (untested)"},
+                                      "psoft": "PSOFT (untested)",
+                                      "hra": "HRA (Householder, saves as a plain LoRA; untested)"},
      "evidence": "measured",
-     "short": "LoKr, OFT, LoHa, GLoRA or PSOFT instead of a plain LoRA.",
+     "short": "LoKr, OFT, BOFT, LoHa, GLoRA, PSOFT or HRA instead of a plain LoRA.",
      "what": "A LoRA adds a small pair of matrices to each layer. LoKr uses a Kronecker pair instead (factor 8 by "
              "default); OFT rotates each layer's output channels in blocks, which keeps the base model's structure. "
+             "BOFT is OFT in several butterfly stages (Butterfly stages, 2 by default): each stage mixes channels "
+             "across twice the span of the one before it. "
              "LoHa (LyCORIS) multiplies two rank-r pairs element by element, so its change can reach rank r squared; "
              "GLoRA (LyCORIS) adds a change that scales with the layer's own weight to a low-rank part. LoHa and "
-             "GLoRA are completeness options, untested on real weights (LoKr and DoRA tied a plain LoRA on Krea 2). "
-             "PSOFT finds each layer's top singular directions once at the start and trains only a small "
-             "rotation of them; it is saved as a plain LoRA of the same rank.",
+             "GLoRA are completeness options; BOFT, LoHa and GLoRA are untested on real weights (LoKr and DoRA tied a "
+             "plain LoRA on Krea 2). PSOFT finds each layer's top singular directions once at the start and trains "
+             "only a small rotation of them; it is saved as a plain LoRA of the same rank. "
+             "HRA trains rank-many Householder reflection vectors per layer (an even rank), an orthogonal change of "
+             "the layer's input side like OFT's that starts exactly at the base model; its file is a plain LoRA.",
      "tested": "OFT is the one confirmed gain in RulZ AI Trainer's tests: 43.4 and 42.9 combined on two seeds, 14 to 15 "
                "points over its own base rows on face and body, on all 8 probe seeds, and still rising at step 2000. "
                "One small set of a generated character on Krea 2; the copy check crossed its limit once (0.59 at the "
                "last probe on one seed), so check the pictures. LoKr factor 8 tied plain here (29.5, one seed) with "
                "the lowest body score of the adapters, unlike Fizgig, who measured it as 'the highest likeness we've "
-               "ever measured, with noticeably more natural skin than standard LoRA on the same data'. PSOFT has "
+               "ever measured, with noticeably more natural skin than standard LoRA on the same data'. The badge and these "
+               "numbers are for OFT: BOFT is not tested yet. It is OFT's closest relative, and OFT is the one confirmed "
+               "gain here, which is the reason to try it; nobody has measured whether more stages help. PSOFT has "
                "not been tested on real weights: its rotation is limited to each layer's top directions, which may be "
                "too narrow to learn a new face. It saves as a plain LoRA and races refuse it (run it as a separate "
-               "job).",
+               "job). HRA has never run on real weights here: no numbers yet.",
      "cost": "OFT: about 25% slower steps on Krea 2. LoKr: about 20% slower steps and files of about 400 MB on a 12B "
              "model. Neither loads in diffusers (both load in ComfyUI). Rank, alpha and LoRA+ do not apply. OFT "
-             "cannot be souped or post-hoc averaged. PSOFT: an SVD of every targeted layer at the start of a fresh "
-             "run (minutes on a CPU for a 12B model)."},
+             "cannot be souped or post-hoc averaged. BOFT: each stage adds about one OFT's worth of step time and "
+             "activation memory (2 stages: about twice OFT's extra); it loads in ComfyUI's normal LoRA loader, not in "
+             "diffusers, and cannot be souped either. PSOFT: an SVD of every targeted layer at the start of a fresh "
+             "run (minutes on a CPU for a 12B model). HRA: its file loads everywhere (a plain LoRA, exact for the base "
+             "it trained on); a run resumes only from its state folder; DoRA, dropout, weight noise and an odd rank "
+             "are refused."},
     {"key": "dora", "group": "Adapter and optimizer", "title": "DoRA", "off": False, "control": "switch",
+     # (lora.DORA_KINDS, which config.validate enforces: OFT / BOFT rotate, HRA reflects, PSOFT rotates a subspace,
+     # DeLoRA learns its own strength; a test keeps this list equal to it)
      "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value in ("lora", "lokr", "loha", "glora"),
      "short": "Trains each weight's size and direction separately.",
      "what": "Splits every layer's weight into a direction, which the LoRA, LoKr, LoHa or GLoRA changes, and a magnitude that "
@@ -10773,7 +10939,7 @@ EXPERIMENTS = [
      "tested": "35.1 combined on one seed against about 31 for plain AdamW, a gap too small to count on one run (one "
                "small set on Krea 2). Speed: LoKr 8 with DoRA ran 4.9 s a step against 3.5 s without.",
      "cost": "Slower steps (about 30 to 40% on Krea 2). Saved as keys ComfyUI applies; diffusers cannot read them. "
-             "Cannot be souped. Not with OFT."},
+             "Cannot be souped. Not with OFT, BOFT or HRA."},
     {"key": "optimizer", "group": "Adapter and optimizer", "title": "Optimizer", "off": "adamw8bit",
      "control": "select", "options": {"adamw8bit": "adamw8bit (default)", "adamw": "adamw", "adafactor": "adafactor",
                                       "automagic3": "automagic3", "automagic4": "automagic4", "keel": "keel",
@@ -10801,7 +10967,7 @@ EXPERIMENTS = [
                "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
                "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
-               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5). keel3 and keel3_fb have never run on a real model.",
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Wizard's Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
      "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
@@ -10810,8 +10976,8 @@ EXPERIMENTS = [
              "muon's size) and takes the learning rate as set, but its steps grow where the update holds steady, so "
              "they run larger than AdamW's at the same rate: start near 5e-5, as Fizgig does."},
     {"key": "oft_scaled_lr", "group": "Adapter and optimizer", "title": "Scaled OFT learning rate", "off": False,
-     "control": "switch", "evidence": "untested", "when": lambda wz: wz.w["network_type"].value == "oft",
-     "short": "Every OFT block size steps about as far as a block of 32.",
+     "control": "switch", "evidence": "untested", "when": lambda wz: wz.w["network_type"].value in ("oft", "boft"),
+     "short": "Every OFT (or BOFT) block size steps about as far as a block of 32.",
      "what": "OFT rotates each layer's outputs in blocks, and at one learning rate a bigger block moves further per "
              "step (a block of 64 about twice as far as one of 16). This gives each block size its own rate, "
              "sqrt(31 / (size - 1)) times yours, so block 32 is unchanged and a race of block sizes compares the "
@@ -12762,7 +12928,9 @@ def history_rows(runs: list[dict]) -> list[dict]:
     for r in runs:
         cfg, probes = r.get("config") or {}, r.get("probes") or {}
         adapter = ("fine-tune" if cfg.get("finetune") else f"OFT b{cfg.get('oft_block_size', 32)}"
-                   if cfg.get("network_type") == "oft" else f"LoKr f{cfg.get('lokr_factor', 8)}"
+                   if cfg.get("network_type") == "oft" else f"BOFT b{cfg.get('oft_block_size', 32)} x{cfg.get('boft_stages', 2)}"
+                   if cfg.get("network_type") == "boft" else f"HRA r{cfg.get('lora_rank', '?')}"
+                   if cfg.get("network_type") == "hra" else f"LoKr f{cfg.get('lokr_factor', 8)}"
                    if cfg.get("network_type") == "lokr" else
                    f"{RANK_NAMES.get(cfg.get('network_type'), 'LoRA')} r{cfg.get('lora_rank', '?')}") \
             + (" + DoRA" if cfg.get("dora") else "")
@@ -14560,6 +14728,604 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
                         ui.tooltip(lt_score_text(cell))
 
 
+# ---------------------------------------------------------------- Test LoRAs tab: intruder reduction (it_*)
+# rulztrainer/intruders.py turns down the "intruder" weight directions of a finished LoRA and saves one new LoRA per
+# lambda beside it. The WebUI starts it as a background process in output/_intruders/<time>-<stem>/ (status.json is
+# the tool's, run.json and log.txt are ours) and hands the outputs to the tester. The logic is plain functions here.
+
+IT_DIR = "_intruders"
+IT_STATE_WORDS = {"checking": "Checking the file", "loading": "Loading the base model", "running": "Finding intruders",
+                  "saving": "Saving the new LoRAs", "done": "Done", "failed": "Failed", "stopped": "Stopped"}
+IT_ACTIVE_STATES = ("checking", "loading", "running", "saving")
+IT_DEFAULT_LAMBDAS = "0.75, 0.5"
+IT_REMOTE_HINT = "Set Run on to This PC to use this."
+IT_EXPLAIN = ("Turns down the new directions a LoRA learned that nothing in the base model resembles (training rooms and "
+              "outfits leaking into pictures, full-body probes turning into portraits). One new LoRA per lambda is saved "
+              "beside the original; a lower lambda turns them down harder. It can cost likeness, so compare lambda 1.0 "
+              "(the original), 0.75 and 0.5 in the tester. A big model takes hours on the CPU.")
+
+
+def _it_mod():
+    from rulztrainer import intruders
+
+    return intruders
+
+
+def it_root() -> Path:
+    """output/_intruders/ of this install: one folder per run."""
+    return ROOT / "output" / IT_DIR
+
+
+def it_parse_lambdas(text) -> list[float]:
+    """"0.75, 0.5" as [0.75, 0.5] (a repeat is dropped); ValueError (a sentence) for nothing, a non-number, or a value
+    outside 0 <= x < 1 (1.0 is the original file itself)."""
+    out: list[float] = []
+    parts = [x for x in re.split(r"[,\s;]+", str(text or "").strip()) if x]
+    if not parts:
+        raise ValueError("Lambdas: write at least one number, for example 0.75, 0.5.")
+    for part in parts:
+        try:
+            x = float(part)
+        except ValueError:
+            raise ValueError(f"Lambdas: {part!r} is not a number.") from None
+        if not math.isfinite(x):
+            raise ValueError(f"Lambdas: {part!r} is not a number.")
+        if x == 1.0:
+            raise ValueError("Lambdas: 1.0 is the original file itself. Use a number from 0 up to, not including, 1.")
+        if not 0.0 <= x < 1.0:
+            raise ValueError(f"Lambdas: {part} is outside 0 up to, not including, 1.")
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def it_parse_top_k(text) -> int:
+    try:
+        n = int(str(text).strip())
+    except ValueError:
+        raise ValueError(f"Top k: {str(text).strip()!r} is not a whole number.") from None
+    if n < 1:
+        raise ValueError("Top k: at least 1.")
+    return n
+
+
+def it_parse_threshold(text) -> float:
+    try:
+        x = float(str(text).strip())
+    except ValueError:
+        raise ValueError(f"Threshold: {str(text).strip()!r} is not a number.") from None
+    if not math.isfinite(x) or not 0.0 < x <= 1.0:
+        raise ValueError("Threshold: a number above 0 and up to 1.")
+    return x
+
+
+def it_command(path, lambdas, top_k, threshold, lowrank: bool, device: str, status) -> list[str]:
+    """The command line of one run: python -m rulztrainer.intruders <file> --lambda ... ; "--no-lowrank" only when the
+    pre-filter is off."""
+    cmd = [sys.executable, "-m", "rulztrainer.intruders", str(path), "--lambda", *(f"{x:g}" for x in lambdas),
+           "--top-k", str(int(top_k)), "--threshold", f"{float(threshold):g}"]
+    if not lowrank:
+        cmd.append("--no-lowrank")
+    cmd += ["--device", str(device or "cpu"), "--status", str(status)]
+    return cmd
+
+
+def it_device_options(gpus: list[tuple[str, str]], held: dict[str, str]) -> dict[str, str]:
+    """The device select's options, {value: label} (what ui.select takes: a list would be read as the values
+    themselves): CPU first, then each GPU; one that a training job or a LoRA test holds is labelled busy, and Start
+    refuses it (it_start)."""
+    out = {"cpu": "CPU (slow)"}
+    for g, label in gpus:
+        out[g] = f"{label} (busy: {held[g]})" if g in held else label
+    return out
+
+
+def it_held_gpus(gpus: list[str], tests: Path | None = None) -> dict[str, str]:
+    """{gpu: reason} for the GPUs an intruder run must not use: the training job's (lt_current_job_gpus) and those of a
+    LoRA test that is running."""
+    held = dict(lt_current_job_gpus(gpus))
+    root = Path(tests) if tests is not None else lt_root()
+    live = lt_live_test(root)
+    if live:
+        for d in (lt_read_json(root / live / "spec.json") or {}).get("devices") or []:
+            if d in gpus:
+                held.setdefault(d, "a LoRA test uses it")
+    return held
+
+
+def it_log_tail(folder, n: int = 8) -> str:
+    try:
+        lines = Path(folder, "log.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(x.rstrip()[:300] for x in [x for x in lines if x.strip()][-n:])
+
+
+def it_pid_created(pid):
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time()
+    except Exception:  # noqa: BLE001  (no psutil, or the process is already gone)
+        return None
+
+
+def it_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
+    """Start the command detached from the WebUI (a reload or a restart leaves it running), output to <folder>/log.txt,
+    and note its pid in <folder>/run.json (loratest.pid_alive reads it). Returns the pid."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    if sys.platform == "win32":
+        detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    else:
+        detach = {"start_new_session": True}
+    with open(Path(folder) / "log.txt", "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(cmd, cwd=str(base or ROOT), env=env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, **detach)
+    meta = lt_read_json(Path(folder) / "run.json") or {}
+    meta.update(pid=proc.pid, pid_created=it_pid_created(proc.pid))
+    loratest.write_json(Path(folder) / "run.json", meta)
+    return proc.pid
+
+
+def it_state(folder, now: float | None = None) -> str:
+    """The state of a run folder: the tool's own final state (done, failed), else "stopped" after Stop, else the tool's
+    state while its process lives; a process that is gone without a final state means failed (the log says why)."""
+    d = Path(folder)
+    status = lt_read_json(d / "status.json") or {}
+    state = status.get("state")
+    if state in ("done", "failed"):
+        return state
+    meta = lt_read_json(d / "run.json") or {}
+    if meta.get("pid") is None:  # between making the folder and the process starting
+        try:
+            age = (time.time() if now is None else now) - (d / "run.json").stat().st_mtime
+        except OSError:
+            age = None
+        return "checking" if age is not None and age <= loratest.QUEUED_START_GAP else "failed"
+    if loratest.pid_alive(meta.get("pid"), meta.get("pid_created")):
+        return state if state in IT_ACTIVE_STATES else "checking"
+    return "stopped" if meta.get("stopped") else "failed"
+
+
+def it_latest_run(root: Path | None = None, now: float | None = None) -> Path | None:
+    """The newest run folder that is not in a final state and whose process lives (the page shows it after a reload),
+    else None."""
+    root = Path(root) if root is not None else it_root()
+    try:
+        dirs = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True)[:20]
+    except OSError:
+        return None
+    for d in dirs:
+        if it_state(d, now) in IT_ACTIVE_STATES:
+            return d
+    return None
+
+
+def it_stop(folder) -> bool:
+    """Kill the run's process (only while the pid is still that process). True when something was stopped."""
+    d = Path(folder)
+    meta = lt_read_json(d / "run.json") or {}
+    pid = meta.get("pid")
+    if not loratest.pid_alive(pid, meta.get("pid_created")):
+        return False
+    meta["stopped"] = True
+    loratest.write_json(d / "run.json", meta)
+    try:
+        import psutil
+
+        proc = psutil.Process(pid)
+        for child in proc.children(recursive=True):
+            try:
+                child.kill()
+            except psutil.Error:
+                pass
+        proc.kill()
+    except ImportError:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            os.kill(pid, 15)
+    except Exception:  # noqa: BLE001  (already gone)
+        pass
+    return True
+
+
+def it_duration(seconds) -> str:
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return ""
+    s = int(round(seconds))
+    if s >= 3600:
+        return f"{s // 3600} h {s % 3600 // 60:02d} min"
+    return f"{s // 60} min {s % 60:02d} s" if s >= 60 else f"{s} s"
+
+
+def it_status_text(state: str, status: dict | None) -> dict:
+    """What the page shows for a run: {"word", "progress" (0 to 1), "line", "eta"}."""
+    status = status or {}
+    layer, layers = status.get("layer"), status.get("layers")
+    layer = layer if isinstance(layer, int) else 0
+    layers = layers if isinstance(layers, int) else 0
+    line = ""
+    if state == "running" and layers:
+        found = status.get("directions") if isinstance(status.get("directions"), int) else 0
+        line = f"Layer {layer} of {layers}" + (f": {status['current']}" if status.get("current") else "") \
+            + f" · {found} direction{'s' if found != 1 else ''} found so far"
+    elif state in ("checking", "loading", "saving") and status.get("current"):
+        line = str(status["current"])
+    progress = 1.0 if state == "done" else (min(1.0, layer / layers) if layers and state in ("running", "saving") else 0.0)
+    return {"word": IT_STATE_WORDS.get(state, state), "progress": progress, "line": line,
+            "eta": lt_eta_text(status.get("eta_s")) if state == "running" else ""}
+
+
+def it_fail_text(status: dict | None, log_tail: str, stopped: bool = False) -> str:
+    """The error of a failed run and the last lines of its log."""
+    err = str((status or {}).get("error") or "").strip()
+    if not err and not stopped:
+        err = "The process ended before it finished."
+    return "\n".join(x for x in (err, f"Last lines of the log:\n{log_tail}" if log_tail else "") if x)
+
+
+def it_done_lines(report: dict, top: int = 5) -> list[str]:
+    """The result of a finished run, one line each: layers with intruders, directions turned down, the layers with the
+    most, the time taken, the new files."""
+    report = report or {}
+    per = report.get("per_layer") if isinstance(report.get("per_layer"), dict) else {}
+    most = sorted(((n, k) for n, k in per.items() if isinstance(k, int) and k > 0), key=lambda t: (-t[1], t[0]))[:top]
+    lines = [f"Layers with intruders: {report.get('layers_with', 0)} of {report.get('layers', 0)}",
+             f"Directions turned down: {report.get('directions', 0)}"]
+    if most:
+        lines.append("Most in: " + ", ".join(f"{n} ({k})" for n, k in most))
+    took = it_duration(report.get("seconds"))
+    if took:
+        lines.append(f"Time taken: {took}")
+    outs = [Path(str(o)).name for o in report.get("outs") or []]
+    if outs:
+        lines.append("New files: " + ", ".join(outs))
+    return lines
+
+
+def it_new_folder(path, root: Path | None = None, now: float | None = None) -> Path:
+    """A new run folder output/_intruders/<YYYYmmdd-HHMMSS>-<file stem>/ (a clash gets -2, -3, ...)."""
+    root = Path(root) if root is not None else it_root()
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(str(path)).stem).strip("._") or "lora"
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() if now is None else now))
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 100):
+        d = root / (f"{stamp}-{stem[:60]}" + (f"-{i}" if i > 1 else ""))
+        try:
+            d.mkdir()
+            return d
+        except FileExistsError:
+            continue
+    raise OSError("could not make a run folder")
+
+
+def it_busy_gpus(gpus: list[str], root: Path | None = None) -> dict[str, str]:
+    """{device: reason} for the GPU a live intruder run uses (its run.json "device"; a CPU run holds none)."""
+    live = it_latest_run(root)
+    if live is None:
+        return {}
+    dev = (lt_read_json(live / "run.json") or {}).get("device")
+    return {dev: "an intruder reduction run uses it"} if isinstance(dev, str) and dev.startswith("cuda") \
+        and dev in gpus else {}
+
+
+def it_local_options(target, options) -> list[dict]:
+    """The run options the section may use: the tester's own only when its Run on is This PC (an instance's files are
+    not here), else none."""
+    return list(options or []) if target == "pc" else []
+
+
+def it_saved_outputs(folder, mod=None) -> list[str]:
+    """Names of the output files of a run folder that exist now (status.json "outs", else the run's lambdas through
+    intruders.output_path)."""
+    d = Path(folder)
+    status = lt_read_json(d / "status.json") or {}
+    meta = lt_read_json(d / "run.json") or {}
+    paths = [Path(str(o)) for o in status.get("outs") or []]
+    if not paths and meta.get("file"):
+        try:
+            mod = mod or _it_mod()
+            paths = [Path(mod.output_path(meta["file"], lam, meta.get("top_k", 10), meta.get("threshold", 0.5)))
+                     for lam in meta.get("lambdas") or []]
+        except Exception:  # noqa: BLE001
+            paths = []
+    return [p.name for p in paths if p.is_file()]
+
+
+def it_stopped_text(folder, mod=None) -> str:
+    """"Stopped. Already saved: a.safetensors" (the tool saves the lambdas one after another) or "Stopped. Nothing was
+    saved."."""
+    saved = it_saved_outputs(folder, mod)
+    return f"Stopped. Already saved: {', '.join(saved)}" if saved else "Stopped. Nothing was saved."
+
+
+def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: dict[str, str],
+             root: Path | None = None, launch=None, now: float | None = None, held_fn=None) -> tuple[Path | None, str]:
+    """Check everything, make the run folder and start the process, all under the start lock (two pages cannot both
+    pass the checks). (folder, message): folder None means nothing was started and the message says why. Only one run
+    at a time; a busy GPU (held_fn() gives the busy GPUs now, else `held`), a file the tool refuses (check_file), a file
+    without its run's config and an output that already exists (output_path) are refused."""
+    root = Path(root) if root is not None else it_root()
+    with _start_lock:
+        live = it_latest_run(root, now)
+        if live is not None:
+            return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
+        busy = held_fn() if held_fn is not None else held
+        if device != "cpu" and device in busy:
+            return None, f"Not started: {device} is busy ({busy[device]}). Pick another device."
+        try:
+            mod = _it_mod()
+        except ImportError:
+            return None, "Not started: the intruder tool (rulztrainer/intruders.py) is not in this install."
+        try:
+            info = mod.check_file(path)
+            if not (info or {}).get("run_config"):
+                return None, ("Not started: no config.yaml next to this file; the base model comes from the run's "
+                              "config.")
+            for lam in lambdas:
+                out = Path(mod.output_path(path, lam, top_k, threshold))
+                if out.exists():
+                    return None, f"Not started: {out.name} already exists. Move or delete it, or use other lambdas."
+        except mod.IntruderError as e:
+            return None, f"Not started: {e}"
+        folder = it_new_folder(path, root, now)
+        loratest.write_json(folder / "run.json", {"file": str(path), "format": (info or {}).get("format"),
+                                                  "lambdas": list(lambdas), "device": device, "top_k": int(top_k),
+                                                  "threshold": float(threshold)})
+        cmd = it_command(path, lambdas, top_k, threshold, lowrank, device, folder / "status.json")
+        try:
+            (launch or it_launch)(folder, cmd)
+        except OSError as e:
+            loratest.write_json(folder / "status.json", {"state": "failed", "error": f"could not start: {e}"})
+            return folder, f"The run was saved but did not start: {e}"
+        return folder, "Started."
+
+
+def it_option_for(options: list[dict], path) -> tuple[dict, dict] | None:
+    """(run option, its file entry) for a LoRA file of a run listed in the tester, else None."""
+    try:
+        want = Path(path).resolve()
+    except OSError:
+        return None
+    for o in options or []:
+        for f_ in o.get("files") or []:
+            try:
+                if Path(f_["path"]).resolve() == want:
+                    return o, f_
+            except OSError:
+                continue
+    return None
+
+
+def it_out_label(path) -> str:
+    m = re.search(r"_intruders-l(.+?)(?:-k\d+)?(?:-t[\d.]+)?$", Path(str(path)).stem)
+    return f"lambda {m.group(1)}" if m else Path(str(path)).stem
+
+
+def it_prefill(option: dict, source: dict, outs: list, config_reader=None) -> dict:
+    """What the tester's form gets: {"error": text or None, "picks": {key: pick} (the original file, then each output of
+    the same run), "strengths": "1.0", "prompts": [{"text", "kind"}] (the first face and body presets)}. The picks are
+    the tester's own (path, config, run_id, label). Every layout goes: the tester resizes its slots to a file's ranks
+    (kohya files too, since EVA), so the outputs' rank r + k layers load. A run the tester refuses (Wan 2.2 A14B) is the
+    error."""
+    if option.get("problem"):
+        return {"error": str(option["problem"]), "picks": {}, "strengths": "1.0", "prompts": []}
+    by_path = {}
+    for f_ in option.get("files") or []:
+        by_path[Path(f_["path"]).name] = f_
+    base = option["label"]
+    picks = {str(source["path"]): {"path": source["path"], "config": option["config"], "run_id": option["run_id"],
+                                   "label": f"{base} · {source['label']} · original"}}
+    for o in outs or []:
+        name = Path(str(o)).name
+        f_ = by_path.get(name)
+        if f_ is None:
+            continue  # not in the run's folder (yet): the tester could not list it either
+        picks[str(f_["path"])] = {"path": f_["path"], "config": option["config"], "run_id": option["run_id"],
+                                  "label": f"{base} · {f_['label']} · {it_out_label(f_['path'])}"}
+    if len(picks) < 2:
+        return {"error": "The new files are not in the run's folder, so the tester cannot list them.", "picks": {},
+                "strengths": "1.0", "prompts": []}
+    trigger = subject = ""
+    try:
+        cfg = (config_reader or loratest.read_config)(option["config"])
+        trigger, subject = str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or "")
+    except Exception:  # noqa: BLE001  (a config that cannot be read: the presets keep their placeholders)
+        pass
+    prompts = []
+    for kind in ("face", "body"):
+        key = next(iter(probe_preset_options(kind)), None)
+        got = lt_preset_prompt(key, trigger, subject) if key else None
+        if got is not None:
+            prompts.append({"text": got[0], "kind": got[1]})
+    return {"error": None, "picks": picks, "strengths": "1.0", "prompts": prompts}
+
+
+def it_apply_prefill(st: dict, pre: dict, strengths_in, redraw) -> str | None:
+    """Put a prefill into the tester's form state (st: its picks, prompts, soups, target); redraw() redraws the form.
+    Returns a refusal text, or None when it was applied."""
+    if pre.get("error"):
+        return pre["error"]
+    if st.get("target") != "pc":
+        return "Set Run on to This PC first: these files are on this PC."
+    st["picks"].clear()
+    st["picks"].update(pre["picks"])
+    st["soups"].clear()
+    st["prompts"][:] = pre["prompts"]
+    strengths_in.value = pre["strengths"]
+    redraw()
+    return None
+
+
+def build_intruder_section(get_options, get_gpus, reload_runs, apply_prefill, is_visible=lambda: True,
+                           get_target=lambda: "pc") -> None:
+    """The collapsible "Intruder reduction" section of the Test LoRAs tab. get_options(): the tab's run options;
+    get_gpus(): [(cuda:N, label)] of this PC; reload_runs(): reload the tab's run list (so new files are listed);
+    apply_prefill(pre): it_apply_prefill into the form (returns a refusal text or None)."""
+    cur = {"folder": None, "sig": None, "runs_sig": None, "gpus_sig": None}
+    with card():
+        with ui.expansion("Intruder reduction", icon="content_cut").classes("w-full rz-section"):
+            hint(IT_EXPLAIN)
+            with ui.row().classes("items-end gap-3 w-full"):
+                run_sel = ui.select({}, label="Run").props("dense").classes("w-96")
+                file_sel = ui.select({}, label="LoRA file").props("dense").classes("w-72")
+            with ui.row().classes("items-end gap-4 w-full"):
+                lambdas_in = ui.input("Lambdas", value=IT_DEFAULT_LAMBDAS).props("dense").classes("w-48")
+                with lambdas_in:
+                    ui.tooltip("One new LoRA per lambda. 0 up to, not including, 1: lower turns the intruders down harder.")
+                topk_in = ui.input("Top k", value="10").props("dense").classes("w-24")
+                thr_in = ui.input("Threshold", value="0.5").props("dense").classes("w-28")
+                lowrank_sw = ui.switch("Low-rank pre-filter", value=True)
+                device_sel = ui.select(it_device_options([], {}), value="cpu", label="Device") \
+                    .props("dense").classes("w-80")
+            refusal = ui.label("").classes("rz-hint rz-warn")
+            with ui.row().classes("items-center gap-2"):
+                start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: start()).props("unelevated")
+                stop_btn = ui.button("Stop", icon="stop", on_click=lambda: stop(), color=None) \
+                    .props("outline dense no-caps")
+            with ui.column().classes("w-full gap-2") as run_box:
+                with ui.row().classes("items-center gap-3 w-full no-wrap"):
+                    state_label = ui.label("").classes("rz-run-state")
+                    bar = ui.linear_progress(value=0, show_value=False, size="8px").props("rounded").classes("grow")
+                    eta_label = ui.label("").classes("rz-hint")
+                line_label = ui.label("").classes("rz-hint")
+                error_label = ui.label("").classes("rz-mono").style("white-space: pre-wrap")
+                result_box = ui.column().classes("w-full gap-1")
+            run_box.visible = False
+
+    def run_options() -> dict:
+        return {o["key"]: o for o in get_options() if not o["problem"] and o["files"]}
+
+    def fill_runs() -> None:
+        opts = run_options()
+        sig = [(k, len(o["files"])) for k, o in opts.items()]
+        if sig == cur["runs_sig"]:
+            return
+        cur["runs_sig"] = sig
+        run_sel.set_options({k: o["label"] for k, o in opts.items()}, value=run_sel.value if run_sel.value in opts else None)
+        fill_files()
+
+    def fill_files() -> None:
+        o = run_options().get(run_sel.value)
+        files = {str(f_["path"]): f"{f_['label']} ({f_['name']})" for f_ in (o["files"] if o else [])}
+        file_sel.set_options(files, value=file_sel.value if file_sel.value in files else (next(iter(files), None)))
+
+    run_sel.on_value_change(lambda _: fill_files())
+
+    def fill_gpus() -> None:
+        gpus = get_gpus()
+        held = it_held_gpus([g for g, _ in gpus])
+        sig = (gpus, sorted(held.items()))
+        if sig == cur["gpus_sig"]:
+            return
+        cur["gpus_sig"] = sig
+        keep = device_sel.value if device_sel.value == "cpu" or (device_sel.value in dict(gpus) and device_sel.value not in held) else "cpu"
+        device_sel.set_options(it_device_options(gpus, held), value=keep)
+
+    async def start() -> None:
+        path = file_sel.value
+        if not path:
+            ui.notify("Pick a run and a LoRA file first", type="warning")
+            return
+        try:
+            lams = it_parse_lambdas(lambdas_in.value)
+            top_k = it_parse_top_k(topk_in.value)
+            thr = it_parse_threshold(thr_in.value)
+        except ValueError as e:
+            refusal.text = str(e)
+            return
+        refusal.text = ""
+        if get_target() != "pc":
+            refusal.text = IT_REMOTE_HINT
+            return
+        start_btn.set_enabled(False)
+        folder, msg = await run.io_bound(lambda: it_start(
+            path, lams, top_k, thr, bool(lowrank_sw.value), device_sel.value or "cpu", {},
+            held_fn=lambda: it_held_gpus([g for g, _ in get_gpus()])))
+        if folder is None:
+            refusal.text = msg
+        else:
+            cur["folder"], cur["sig"] = folder, None
+            ui.notify(msg, type="positive" if msg == "Started." else "warning")
+        refresh()
+
+    def stop() -> None:
+        if cur["folder"] is not None and it_stop(cur["folder"]):
+            ui.notify(it_stopped_text(cur["folder"]), type="info")
+        refresh()
+
+    def hand_off(folder: Path, report: dict) -> None:
+        meta = lt_read_json(folder / "run.json") or {}
+        reload_runs()
+        found = it_option_for(get_options(), meta.get("file"))
+        if found is None:
+            why = "That run or file is not in the tester's list any more."
+        else:
+            why = apply_prefill(it_prefill(found[0], found[1], report.get("outs") or []))
+        if why:
+            ui.notify(why, type="warning", multi_line=True)
+        else:
+            ui.notify("The tester's form is filled: the original and the new files at strength 1.0, a face and a body "
+                      "prompt. Press its Start test when ready.", type="positive", multi_line=True)
+
+    def refresh() -> None:
+        folder = cur["folder"]
+        if folder is None:
+            folder = cur["folder"] = it_latest_run()  # a run still going after a page reload
+        state = it_state(folder) if folder is not None else None
+        live = it_latest_run() is not None
+        remote = get_target() != "pc"
+        start_btn.set_enabled(not live and not remote)
+        if remote:
+            refusal.text = IT_REMOTE_HINT
+        elif refusal.text == IT_REMOTE_HINT:
+            refusal.text = ""
+        stop_btn.visible = state in IT_ACTIVE_STATES
+        run_box.visible = state is not None
+        if state is None:
+            return
+        status = lt_read_json(folder / "status.json") or {}
+        shown = it_status_text(state, status)
+        state_label.text = f"{shown['word']}  ·  {folder.name}"
+        bar.value, eta_label.text, line_label.text = shown["progress"], shown["eta"], shown["line"]
+        bar.visible = state in IT_ACTIVE_STATES or state == "done"
+        err = ""
+        if state in ("failed", "stopped"):
+            err = it_fail_text(status, it_log_tail(folder), stopped=state == "stopped") if state == "failed" else \
+                it_stopped_text(folder)
+        error_label.text, error_label.visible = err, bool(err)
+        sig = (folder.name, state)
+        if state == "done" and sig != cur["sig"]:
+            cur["sig"] = sig
+            report = status.get("report") or {}
+            result_box.clear()
+            with result_box:
+                for text in it_done_lines(report):
+                    ui.label(text).classes("rz-hint")
+                ui.button("Test in LoRA tester", icon="science", color=None,
+                          on_click=lambda _, f=folder, r=report: hand_off(f, r)).props("outline dense no-caps")
+        elif state != "done":
+            cur["sig"] = None
+            result_box.clear()
+
+    def tick() -> None:
+        if not is_visible():
+            return
+        fill_runs()
+        fill_gpus()
+        refresh()
+
+    ui.timer(2.0, while_connected(tick))
+    ui.timer(0.3, lambda: (fill_runs(), fill_gpus(), refresh()), once=True)
+
+
+def it_local_gpus() -> list[tuple[str, str]]:
+    """This PC's GPUs as the tester lists them: [(cuda:N, "GPU N: name, 24 GB")], none when there are none."""
+    return [(f"cuda:{s['index']}", f"GPU {s['index']}: {s['name']}, {s['total'] / 1024:.0f} GB")
+            for s in gpu_stats_cached() or []]
+
+
 def build_loratest_tab(is_visible=lambda: True) -> None:
     """Test LoRAs: build a test from finished runs, start it, follow it, read its grid, export it, reopen saved ones.
     is_visible(): whether the tab is the open one (the 2 s timer rests when it is not)."""
@@ -14586,6 +15352,11 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
         ui.label("Test LoRAs").classes("rz-step-title")
         hint("Renders LoRAs from your runs on the same prompts and seeds, at several strengths, and scores every picture "
              "the way the run's probes are scored. Pick LoRA files below, set the prompts, and press Start test.")
+
+    build_intruder_section(lambda: it_local_options(st["target"], st["options"]), it_local_gpus, lambda: load_runs(True),
+                           lambda pre: it_apply_prefill(st, pre, strengths_in, lambda: (
+                               draw_runs(), draw_soups(), draw_prompts(), changed())), is_visible,
+                           lambda: st["target"])
 
     with card():
         subhead("1. LoRAs")
@@ -14973,7 +15744,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                         cb = ui.checkbox(label, value=(g == names[0]), on_change=lambda _: changed())
                         note = ui.label("").classes("rz-hint rz-warn")
                     gpu_boxes[g], gpu_notes[g] = cb, note
-        held = {} if is_remote() else lt_current_job_gpus(names)  # an instance refuses a busy GPU itself
+        held = {} if is_remote() else {**lt_current_job_gpus(names), **it_busy_gpus(names)}  # an instance refuses a busy GPU itself
         if held != st["held"]:
             st["held"] = held
             for g, cb in gpu_boxes.items():
@@ -15075,7 +15846,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             return
         names = [g for g, _ in gpu_list()]
         start_btn.set_enabled(False)
-        tid, msg = await run.io_bound(lambda: lt_start(spec, {}, held_fn=lambda: lt_current_job_gpus(names)))
+        tid, msg = await run.io_bound(lambda: lt_start(spec, {}, held_fn=lambda: {**lt_current_job_gpus(names), **it_busy_gpus(names)}))
         ui.notify(msg, type="positive" if tid and msg.startswith("Started") else "warning")
         if tid:
             st["list_sig"] = None
@@ -19524,7 +20295,7 @@ def build_page(local: bool = True):
                              "stabilityai preset), or one all-in-one .safetensors checkpoint under Single files: the "
                              "VAE and both text encoders then come from that file unless you set them. Captions are "
                              "cut at 77 tokens (CLIP's limit). int8 / int8_convrot quantize the UNet's transformer blocks "
-                             "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / DoRA, likeness boosters "
+                             "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / BOFT / DoRA, likeness boosters "
                              "(attention, Keel face gain, hull) and the like are greyed out with the reason, and "
                              "a loaded config that sets one has it reset.").bind_visibility_from(
                             w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "sdxl")
@@ -20040,29 +20811,37 @@ def build_page(local: bool = True):
                     # ---- LoRA
                     with sections.section("Basics", "LoRA", "Adapter size, layers and blocks", "hub"):
                         with fields():
-                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT",
+                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT",
                                                            "loha": "LoHa", "glora": "GLoRA", "delora": "DeLoRA",
-                                                           "psoft": "PSOFT"},
+                                                           "psoft": "PSOFT", "hra": "HRA"},
                                                           value=d.network_type, label="Adapter").classes("w-28") \
                                 .tooltip("LoRA: a rank-r pair per layer (rank, alpha). LoKr: a Kronecker pair, about "
                                          "1/64 of the weights at factor 8, which gave the highest likeness and more "
                                          "natural skin in Fizgig's tests, at ~20% slower steps. OFT: rotates each "
                                          "layer's output channels in blocks instead of adding to the weights, which "
-                                         "keeps the base model's structure. LoHa: two rank-r pairs multiplied "
-                                         "element by element (rank up to r squared; untested). GLoRA: a change that "
-                                         "scales with the layer's own weight plus a low-rank part (untested; the "
-                                         "rank must stay below every targeted layer's smaller side). LoKr, OFT, "
-                                         "LoHa and GLoRA are LyCORIS files that load in ComfyUI; diffusers has no "
-                                         "loader for them. LoRA, LoHa and GLoRA use rank and alpha; LoRA+ is "
-                                         "LoRA-only. DeLoRA (PEFT, Bini et al. 2025): learns each rank component's "
-                                         "direction and its strength apart, the strength capped by lambda; the file "
-                                         "is a plain LoRA that every loader reads. PEFT used an lr 10-100x a LoRA's "
-                                         "(1e-3). Untested on real weights. PSOFT: trains a small rotation of each "
-                                         "layer's top-rank singular directions (found once at the start) and "
-                                         "saves as a plain LoRA of that rank; untested.")
+                                         "keeps the base model's structure. BOFT: OFT in butterfly stages (each mixes "
+                                         "channels across twice the span of the one before; untested). LoHa: two "
+                                         "rank-r pairs multiplied element by element (rank up to r squared; untested). "
+                                         "GLoRA: a change that scales with the layer's own weight plus a low-rank part "
+                                         "(untested; the rank must stay below every targeted layer's smaller side). "
+                                         "LoKr, OFT, BOFT, LoHa and GLoRA are LyCORIS files that load in ComfyUI; "
+                                         "diffusers has no loader for them. LoRA, LoHa and GLoRA use rank and alpha; "
+                                         "LoRA+ is LoRA-only. DeLoRA (PEFT, Bini et al. 2025): learns each rank "
+                                         "component's direction and its strength apart, the strength capped by lambda; "
+                                         "the file is a plain LoRA that every loader reads. PEFT used an lr 10-100x a "
+                                         "LoRA's (1e-3). Untested on real weights. PSOFT: trains a small rotation of "
+                                         "each layer's top-rank singular directions (found once at the start) and "
+                                         "saves as a plain LoRA of that rank; untested. HRA (PEFT, Householder "
+                                         "reflections; untested on real weights): trains rank-many reflection vectors "
+                                         "per layer, an orthogonal change of the layer's input side like OFT's, which "
+                                         "starts exactly at the base model. It saves as a plain LoRA that loads "
+                                         "anywhere; resume needs the state folder. Rank must be even; alpha, DoRA, "
+                                         "dropout and weight noise do not apply.")
                             w["lora_rank"] = ui.number("Rank", value=d.lora_rank, min=1, max=256, precision=0) \
                                 .classes("w-28") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x in RANK_NAMES)
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in RANK_NAMES) \
+                                .tooltip("LoRA, LoHa, GLoRA and DeLoRA: the rank of the pairs. HRA: the number of "
+                                         "Householder vectors per layer, which must be even.")
                             w["delora_lambda"] = ui.number("DeLoRA lambda", value=d.delora_lambda, min=0.01,
                                                            step=1).classes("w-36") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "delora") \
@@ -20072,22 +20851,30 @@ def build_page(local: bool = True):
                             w["lora_alpha"] = ui.number("Alpha", value=d.lora_alpha).classes("w-28") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x in ADAPTER_NAMES) \
                                 .tooltip("Scales the adapter's output by alpha / rank, so alpha equal to rank is a "
-                                         "scale of 1 (LoRA, LoHa and GLoRA). LoKr and OFT do not use it.")
+                                         "scale of 1 (LoRA, LoHa and GLoRA). LoKr, OFT, BOFT and HRA do not use it.")
                             w["oft_block_size"] = ui.number("OFT block size", value=d.oft_block_size, min=2, max=256,
                                                             precision=0).classes("w-36") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft")) \
                                 .tooltip("Each layer's output channels are rotated in blocks of this size (the "
                                          "largest divisor of the layer's outputs up to it). Larger blocks rotate more "
                                          "channels together: more freedom and weights (32: about as many as a rank "
                                          "16 LoRA on a square layer).")
+                            w["boft_stages"] = ui.number("Butterfly stages", value=d.boft_stages, min=1, max=16,
+                                                         precision=0).classes("w-36") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "boft") \
+                                .tooltip("BOFT: how many stages (2 by default). Each stage rotates the channels in "
+                                         "blocks after a shuffle, so stage k mixes channels across twice the span "
+                                         "of stage k - 1; each adds about one OFT's weights, step time and "
+                                         "activation memory. A layer without enough even blocks gets fewer stages "
+                                         "(logged). Untested in RulZ AI Trainer.")
                             w["oft_constraint"] = ui.number("OFT constraint (0 = off)", value=d.oft_constraint, min=0,
                                                             step=0.01).classes("w-48") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft")) \
                                 .tooltip("COFT: caps how far each layer may rotate away from the base model (the "
                                          "norm of its rotation generator), saved as the file's alpha, which ComfyUI "
                                          "applies the same way. 0 = no cap.")
                             w["oft_scaled_lr"] = ui.checkbox("Scaled OFT lr (experimental)", value=d.oft_scaled_lr) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft")) \
                                 .tooltip("An lr per block size, so every block size moves about as far per step as "
                                          "a block of 32 (OneTrainer's Scaled OFT). Off, a block of 64 steps about "
                                          "twice as far as one of 16 at the same lr, which skews a race of block "
@@ -20122,7 +20909,8 @@ def build_page(local: bool = True):
                                 .tooltip("Keep the rank x rank rotation orthogonal (a Cayley transform), as PSOFT's "
                                          "paper does. Off: the layer learns a free matrix added to the identity.")
                             w["dora"] = ui.switch("DoRA", value=d.dora) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x not in ("oft", "delora", "psoft")) \
+                                .bind_visibility_from(w["network_type"], "value",
+                                                      lambda x: x not in ("oft", "boft", "delora", "psoft", "hra")) \
                                 .tooltip("Weight-decomposed LoRA / LoKr / LoHa / GLoRA: each layer's weight is split into a "
                                          "direction (the adapter changes it) and a magnitude per input channel that "
                                          "trains on its own. Saved as dora_scale keys that ComfyUI applies; "
@@ -20368,7 +21156,7 @@ def build_page(local: bool = True):
                             w["resume_force"] = ui.checkbox(
                                 "Resume even when the model, rank or targets differ", value=d.resume_force) \
                                 .tooltip("Leave this off and a training state trained as a different model, network, "
-                                         "rank, LoKr factor, OFT block size, DoRA or target groups is refused. Turn "
+                                         "rank, LoKr factor, OFT block size, BOFT stages, DoRA or target groups is refused. Turn "
                                          "it on and those differences become warnings, and the run still starts. A "
                                          "different transformer file or quantization only warns either way.")
 
@@ -20615,7 +21403,8 @@ def build_page(local: bool = True):
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
                                              "(Riemannian preconditioned LoRA), so the update does not depend on "
                                              "how the delta is split between lora_down and lora_up and neither "
-                                             "factor takes it all. LoKr, LoHa, GLoRA and OFT have no pairs: nothing happens.")
+                                             "factor takes it all. LoKr, LoHa, GLoRA, OFT, BOFT and HRA have no pairs: "
+                                             "nothing happens.")
                                 w["keel_gauge_eps"] = ui.number("Gauge eps", value=d.keel_gauge_eps, min=0.0001,
                                                                 max=1, step=0.01, format="%.3f").classes("w-32") \
                                     .tooltip("The preconditioner's floor as a fraction of the larger Gram's mean "
@@ -20912,6 +21701,14 @@ def build_page(local: bool = True):
                                          "over about the last 1 / (1 - decay) images (50 at 0.98); training goes on "
                                          "with the raw weights. Fizgig measured 0.98 at +5 likeness points late in a "
                                          "run with half the swing between checkpoints; 0.995 lagged behind.")
+                            if hasattr(d, "ema_on_cpu"):  # (TrainConfig's field; the choices are its own)
+                                w["ema_on_cpu"] = ui.select({"auto": "Auto", "on": "On", "off": "Off"},
+                                                            value=getattr(d, "ema_on_cpu", "auto"),
+                                                            label="Weight average in system memory").classes("w-56") \
+                                    .tooltip("Where the weight average is kept. Auto: in system memory when it is large "
+                                             "(LoKr, high rank) or blocks are swapped, which saves up to about 1 GB on "
+                                             "the card with the same numbers; On: always in system memory; Off: always "
+                                             "on the card.")
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
                         hint("End a line with --seed 77 to render that prompt on seed 77 every time")
@@ -21788,6 +22585,16 @@ def build_page(local: bool = True):
                                          "N = that many. Each epoch takes the next pictures of a shuffled pass, so "
                                          "the whole folder is seen before any picture repeats.")
 
+                        def new_training(_prev, now):
+                            """A person picked a different dataset: the last run's subject settings go (a restore, a
+                            Reset, the wizard or a loaded config set the datasets without this event)."""
+                            cleared = reset_subject_settings(w, now)
+                            if cleared:
+                                ui.notify(new_training_note(cleared), type="info")
+
+                        if isinstance(w.get("datasets"), DatasetPicker):
+                            w["datasets"].user_listeners.append(new_training)
+
                     # ---- Likeness probes
                     with sections.section("Likeness", "Likeness probes & controller",
                                           "Best checkpoint, early stop and curriculum", "insights"):
@@ -22498,7 +23305,7 @@ def build_page(local: bool = True):
                                  "finalists: their _best files), then average what each one changes in the model and "
                                  "save it as one LoRA: the model soup of Wortsman et al. (2022). What the runs agree on, "
                                  "likely the likeness, stays; what each learned on its own fades. LoRA, LoKr and LoHa files of "
-                                 "the same model; not GLoRA, OFT or DoRA. The average of LoRAs that disagree is weaker than "
+                                 "the same model; not GLoRA, OFT, BOFT or DoRA. The average of LoRAs that disagree is weaker than "
                                  "each, so it is tried at a few strengths. Untested on this trainer: compare by eye too.")
                             w["soup_files"] = ui.textarea("LoRA files (one per line)").props("autogrow") \
                                 .classes("w-full")
@@ -22561,7 +23368,7 @@ def build_page(local: bool = True):
                                  "like (musubi-tuner's post-hoc EMA). Checkpoints of one run, in any order: they are put "
                                  "in step order by the step in each file name. If a name has none, all are ordered by "
                                  "modification time and treated as evenly spaced. Checkpoints to keep limits how far "
-                                 "back it can reach. LoRA, LoKr and LoHa files; not GLoRA, OFT or DoRA.")
+                                 "back it can reach. LoRA, LoKr and LoHa files; not GLoRA, OFT, BOFT or DoRA.")
                             ema_files = ui.textarea("Checkpoints (one per line)").props("autogrow").classes("w-full")
                             with fields():
                                 ema_mode = ui.select({"sigma_rel": "Power (EDM2)", "beta": "Decay per checkpoint"},
@@ -24229,7 +25036,11 @@ that applies to anything) and *Object* (an animal, product or thing) skip the id
 face or body references, no probe prompts, and the probe-dependent extras (likeness boosters, the race) are left out.
 Sample pictures are on at every checkpoint instead. There is no automatic likeness score, so you pick the best
 checkpoint by eye: from the samples, on **Test LoRAs**, or with **Blind compare** on **Previous Runs**. Mirrored copies
-start on; turn them off if the object is not symmetric (text, a logo).
+start on; turn them off if the object is not symmetric (text, a logo). For a *Style* the Wizard picks `came` at a fixed
+5e-5 on MOSS-Image, Anima, Qwen-Image 2.1, FLUX 3 Klein, Krea 2, Z-Image Turbo, SDXL and MiniMax H3 (image and video), as
+Fizgig's Style presets do (Z-Image Base keeps `muon` at 1.5e-4). Fizgig compared `came` with Muon and Automagic v3 on an
+8-picture papercut set, not with `adamw8bit`, and `came` has not run on a real model in RulZ AI Trainer yet; the other models
+keep `adamw8bit`.
 
 ## Quick start
 1. **Datasets**: on the Dataset tab, *Create dataset*, open it and upload images with same-name `.txt` captions (or
@@ -24359,7 +25170,8 @@ An optional ComfyUI-format LoRA (for example an 8-step distill) applied only whi
 never during the training step. Set *Sample steps* to match it.
 
 ## Optimizers
-`adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state); a config with no optimizer uses
+`adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state; the Wizard's Style goal picks `came` on
+the models listed under Style and object goals); a config with no optimizer uses
 `adamw`, which keeps full-precision state, and `adafactor` uses a smaller
 one (the fine-tune choice). `automagic3` and `automagic4` tune the learning rate themselves from the weights' update
 directions (the rate you set is the start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic
@@ -24385,7 +25197,7 @@ evened out by a running mean of its size (NorMuon, OneTrainer's default Muon): r
 its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
 preconditioned LoRA), so the update does not depend on how the delta is split between `lora_down` and `lora_up`
 and neither factor takes it all (*Gauge eps* is its floor); the *Cautious mask* drops a preconditioned gradient
-element that points against the raw gradient. LoKr and OFT have no pairs, so there Keel is Automagic 4. *Paired
+element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there Keel is Automagic 4. *Paired
 sigma* gives all of a step's micro-batches one noise level, and the *Noise bands* keep, per weight tensor, the
 gradient power seen in each band of the noise level, so a step's gradient enters at the tensor's overall scale
 whatever its band and the quiet bands (where the face forms) take steps as large as the loud ones; *Band weights*
@@ -24419,18 +25231,27 @@ no cap on the most sensitive weights and no *Vote*, *Sensitivity quantile* or *M
 the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them
 against `keel` before relying on them.
 
-## Adapters: LoRA, LoKr, OFT, LoHa, GLoRA, PSOFT and DoRA
+## Adapters: LoRA, LoKr, OFT, BOFT, LoHa, GLoRA, PSOFT, HRA and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a
 Kronecker pair (factor 8 is Fizgig's best measured likeness). **OFT**: rotates each layer's output channels in blocks
 (*OFT block size*, 32) instead of adding to the weights, which keeps the base model's structure; the OFT paper found
-better subject identity than LoRA and stable long runs. **PSOFT** (untested on real weights): finds each layer's top-rank
+better subject identity than LoRA and stable long runs. *OFT constraint* > 0 caps how far a layer rotates. **BOFT** (butterfly OFT, untested): OFT in *Butterfly stages*
+(2) stages, each mixing channels across twice the span of the one before; it reuses the OFT block size, constraint and
+scaled lr, and each stage costs about one OFT's step time and activation memory. Its files load in ComfyUI's normal
+LoRA loader, not in diffusers. **PSOFT** (untested on real weights): finds each layer's top-rank
 singular directions once at the start (an SVD, logged with its time) and trains only a small rank x rank rotation of
 them; it saves as a plain LoRA of that rank, runs only from a state folder (not a LoRA file) and is refused in races,
-with DoRA, LoRA+ and a fine-tune. *OFT constraint* > 0 caps how far a layer rotates.
+with DoRA, LoRA+ and a fine-tune.
 *Scaled OFT lr* (experimental, untested) gives each block size its own learning rate so every size moves about as far
-per step as a block of 32 (block 32 itself unchanged). **DoRA**
+per step as a block of 32 (block 32 itself unchanged). **HRA** (Householder reflection adaptation; never run on real
+weights here, no likeness numbers yet): trains *Rank* Householder vectors per layer (the rank must be even; alpha
+is ignored), so the layer's weight becomes itself times a product of reflections: an orthogonal change of the
+input side like OFT's. It starts exactly at the base model and keeps the weights' norms. The file is a plain LoRA
+holding that exact change, so it loads in ComfyUI, diffusers and any LoRA loader (exact for the base weights it
+trained on; very slightly off on a base of another precision). A run resumes only from its state folder, not
+from the saved LoRA. DoRA, LoRA dropout and a full fine-tune are refused with HRA; weight noise is skipped. **DoRA**
 (a switch for LoRA, LoKr, LoHa and GLoRA): a magnitude per input channel trains on its own while the adapter steers the
-direction; steps are about 30 to 40% slower on Krea 2. OFT and DoRA files load in ComfyUI exactly as trained (not in diffusers). To
+direction; steps are about 30 to 40% slower on Krea 2. OFT, BOFT and DoRA files load in ComfyUI exactly as trained (not in diffusers). To
 compare them, race rows such as `network_type=oft` or `dora=true` against a LoKr row.
 
 **LoHa** (LyCORIS, also in PEFT): two rank-r pairs multiplied element by element (a Hadamard product), so the change
@@ -24785,7 +25606,7 @@ model to preview on Base (20 steps at CFG 4.5, with the card's negative prompt).
 **Anima-2.9B**. A LoRA trained on it loads on 2.9B, not on Anima Base, and the other way round: a file with more blocks
 than the model has is refused. Anima Turbo has 28 blocks, so 2.9B previews render on itself.
 
-The LLM adapter is never a LoRA target (its output is baked into the cached text). A full fine-tune, LoKr, OFT and
+The LLM adapter is never a LoRA target (its output is baked into the cached text). A full fine-tune, LoKr, OFT, BOFT and
 DoRA (the file is kohya's plain LoRA layout), a trained text projection and a quantized text encoder are not available. fp8 files are refused (they train badly). LoRAs are saved in
 kohya's layout (`lora_unet_blocks_0_self_attn_q_proj.lora_down.weight`, with alpha), which ComfyUI loads. Anima is under
 the CircleStone Labs Non-Commercial License (NVIDIA's Open Model License beneath it): a LoRA trained on it is a

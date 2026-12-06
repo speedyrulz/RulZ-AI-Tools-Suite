@@ -11,26 +11,113 @@ warms up as (1 + n) / (10 + n) over the first images n, and is capped at 1 - 4 /
 never spans more than a quarter of it. With one GPU at batch 1 this is Fizgig's update exactly."""
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
+import logging
+import queue
+import threading
+import weakref
 
 import torch
 
+log = logging.getLogger("rulztrainer")
+
+# Where the average lives (the ema_on_cpu setting: auto | on | off). The fp32 shadow costs 4 bytes per adapter
+# parameter on the card. A rank-16 LoRA's shadow is tens of MB and gains nothing from leaving; a LoKr factor 8 on
+# Krea 2 has 200M parameters, a 0.8 GB shadow, which Fizgig moved to system memory for about 1 GB less VRAM with the
+# same numbers. So "auto" moves it from 256 MiB up, or from 32 MiB up when the run swaps blocks (it is already short
+# of VRAM and the extra RAM traffic hides behind the block streaming).
+EMA_CPU_MIN_BYTES = 256 * 2**20
+EMA_CPU_MIN_BYTES_SWAP = 32 * 2**20
+EMA_CPU_MODES = ("auto", "on", "off")
+
+
+def ema_placement(mode: str, shadow_bytes: float, swaps_blocks: bool = False, cuda: bool = True) -> tuple[bool, str]:
+    """(shadow in system memory?, why) for the ema_on_cpu setting. Shared by the trainer and the memory plan
+    (runplan), so both decide alike. Weights that are not on a CUDA card have nothing to gain."""
+    mode = str(mode or "auto").lower()
+    if not cuda:
+        return False, "the weights are not on a GPU"
+    if mode == "off":
+        return False, "ema_on_cpu off"
+    if mode == "on":
+        return True, "ema_on_cpu on"
+    if shadow_bytes >= EMA_CPU_MIN_BYTES:
+        return True, f"auto: the average is {shadow_bytes / 2**20:.0f} MiB (from {EMA_CPU_MIN_BYTES >> 20} MiB up)"
+    if swaps_blocks and shadow_bytes >= EMA_CPU_MIN_BYTES_SWAP:
+        return True, (f"auto: the average is {shadow_bytes / 2**20:.0f} MiB and blocks are swapped "
+                      f"(from {EMA_CPU_MIN_BYTES_SWAP >> 20} MiB up)")
+    return False, f"auto: the average is only {shadow_bytes / 2**20:.0f} MiB"
+
+
+def _worker(jobs: "queue.Queue") -> None:
+    """Runs the averaging jobs one after another; None ends it. (Takes only the queue, so the EMA can be collected.)"""
+    while True:
+        item = jobs.get()
+        if item is None:
+            return
+        fut, fn = item
+        if not fut.set_running_or_notify_cancel():
+            continue
+        try:
+            fut.set_result(fn())
+        except BaseException as e:  # noqa: BLE001  (handed to whoever calls sync())
+            fut.set_exception(e)
+
 
 class LoraEMA:
-    """An fp32 shadow of every LoRA weight, on that weight's device."""
+    """An fp32 shadow of every LoRA weight, on that weight's device, or (on_cpu) in system memory.
 
-    def __init__(self, injected: dict, decay: float, total_images: int = 0):
+    on_cpu: each update copies the weights into pinned CPU buffers without waiting (non_blocking), records a CUDA
+    event, and one background thread waits for it and does shadow.lerp_ on the CPU while the next step trains. The
+    `shadow` property waits for that job first, so everything that reads or writes the average (saves, probes, Hull's
+    rebalance, Keel's pull, races, the state) sees the finished one, and a failure in the thread is raised there."""
+
+    def __init__(self, injected: dict, decay: float, total_images: int = 0, on_cpu: bool = False):
         if not 0.0 < decay < 1.0:
             raise ValueError(f"EMA decay must be in (0, 1), got {decay}")
         self.decay = float(decay)
         self.total_images = int(total_images)
         self.keys = [f"{name}.{part}" for name, m in injected.items() for part in m.adapter_params()]
         self.params = [p for m in injected.values() for p in m.adapter_params().values()]
-        self.shadow: list[torch.Tensor] = []
+        self.on_cpu = bool(on_cpu)
+        self._shadow: list[torch.Tensor] = []
+        self._stage: list[torch.Tensor] | None = None  # pinned copies of the weights the job reads (on_cpu)
+        self._pinned = True
+        self._pending: concurrent.futures.Future | None = None
+        self._jobs: "queue.Queue | None" = None
         self.images = 0  # images averaged in so far
         self.updates = 0  # optimizer steps averaged in so far
         self._depth = 0  # applied() nesting
         self.reset()
+
+    @property
+    def shadow(self) -> list[torch.Tensor]:
+        """The average, once the update in flight (on_cpu) has finished."""
+        self.sync()
+        return self._shadow
+
+    @shadow.setter
+    def shadow(self, value: list[torch.Tensor]) -> None:
+        self.sync()
+        self._shadow = value
+
+    def sync(self) -> None:
+        """Wait for the background update (a no-op off the CPU path); raises what it raised."""
+        fut = self._pending
+        if fut is not None:
+            fut.result()  # re-raises, and keeps doing so: a failed average is not silently carried on
+            self._pending = None
+
+    def _make_stage(self) -> list[torch.Tensor]:
+        if any(p.is_cuda for p in self.params):
+            try:
+                return [torch.empty(p.shape, dtype=p.dtype, device="cpu", pin_memory=True) for p in self.params]
+            except RuntimeError:  # no pinned memory left: pageable works, just with a blocking copy
+                log.warning("Weight average in system memory: no pinned memory left, copying from the GPU "
+                            "without overlap (slower)")
+        self._pinned = False
+        return [torch.empty(p.shape, dtype=p.dtype, device="cpu") for p in self.params]
 
     def image_decay(self, n: int) -> float:
         """Decay applied for the image after n images: warm-up, then the configured decay, capped for short runs."""
@@ -55,10 +142,41 @@ class LoraEMA:
         if self._depth:
             raise RuntimeError("EMA update while the average is applied to the weights")
         d = self.step_decay(max(1, int(images)))
-        torch._foreach_lerp_(self.shadow, [p.detach() for p in self.params], 1.0 - d)
+        if self.on_cpu:
+            self._update_on_cpu(1.0 - d)
+        else:
+            torch._foreach_lerp_(self._shadow, [p.detach() for p in self.params], 1.0 - d)
         self.images += max(1, int(images))
         self.updates += 1
         return d
+
+    def _update_on_cpu(self, weight: float) -> None:
+        self.sync()  # the buffers below are the last job's input: it must be done with them
+        if self._stage is None:
+            self._stage = self._make_stage()
+        events = []
+        for p, buf in zip(self.params, self._stage):
+            buf.copy_(p.detach(), non_blocking=self._pinned)
+        if self._pinned:  # one event per card the weights are on (a split model has several)
+            for dev in {p.device for p in self.params if p.is_cuda}:
+                ev = torch.cuda.Event()
+                ev.record(torch.cuda.current_stream(dev))
+                events.append(ev)
+        shadow, stage = self._shadow, self._stage
+
+        def job():
+            for ev in events:
+                ev.synchronize()
+            src = [b if b.dtype == torch.float32 else b.float() for b in stage]  # the GPU path lerps in fp32
+            torch._foreach_lerp_(shadow, src, weight)
+
+        if self._jobs is None:
+            self._jobs = queue.Queue()
+            threading.Thread(target=_worker, args=(self._jobs,), name="ema-cpu", daemon=True).start()
+            weakref.finalize(self, self._jobs.put, None)
+        fut = concurrent.futures.Future()
+        self._jobs.put((fut, job))
+        self._pending = fut
 
     @property
     def applied_now(self) -> bool:
@@ -76,9 +194,10 @@ class LoraEMA:
             finally:
                 self._depth -= 1
             return
+        shadow = self.shadow  # (waits for the update in flight)
         with torch.no_grad():
             backup = [p.detach().to("cpu", copy=True) for p in self.params]
-            for p, s in zip(self.params, self.shadow):
+            for p, s in zip(self.params, shadow):
                 p.copy_(s)
         self._depth = 1
         try:
@@ -92,21 +211,23 @@ class LoraEMA:
     @torch.no_grad()
     def reset(self) -> None:
         """Start the average over from the current weights."""
-        self.shadow = [p.detach().float().clone() for p in self.params]
+        self.sync()
+        self._shadow = [p.detach().to("cpu" if self.on_cpu else p.device, torch.float32, copy=True)
+                        for p in self.params]
         self.images = self.updates = 0
 
     def state_dict(self) -> dict:
         return {"decay": self.decay, "images": self.images, "updates": self.updates,
-                "shadow": {k: s.detach().cpu() for k, s in zip(self.keys, self.shadow)}}
+                "shadow": {k: s.detach().to("cpu", copy=True) for k, s in zip(self.keys, self.shadow)}}
 
     @torch.no_grad()
     def load_state_dict(self, sd: dict) -> None:
         saved = sd.get("shadow", {})
         if set(saved) != set(self.keys):
             raise ValueError("The saved weight average has other LoRA modules than this model")
-        for k, s in zip(self.keys, self.shadow):
+        for k, s in zip(self.keys, self.shadow):  # (waits for the update in flight)
             s.copy_(saved[k].to(s.device, s.dtype))
         self.images, self.updates = int(sd.get("images", 0)), int(sd.get("updates", 0))
 
     def nbytes(self) -> int:
-        return sum(s.numel() * s.element_size() for s in self.shadow)
+        return sum(s.numel() * s.element_size() for s in self._shadow)  # (the sizes do not change: no wait)
