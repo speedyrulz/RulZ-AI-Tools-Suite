@@ -382,7 +382,7 @@ def _merged_lines(header: dict, cfg: dict) -> list[str]:
                    + (f", on the {expert}-noise expert" if expert != "both" else "")
                    + (f" (sha256 {sha}...)" if sha else ""))
     kind = _network(header, cfg)[0]
-    scaled = bool(header.get("rulztrainer_dora")) or kind in ("oft", "boft", "oftlora")
+    scaled = bool(header.get("rulztrainer_dora")) or kind in ("oft", "boft") or CB.has_part(kind, "oft")
     out += ["", "Load each of them first, in that order and at the same strength, then this LoRA after them: it holds "
                 "only what training added on that model." + (
                     " A DoRA, OFT or BOFT LoRA (as this one is) rescales or rotates the weights it is applied to, so it "
@@ -412,7 +412,11 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
     if CB.is_combined(net_kind):  # several adapters in one file: only one ComfyUI node reads it
         parts = CB.parts_of(net_kind)
         names = " and ".join(CB.display_name_of_part(p) for p in parts)
-        order = ", straight after the model loader (its OFT part rotates whatever patches came before it)"             if "oft" in parts else ""
+        order = ""
+        if "oft" in parts:  # the rotation acts on whatever was patched before it: right only on the weight it trained on
+            where = ('after the LoRAs listed under "LoRAs merged into the base model" below and before any other LoRA'
+                     if _merged_lines(header, cfg) else "straight after the model loader")
+            order = f", {where} (its OFT part rotates whatever patches came before it)"
         lines += ["## How to use", "",
                   f"- ComfyUI: put `{opts.repo_file}` in `models/loras` and load it with the {CB.NODE} node"
                   f"{' (called RulZ OFT + LoRA Loader before 1.18.0)' if net_kind == 'oftlora' else ''} from ComfyUI-RulZnodes {CB.NODE_VERSION[net_kind]} or later{order}. It has a "

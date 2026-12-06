@@ -22,7 +22,7 @@ alpha / rank, full weight `diff`, bias `diff_b`, a norm's w_norm / b_norm, and D
 running weight (output axis when dora_scale's first dimension is the layer's out_features, else the input axis, as
 ComfyUI tells them apart).
 Refused: GLoRA (depends on the input), Tucker LoKr / LoHa / LoCon (lokr_t2, hada_t1 / t2, lora_mid), OFT / BOFT
-(rotations), OFT + LoRA files, PEFT's DoRA magnitude vector, a 1-D DoRA scale on a square layer whose convention the
+(rotations), combined adapter files (OFT + LoRA and the three kinds with a LoKr part), PEFT's DoRA magnitude vector, a 1-D DoRA scale on a square layer whose convention the
 file does not state, a file the family's converter (extra_lora_converter) does not carry whole (_converted).
 Text-encoder entries (lora_te*, text_encoder*, te1 / te2, clip_* ...) are counted and not merged.
 """
@@ -164,10 +164,11 @@ def classify(keys, meta: dict, shapes: dict | None = None) -> dict:
 
     keys = list(keys)
     refused: list[str] = []
-    if any(L.is_oftlora_key(k) for k in keys):
-        return {"te": [], "refused": ["an OFT + LoRA file (rz_oft. / rz_lora. keys): its OFT half rotates each layer's "
-                                      "output, which no added weight reproduces; merge only plain LoRA, LoKr, LoHa or "
-                                      "diff files"], "entries": 0, "stems": {}}
+    if any(L.is_combined_key(k) for k in keys):  # either layout: rz_ (OFT + LoRA) or rz2_ (the kinds with a LoKr part)
+        return {"te": [], "refused": ["a combined adapter file (OFT + LoRA, OFT + LoKr, LoRA + LoKr or OFT + LoRA + LoKr: "
+                                      "rz_ / rz2_ key prefixes): the merge does not read its parts, and an OFT part "
+                                      "rotates each layer's output, which no added weight reproduces; merge only plain "
+                                      "LoRA, LoKr, LoHa or diff files"], "entries": 0, "stems": {}}
     te = [k for k in keys if is_te_key(k)]
     rest = [k for k in keys if not is_te_key(k)]
     have = set(rest)

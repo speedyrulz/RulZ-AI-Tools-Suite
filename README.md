@@ -4393,7 +4393,8 @@ your own) without first making a merged checkpoint.
 - **What is saved.** Only the new training: the LoRA file does not hold the merged LoRAs, and its metadata names them
   (file name, size, hash, strength). Use the new LoRA in ComfyUI with the same LoRAs loaded first at the same strengths.
 - **What is refused.** A LoRA that matches no layer of the model (a partial fit only warns; the same rule holds for a
-  separate sampling model, `sample_model_path`), OFT, BOFT, OFT + LoRA and GLoRA files, and Tucker-decomposed LoKr,
+  separate sampling model, `sample_model_path`), OFT, BOFT, GLoRA and combined adapter files (OFT + LoRA, OFT + LoKr,
+  LoRA + LoKr, OFT + LoRA + LoKr), and Tucker-decomposed LoKr,
   LoHa or LoCon files (none of these is a plain added weight). A file that is missing or is not a LoRA stops Start,
   Add to queue and Send before anything loads. The parts of a LoRA for the text encoder are not merged.
 - **Resume.** Resuming a training state or a fine-tune with a different merge (other files, strengths, experts or
