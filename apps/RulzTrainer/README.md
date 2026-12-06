@@ -4345,6 +4345,11 @@ dataset to open it:
   sub-folders kept; files the dataset already has are left alone.
 - The grid shows every picture with its caption, saved to the `.txt` file as you type, and the *Face ref* / *Body ref*
   ticks; *Train on this dataset* ticks the dataset for training.
+- *Delete dataset* (since 4.67.0) deletes an opened dataset that lives in `datasets/`, after a confirmation that shows
+  its images, captions and size. On Windows the folder goes to the Recycle Bin; Windows still deletes it for good when
+  it is bigger than the Recycle Bin's size limit or on a network drive. Linux, Docker and vast.ai have no Recycle Bin:
+  there it is deleted for good, and the confirmation says so. It is refused while a run (going or queued) trains on
+  the dataset. Folders added from elsewhere only have *Remove from list*, and Hugging Face zip datasets keep *Forget*.
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.

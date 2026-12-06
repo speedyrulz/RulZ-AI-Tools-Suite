@@ -6587,6 +6587,203 @@ def unregister_dataset(path: str, root: Path | None = None) -> None:
         _save_registry(keep, root)
 
 
+def dataset_delete_target(path, root, base=None) -> Path:
+    """The folder that Delete dataset would delete for `path` (the one place that decides what gets deleted), or a
+    ValueError saying why that folder may not be deleted. Only a real folder that is a DIRECT child of `root` (the
+    datasets folder) counts: never a link or junction, a dot name, the root itself, a folder nested deeper or one that
+    resolves elsewhere. A relative `path` is read from `base` (the WebUI folder; the current folder when None).
+    Returns the resolved path: that path, and nothing else, is what gets deleted."""
+    root = Path(root)
+    p = Path(str(path)).expanduser()
+    if not p.is_absolute():
+        p = Path(os.path.abspath(Path(base) / p if base is not None else p))
+    p = Path(os.path.abspath(p))
+    key = lambda x: os.path.normcase(str(x))  # noqa: E731
+    if not p.is_dir():
+        raise ValueError(f"{p.name or str(p)} is not a folder on this machine, so there is nothing to delete.")
+    junction = getattr(p, "is_junction", None)
+    if p.is_symlink() or (callable(junction) and junction()) \
+            or key(os.path.realpath(p)) != key(os.path.join(os.path.realpath(p.parent), p.name)):
+        raise ValueError(f"{p.name} is a link to another folder, not a dataset folder: it is never deleted from here.")
+    if not p.name or p.name.startswith("."):
+        raise ValueError(f"{p.name or str(p)} is not a dataset folder (its name starts with a dot).")
+    if key(p) == key(os.path.abspath(root)):
+        raise ValueError("That is the datasets folder itself, which is never deleted.")
+    resolved, resolved_root = p.resolve(), root.resolve()
+    if key(resolved) != key(resolved_root / p.name):
+        raise ValueError(f"{p.name} is not directly inside the datasets folder ({root}): only the datasets made there "
+                         "can be deleted. A folder added with Add a folder only leaves the list (Remove from list).")
+    return resolved
+
+
+def dataset_can_delete(path, root: Path | None = None) -> bool:
+    """True when Delete dataset is offered for this dataset: a direct sub-folder of the datasets folder that is not a
+    Hugging Face zip dataset (those have Forget). A cheap look, no folder walk."""
+    root = DATASETS_ROOT if root is None else Path(root)
+    try:
+        target = dataset_delete_target(path, root, ROOT)
+    except ValueError:
+        return False
+    return hf_source_containing(str(target), root) is None
+
+
+def _real_key(p, base=None) -> str:
+    """One spelling of a path for comparing: absolute (a relative one is read from `base`, the WebUI folder when None),
+    every link and junction resolved, case-folded where the file system is."""
+    q = Path(str(p)).expanduser()
+    if not q.is_absolute():
+        q = Path(ROOT if base is None else base) / q
+    return os.path.normcase(os.path.realpath(q)).rstrip("\\/")
+
+
+def _reads_folder(p, target, base=None) -> bool:
+    """True when `p` is the folder `target`, lies inside it, or holds it, seen through links and junctions (the
+    spellings may differ). A relative `p` is read from `base`."""
+    a, b = _real_key(p, base), _real_key(target)
+    return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
+
+
+def _running_run_paths() -> list[str] | None:
+    """The paths the run going on this PC reads, or None while nothing runs here. Raises when its settings cannot be
+    loaded or listed (hf_run_uses' rule, but the caller decides what that means)."""
+    reattach_job()
+    if not _running() or _job_dir is None:
+        return None
+    return hf_run_dataset_paths(TrainConfig.load(_job_dir / "config.yaml"))
+
+
+def dataset_fleet_users(path) -> list[str]:
+    """Names of the runs of the Fleet (vast.ai) that still have to read the dataset folder `path` on this PC: runs
+    waiting or starting in the Fleet's queue with the folder in their list to send, and Sends under way (before the
+    datasets step is done) whose settings read it (a relative path in a Send is read from that Send's saved root). A
+    live Send whose settings cannot be read counts as a user. Nothing when the Fleet has no state; no network."""
+    users: list[str] = []
+    try:
+        st = fleet().read()
+        entries = [*st["queue"]["waiting"], *st["queue"]["active"]]
+    except Exception:  # noqa: BLE001  (no Fleet, no state file: nothing is waiting)
+        entries = []
+    for e in entries:
+        try:
+            if any(_reads_folder(p, path) for p in e.get("push") or []):
+                users.append(str(e.get("job") or "a queued run"))
+        except Exception:  # noqa: BLE001
+            users.append(f"a Fleet queue entry whose folders cannot be read: {e.get('job') if isinstance(e, dict) else '?'}")
+    try:
+        manager = vastui.SERVICES.manager if vastui is not None else None
+        sends = list(manager._all()) if manager is not None else []
+    except Exception:  # noqa: BLE001
+        sends = []
+    for s in sends:
+        if s.get("state") not in ("going", "waiting", "running", "interrupted"):
+            continue
+        try:
+            if ((s.get("steps") or {}).get("datasets") or {}).get("state") in ("done", "skipped"):
+                continue
+        except Exception:  # noqa: BLE001  (steps unreadable: the datasets step counts as not done)
+            pass
+        try:
+            cfg = TrainConfig.from_dict(s.get("config_in") or {})
+            if any(_reads_folder(p, path, s.get("root") or None) for p in hf_run_dataset_paths(cfg)):
+                users.append(str(s.get("job") or "a send"))
+        except Exception:  # noqa: BLE001
+            users.append(f"a Send whose settings cannot be read: {s.get('job') or '?'}")
+    return users
+
+
+def dataset_delete_refusal(path, root: Path | None = None) -> str | None:
+    """Why this dataset may not be deleted right now, or None: it is not a deletable folder (dataset_delete_target),
+    it is a Hugging Face zip dataset, or a run (going, queued, or on the Fleet) still reads it."""
+    root = DATASETS_ROOT if root is None else Path(root)
+    try:
+        target = dataset_delete_target(path, root, ROOT)
+    except ValueError as e:
+        return str(e)
+    name = target.name
+    if hf_source_containing(str(target), root) is not None:
+        return f"{name} is a Hugging Face zip dataset: use Forget on its card (it can also delete the unzipped folder)."
+    try:
+        running = _running_run_paths()
+    except Exception:  # noqa: BLE001
+        return "The settings of the run going on this PC cannot be read, so it is not known whether it reads this dataset."
+    if running is not None and any(_reads_folder(p, target) for p in running):
+        return f"The run going on this PC reads {name}: stop it first."
+    try:
+        waiting = list(QUEUE.snapshot()["waiting"])
+    except Exception:  # noqa: BLE001
+        return "The run queue cannot be read, so it is not known whether a waiting run reads this dataset."
+    used: list[str] = []
+    for e in waiting:
+        try:
+            paths = hf_run_dataset_paths(TrainConfig.from_dict(e["config"]))
+        except Exception:  # noqa: BLE001
+            job = e.get("job") if isinstance(e, dict) else None
+            return (f"The queued run {job or '(no name)'} has settings that cannot be read, so it is not known "
+                    f"whether it reads {name}: remove it from the queue first.")
+        if any(_reads_folder(p, target) for p in paths):
+            used.append(str(e.get("job") or "(no name)"))
+    if used:
+        return f"{'The queued run' if len(used) == 1 else 'The queued runs'} {', '.join(used)} will read {name}: remove " \
+               f"{'it' if len(used) == 1 else 'them'} from the queue first."
+    if name.casefold() in hf_fetching(root):
+        return f"A Hugging Face zip dataset called {name} is being downloaded: wait for it to finish."
+    if _copy_count(target):
+        return f"A copy into {name} is under way (from another page, or this one): wait for it to finish."
+    users = dataset_fleet_users(target)
+    if users:
+        return f"{', '.join(users)} on the Fleet (vast.ai) still sends or reads {name} from this PC: wait or remove it first."
+    return None
+
+
+def dataset_delete_info(path) -> dict:
+    """What deleting the dataset would take: {"images", "captioned", "bytes", "files", "recycle"}. The counts are the
+    card's own (dataset_counts); bytes and files walk the whole folder, hidden files included. `recycle`: the folder
+    goes to the Recycle Bin (Windows, not on a network drive) rather than being deleted for good."""
+    counts = dataset_counts([str(path)]).get(str(path), (0, 0))
+    total = files = 0
+    resolved = Path(path).resolve()
+    for here, _, names in os.walk(resolved):
+        for n in names:
+            try:
+                total += os.lstat(os.path.join(here, n)).st_size
+                files += 1
+            except OSError:
+                pass
+    return {"images": counts[0], "captioned": counts[1], "bytes": total, "files": files,
+            "recycle": os.name == "nt" and not storage.is_network_path(resolved)}
+
+
+def delete_dataset(path, root: Path | None = None) -> bool:
+    """Delete a dataset folder of the datasets folder: to the Recycle Bin where there is one (True), else for good
+    (False). Raises ValueError with the reason when it may not be deleted (dataset_delete_refusal), OSError when the
+    delete failed. The upload tokens of pages open on it are dropped first, so no upload piece can recreate it."""
+    root = DATASETS_ROOT if root is None else Path(root)
+    target = dataset_delete_target(path, root, ROOT)
+    why = dataset_delete_refusal(path, root)
+    if why:
+        raise ValueError(why)
+    key = _real_key(target)
+    with _upload_slots_lock:  # waits for a piece being written; later pieces find their token gone
+        if _copies.get(key):
+            raise ValueError(f"A copy into {target.name} is under way (from another page, or this one): wait for it "
+                             "to finish.")
+        _deleting_folders.add(key)  # no new token or copy can use the folder from here until the move is over
+        with _upload_slots_dict_lock:  # (always big lock, then this one)
+            for token, folder in tuple(_upload_slots.items()):
+                if _same_path(folder, target):
+                    _upload_slots.pop(token, None)
+    try:
+        vast = str(ROOT / "scripts" / "vast")
+        if vast not in sys.path:
+            sys.path.insert(0, vast)
+        import rulz_fleet
+
+        return bool(rulz_fleet.move_to_recycle_bin(target))
+    finally:
+        with _upload_slots_lock:
+            _deleting_folders.discard(key)
+
+
 def known_datasets(extra=(), root: Path | None = None) -> list[str]:
     """The dataset folders to list: the sub-folders of the datasets folder (by name), then the folders added from
     elsewhere and `extra` (those a loaded config trains on), each once and only while it exists; paths inside the
@@ -6828,6 +7025,53 @@ UPLOAD_PART_MAX_AGE = 6 * 3600  # an unfinished upload's part file older than th
 UPLOAD_SLOTS_KEPT = 256
 _upload_slots: dict[str, str] = {}  # token -> the dataset folder a page opened (the newest last); the browser only
 # ever names the token, never a folder
+_upload_slots_dict_lock = threading.Lock()  # only guards changes to _upload_slots (short: the page's event loop takes it)
+# a piece is written, or its dataset's tokens are dropped (delete_dataset), never both; taken before
+# _upload_slots_dict_lock, never after it
+_upload_slots_lock = threading.Lock()
+
+
+_deleting_folders: set[str] = set()  # _real_key of the dataset folders being deleted now (guarded by _upload_slots_lock)
+_copies: dict[str, int] = {}  # _real_key of a dataset folder -> copies into it under way (guarded by _upload_slots_lock)
+
+
+def _copy_count(folder) -> int:
+    with _upload_slots_lock:
+        return _copies.get(_real_key(folder), 0)
+
+
+@contextmanager
+def copying_into(folder):
+    """Marks a copy into the dataset folder while it runs (any page): Delete dataset is refused meanwhile, and a copy
+    never starts into a folder that is being deleted (ValueError)."""
+    key = _real_key(folder)
+    with _upload_slots_lock:
+        if key in _deleting_folders:
+            raise ValueError("This dataset is being deleted.")
+        if _vanished_dataset(folder):  # a copy never creates a dataset (the page's picker may have outlived a delete)
+            raise ValueError("This dataset is no longer there: it was deleted.")
+        _copies[key] = _copies.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _upload_slots_lock:
+            _copies[key] -= 1
+            if _copies[key] <= 0:
+                del _copies[key]
+
+
+def _vanished_dataset(folder) -> bool:
+    """A folder directly in the datasets folder that is not there: a dataset exists before its page opens, so an upload
+    never creates it (that would bring back a dataset that was just deleted)."""
+    try:
+        parent = os.path.normcase(os.path.realpath(Path(folder).parent))
+        return parent == os.path.normcase(os.path.realpath(DATASETS_ROOT)) and not Path(folder).is_dir()
+    except OSError:
+        return False
+
+
+class UploadSlotGone(Exception):
+    """The upload's token was dropped (its dataset was deleted) before the piece was written."""
 
 
 class UploadOffsetError(ValueError):
@@ -6843,10 +7087,21 @@ def upload_slot(folder) -> str:
     import secrets
 
     token = secrets.token_urlsafe(18)
-    _upload_slots[token] = str(folder)
-    while len(_upload_slots) > UPLOAD_SLOTS_KEPT:
-        del _upload_slots[next(iter(_upload_slots))]
+    with _upload_slots_dict_lock:  # not the big lock: a piece being written holds that, and this runs on the event loop
+        _upload_slots[token] = str(folder)
+        while len(_upload_slots) > UPLOAD_SLOTS_KEPT:
+            del _upload_slots[next(iter(_upload_slots))]
     return token
+
+
+def write_slot_piece(token: str, folder: str, name: str, offset: int, total: int, data: bytes, tag: str):
+    """write_upload_piece while the token still names the folder, checked and written under _upload_slots_lock: a
+    delete_dataset that is dropping the folder's tokens waits for the piece, and a later piece finds its token gone
+    (UploadSlotGone), so a piece can never recreate a deleted dataset."""
+    with _upload_slots_lock:
+        if _upload_slots.get(token) != folder or _real_key(folder) in _deleting_folders or _vanished_dataset(folder):
+            raise UploadSlotGone(token)
+        return write_upload_piece(folder, name, offset, total, data, tag)
 
 
 def upload_part_path(target: Path, tag: str) -> Path:
@@ -6967,8 +7222,14 @@ async def _upload_piece(token: str, request: Request, name: str = "", offset: in
                 return JSONResponse({"error": "piece too large"}, status_code=413)
     except ClientDisconnect:  # the page went away mid-piece (a phone's connection dropped): it sends the piece again
         return JSONResponse({"error": "the piece did not arrive whole"}, status_code=408)
+    if _upload_slots.get(token) != folder:  # the dataset was deleted (its tokens dropped) while the piece came in:
+        return JSONResponse({"error": "This upload belongs to a page that is gone: reload the page and drop the files "
+                                      "again."}, status_code=404)  # writing now would recreate its folder
     try:
-        _, done = await run.io_bound(write_upload_piece, folder, name, offset, total, bytes(data), uid)
+        _, done = await run.io_bound(write_slot_piece, token, folder, name, offset, total, bytes(data), uid)
+    except UploadSlotGone:
+        return JSONResponse({"error": "This upload belongs to a page that is gone: reload the page and drop the files "
+                                      "again."}, status_code=404)
     except UploadOffsetError as e:
         return JSONResponse({"error": str(e), "have": e.have}, status_code=409)
     except ValueError as e:
@@ -6980,6 +7241,12 @@ async def _upload_piece(token: str, request: Request, name: str = "", offset: in
 
 
 def copy_into_dataset(src, dest, control_dir: str = "") -> dict:
+    """the copy below, marked as a copy into `dest` while it runs (see copying_into)."""
+    with copying_into(dest):
+        return _copy_into_dataset(src, dest, control_dir)
+
+
+def _copy_into_dataset(src, dest, control_dir: str = "") -> dict:
     """Copy the images, video clips and captions (.txt, .json) of a folder on this machine into a dataset, sub-folders included
     and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts (files inside
     the control folder are copied along without being counted as images)."""
@@ -7682,7 +7949,7 @@ def build_dataset_tab(f: Form):
     add images and captions (upload from this computer, or copy a folder on the machine running RulZ AI Trainer), edit
     its captions and pick references."""
     picker: DatasetPicker = f.w["datasets"]
-    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False}
+    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False}
     class LookState:
         """The look filter's state per kind (face, body); item access reads and writes the kind being shown."""
 
@@ -7754,7 +8021,9 @@ def build_dataset_tab(f: Form):
             ui.button(icon="refresh", on_click=lambda: refresh_cards()).props("flat round dense").tooltip("Refresh")
         hint(f"New datasets go in {root_label}/ on the machine running RulZ AI Trainer. Click a dataset to add images and "
              "write captions. Tick the ones to train on with Train on this dataset, or on the Train tab (Dataset "
-             "section), where each also gets its own resolutions and repeats.")
+             "section), where each also gets its own resolutions and repeats. Delete dataset (in an opened dataset made "
+             "here) moves its folder to the Recycle Bin, or deletes it for good where the machine has none; it is "
+             "refused while a run going, waiting or on the Fleet reads it.")
         cards = ui.element("div").classes("rz-ds-grid")
 
     editor = ui.column().classes("w-full gap-3")
@@ -7772,6 +8041,9 @@ def build_dataset_tab(f: Form):
                              "dataset (sub-folders kept; files it already has are left alone)")
                 remove_btn = ui.button("Remove from list", icon="playlist_remove").props("flat") \
                     .tooltip("Takes this folder off the list; its files stay where they are")
+                delete_btn = ui.button("Delete dataset", icon="delete", color="negative").props("flat no-caps") \
+                    .tooltip("Moves this dataset's folder to the Recycle Bin (deleted for good where the machine has "
+                             "none)")
                 ui.button(icon="close", on_click=lambda: close_dataset()).props("flat round dense").tooltip("Close")
             with ui.row().classes("w-full items-center gap-2"):
                 spinner = ui.spinner(size="sm")
@@ -8460,6 +8732,7 @@ def build_dataset_tab(f: Form):
         finally:
             state["sync"] = False
         remove_btn.visible = any(_same_path(path, p) for p in registered_datasets())
+        delete_btn.visible = dataset_can_delete(path)
         drop.props["data-token"] = upload_slot(Path(path).resolve())  # uploads from here on land in this dataset
         drop.props["data-name"] = Path(path).name or path
         drop.update()
@@ -8513,6 +8786,18 @@ def build_dataset_tab(f: Form):
         await open_dataset(_relative(picked))
 
     async def copy_folder():
+        if state["open"] is None or state["copying"]:
+            return
+        if state["deleting"]:
+            ui.notify("This dataset is being deleted.", type="warning")
+            return
+        state["copying"] = True  # Delete dataset waits while a copy into this dataset can still start or run
+        try:
+            await copy_folder_now()
+        finally:
+            state["copying"] = False
+
+    async def copy_folder_now():
         if state["open"] is None:
             return
         picked = await pick_path("dir", "", native=native)
@@ -8547,11 +8832,95 @@ def build_dataset_tab(f: Form):
         await close_dataset()
         ui.notify(f"{gone} is off the list; its files are untouched")
 
+    def delete_page_busy(path: str) -> str | None:
+        """Why this page cannot let the open dataset be deleted right now (its own work on it), or None."""
+        if state["open"] is None or not _same_path(state["open"], path):
+            return None  # another dataset is open now: its work is not on this folder
+        if state["busy"] or look.shared["busy"] or chk["busy"]:
+            return "This page is still working on the dataset (listing, the look filter or Check dataset): wait for it " \
+                   "to finish."
+        if state["copying"]:
+            return "A copy into this dataset is under way: wait for it to finish."
+        return None
+
+    async def delete_dataset_click():
+        if state["open"] is None or state["deleting"]:
+            return
+        path = state["open"]  # kept: the open dataset can change while the dialog waits
+        name = Path(path).name or path
+        state["deleting"] = True
+        try:
+            why = delete_page_busy(path)
+            if why:
+                ui.notify(why, type="warning", multi_line=True)
+                return
+            info = await run.io_bound(dataset_delete_info, path)
+            why = await run.io_bound(dataset_delete_refusal, path)
+            if why:
+                ui.notify(why, type="warning", multi_line=True)
+                return
+            ticked = any(_same_path(path, p) for p in picker.selected)
+            with ui.dialog() as ddlg, ui.card().classes("w-[28rem] max-w-full"):
+                ui.label(f"Delete {name}?").classes("text-base font-medium")
+                ui.label(f"{images_text(info['images'])}, {info['captioned']} captioned, {size_text(info['bytes'])}") \
+                    .classes("rz-hint")
+                if info["recycle"]:
+                    ui.label(f"Its folder {path} goes to the Recycle Bin on the machine running RulZ AI Trainer: restore "
+                             "it from there. Windows deletes a folder for good, past the Recycle Bin, when it is bigger "
+                             "than the Recycle Bin's size limit (videos can be).").classes("rz-hint")
+                elif os.name == "nt":
+                    ui.label(f"Its folder {path} is on a network drive: Windows deletes it for good (no Recycle Bin).") \
+                        .classes("rz-hint")
+                else:
+                    ui.label(f"This machine has no Recycle Bin (Linux, Docker, vast.ai): the folder {path} is deleted "
+                             "for good.").classes("rz-hint")
+                if ticked:
+                    ui.label("It is unticked on the Train tab.").classes("rz-hint")
+                with ui.row().classes("w-full justify-end gap-2"):
+                    ui.button("Cancel", on_click=lambda: ddlg.submit(False)).props("flat")
+                    ui.button("Delete", icon="delete", color="negative", on_click=lambda: ddlg.submit(True)) \
+                        .props("flat no-caps")
+            confirmed = await ddlg
+            ddlg.delete()
+            if not confirmed:
+                return
+            why = delete_page_busy(path)  # the page may have started something while the dialog was open
+            if why:
+                ui.notify(why, type="warning", multi_line=True)
+                return
+            binned = None
+            try:
+                binned = await run.io_bound(delete_dataset, path)
+            except ValueError as e:  # a refusal that came up meanwhile (a run was queued): nothing was deleted
+                ui.notify(str(e), type="warning", multi_line=True)
+                return
+            except OSError as e:
+                if Path(path).exists():
+                    ui.notify(f"Could not delete {name}: {e}. Some files may already be gone.", type="negative",
+                              multi_line=True)
+                    if state["open"] is not None and _same_path(state["open"], path):
+                        await open_dataset(path)  # a fresh upload token: the old ones were dropped
+                    else:
+                        await refresh_cards()
+                    return
+            picker.selected = [p for p in picker.selected if not _same_path(p, path)]
+            if state["open"] is not None and _same_path(state["open"], path):
+                await close_dataset()
+            else:
+                await refresh_cards()
+            if binned and info["recycle"]:
+                ui.notify(f"{name} moved to the Recycle Bin", type="positive")
+            else:
+                ui.notify(f"{name} deleted", type="positive")
+        finally:
+            state["deleting"] = False
+
     create_btn.on_click(do_create)
     name_in.on("keydown.enter", do_create)
     add_btn.on_click(add_folder)
     copy_btn.on_click(copy_folder)
     remove_btn.on_click(remove_from_list)
+    delete_btn.on_click(delete_dataset_click)
     use_box.on_value_change(on_use)
     columns.on_value_change(lambda e: render())
     ui.timer(0.1, refresh_cards, once=True)
@@ -25204,6 +25573,9 @@ new ones) and folders elsewhere added with *Add a folder*. Click one to open it.
 machine that is a plain copy; a file with the same name is replaced). *Copy from a folder* copies the images and
 captions of a folder on that machine (sub-folders kept, files the dataset already has left alone). Each picture has
 its caption and the Face ref / Body ref ticks, and *Train on this dataset* ticks it for training.
+*Delete dataset* (opened dataset, folders made in `datasets/` only) moves its folder to the Recycle Bin on Windows and deletes it for
+good where there is none (Linux, Docker, vast.ai); a Hugging Face zip dataset has *Forget* instead, and a dataset a run reads
+is refused.
 *Check dataset* (in an opened dataset, under the Look consistency filter) reads the pictures on the CPU and reports what
 hurts character LoRAs: near-identical photos (pick one to keep per group; *Move the others out* sends the rest to
 `excluded_by_look/`, and *Move all back* restores them), photos with no face, several faces, a face that is too small or
