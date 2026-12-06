@@ -569,7 +569,10 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   cannot read it, it is not loaded. An unmarked state that cannot be read safely is also refused unless you trust
   an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
   state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
-  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA, DeLoRA's `adapter_native.safetensors` or target groups,
+  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA, DeLoRA's
+  `adapter_native.safetensors` or target groups (a PSOFT run also its scale vectors and orthogonal setting; for
+  PSOFT those and the rank are refused again when the state loads, whatever `resume_force` says, and its SVD
+  settings may differ: the state's own basis is used),
   unless you turn on *Resume even when the model, rank or targets differ* (`resume_force`), which makes those
   warnings. The model family and target groups are checked again after automatic model detection. A different
   transformer file or quantization only warns, so a run trained int8 on an instance can
@@ -1271,7 +1274,8 @@ and a run cannot disagree. There are two kinds:
   no `keel_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
   with the reason. Today these are SDXL's (see [SDXL](#sdxl)) and clip frames above 1 on a model that is not a video
   model (only MiniMax H3 and PAN 2 are), and Anima's: no full fine-tune, no text projection, no quantized text encoder
-  (see [Anima](#anima)), where LoKr, OFT, DeLoRA and DoRA are refused too (the LoRA file is kohya's plain layout).
+  (see [Anima](#anima)), where LoKr, OFT, DeLoRA and DoRA are refused too (the LoRA file is kohya's plain layout;
+  PSOFT saves exactly that layout, so it is allowed on SDXL and Anima).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -1440,7 +1444,8 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
   gradients get none. It has its own random generator, seeded from the run's seed and the step, so turning it on
   changes no other random draw (data order, timesteps, dropout), and a resumed run draws the same noise as an
   uninterrupted one.
-- **Where it applies.** LoRA, LoKr, LoHa, GLoRA and DeLoRA (its A and B, not lambda) tensors only. DoRA's magnitude vector is left alone. It does nothing on OFT
+- **Where it applies.** LoRA, LoKr, LoHa, GLoRA and DeLoRA (its A and B, not lambda) tensors, and PSOFT's rotation.
+  DoRA's magnitude vector and PSOFT's two scale vectors are left alone. It does nothing on OFT
   (rotation generators, not plain weights) or on a full fine-tune, and the WebUI greys the controls there with the
   reason.
 - **Racing.** `weight_noise`, `weight_noise_mode` and `weight_noise_bound_norm` can vary per configuration in a race,
@@ -1574,7 +1579,7 @@ alpha = rank, about five times lower than a copied "3e-4" looks. When alpha diff
 included), the wizard's Learning rate setting and the Train tab's optimization row show what the rate acts like at
 alpha = rank, in the warning colour when that is more than 3 times above or below the recommendation for the model; the
 run's start log, the run report's Network line and the review of the run say the same. The readout changes nothing:
-defaults, saved configs and training are as before. It is left out for a full fine-tune and for LoKr and OFT (they
+defaults, saved configs and training are as before. It is left out for a full fine-tune and for LoKr, OFT and PSOFT (they
 train at scale 1 whatever alpha says). Automagic, Keel and Hull set their own rate, so the learning rate field is not
 the rate their weights get: the note says so instead of giving a number (alpha still scales their updates).
 
@@ -1587,7 +1592,7 @@ trained rate and weight decay, and the 3x warning compares the rate you entered 
 the review and the run report show the rate actually trained at. The saved config keeps the rate you entered. Resuming a run after switching it on or off moves the saved rates and weight decay to the new setting.
 
 It does nothing, and the checkbox is greyed out with the reason, for Automagic, Keel and Hull (they set their own rate),
-for a full fine-tune, LoKr and OFT, and when alpha equals rank. Under LoRA Isolation an Automagic or Keel pick trains with
+for a full fine-tune, LoKr, OFT and PSOFT, and when alpha equals rank. Under LoRA Isolation an Automagic or Keel pick trains with
 AdamW, so the scaling applies to that AdamW rate (the scaled rate is not held to the 1e-3 limit that picks AdamW's rate).
 LoRA+ multiplies the scaled rate as usual, and warm-up and schedules act on it. With Adam-type optimizers the scaling
 makes lora_up's updates match alpha = rank exactly, but lora_down starts from the same random values and so moves further
@@ -2058,7 +2063,7 @@ trains every picture model's LoRA presets on these settings since 6 Nov 2026.
   the optimizer step the slow part), at most `2^26` numbers at a time, so a full fine-tune's large matrices go a few
   at a time.
 - **Every adapter.** LoRA and LoKr factors are matrices; OFT's rotation blocks are orthogonalized one block at a
-  time; DoRA's magnitude vectors take their momentum scaled to the RMS a matrix gets (0.2 x lr). LoRA+ keeps its
+  time; PSOFT's r x r rotation is one matrix and its scale vectors are treated like DoRA's magnitudes; DoRA's magnitude vectors take their momentum scaled to the RMS a matrix gets (0.2 x lr). LoRA+ keeps its
   meaning (`lora_up` steps `lora_plus_ratio` times further), the schedule, warm-up and per-image learning rate apply
   as with AdamW, and a full fine-tune can use it too (untested there; Fizgig keeps Adafactor for fine-tunes).
 - **Resume.** The state is one `momentum_buffer` per weight, as in `torch.optim.Muon`; a state of another optimizer is
@@ -2192,7 +2197,7 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   reports better quality and stability on a 6-image SD 1.5 fine-tune, and that equal rates for both factors then
   suffice (LoRA+ is not needed). `keel_gauge_eps` (0.01) is the solve's floor as a fraction of the larger Gram's
   mean diagonal: `lora_up` starts at zero, so the still-small factor is scaled by about the identity until it has
-  grown. The solves run in `step()`, after gradient clipping; LoKr, OFT, DeLoRA and a fine-tune have no pairs, so there Keel
+  grown. The solves run in `step()`, after gradient clipping; LoKr, OFT, DeLoRA, PSOFT and a fine-tune have no pairs, so there Keel
   is Automagic 4 (the log says so). Since 4.11.0 the pairs are done in batches, not one at a time: pairs of the same
   shape are stacked (at most 256 MB at once), their r x r matrices inverted together and applied with one batched
   matrix multiply, the cautious mask on the stack. Same results to rounding (5e-7 to 3e-6 relative). One pair at a
@@ -2777,7 +2782,8 @@ what each learned on its own fades. Untested on this trainer: compare by eye too
 - **What is averaged** is each layer's weight change (up @ down x alpha / rank; LoKr: kron(w1, w2)), never the
   factors: two runs can reach the same change with entirely different factors. A layer one file does not change counts
   as zero for it. LoRA, LoKr and LoHa files of the same model (ComfyUI, PEFT or LyCORIS keys; a LoHa is read as a
-  rank r squared LoRA); OFT, DoRA and GLoRA change the weights through the base weights, so they cannot be averaged
+  rank r squared LoRA; a PSOFT run's files are plain LoRA files and soup exactly at rank 0, the soup's metadata
+  does not say PSOFT); OFT, DoRA and GLoRA change the weights through the base weights, so they cannot be averaged
   from the files alone.
 - **Rank** (`soup_rank`, 32): the average of three rank-16 LoRAs has rank up to 48. `0` saves it exactly (LoRA files
   only: the factors side by side); a rank keeps the directions the files share and drops the ones only one has (an
@@ -3607,6 +3613,7 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   same reason; as a learning-rate factor it is the same under Adam and the saved `oft_blocks` stay what ComfyUI reads.
   Layers whose outputs do not divide by `oft_block_size` get smaller blocks and so a higher rate. Ignored by the
   self-tuning optimizers and Hull. A race key.
+- PSOFT is refused in a race (run it as separate jobs).
 - In a race: rows like `network_type=oft, oft_block_size=32` or `dora=true` next to a LoKr row train on the same
   layers from the same start, and the probes pick. EMA, the sampling model, data parallel, `resume_from` and the
   race's saved files all handle both.
@@ -3709,6 +3716,105 @@ the tests check the forward and the weight change against PEFT's own formula lin
   and OFT 0.708 / 0.262. Drift is (1 - the DINO cosine similarity between base and adapted images for unrelated
   prompts) / 2, so higher means more change to unrelated prompts; DeLoRA's validation score at step 700 was 0.665, so a
   single run is noisy. Nothing here has been run on real weights in RulZ AI Trainer.
+
+## PSOFT (network_type: psoft)
+
+**Not yet tested on real weights.**
+
+PSOFT (principal-subspace orthogonal fine-tuning) follows the [paper](https://openreview.net/forum?id=FSHrinMArK)
+and PEFT 0.22.0 (`peft/tuners/psoft`). At the start, an SVD finds each targeted layer's top-r singular directions.
+Those directions stay frozen; training learns an r x r rotation and optionally two scale vectors of r values, about
+r² + 2r trained values per layer.
+
+It is an orthogonal method like OFT, the one adapter with a confirmed gain on Krea 2 (see
+`docs/experimental-test-results.md`). PSOFT is limited to each layer's top-r directions, which may be too narrow to
+learn a new face; a live test would show it.
+
+The saved file is an exact plain LoRA of rank r that loads wherever LoRA does, including ComfyUI, PEFT and kohya.
+It is exact for the base weights it trained on and can be slightly off with another base precision. `lora_alpha` has
+no effect: the file's alpha is its rank. The `rulztrainer_trained_as` metadata records that it was trained as PSOFT.
+Continue a run only from its state folder with `resume_state`; the folder holds `adapter_native.safetensors`.
+`resume_from` a saved LoRA is refused. Races refuse PSOFT: race it as separate runs. DoRA, LoRA+ and fine-tune are
+also refused with PSOFT, and so is `keel_face_gain` with a Keel optimizer (the face-token gain reads a LoRA pair's
+gradient and PSOFT has no pair; set it to 0). Keel's gauge preconditioner has nothing to do either, so there Keel is
+Automagic's step (the log says so). Hull is refused too, as for every adapter but a plain LoRA.
+
+What works as for a LoRA: the in-run weight average (EMA) and the post-hoc average (exact, because every file's down
+matrix is the same frozen basis), weight noise (on the rotation only), samples and probes (the basis travels with the
+LoRA state to the sampling model, the probe workers, the data-parallel copies and a remote render, so no SVD runs
+there), a quantized base (its dequantized weights are used for the SVD), LoRA Isolation, the block audit, and every
+optimizer (AdamW, Adafactor, Muon, NorMuon, CAME, Automagic and Keel step the rotation in a CPU check; none has run on
+a real model). The LoRA test and seed soups treat a PSOFT file as the plain LoRA it is, next to other LoRA files of
+the same rank and layout. A remote render or a probe worker is sent the frozen basis (fp32, rank x (in + out) per
+layer) with every state, so its payload is about twice a LoRA's. The VRAM plan counts the rotation and the basis. A
+layer whose smaller side is under the rank gets that side as its rank.
+
+Every targeted layer takes an SVD at the start of a fresh run, and its total time is logged. On a busy CPU, lowrank
+took 2.6 seconds for one 3072 x 3072 layer at rank 32 and 13.5 seconds for a 12288 x 3072 layer. A 12B model with
+about 200–300 layers at rank 32 would take roughly 2–15 minutes on CPU. The trainer runs the SVD on the GPU when
+there is one; this is expected to be far faster, but has not been measured. Full SVD is exact but much slower:
+144 seconds for one 3072 x 3072 layer on CPU.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `lora_rank` | 16 | Number of singular directions per layer, capped at its smaller dimension. |
+| `psoft_svd` | `lowrank` | Fast approximate SVD; `full` finds the exact directions. |
+| `psoft_svd_niter` | 10 | Power iterations for the lowrank SVD; more improves its approximation. |
+| `psoft_scales` | `true` | Train the two scale vectors along with the rotation. |
+| `psoft_orthogonal` | `true` | Keep the rotation orthogonal with Cayley. False uses I + rot, a free matrix. |
+
+## EVA start (`lora_init: eva`, 4.54.0)
+
+A plain LoRA starts with `lora_down` (A) random and `lora_up` (B) zero. EVA (Explained Variance Adaptation,
+arXiv 2410.07170) starts A from the data instead. Before step 1 a short pass over your real training pictures
+forwards a few batches with no gradient and collects the input of every LoRA layer; an incremental PCA finds the
+directions that input varies in most, and each layer's `lora_down` starts as its top directions. `lora_up` is still
+zero, so step 0 is the base model, and the saved file is a normal LoRA that loads anywhere. The base weights are
+never touched (unlike PiSSA, which rewrites them: PRISM-LoRA measured PiSSA diverging on diffusion, FID 450-500,
+while EVA only sets A). The PCA is ported from PEFT's EVA (Apache-2.0).
+
+- **Settings.** `lora_init: default | eva` (LoRA only; refused with every other `network_type` (LoKr, OFT, LoHa,
+  GLoRA, ...), a fine-tune and the Wan 2.2 A14B expert pair; DoRA is fine). Ignored while `lora_init` is `default`: `eva_batches` (32, the most batches read; the
+  pass stops sooner when every layer has settled, and needs at least 2), `eva_rho` (2.0, 1 to 8), `eva_tau` (0.99:
+  a layer has settled when the cosine between its directions and the previous batch's reaches this) and
+  `eva_whiten` (false: divide each direction by the square root of its singular value).
+- **Rank redistribution.** With `eva_rho` above 1 a layer may take up to `round(lora_rank x eva_rho)` directions and
+  the total rank is shared out between the layers by how much variance each direction explains: the total (and so
+  about the number of weights) is the plain run's, but the ranks differ per layer. `alpha` follows each layer's rank
+  (alpha x rank / lora_rank), so every layer's scale alpha / rank is what you set. **Deliberate change from PEFT:**
+  every measured layer keeps at least rank 1 (PEFT can give a layer rank 0). `eva_rho: 1.0` keeps every layer at
+  `lora_rank` and only moves A.
+- **Shared inputs.** q, k and v read one tensor: they share one PCA and get one rank, found by tensor identity
+  (or equal content) in the first forward.
+- **Layers it could not measure** (no forward reached them, or fewer input rows than directions) keep the default
+  start at the base rank and stay out of the rank budget; the log counts and names the first few. More than half
+  unmeasured stops the run with an error. A layer measured but not settled in time starts from what it has, with a
+  warning (PEFT raises).
+- **The pass does not change training.** It has its own batches, noise and random streams (seeded `seed` plus a fixed
+  offset), so the training batches, noise levels and the random stream are the same as in a default run. It runs
+  once, after the adapter, block swap and model split are in place and before the optimizer and any compile. On
+  resume it is skipped (the LoRA's own weights carry on; a resumed EVA run takes the per-layer ranks from its file or
+  state folder, so resume an EVA LoRA with `lora_init: eva`). A default run's LoRA, config and files are byte for
+  byte what they were; an EVA file adds `rulztrainer_lora_init` (JSON: rho, whiten, tau, batches) and the PEFT
+  metadata's per-module `rank_pattern` and `alpha_pattern`. The model card gets one line.
+- **Cost.** At most `eva_batches` forwards with no gradient (the training forward without the backward: seconds to
+  a few minutes), and the pass holds one batch of layer inputs at a time (rows capped at 8192 per layer): the log
+  reports the seconds and the extra peak memory. An out-of-memory stops the run (smaller `batch_size`, a lower
+  resolution or `block_swap` leave room) rather than starting without EVA.
+- **Races.** Put `lora_init`, `eva_batches`, `eva_tau` and `eva_whiten` in a row ("LoRA start" group). One pass
+  serves every EVA row (each layer takes the most directions any row needs), and the rows must use `eva_rho: 1.0`:
+  redistribution gives per-layer ranks, which rows that share one pass cannot have (try it in separate runs). A seed
+  row (`seed`) still gets the same EVA directions: only a plain row's A is random per seed. Non-EVA rows are
+  bit-identical to a run without EVA.
+- **Files with per-layer ranks.** Saving, the LoRA tester and check run, soups, post-hoc EMA, the sampling model,
+  probes and data-parallel replicas all handle them; ComfyUI reads them as written (checked on a mixed-rank file in
+  the comfy, peft, folded, comfy_ab and kohya formats: exactly the trainer's own weight change). Post-hoc EMA without
+  a rank saves every layer at the largest rank among the inputs (a bigger file, nothing lost); give it a rank for a
+  smaller one.
+- **Not yet tested on real weights.** The evidence for EVA is from language models (the paper's main results are
+  language generation and understanding, plus image classification); nobody has published it on a diffusion
+  transformer, and this has been run only on tiny models in the tests. Treat it as an experiment: race it
+  against the default start on your own data.
 
 ## LoRA Isolation (`isolation`)
 
@@ -4566,7 +4672,8 @@ commercially. The wizard's card and the review say so. Anima 2.9B is a community
   attention and MLP Linears are quantized; the modulation, embedders and adapter stay bf16. The text encoder (0.6B) runs in
   fp32 and is unloaded after caching.
 - **Not supported.** A full fine-tune (refused: the extraction's kohya export and the generic path have not run on Anima),
-  `train_text_embedder`, LoKr, OFT and DoRA (the file is kohya's plain `lora_down` / `lora_up` layout, as for SDXL), a
+  `train_text_embedder`, LoKr, OFT and DoRA (the file is kohya's plain `lora_down` / `lora_up` layout, as for SDXL;
+  PSOFT saves exactly that layout and is allowed), a
   quantized text encoder (`text_encoder_quant` other than `auto` or `none`), the Turbo-LoRA
   previews Fizgig has (use the Turbo checkpoint as the sampling model instead). A kohya file also
   means the LoRA tester runs Anima LoRAs on one device and without seed soups, as for SDXL.
@@ -5748,7 +5855,7 @@ see [Settings a model cannot use](#settings-a-model-cannot-use)): `block_swap`, 
 `activation_offload`, `checkpoint_save_attention`, `checkpoint_keep_blocks` above 0, `attn_localize`, `id_align`, `body_align`, `training_maps`,
 the `keel_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quant` or `sample_model_quant` other than
 auto, none, int8 or int8_convrot (so `nvfp4`), `compile_model: true`,
-`loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora, `dora`,
+`loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora or psoft, `dora`,
 `train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
 GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, muon, normuon, came) work.
 

@@ -86,6 +86,9 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
     "LoRA rank & layers": (
         "lora_rank", "lora_alpha", "lora_targets", "lora_blocks", "train_text_embedder", "lora_dropout",
         "network_type", "lokr_factor", "oft_block_size", "oft_constraint", "oft_scaled_lr", "dora"),
+    # eva: one pass over the union of the EVA rows' layers; a row's lora_down starts as the first `rank` directions
+    # (eva_rho is the run's, and must be 1.0 in a race; eva_whiten is each row's own)
+    "LoRA start": ("lora_init", "eva_batches", "eva_tau", "eva_whiten"),
     "Data & augmentation": ("caption_dropout", "flip_augment", "crop_augment", "crop_augment_weight", "look_warmup",
                             "look_warmup_start", "look_warmup_epochs"),
     # read at every step: the run needs isolation on (the pairs and DOP captions are prepared once for everyone)
@@ -216,6 +219,10 @@ def validate(cfg) -> None:
         raise ValueError("race needs likeness probes: set probe_every > 0 and face_refs and/or body_refs")
     if cfg.resolution_step_up:
         raise ValueError("race and resolution_step_up cannot be combined")
+    if str(cfg.network_type) == "psoft" or any(str(_value(str(r.get("network_type", "")))) == "psoft"
+                                               for r in rows if isinstance(r, dict)):
+        raise ValueError("PSOFT does not run in a race (its basis comes from a SVD of each layer, which a race's "
+                         "configurations cannot share): race PSOFT as separate runs")
     if cfg.resume_state or cfg.resume_from:
         raise ValueError("a race starts fresh: clear resume_state / resume_from (resume a raced run from its "
                          "winner's config, <job>_winner.yaml)")

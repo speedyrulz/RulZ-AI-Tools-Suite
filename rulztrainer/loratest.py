@@ -183,7 +183,8 @@ def read_config(path: Path) -> dict:
 
 def _cfg_get(cfg: dict, key: str):
     """A config's value, the TrainConfig default when the file does not have it (imported only then). The network
-    type is the kind the run's file is read as: a DeLoRA run's file is a plain LoRA (lora.plain_kind)."""
+    type is the kind the run's file is read as: a DeLoRA or PSOFT run's file is a plain LoRA
+    (lora.plain_kind)."""
     if key == "network_type":
         from .lora import plain_kind
 
@@ -698,6 +699,7 @@ class LocalRunner:
         # load_lora_weights raises on a rank mismatch and a soup may have resized the slots: back to the config's rank
         lora.mirror_lora(lora.lora_snapshots(self.pristine), inj)
         blank_slots(inj)
+        lora.fit_ranks_to_file(inj, path)  # (an EVA LoRA has a rank per layer)
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")
         self.payload = _dump(lora.lora_state(inj))
@@ -754,7 +756,8 @@ def trainer_cfg_dict(cfg: dict) -> dict:
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
     out = {k: v for k, v in cfg.items() if k in known}
-    if out.get("network_type") == "delora":  # its file is a plain LoRA: the Renderer builds plain layers to read it
+    if out.get("network_type") in ("delora", "psoft"):  # lora.CONVERTED_KINDS: its file is a plain LoRA, the
+        # Renderer builds plain layers to read it (a PSOFT wrapper would need a basis it has no weights for)
         out["network_type"] = "lora"
         out["lora_alpha"] = float(out.get("lora_rank") or TrainConfig.lora_rank)
     return out
