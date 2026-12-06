@@ -647,14 +647,62 @@ def test_a_merge_into_another_model_than_the_returned_one_is_refused(tmp_path):
         M.load_merged(FakeArch(), cfg_of(row(path)), loader)
 
 
-def test_sample_model_zero_fit_is_a_warning(tmp_path):
+def test_sample_model_zero_fit_is_refused_and_never_stamped(tmp_path):
+    """The sampling model follows the training model's rule: a file that fits none of it stops the load (no model
+    comes back, and the one the loader built is not stamped); a partial fit is a warning."""
     state = base_state()
     _lora_file(tmp_path / "far.safetensors", "blocks.7.attn.x", torch.randn(2, D), torch.randn(D, 2), 1.0)
+    near, _, _ = adapter_file(tmp_path, state, name="near.safetensors")
+    built = []
+
+    def load_any(path, device, quant="auto", models_dir="models"):
+        built.append(installed(state))
+        return built[-1]
+
     arch = FakeArch()
-    arch.load_any_transformer = lambda path, device, quant="auto", models_dir="models": installed(state)
-    m = M.load_sample(arch, cfg_of(row(tmp_path / "far.safetensors")), "sample.safetensors", "cpu")
-    assert any("none of its 1 entries" in n for n in M.notes(m))
-    M.require_merged(m, cfg_of(row(tmp_path / "far.safetensors")))
+    arch.load_any_transformer = load_any
+    for rs in ([row(tmp_path / "far.safetensors")], [row(near), row(tmp_path / "far.safetensors")]):
+        with pytest.raises(ValueError, match="far.safetensors.*none of its 1 entries.*sampling model"):
+            M.load_sample(arch, cfg_of(*rs), "sample.safetensors", "cpu")
+        assert M.stamp(built[-1]) is None and not M.notes(built[-1])  # (the second: after a file that fitted)
+    t = {"diffusion_model.layers.0.q.lora_down.weight": torch.randn(2, D),
+         "diffusion_model.layers.0.q.lora_up.weight": torch.randn(D, 2),
+         "diffusion_model.layers.5.q.lora_down.weight": torch.randn(2, D),
+         "diffusion_model.layers.5.q.lora_up.weight": torch.randn(D, 2)}
+    save_file(t, str(tmp_path / "part.safetensors"))
+    m = M.load_sample(arch, cfg_of(row(tmp_path / "part.safetensors")), "sample.safetensors", "cpu")
+    assert any("1 of its 2 entries" in n and "sampling model" in n for n in M.notes(m))
+    M.require_merged(m, cfg_of(row(tmp_path / "part.safetensors")))
+
+
+def test_a_sampling_model_that_cannot_load_puts_the_training_model_back():
+    """A refused sampling model (the round's samples / probe fail and training goes on): the training copies moved to
+    the CPU for it go back to their devices, and the error reaches the caller."""
+    from rulztrainer.trainer import Trainer
+
+    moves = []
+
+    class Model(nn.Module):
+        def to(self, *a, **k):
+            moves.append(str(a[0]))
+            return self
+
+    m = Model()
+    tr = Trainer.__new__(Trainer)
+    tr.cfg = SimpleNamespace(sample_model_path="sample.safetensors")
+    tr.replicas, tr.block_swap = [(m, None, "cuda:1")], None
+    tr.side_devices = lambda: ["cuda:1"]
+    tr.status = SimpleNamespace(update=lambda **k: None)
+    tr._park_vae = lambda: None
+
+    def refused():
+        raise ValueError("merge_loras: Merge LoRA 1 (far.safetensors): none of its 1 entries matches a layer")
+
+    tr._get_sample_model = refused
+    with pytest.raises(ValueError, match="far.safetensors"):
+        with tr._sampling_slots(m, 3):
+            pass
+    assert moves == ["cpu", "cuda:1"]
 
 
 def test_identity_metadata_and_records(tmp_path):
@@ -787,3 +835,409 @@ def test_lora_tester_reads_the_merge_rows(tmp_path):
     tagged = tmp_path / "t.safetensors"
     save_file({"x": torch.zeros(1)}, str(tagged), metadata=M.metadata(cfg_of(row(path, 0.5))))
     assert loratest.recorded_merges(tagged) == [("a.safetensors", 0.5, "both")]
+
+
+# ---------------------------------------------------------------- kohya-named norm offsets (SDXL)
+
+
+class Resnet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.norm1 = nn.GroupNorm(2, 8)
+        self.conv1 = nn.Conv2d(8, 8, 3, padding=1)
+
+
+class DownBlock(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.resnets = nn.ModuleList([Resnet()])
+
+
+class SdxlUnet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.down_blocks = nn.ModuleList([DownBlock()])
+        self.conv_norm_out = nn.GroupNorm(2, 8)
+
+
+class SdxlLike(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.unet = SdxlUnet()
+
+
+def _sdxl_like():
+    torch.manual_seed(0)
+    m = SdxlLike().eval()
+    with torch.no_grad():
+        for p in m.parameters():
+            p.add_(torch.randn(p.shape) * 0.1)
+    return m
+
+
+def test_kohya_named_norm_offsets_land_on_the_unet_norms(tmp_path):
+    g = torch.Generator().manual_seed(21)
+    off = {"down_blocks.0.resnets.0.norm1": {"w_norm": torch.randn(8, generator=g),
+                                             "b_norm": torch.randn(8, generator=g)},
+           "conv_norm_out": {"diff": torch.randn(8, generator=g), "diff_b": torch.randn(8, generator=g)}}
+    kohya = {f"lora_unet_{mod.replace('.', '_')}.{kind}": t for mod, d in off.items() for kind, t in d.items()}
+    dotted = {f"diffusion_model.unet.{mod}.{kind}": t for mod, d in off.items() for kind, t in d.items()}
+    save_file(kohya, str(tmp_path / "k.safetensors"))
+    save_file(dotted, str(tmp_path / "d.safetensors"))
+    base = _sdxl_like()
+    k = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "k.safetensors", 0.5)), _sdxl_like)
+    d = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "d.safetensors", 0.5)), _sdxl_like)
+    assert not M.notes(k)  # (every entry landed: no partial fit)
+    for mod, kinds in off.items():
+        for kind, t in kinds.items():
+            attr = "bias" if kind in ("b_norm", "diff_b") else "weight"
+            want = getattr(base.unet.get_submodule(mod), attr) + 0.5 * t
+            got = getattr(k.unet.get_submodule(mod), attr)
+            assert torch.allclose(got, want, atol=1e-6), (mod, kind)
+            assert torch.equal(got, getattr(d.unet.get_submodule(mod), attr))
+    # the sampling-only path now applies a kohya-named norm's `diff` too (ComfyUI does)
+    side = _sdxl_like()
+    assert L.attach_extra_lora(side, str(tmp_path / "k.safetensors"), 0.5) == 1
+    L.set_extras_enabled(side, True)
+    assert torch.allclose(side.unet.conv_norm_out.weight, k.unet.conv_norm_out.weight, atol=1e-6)
+
+
+class Clash(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.a_norm = nn.LayerNorm(8)
+
+
+class ClashUnet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.x = Clash()  # unet.x.a_norm -> x_a_norm
+        self.x_a = nn.Module()
+        self.x_a.norm = nn.LayerNorm(8)  # unet.x_a.norm -> x_a_norm too
+        self.n = nn.LayerNorm(8)
+
+
+def _clash():
+    m = nn.Module()
+    m.unet = ClashUnet()
+    return m
+
+
+def test_an_ambiguous_kohya_norm_stem_is_an_error(tmp_path):
+    save_file({"lora_unet_x_a_norm.w_norm": torch.randn(8)}, str(tmp_path / "amb.safetensors"))
+    with pytest.raises(ValueError, match="Ambiguous kohya module names"):
+        M.load_merged(FakeArch(), cfg_of(row(tmp_path / "amb.safetensors")), _clash)
+    # (only a stem a file asks for: another norm of the same model still lands)
+    save_file({"lora_unet_n.w_norm": torch.ones(8)}, str(tmp_path / "n.safetensors"))
+    m = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "n.safetensors")), _clash)
+    assert torch.allclose(m.unet.n.weight, torch.full((8,), 2.0))
+
+
+# ---------------------------------------------------------------- nothing quantized again for nothing
+
+
+def _q_file(tmp_path):
+    """fit.safetensors: a LoRA on layers.0.ff (fits) and one on layers.0.q made for another shape (misses);
+    zero.safetensors: a LoRA on layers.1.out (fits), for a row at strength 0."""
+    g = torch.Generator().manual_seed(31)
+    save_file({"diffusion_model.layers.0.ff.lora_down.weight": torch.randn(2, D, generator=g),
+               "diffusion_model.layers.0.ff.lora_up.weight": torch.randn(2 * D, 2, generator=g),
+               "diffusion_model.layers.0.q.lora_down.weight": torch.randn(2, 2 * D, generator=g),
+               "diffusion_model.layers.0.q.lora_up.weight": torch.randn(D, 2, generator=g)},
+              str(tmp_path / "fit.safetensors"))
+    save_file({"diffusion_model.layers.1.out.lora_down.weight": torch.randn(2, 2 * D, generator=g),
+               "diffusion_model.layers.1.out.lora_up.weight": torch.randn(D, 2, generator=g)},
+              str(tmp_path / "zero.safetensors"))
+    return [row(tmp_path / "fit.safetensors"), row(tmp_path / "zero.safetensors", 0.0)]
+
+
+def _spy(monkeypatch, name):
+    calls = []
+    real = getattr(Q, name)
+
+    def spy(*a, **k):
+        calls.append(a[1] if len(a) > 1 else k.get("fmt"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(Q, name, spy)
+    return calls
+
+
+@pytest.mark.parametrize("where", ["install", "finish"])
+def test_a_quantized_layer_nothing_merges_into_is_not_quantized_again(tmp_path, monkeypatch, where):
+    """A change that misses its layer (another shape) or a row at strength 0: the layer keeps the bytes it loaded with
+    (no dequantize-quantize round trip); the strength-0 row still counts as fitting (not refused)."""
+    state = base_state()
+    rows = _q_file(tmp_path)
+    qstate = {k: (Q.quantize_weight(v, "int8") if k.endswith(".weight") and v.dim() == 2 else v)
+              for k, v in state.items()}
+    if where == "install":  # the file holds the layers quantized: install_state hands each to the merge
+        calls = _spy(monkeypatch, "quantize_weight")
+        m = load(rows, qstate, quant="auto")
+    else:  # quantized by the loader before the finish: apply_pending
+        calls = []
+
+        def loader():
+            mod = float_model(state)
+            Q.quantize_module_linears(mod, "int8", min_dim=16)
+            calls[:] = [_spy(monkeypatch, "quantize_weight")]
+            return mod
+
+        m = M.load_merged(FakeArch(), cfg_of(*rows), loader)
+        calls = calls[0]
+    assert calls == ["int8"]  # layers.0.ff only
+    for name in ("layers.0.q", "layers.1.out"):
+        mod = m.get_submodule(name)
+        assert isinstance(mod, Q.QuantLinear) and mod.fmt == "int8"
+        want = qstate[name + ".weight"] if where == "install" else Q.quantize_weight(state[name + ".weight"], "int8")
+        assert torch.equal(mod.qdata, want.qdata) and torch.equal(mod.scale, want.scale), name
+    assert any("1 of its 2 entries" in n and "layers.0.q" in n for n in M.notes(m))
+    assert not any("zero.safetensors" in n for n in M.notes(m))
+
+
+@pytest.mark.parametrize("installer", ["install_state", "pan2"])
+def test_a_merged_file_quantized_layer_is_quantized_once_when_the_format_falls_back(tmp_path, monkeypatch, installer):
+    """int8 layers in the file, quant int8_convrot, in_features 48 (not a multiple of 256): the merged layer comes back
+    from the merge as plain int8 (quantize_rows' fallback) and the install (install_state, PAN 2's own) does not
+    quantize it a second time."""
+    from rulztrainer.pan2 import single_file as pan2_sf
+
+    state = base_state()
+    rows = _q_file(tmp_path)[:1]
+    qstate = {k: (Q.quantize_weight(v, "int8") if k.endswith(".weight") and v.dim() == 2 else v)
+              for k, v in state.items()}
+    deq = {k: (v.dequantize(torch.float32) if isinstance(v, Q.QuantWeight) else v) for k, v in qstate.items()}
+    flt = load(rows, deq, quant="none")
+
+    def pan2_loader():
+        with torch.device("meta"):
+            m = Tiny()
+        pan2_sf.install(m, copy(qstate), "int8_convrot", torch.float32, min_dim=16)
+        return m.eval()
+
+    requant = _spy(monkeypatch, "requantize")
+    quant = _spy(monkeypatch, "quantize_weight")
+    got = load(rows, qstate, quant="int8_convrot") if installer == "install_state" else \
+        M.load_merged(FakeArch(), cfg_of(*rows), pan2_loader)
+    assert len(requant) == 6 and quant == ["int8_convrot"]  # the 6 unmerged layers' format change; the merged once
+    mod = got.layers[0].ff
+    assert isinstance(mod, Q.QuantLinear) and mod.fmt == "int8"
+    want = Q.quantize_weight(flt.layers[0].ff.weight.float(), "int8_convrot")
+    assert want.fmt == "int8" and torch.equal(mod.qdata, want.qdata) and torch.equal(mod.scale, want.scale)
+
+
+# ---------------------------------------------------------------- convs: DoRA axis, LoKr shapes, Conv1d / Conv3d
+
+
+class Convs(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.sq = nn.Conv2d(4, 4, 3)
+        self.wide = nn.Conv2d(4, 8, 3)
+        self.patch_embedding = nn.Conv3d(4, 6, (1, 2, 2), stride=(1, 2, 2))
+        self.c1 = nn.Conv1d(4, 6, 3)
+
+
+def _convs():
+    torch.manual_seed(4)
+    return Convs().eval()
+
+
+def test_conv_dora_input_axis_is_per_input_channel(tmp_path):
+    """A 1-D DoRA scale on a conv: the input axis has in_channels norms (w.shape[1]), not in x kh x kw."""
+    g = torch.Generator().manual_seed(41)
+    base = _convs()
+    hint = {"rulztrainer_dora": "input axis: <stem>.dora_scale [1, in], ComfyUI's weight_decompose"}
+
+    def conv_file(name, mod, meta):
+        w = base.get_submodule(mod).weight.detach()
+        down, up = torch.randn(2, 4, 3, 3, generator=g) * 0.3, torch.randn(w.shape[0], 2, 1, 1, generator=g) * 0.3
+        dora = 1 + 0.2 * torch.rand(4, generator=g)
+        _lora_file(tmp_path / name, mod, down, up, 2.0, dora, meta)
+        delta = (up.flatten(1) @ down.flatten(1)).reshape(w.shape)
+        calc = w + delta
+        norm = calc.transpose(0, 1).reshape(4, -1).norm(dim=1).reshape(1, 4, 1, 1) + EPS
+        return w, calc * (dora.reshape(1, 4, 1, 1) / norm)
+
+    _, want_sq = conv_file("sq.safetensors", "sq", hint)  # square [4, 4, 3, 3]: the file says "input"
+    _, want_wide = conv_file("wide.safetensors", "wide", {})  # [8, 4, 3, 3]: [4] can only be the input axis
+    assert not _errors(cfg_of(row(tmp_path / "wide.safetensors")))
+    got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "sq.safetensors"), row(tmp_path / "wide.safetensors")),
+                        _convs)
+    assert torch.allclose(got.sq.weight, want_sq, atol=1e-5)
+    assert torch.allclose(got.wide.weight, want_wide, atol=1e-5)
+
+
+def test_conv_lokr_with_a_decomposed_second_factor(tmp_path):
+    """LyCORIS' non-Tucker conv LoKr: w1 [2, 2], w2 = w2_a @ w2_b kept 2-D ([out2, in2 x kh x kw]): ComfyUI's
+    kron(w1, w2).reshape(weight.shape); a 4-D w2_b ([r, in2, kh, kw], some tools) is read too."""
+    g = torch.Generator().manual_seed(43)
+    base = _convs()
+    w = base.wide.weight.detach()  # [8, 4, 3, 3]
+    w1, w2a, w2b = torch.randn(2, 2, generator=g), torch.randn(4, 3, generator=g), torch.randn(3, 18, generator=g)
+    save_file({"diffusion_model.wide.lokr_w1": w1, "diffusion_model.wide.lokr_w2_a": w2a,
+               "diffusion_model.wide.lokr_w2_b": w2b, "diffusion_model.wide.alpha": torch.tensor(1.5)},
+              str(tmp_path / "flat.safetensors"))
+    save_file({"diffusion_model.wide.lokr_w1": w1, "diffusion_model.wide.lokr_w2_a": w2a,
+               "diffusion_model.wide.lokr_w2_b": w2b.reshape(3, 2, 3, 3), "diffusion_model.wide.alpha":
+               torch.tensor(1.5)}, str(tmp_path / "four.safetensors"))
+    comfy = torch.kron(w1, w2a @ w2b).reshape(w.shape) * (1.5 / 3)
+    got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "flat.safetensors")), _convs)
+    assert torch.allclose(got.wide.weight, w + comfy, atol=1e-5)
+    four = torch.kron(w1[:, :, None, None], (w2a @ w2b).reshape(4, 2, 3, 3)) * (1.5 / 3)
+    got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "four.safetensors")), _convs)
+    assert torch.allclose(got.wide.weight, w + four, atol=1e-5)
+    from safetensors.torch import load_file
+
+    # (the sampling path's parser reads the 4-D w2_b instead of failing on the matmul)
+    kind, _, w2, _ = L.parse_comfy_lora(load_file(str(tmp_path / "four.safetensors")))["wide"]
+    assert kind == "lokr" and tuple(w2.shape) == (4, 2, 3, 3)
+
+
+def test_lora_and_lokr_on_conv1d_and_conv3d(tmp_path):
+    g = torch.Generator().manual_seed(47)
+    base = _convs()
+    w3, w1d = base.patch_embedding.weight.detach(), base.c1.weight.detach()  # [6, 4, 1, 2, 2], [6, 4, 3]
+    d3, u3 = torch.randn(2, 4, 1, 2, 2, generator=g), torch.randn(6, 2, 1, 1, 1, generator=g)
+    d1, u1 = torch.randn(2, 4, 3, generator=g), torch.randn(6, 2, 1, generator=g)
+    save_file({"diffusion_model.patch_embedding.lora_down.weight": d3,
+               "diffusion_model.patch_embedding.lora_up.weight": u3,
+               "diffusion_model.patch_embedding.alpha": torch.tensor(1.0),
+               "diffusion_model.c1.lora_down.weight": d1, "diffusion_model.c1.lora_up.weight": u1},
+              str(tmp_path / "lora.safetensors"))
+    k1, k2 = torch.randn(2, 2, generator=g), torch.randn(3, 2, 1, 2, 2, generator=g)
+    save_file({"diffusion_model.patch_embedding.lokr_w1": k1, "diffusion_model.patch_embedding.lokr_w2": k2},
+              str(tmp_path / "lokr.safetensors"))
+    got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "lora.safetensors", 0.7)), _convs)
+    assert not M.notes(got)
+    assert torch.allclose(got.patch_embedding.weight,
+                          w3 + 0.7 * 0.5 * (u3.flatten(1) @ d3.flatten(1)).reshape(w3.shape), atol=1e-5)
+    assert torch.allclose(got.c1.weight, w1d + 0.7 * (u1.flatten(1) @ d1.flatten(1)).reshape(w1d.shape), atol=1e-5)
+    assert isinstance(got.patch_embedding, nn.Conv3d) and isinstance(got.c1, nn.Conv1d)
+    got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "lokr.safetensors")), _convs)
+    assert torch.allclose(got.patch_embedding.weight, w3 + torch.kron(k1[:, :, None, None, None], k2), atol=1e-5)
+
+    class Patched(nn.Module):  # the families' load: a meta model filled by install_state (its Linear quantized)
+        def __init__(self):
+            super().__init__()
+            self.patch_embedding = nn.Conv3d(4, 6, (1, 2, 2), stride=(1, 2, 2))
+            self.head = nn.Linear(D, D)
+
+    flat = {"patch_embedding.weight": w3.clone(), "patch_embedding.bias": torch.zeros(6),
+            "head.weight": torch.randn(D, D, generator=g), "head.bias": torch.zeros(D)}
+
+    def meta_loader():
+        with torch.device("meta"):
+            m = Patched()
+        sf.install_state(m, copy(flat), "int8", torch.float32, min_dim=16)
+        return m
+
+    got = M.load_merged(FakeArch(), cfg_of(row(tmp_path / "lora.safetensors", 0.7)), meta_loader)
+    assert isinstance(got.head, Q.QuantLinear) and isinstance(got.patch_embedding, nn.Conv3d)
+    assert torch.allclose(got.patch_embedding.weight,
+                          w3 + 0.7 * 0.5 * (u3.flatten(1) @ d3.flatten(1)).reshape(w3.shape), atol=1e-5)
+    assert any("1 of its 2 entries" in n and "c1" in n for n in M.notes(got))  # (no Conv1d in this one)
+
+
+def test_a_1d_dora_on_lokr_is_decided_by_the_layer(tmp_path):
+    """A LoKr stem's layer shape is not in the header: an unhinted 1-D DoRA scale passes the checks and the load
+    decides (a non-square layer: by its size; a square one: refused there)."""
+    state = base_state()
+    g = torch.Generator().manual_seed(53)
+    w = state["layers.0.ff.weight"]  # [2D, D]
+    w1, w2 = torch.randn(2, 2, generator=g) * 0.3, torch.randn(D, D // 2, generator=g) * 0.3
+    dora = 1 + 0.2 * torch.rand(D, generator=g)  # [in]
+    save_file({"diffusion_model.layers.0.ff.lokr_w1": w1, "diffusion_model.layers.0.ff.lokr_w2": w2,
+               "diffusion_model.layers.0.ff.dora_scale": dora}, str(tmp_path / "ff.safetensors"))
+    assert not _errors(cfg_of(row(tmp_path / "ff.safetensors")))
+    got = load([row(tmp_path / "ff.safetensors")], state).layers[0].ff.weight
+    assert torch.allclose(got, comfy_decompose(w, torch.kron(w1, w2), dora[None], 1.0), atol=1e-5)
+    w2q = torch.randn(D // 2, D // 2, generator=g)  # layers.0.q: [D, D], square
+    save_file({"diffusion_model.layers.0.q.lokr_w1": w1, "diffusion_model.layers.0.q.lokr_w2": w2q,
+               "diffusion_model.layers.0.q.dora_scale": dora}, str(tmp_path / "q.safetensors"))
+    assert not _errors(cfg_of(row(tmp_path / "q.safetensors")))
+    with pytest.raises(ValueError, match="1-D on a square layer"):
+        load([row(tmp_path / "q.safetensors")], state)
+
+
+# ---------------------------------------------------------------- the family's converter must carry the file whole
+
+
+class ConvArch(FakeArch):
+    """A family whose LoRA converter rewrites one fused layer (layers.0.qq: q's LoRA under another name)."""
+
+    @staticmethod
+    def extra_lora_converter(state):
+        out = {}
+        for k, v in state.items():
+            if ".layers.0.qq." not in k:
+                out[k] = v.clone() if k.endswith("layers.1.q.lora_up.weight") else v  # (a padded / rebuilt factor)
+            elif k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha")):
+                out[k.replace(".qq.", ".q.")] = v  # (everything else of qq is left out, as Qwen-Image 2.1's does)
+        return out
+
+
+def test_a_converter_that_loses_part_of_a_file_is_refused(tmp_path):
+    state = base_state()
+    g = torch.Generator().manual_seed(59)
+    down, up = torch.randn(2, D, generator=g), torch.randn(D, 2, generator=g)
+
+    def f(name, extra):
+        t = {"diffusion_model.layers.0.qq.lora_down.weight": down, "diffusion_model.layers.0.qq.lora_up.weight": up,
+             **extra}
+        save_file(t, str(tmp_path / name))
+        return [row(tmp_path / name)]
+
+    plain = load(f("plain.safetensors", {}), state, arch=ConvArch())
+    assert torch.allclose(plain.layers[0].q.weight, state["layers.0.q.weight"] + up @ down, atol=1e-5)
+    for name, extra in (("dora.safetensors", {"diffusion_model.layers.0.qq.dora_scale": torch.ones(D, 1)}),
+                        ("diff.safetensors", {"diffusion_model.layers.0.qq.diff_b": torch.ones(D)}),
+                        ("lokr.safetensors", {"diffusion_model.layers.0.qq.lokr_w1": torch.ones(2, 2),
+                                              "diffusion_model.layers.0.qq.lokr_w2": torch.ones(D // 2, D // 2)})):
+        with pytest.raises(ValueError, match="conversion of LoRA files drops diffusion_model.layers.0.qq"):
+            load(f(name, extra), state, arch=ConvArch())
+    # a DoRA scale on factors the converter rebuilt (Ideogram 4's padded to_q / to_k / to_v)
+    _lora_file(tmp_path / "rebuilt.safetensors", "layers.1.q", down, up, 2.0, torch.ones(D, 1))
+    with pytest.raises(ValueError, match="rewrites the LoRA factors diffusion_model.layers.1.q.dora_scale"):
+        load([row(tmp_path / "rebuilt.safetensors")], state, arch=ConvArch())
+    _lora_file(tmp_path / "rebuilt_plain.safetensors", "layers.1.q", down, up, 2.0)
+    load([row(tmp_path / "rebuilt_plain.safetensors")], state, arch=ConvArch())
+
+
+def _read(tmp_path, name, t, arch_cls):
+    save_file(t, str(tmp_path / name))
+    return M._read_file(0, row(tmp_path / name), SimpleNamespace(extra_lora_converter=arch_cls.extra_lora_converter))
+
+
+def test_the_real_converters(tmp_path):
+    """Qwen-Image 2.1 (gate_up split), Ideogram 4 (to_q / to_k / to_v padded into qkv) and FIBO (fused parts split,
+    norms renamed): what they carry whole merges, what they would lose is refused."""
+    from rulztrainer.archs import FiboArch, Ideogram4Arch, QwenImage21Arch
+
+    g = torch.Generator().manual_seed(61)
+    q = "diffusion_model.transformer_blocks.0.img_mlp.gate_up"
+    lora = {f"{q}.lora_down.weight": torch.randn(2, 8, generator=g),
+            f"{q}.lora_up.weight": torch.randn(16, 2, generator=g), f"{q}.alpha": torch.tensor(2.0)}
+    got = _read(tmp_path, "q.safetensors", lora, QwenImage21Arch)
+    assert {c.name for c in got.changes} == {"transformer_blocks.0.img_mlp.gate_layer",
+                                             "transformer_blocks.0.img_mlp.proj"}
+    for extra in ({f"{q}.dora_scale": torch.ones(16, 1)}, {f"{q}.diff_b": torch.ones(16)},
+                  {f"{q}.lokr_w1": torch.ones(2, 2), f"{q}.lokr_w2": torch.ones(8, 4)}):
+        with pytest.raises(ValueError, match="drops"):
+            _read(tmp_path, "q2.safetensors", {**lora, **extra}, QwenImage21Arch)
+    i = "diffusion_model.layers.0.attention.to_q"
+    ilora = {f"{i}.lora_A.weight": torch.randn(2, 8, generator=g), f"{i}.lora_B.weight": torch.randn(8, 2, generator=g)}
+    assert [c.name for c in _read(tmp_path, "i.safetensors", ilora, Ideogram4Arch).changes] == [
+        "layers.0.attention.to_q"]
+    with pytest.raises(ValueError, match="rewrites the LoRA factors"):
+        _read(tmp_path, "i2.safetensors", {**ilora, f"{i}.dora_scale": torch.ones(8, 1)}, Ideogram4Arch)
+    a = "diffusion_model.transformer_blocks.0.attention"
+    fibo = {f"{a}.qkv.lora_down.weight": torch.randn(2, 8, generator=g),
+            f"{a}.qkv.lora_up.weight": torch.randn(24, 2, generator=g), f"{a}.qkv.diff_b": torch.randn(24, generator=g),
+            f"{a}.q_norm.diff": torch.randn(8, generator=g)}
+    got = _read(tmp_path, "f.safetensors", fibo, FiboArch)
+    assert {(c.name, c.what) for c in got.changes} == {
+        *((f"transformer_blocks.0.attention.to_{p}", w) for p in "qkv" for w in ("delta", "bias")),
+        ("transformer_blocks.0.attention.norm_q", "diff")}
+    bias = {c.name: c.tensor for c in got.changes if c.what == "bias"}
+    assert torch.equal(bias["transformer_blocks.0.attention.to_k"], fibo[f"{a}.qkv.diff_b"][8:16])

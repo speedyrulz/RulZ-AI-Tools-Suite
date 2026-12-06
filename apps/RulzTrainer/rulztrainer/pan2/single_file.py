@@ -128,11 +128,16 @@ def install(model: nn.Module, state: dict, quant: str, dtype=torch.bfloat16, qua
         if wkey not in state:
             continue
         w, b = state.pop(wkey), state.pop(bkey, None)
+        converted = False  # a quantized layer merged: install gave it the format below already (quantized once)
         if merge is not None and merge.wants(name):  # merged in fp32 before the layer is quantized below
+            src = w
             w, b = merge.install(name, w, b, quant, dtype, not isinstance(w, Q.QuantWeight) and quant not in (
                 "auto", "none") and Q.can_quantize(w, quant, min_dim) and quant_filter(name, quant_norms),
                 on_work, from_work)
-        if isinstance(w, Q.QuantWeight):
+            converted = isinstance(src, Q.QuantWeight) and w is not src
+        if converted:
+            pass
+        elif isinstance(w, Q.QuantWeight):
             target = w.fmt if quant == "auto" else quant
             if target != w.fmt:
                 w = on_work(w)
