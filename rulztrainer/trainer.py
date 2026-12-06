@@ -27,6 +27,7 @@ from . import checkpointing as ckpt
 from . import compiling
 from . import delora as delora_mod
 from . import eva
+from . import hra as hra_mod
 from . import history
 from . import int8_attention
 from . import lora as lora_mod
@@ -2158,7 +2159,9 @@ class Trainer(RaceParallelMixin):
                 " (DeLoRA: untested on real weights; saved as a plain LoRA, resumes from the state folder)"
                 if cfg.network_type == "delora" else
                 " (PSOFT: a rotation inside each layer's top-r singular directions)" if cfg.network_type == "psoft"
-                else "")
+                else
+                " (HRA: Householder reflections on the layer's input; untested on real weights; saved as a plain LoRA "
+                "of the weight change, resumes from the state folder)" if cfg.network_type == "hra" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
@@ -3344,8 +3347,9 @@ class Trainer(RaceParallelMixin):
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
                                                                                                cfg.lora_rank)),
                 "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "delora": float(cfg.lora_rank),
-                                         "psoft": float(cfg.lora_rank)}.get(cfg.network_type, cfg.lora_alpha)),
-                # (delora, psoft: the file is a plain LoRA at scale 1)
+                                         "psoft": float(cfg.lora_rank), "hra": float(cfg.lora_rank)}
+                                        .get(cfg.network_type, cfg.lora_alpha)),
+                # (delora, psoft, hra: the file is a plain LoRA at scale 1)
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -3385,8 +3389,11 @@ class Trainer(RaceParallelMixin):
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
         lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
-        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)  # DeLoRA's own tensors (nothing otherwise)
-        psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)  # PSOFT's rotation and basis (before train_state.pt)
+        # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
+        # before train_state.pt)
+        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)
+        hra_mod.save_native(injected, state_dir / hra_mod.NATIVE_FILE)
         controller = getattr(self, "controller", None)
         align_state = align_opt_state = align_layer = id_loss_state = None
         try:
@@ -3661,8 +3668,10 @@ class Trainer(RaceParallelMixin):
         kinds = {getattr(m, "kind", "") for m in (injected.values() if hasattr(injected, "values") else ())}
         if "psoft" in kinds:  # PSOFT: the native rotation and basis, no SVD
             n = psoft_mod.load_native(injected, state_dir / psoft_mod.NATIVE_FILE)
-        elif kinds & set(lora_mod.CONVERTED_KINDS):  # DeLoRA: its own file, not the LoRA's
+        elif "delora" in kinds:  # DeLoRA: its own file, not the LoRA's (which holds only the converted change)
             n = delora_mod.load_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        elif "hra" in kinds:
+            n = hra_mod.load_native(injected, state_dir / hra_mod.NATIVE_FILE)
         else:
             n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
@@ -5010,7 +5019,7 @@ class Trainer(RaceParallelMixin):
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
         meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block}.get(v.kind, v.rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint}.get(v.kind, v.alpha)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "hra": float(v.rank)}.get(v.kind, v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
                 "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg)}
         if v is self.race.active and not self.race_parallel:
