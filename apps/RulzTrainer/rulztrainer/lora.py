@@ -423,6 +423,7 @@ class LoRALinear(nn.Module):
         # set by a model whose text tokens go through this layer alone (mark_text_inputs): the face tap and Hull's
         # gains skip it, whatever its token count (a count can equal the image tokens')
         self.rz_text_input = False
+        self.fused_lora = False  # fold a plain LoRA into the frozen layer's int8 W8A8 kernels (configure_fused_lora)
 
     # ---- the adapter API (both kinds)
     def adapter_params(self) -> dict[str, nn.Parameter]:
@@ -693,6 +694,26 @@ class LoRALinear(nn.Module):
     def bias(self):
         return self.base.bias
 
+    def fusable(self) -> bool:
+        """fused_lora can apply here: a plain LoRA (no DoRA) over an int8 / int8_convrot layer with int8 matmul on.
+        (Whether a call takes it also depends on its input: see _fused.)"""
+        return (self.kind == "lora" and not self.dora and hasattr(self.base, "forward_lora")
+                and getattr(self.base, "fmt", None) in ("int8", "int8_convrot")
+                and bool(getattr(self.base, "int8_matmul", False)))
+
+    def _fused(self, x):
+        """forward's base + LoRA sum with the LoRA folded into the frozen layer's W8A8 kernels (fused_lora), or None
+        where the plain path must run: anything but a plain LoRA, a layer not running W8A8 on this input (CPU,
+        nvfp4 / bf16 weights, int8 matmul off, a shape it refuses), an input that is not bf16 / fp16, and while
+        the sampling extras, Hull's gains or Keel's face tap read the LoRA's own tensors."""
+        if not (self.fusable() and self.lora_down.weight.shape[0] > 0 and x.dtype in (torch.bfloat16, torch.float16)
+                and not self.extras_enabled and self.hull_arm is None and self.face_sink is None
+                and self.base.uses_w8a8(x)):
+            return None
+        h = self.dropout(x) if isinstance(self.dropout, nn.Dropout) and self.dropout.training else None
+        return self.base.forward_lora(x, h, self.lora_down.weight, self.lora_up.weight,
+                                      self.scale * self.multiplier)
+
     def forward(self, x):
         if self.multiplier == 0.0 or not self.trainable:
             out = self.base(x)
@@ -708,9 +729,11 @@ class LoRALinear(nn.Module):
                 plain = self.base(x)
                 out = plain + (out - plain) * self.multiplier
         else:
-            out = self.base(x)
-            added = self._added(x)
-            out = out + (added * self.multiplier if self.multiplier != 1.0 else added)
+            out = self._fused(x) if self.fused_lora else None
+            if out is None:
+                out = self.base(x)
+                added = self._added(x)
+                out = out + (added * self.multiplier if self.multiplier != 1.0 else added)
         if self.extras_enabled:
             out = _apply_extras(x, out, *self._live_extras(x))
         elif self.train_down is not None:
@@ -1024,6 +1047,17 @@ def gradless(modules: Iterable[LoRALinear]):
 def set_multiplier(injected: dict[str, LoRALinear], value: float) -> None:
     for m in injected.values():
         m.multiplier = value
+
+
+def configure_fused_lora(model: nn.Module, on: bool) -> int:
+    """fused_lora on or off on every LoRALinear in `model`. Returns how many of them it can apply to (fusable: a
+    plain LoRA over an int8 W8A8 layer), counted whether it is on or off."""
+    n = 0
+    for m in model.modules():
+        if isinstance(m, LoRALinear):
+            m.fused_lora = bool(on)
+            n += m.fusable()
+    return n
 
 
 @contextmanager
