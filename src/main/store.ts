@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { cleanOrder } from '@shared/arrange'
 import type { InstalledInfo, Settings } from '@shared/types'
 import { renameRetrying } from './archive'
+import { cleanWindowState } from './windowState'
 
 export function defaultSettings(): Settings {
   const local = process.env.LOCALAPPDATA ?? join(process.env.USERPROFILE ?? 'C:\\', 'AppData', 'Local')
@@ -243,11 +244,17 @@ export class Store {
     return this.settings
   }
 
-  /** installedOrder must be a list of distinct strings; anything else, and an empty list, leaves it unset. */
+  /**
+   * installedOrder must be a list of distinct strings; anything else, and an empty list, leaves it unset.
+   * windowState must be a usable window state; anything else leaves it unset.
+   */
   private cleanOrder(): void {
     const order = cleanOrder(this.settings.installedOrder)
     if (order) this.settings.installedOrder = order
     else delete this.settings.installedOrder
+    const win = cleanWindowState(this.settings.windowState)
+    if (win) this.settings.windowState = win
+    else delete this.settings.windowState
   }
 
   /** Turns one launch option of an app on or off. Other apps' options and this app's others are kept. */

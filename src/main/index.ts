@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, nativeTheme, net, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, net, protocol, screen, shell } from 'electron'
 import { findApp } from '@shared/catalog'
 import type { ThemeName } from '@shared/types'
 import { AppManager } from './apps'
@@ -10,6 +10,7 @@ import { latestPhoneApp } from './phoneApp'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
+import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -38,11 +39,12 @@ function applyTheme(win: BrowserWindow | null, theme: ThemeName): void {
   win.setTitleBarOverlay({ color: c.background, symbolColor: c.symbols, height: 48 })
 }
 
-function createWindow(theme: ThemeName): BrowserWindow {
+function createWindow(theme: ThemeName, start: StartBounds): BrowserWindow {
   const colors = WINDOW_COLORS[theme]
   const win = new BrowserWindow({
-    width: 1400,
-    height: 900,
+    width: start.width,
+    height: start.height,
+    ...(start.x !== undefined && start.y !== undefined ? { x: start.x, y: start.y } : {}),
     minWidth: 1000,
     minHeight: 640,
     show: false,
@@ -59,7 +61,12 @@ function createWindow(theme: ThemeName): BrowserWindow {
       sandbox: true
     }
   })
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => {
+    if (start.maximized) win.maximize()
+    win.show()
+    // The user types to search right after start.
+    win.focus()
+  })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -198,7 +205,11 @@ async function main(): Promise<void> {
   // ---- Lifecycle ----
   const theme = store.getSettings().theme ?? 'dark'
   applyTheme(null, theme)
-  mainWindow = createWindow(theme)
+  const start = startBounds(
+    store.getSettings().windowState,
+    screen.getAllDisplays().map((d) => d.workArea)
+  )
+  mainWindow = createWindow(theme, start)
   void apps.detectInstalls().then(() => {
     if (store.getSettings().checkUpdatesOnStart) void apps.refreshLatest(false)
     // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
@@ -235,8 +246,29 @@ async function main(): Promise<void> {
     if (!confirmQuit()) e.preventDefault()
   })
 
+  // After the close listener above, so its preventDefault is visible to the tracker's own close listener.
+  const tracker = trackWindowState(
+    mainWindow,
+    (s) => store.updateSettings({ windowState: s }),
+    500,
+    cleanWindowState(store.getSettings().windowState)
+  )
+  // The one wait at quit: the last window state gets up to 2 seconds to reach the disk, then the quit goes through.
+  // It must stay bounded: a process that never exits keeps the single-instance lock.
+  // A further quit during the wait (the close-on-launch timer, say) is held until it is over. The exit is app.exit(0),
+  // not app.quit(): before-quit is answered and every window closed by now, and app.quit() is ignored while Electron
+  // is still inside its own will-quit emit.
+  app.on(
+    'will-quit',
+    quitAfterFlush(
+      () => tracker.flush(),
+      () => app.exit(0)
+    )
+  )
+
   app.on('second-instance', () => {
-    if (!mainWindow) return
+    // The window is already destroyed during the wait at quit.
+    if (!mainWindow || mainWindow.isDestroyed()) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
   })

@@ -84,6 +84,8 @@ export interface CatalogApp {
   /** Companion Android app shown as a download QR code on this app's page. */
   phoneApp?: PhoneAppId
   highlights: string[]
+  /** Extra words the search finds the app by (short names, other words for what it does), in lower case. Not shown anywhere. */
+  keywords?: string[]
 }
 
 // ---------- Runtime state ----------
@@ -234,6 +236,15 @@ export interface PhoneApp {
 
 export type ThemeName = 'dark' | 'light'
 
+/** Where the launcher's window was when it was last used. The bounds are the normal ones, not the maximized ones. */
+export interface WindowState {
+  x: number
+  y: number
+  width: number
+  height: number
+  maximized: boolean
+}
+
 export interface Settings {
   /** Unset until the user picks one on first launch (the UI is dark until then). */
   theme?: ThemeName
@@ -252,4 +263,6 @@ export interface Settings {
   installedOrder?: string[]
   /** The launch options turned on, per app id (LaunchSpec.options). */
   launchOptions?: Record<string, string[]>
+  /** The window's last size and place, used at start while it is still on a screen. Written by the main process only. */
+  windowState?: WindowState
 }
