@@ -1,4 +1,5 @@
 import dataclasses
+import re
 import sys
 from pathlib import Path
 
@@ -12,12 +13,13 @@ from rulztrainer.config import TrainConfig
 
 
 def test_path_field_classification():
-    suffixes = ("_file", "_path", "_dir", "_files", "_lora", "_model", "_state")
-    fields = {f.name for f in dataclasses.fields(TrainConfig) if f.name.endswith(suffixes)}
+    # (a name ending in _2 counts too: Wan 2.2 A14B's low-noise expert and Lightning file; and the sample pictures)
+    names = re.compile(r"_(file|path|dir|files|lora|model|state|images)(_\d+)?$")
+    fields = {f.name for f in dataclasses.fields(TrainConfig) if names.search(f.name)}
     assert fields <= PATH_KEYS | NOT_PATHS
     assert not PATH_KEYS & NOT_PATHS
-    # (a name ending in _2 slips past the suffixes: Wan 2.2 A14B's low-noise Lightning file is uploaded too)
-    assert "turbo_lora_2" in PATH_KEYS
+    assert {"turbo_lora_2", "transformer_file_2", "sample_start_images", "sample_end_images",
+            "sample_reference_images"} <= PATH_KEYS
 
 
 def test_nested_race_refs_and_changes(tmp_path):
@@ -34,7 +36,7 @@ def test_nested_race_refs_and_changes(tmp_path):
     (state / "state.bin").write_bytes(b"state")
     config = {"job_name": "élan", "dataset_dir": str(dataset), "face_refs": [str(inner / "photo.jpg"), str(outside)],
               "resume_state": str(state), "output_dir": "D:/out", "models_dir": "D:/models", "cache_dir": "D:/cache",
-              "devices": "cuda:0,cuda:3", "multi_gpu": "data_parallel",
+              "devices": "cuda:0,cuda:3", "multi_gpu": "data_parallel", "race": True,
               "race_configs": [{"name": "one", "dataset_dir": str(inner), "body_refs": [str(outside)]}]}
     plan = plan_send(config, tmp_path)
     assert not plan.blockers
@@ -223,12 +225,12 @@ def test_local_files_walks_the_settings_and_the_race_rows_the_way_a_send_does(tm
     from rulz_plan import local_files
     config = {"model_source": "files", "model_path": "skipped", "transformer_file": "t.safetensors",
               "sample_lora": "auto", "turbo_lora": "", "soup_files": ["a", "b"], "dataset_dir": "not a model",
-              "race_configs": [{"name": "r1", "sample_lora": "x"}, {"name": "r2", "model_source": "folder",
+              "race": True, "race_configs": [{"name": "r1", "sample_lora": "x"}, {"name": "r2", "model_source": "folder",
                                                                   "model_path": "m", "transformer_file": "u"},
                                {"name": "r3"}]}
     found = local_files(config)
+    # (the base's model_path is read by no run: row r2 switches to the folder source but names its own model_path)
     assert [(loc, key, value) for loc, key, value, _ in found] == [
-        (("model_path",), "model_path", "skipped"),  # (row r2 reads the files of the folder source: it is not unused)
         (("soup_files", 0), "soup_files", "a"), (("soup_files", 1), "soup_files", "b"),
         (("transformer_file",), "transformer_file", "t.safetensors"),
         (("race_configs", 0, "sample_lora"), "sample_lora", "x"),
@@ -253,3 +255,97 @@ def test_a_race_row_that_switches_model_source_reads_the_base_models_a_send_uplo
     assert [k for _, k, _, _ in local_files({**config, "race_configs": [{"name": "b"}]},
                                             {"model_source": "folder"})] == ["model_path"]
     assert local_files(config, {"model_path": "elsewhere"}) == []
+
+
+# ---------------------------------------------------------------- the settings that name files (round 2)
+
+
+def test_both_wan_experts_are_planned_and_standard_only_as_a_pair(tmp_path):
+    """Wan 2.2 A14B's low-noise expert (transformer_file_2) is sent like the high-noise one; the two are the standard
+    download only together (the trainer refuses a pair with one of them empty), so one file of the person's own
+    keeps both."""
+    from rulztrainer.comfy_files import planned_downloads
+    base = {"model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers", "model_arch": "wan22_14b", "model_source": "files"}
+    planned = {fn: f for fn, _, f in planned_downloads(TrainConfig(**base))}
+    high = tmp_path / Path(planned["transformer_file"]).name
+    low = tmp_path / Path(planned["transformer_file_2"]).name
+    mine = tmp_path / "my_low.safetensors"
+    for p in (high, low, mine):
+        p.write_bytes(b"x")
+    plan = plan_send(dict(base, transformer_file=str(high), transformer_file_2=str(low)), tmp_path)
+    assert [f["keys"] for f in plan.files] == [["transformer_file"], ["transformer_file_2"]]
+    assert [f["standard"]["file"] for f in plan.files] == [planned["transformer_file"], planned["transformer_file_2"]]
+    out = apply(plan, {})
+    assert out["transformer_file"] == "" and out["transformer_file_2"] == ""
+    plan = plan_send(dict(base, transformer_file=str(high), transformer_file_2=str(mine)), tmp_path)
+    assert [f["standard"] for f in plan.files] == [None, None]
+    with pytest.raises(ValueError):
+        apply(plan, {})
+    sent = {f["path"]: {"how": "upload", "remote": f"models/sent/0123456789ab/{Path(f['path']).name}"}
+            for f in plan.files}
+    out = apply(plan, sent)
+    assert out["transformer_file"] == f"models/sent/0123456789ab/{high.name}"
+    assert out["transformer_file_2"] == "models/sent/0123456789ab/my_low.safetensors"
+    hf = plan_send(dict(base, model_source="hf", transformer_file=str(high), transformer_file_2=str(mine)), tmp_path)
+    assert hf.files == []  # (a run from the model folder reads neither expert)
+
+
+def test_the_sample_pictures_go_as_references_and_a_joined_item_is_rewritten_path_by_path(tmp_path):
+    """sample_start_images / sample_end_images / sample_reference_images are pictures of this computer the instance
+    reads: they go with the reference files. An item of sample_reference_images holds up to two paths separated by
+    ";": each is sent and rewritten in its place, and an empty item stays empty (the items line up with the
+    prompts)."""
+    pics = tmp_path / "pics"
+    pics.mkdir()
+    first, last, ref1, ref2 = (pics / f"{n}.png" for n in ("first", "last", "ref1", "ref2"))
+    for p in (first, last, ref1, ref2):
+        p.write_bytes(b"png")
+    config = {"job_name": "j", "sample_start_images": [str(first)], "sample_end_images": [str(last), ""],
+              "sample_reference_images": [f"{ref1}; {ref2}", "", str(ref2)]}
+    plan = plan_send(config, tmp_path)
+    assert not plan.blockers and plan.files == []
+    [refs] = plan.datasets
+    assert refs["kind"] == "files"
+    assert sorted(e["name"] for e in refs["files"]) == ["first.png", "last.png", "ref1.png", "ref2.png"]
+    out = apply(plan, {})
+    at = f"datasets/{refs['name']}/"
+    assert out["sample_start_images"] == [at + "first.png"] and out["sample_end_images"] == [at + "last.png", ""]
+    assert out["sample_reference_images"] == [f"{at}ref1.png;{at}ref2.png", "", at + "ref2.png"]
+    missing = plan_send(dict(config, sample_reference_images=[f"{ref1};{pics / 'gone.png'}"]), tmp_path)
+    assert [(b["key"], Path(b["path"]).name) for b in missing.blockers] == [("sample_reference_images", "gone.png")]
+
+
+def test_race_rows_are_read_only_in_a_race(tmp_path):
+    """The trainer reads race_configs only when race is on (rows = cfg.race_configs if cfg.race else []): rows of a
+    run that is not a race send nothing, and race turned on by a change counts."""
+    from rulz_plan import local_files, race_rows
+    face = tmp_path / "face.png"
+    face.write_bytes(b"f")
+    rows = [{"name": "a", "face_refs": [str(face)]}, {"name": "b"}]
+    plain = {"job_name": "j", "race_configs": rows}
+    plan = plan_send(plain, tmp_path)
+    assert plan.datasets == [] and not plan.blockers and apply(plan, {})["race_configs"] == rows
+    assert local_files(plain) == [] and race_rows(plain) == [] and race_rows(dict(plain, race="off")) == []
+    assert [loc for loc, *_ in local_files(plain, {"race": True})] == [("race_configs", 0, "face_refs", 0)]
+    assert [i for i, _ in race_rows(plain, {"race": "true"})] == [0, 1]
+    raced = plan_send(dict(plain, race=True), tmp_path)
+    assert apply(raced, {})["race_configs"][0]["face_refs"][0].startswith("datasets/")
+
+
+def test_a_base_model_only_a_race_row_reads_is_told_standard_by_that_rows_settings(tmp_path):
+    """The base reads the model folder (model_source hf) and a race row switches to files, so only that row reads the
+    base's transformer_file: whether it is the standard download is asked with the row's settings (it is, so it is
+    left to the instance instead of uploaded)."""
+    from rulztrainer.config import COMFY_DEFAULT_QUANT, COMFY_DIFFUSION_FILES, COMFY_QUANT_NAMES
+    model = TrainConfig().model_path
+    quant = COMFY_DEFAULT_QUANT.get("moss_image", "int8_convrot")
+    quant = COMFY_QUANT_NAMES.get("moss_image", {}).get(quant, quant)
+    standard = tmp_path / Path(COMFY_DIFFUSION_FILES[model].format(quant=quant)).name
+    standard.write_bytes(b"model")
+    config = {"model_path": model, "model_arch": "moss_image", "model_source": "hf",
+              "transformer_file": str(standard), "race": True,
+              "race_configs": [{"name": "a", "model_source": "files"}, {"name": "b"}]}
+    plan = plan_send(config, tmp_path)
+    assert [f["keys"] for f in plan.files] == [["transformer_file"]] and plan.files[0]["standard"]
+    assert apply(plan, {})["transformer_file"] == ""
+    assert plan_send(dict(config, race=False), tmp_path).files == []  # (no race: nothing reads it)

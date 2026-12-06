@@ -139,15 +139,19 @@ Walks a config (a race's per-configuration settings included) and returns, witho
 - `datasets`: every folder the run reads: `dataset_dir` / `datasets[].path`, `reg_dir`, folders of references that lie
   in no other pushed folder. Each `{path, name, files, bytes}`; `name` is the folder name, made unique
   (`<parent>_<name>`, then `_2`) when two differ only by parent. Hidden files do not count or go.
-- `files`: local model files and folders that the instance does not have: `transformer_file`, `text_encoder_file`,
-  `vae_file`, `tokenizer_path`, `model_path` when it is a local folder, `sample_model_path`, `turbo_lora`,
-  `sample_lora`, `training_adapter`, `resume_from`, `finetune_resume`, `resume_state`, `nlf_model`, `sam3_model`,
-  `soup_files[]`, `noise_files[]`, and any other path-valued option found in `TrainConfig` (list it in
-  `PATH_KEYS`; a test fails when a new TrainConfig field whose name ends in `_file`, `_path`, `_dir`, `_files`,
-  `_lora`, `_model` or `_state` is in neither `PATH_KEYS` nor `NOT_PATHS`). Each `{key(s), path, bytes, kind,
-  standard}`; `standard` = what the instance would download instead when the setting is cleared (the family's own
-  file of the same basename from `comfy_files` / the config tables), else None. Default choice: `standard` when there
-  is one, else undecided (the user must choose).
+- `files`: local model files and folders that the instance does not have: `transformer_file`, `transformer_file_2`
+  (Wan 2.2 A14B's low-noise expert), `text_encoder_file`, `vae_file`, `tokenizer_path`, `model_path` when it is a
+  local folder, `sample_model_path`, `turbo_lora`, `turbo_lora_2`, `sample_lora`, `training_adapter`, `resume_from`,
+  `finetune_resume`, `resume_state`, `nlf_model`, `sam3_model`, `soup_files[]`, `noise_files[]`, and any other
+  path-valued option found in `TrainConfig` (list it in `PATH_KEYS`; a test fails when a new TrainConfig field whose
+  name ends in `_file`, `_path`, `_dir`, `_files`, `_lora`, `_model`, `_state` or `_images`, a digit suffix such as
+  `_2` included, is in neither `PATH_KEYS` nor `NOT_PATHS`). The pictures go like the references (`face_refs[]`,
+  `body_refs[]`, `sample_start_images[]`, `sample_end_images[]`, `sample_reference_images[]`, whose items each hold
+  up to 2 paths separated by `;`, rewritten path by path). Race rows count only in a race (`race: true`). Each
+  `{key(s), path, bytes, kind, standard}`; `standard` = what the instance would download instead when the setting is
+  cleared (the family's own file of the same basename from `comfy_files` / the config tables), else None; Wan 2.2
+  A14B's two experts are standard only together. Default choice: `standard` when there is one, else undecided (the
+  user must choose).
 - `changes`: settings rewritten for the instance, with the reason: `output_dir` -> `output`, `models_dir` -> `models`,
   `cache_dir` -> "" when absolute, device names beyond the instance's GPU count -> `cuda:0`, `multi_gpu` off on a
   one-GPU instance.
