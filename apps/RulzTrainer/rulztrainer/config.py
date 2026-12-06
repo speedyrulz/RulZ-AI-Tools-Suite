@@ -1474,6 +1474,13 @@ class TrainConfig:
     # bigger blocks step further (64: about 2x 16's). Experimental; not with the self-tuning optimizers or hull.
     oft_scaled_lr: bool = False
     dora: bool = False  # DoRA on a LoRA or LoKr: the weight split into a trained magnitude and a direction
+    # LoRA start: default (A random, B zero) | eva (A starts as the top principal directions of each layer's real inputs,
+    # found in a short pass over the data before step 1, B zero: the model is unchanged at step 0; eva.py). LoRA only.
+    lora_init: str = "default"
+    eva_batches: int = 32  # eva: the most batches the start pass reads (it stops sooner when every layer has settled)
+    eva_rho: float = 2.0  # eva: a layer may take up to round(lora_rank x this) directions; the total rank stays (1 = none moved)
+    eva_tau: float = 0.99  # eva: a layer has settled when its directions' cosine to the previous batch's reaches this
+    eva_whiten: bool = False  # eva: divide each direction by the square root of its singular value
     # --- identity training: automatic crops ---
     crop_augment: str = "none"  # none | face | face+bust: add face / bust crops of each image as extra items
     crop_augment_min_px: int = 0  # min crop side in source px; 0 = the training resolution (never upscale crops)
@@ -2163,6 +2170,7 @@ class TrainConfig:
             raise ValueError("dora works on a LoRA or a LoKr; OFT rotates the weights instead (turn one off)")
         if self.dora and self.finetune:
             raise ValueError("dora is an adapter option; a fine-tune trains the weights themselves (turn one off)")
+        self.validate_eva()
         if self.oom_retries < 0:
             raise ValueError("oom_retries must be 0 (off) or the number of automatic tries after running out of memory")
         if self.keep_checkpoints < 0:
@@ -2390,6 +2398,36 @@ class TrainConfig:
                                  f"trained has {train_blocks}: Anima Turbo is a 28-block file, so a LoRA trained on "
                                  "Anima 2.9B (40 blocks) cannot render on it. Previews render on 2.9B itself: clear "
                                  "sample_model_path")
+
+    def validate_eva(self) -> None:
+        """lora_init: eva (eva.py). The eva_* settings are ignored while lora_init is default."""
+        if self.lora_init not in ("default", "eva"):
+            raise ValueError(f"lora_init must be default or eva, got {self.lora_init!r}")
+        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)]
+        uses = self.lora_init == "eva" or any(r.get("lora_init") == "eva" for r in rows)
+        if not uses:
+            return
+        if self.lora_init == "eva":
+            if self.network_type != "lora":
+                raise ValueError(f"lora_init: eva starts a LoRA's matrices from the data; network_type {self.network_type!r} "
+                                 "has none (set network_type to lora, or lora_init to default)")
+            if self.finetune:
+                raise ValueError("lora_init: eva is an adapter start; a fine-tune trains the weights themselves "
+                                 "(turn one off)")
+            if self.family() in WAN22_14B_FAMILIES:
+                raise ValueError("lora_init: eva does not work on the Wan 2.2 A14B expert pair yet (its two experts "
+                                 "would each need their own pass): set lora_init to default")
+        if not 1.0 <= float(self.eva_rho) <= 8.0:
+            raise ValueError(f"eva_rho must be between 1 (no redistribution) and 8, got {self.eva_rho}")
+        if not 0.0 < float(self.eva_tau) <= 1.0:
+            raise ValueError(f"eva_tau must be above 0 and at most 1, got {self.eva_tau}")
+        if int(self.eva_batches) < 2:
+            raise ValueError(f"eva_batches must be 2 or more (a layer settles by comparing two batches), got "
+                             f"{self.eva_batches}")
+        if rows and float(self.eva_rho) != 1.0:
+            raise ValueError("a race with lora_init: eva needs eva_rho: 1.0: the rows share one pass and one rank "
+                             "each, so the rank cannot be redistributed between layers (set eva_rho: 1.0; try "
+                             "redistribution in separate runs)")
 
     def validate_wan22_14b(self) -> None:
         """Wan 2.2 A14B (T2V and I2V): which expert(s) train, how often the pair alternates, and the single files (a pair
