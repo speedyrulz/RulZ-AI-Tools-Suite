@@ -1278,7 +1278,7 @@ and a run cannot disagree. There are two kinds:
 
 - **Refused**: the run would fail or train something other than you asked. The setting is put back to its default
   (once, with a message naming it), a choice list loses the values the model refuses (for SDXL the optimizer list has
-  no `keel_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
+  no `keel_fb`, `keel3_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
   with the reason. Today these are SDXL's (see [SDXL](#sdxl)); Anima's: no full fine-tune, no text projection, no
   quantized text encoder (see [Anima](#anima)), where LoKr, LoHa, GLoRA, OFT, DeLoRA and DoRA are refused too (the
   LoRA file is kohya's plain layout; PSOFT and HRA save exactly that layout, so they are allowed on SDXL and Anima);
@@ -2117,6 +2117,19 @@ times larger than AdamW's at the same rate on a LoRA-shaped toy, so an AdamW-siz
 5e-5, and RulZ AI Trainer warns above 1e-4. A full fine-tune refuses it (use `adafactor`). Source: the official
 implementation (github.com/yangluo7/CAME, MIT, copied unchanged into `rulztrainer/optimizers/came.py`). The Wizard
 never picks it: it is only a choice. Race it against `adamw8bit` before relying on it.
+
+### Prodigy + Schedule-Free (`optimizer: prodigyplus`)
+
+Since 4.63.0. Prodigy finds its own learning rate, and Schedule-Free replaces the schedule with an average of the
+weights, so `learning_rate` is 1.0 (a multiplier on the rate it finds; the box is locked) and the schedule and warm-up
+are ignored. Saves, samples, probes, maps and sweeps all use the averaged weights; training goes on with its own, and
+the resume state keeps those. Its options go in `prodigyplus_args` (space-separated `key=value`); the default is
+Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with weight decay from the Weight decay field. Bias correction
+is left out on purpose: Fizgig found it held the rate at its 1e-5 start through a whole 312-step Krea 2 run;
+`use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
+full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled rates, weight noise, the reward
+stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0), vendored from Fizgig into
+`rulztrainer/optimizers/prodigy_plus.py`. The Wizard never picks it, and **it has not run on a real model here yet**.
 
 ## Self-tuning optimizers: Automagic 3 and 4 (`optimizer: automagic3 | automagic4`)
 
@@ -4197,6 +4210,10 @@ moved to system RAM for the duration (so RAM must hold both models; quantize the
 Samples and probes render with a turbo (step-distilled) LoRA by default: `turbo_lora: auto` downloads the model
 family's own and the sampling defaults are the ones it is made for. It is applied only while generating sample and
 probe images, never during training steps.
+
+Since 4.63.0 a Turbo LoRA file of your own (`turbo_lora`, and `turbo_lora_2` for Wan 2.2 A14B's pair) that is no longer
+on disk stops Start and shows in Check settings, naming the setting and the path, instead of failing after the model
+has loaded. A Send to vast.ai also uploads `turbo_lora_2` now (before, only the first of the pair went).
 
 | Family | Turbo LoRA | Steps | CFG | Shift |
 |---|---|---|---|---|

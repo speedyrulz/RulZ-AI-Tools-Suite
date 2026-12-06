@@ -16,6 +16,8 @@ def test_path_field_classification():
     fields = {f.name for f in dataclasses.fields(TrainConfig) if f.name.endswith(suffixes)}
     assert fields <= PATH_KEYS | NOT_PATHS
     assert not PATH_KEYS & NOT_PATHS
+    # (a name ending in _2 slips past the suffixes: Wan 2.2 A14B's low-noise Lightning file is uploaded too)
+    assert "turbo_lora_2" in PATH_KEYS
 
 
 def test_nested_race_refs_and_changes(tmp_path):
