@@ -225,13 +225,15 @@ def bytes_per_param(optimizer: str, ema: bool, polarity_history: int = 8, lookah
 
 
 def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, block: int = 32,
-                   dora: bool = False, psoft_scales: bool = True) -> int:
+                   dora: bool = False, stages: int = 2, psoft_scales: bool = True) -> int:
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
-    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); LoHa two LoRA
+    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); BOFT m * out * b
+    per layer (m stages and block size b as boft.boft_shape gives them for that layer: m * n * b * b); LoHa two LoRA
     pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); PSOFT r * r (the rotation) + 2 r (the
     magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; HRA in * rank (its
     Householder vectors); DoRA adds a magnitude per input on LoRA, LoKr, LoHa and GLoRA."""
+    from .boft import boft_shape
     from .lora import factorization
 
     total = 0
@@ -243,6 +245,12 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "oft":
             size, _ = factorization(out_f, block)
             total += out_f * size
+        elif kind == "boft":
+            try:
+                m, _n, size = boft_shape(out_f, block, stages)
+            except ValueError:  # an odd output size: the run refuses the layer when it injects; no count for it here
+                continue
+            total += m * out_f * size
         elif kind == "loha":
             total += 2 * int(rank) * (in_f + out_f)
         elif kind == "glora":
@@ -254,9 +262,11 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             total += r * r + (2 * r if psoft_scales else 0)
         elif kind == "hra":
             total += in_f * int(rank)
-        else:
+        elif kind == "lora":
             total += int(rank) * (in_f + out_f)
-        if dora and kind not in ("oft", "hra"):
+        else:
+            raise ValueError(f"unknown network_type {kind!r}")
+        if dora and kind not in ("oft", "boft", "hra"):
             total += in_f
     return total
 
@@ -339,7 +349,7 @@ def _adapter_gb(cfg, o: dict, race: bool = False) -> float:
     kind = str(get("network_type", "lora") or "lora")
     n = adapter_params(shapes, kind, int(get("lora_rank", 16) or 16), int(get("lokr_factor", 8) or 8),
                        int(get("oft_block_size", 32) or 32), bool(get("dora", False)),
-                       bool(get("psoft_scales", True)))
+                       int(get("boft_stages", 2) or 2), bool(get("psoft_scales", True)))
     experts = expert_count(fam, get("wan_experts", "both"))
     n *= experts  # (both experts' adapters stay on the GPU)
     opt = str(get("optimizer", "adamw") or "adamw").lower()
@@ -448,6 +458,7 @@ _RESUME_REFUSE = (
     ("lora_rank", "rank"),
     ("lokr_factor", "LoKr factor"),
     ("oft_block_size", "OFT block size"),
+    ("boft_stages", "BOFT stages"),
     ("dora", "DoRA"),
     ("targets", "target groups"),
 )
@@ -649,7 +660,7 @@ def expert_source_problems(saved: dict | None, current: dict, experts=("high", "
 def resume_identity(saved, current, force: bool = False, arch_only: bool = False, pulled: bool = False) -> tuple[list[str], list[str]]:
     """(refusals, warnings) for resuming `current` from a state's saved config.
 
-    Refuse when the resolved model, network type, rank, LoKr factor, OFT block size, DoRA or resolved target
+    Refuse when the resolved model, network type, rank, LoKr factor, OFT block size, BOFT stages (BOFT runs), DoRA or resolved target
     groups differ. For an auto current architecture, skip model and target checks because its family is not yet
     detected. Warn when the transformer file (its name, path or size) or a quantization differs. `force`
     or current.resume_force turns the refusals into warnings. An empty saved config is refused for pulled states
@@ -691,6 +702,10 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
     if int(saved_cfg.oft_block_size) != int(current_cfg.oft_block_size):
         refusals.append(f"the state was trained with OFT block size {int(saved_cfg.oft_block_size)}, "
                         f"this run uses OFT block size {int(current_cfg.oft_block_size)}")
+    if (current_cfg.network_type == "boft" and saved_cfg.network_type == "boft"
+            and int(saved_cfg.boft_stages) != int(current_cfg.boft_stages)):
+        refusals.append(f"the state was trained with {int(saved_cfg.boft_stages)} BOFT stages, "
+                        f"this run uses {int(current_cfg.boft_stages)}")
     if bool(saved_cfg.dora) != bool(current_cfg.dora):
         refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
                         f"this run has DoRA {'on' if current_cfg.dora else 'off'}")

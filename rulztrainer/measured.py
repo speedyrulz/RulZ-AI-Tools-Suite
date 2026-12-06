@@ -98,7 +98,7 @@ EXTRAS = {"id_loss": lambda get: float(get("id_loss_weight", 0) or 0) > 0,
 # What must agree for a row to be comparable (find); the block swap count and the adapter are adjusted for instead
 SAME_KEYS = ("family", "side", "batch_size", "gradient_checkpointing", "frames", "video_side", "extras")
 # The adapter as the row names it: compared as a whole when a size could not be counted for either side
-ADAPTER_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "dora", "optimizer", "weight_average",
+ADAPTER_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "dora", "optimizer", "weight_average",
                 "race")
 
 
@@ -155,6 +155,8 @@ def settings(cfg, overrides: dict | None = None) -> dict:
         "block_swap": max(0, int(get("block_swap", 0) or 0)),
         "network_type": kind, "lora_rank": int(get("lora_rank", 16) or 16),
         "lokr_factor": int(get("lokr_factor", 8) or 8), "oft_block_size": int(get("oft_block_size", 32) or 32),
+        # (counts only for BOFT: any other kind records the default, so the setting cannot split its rows)
+        "boft_stages": int(get("boft_stages", 2) or 2) if kind == "boft" else 2,
         "dora": bool(get("dora", False)), "optimizer": str(get("optimizer", "adamw") or "adamw"),
         "weight_average": float(get("lora_ema", 0) or 0) > 0,
         "race": bool(get("race", False) and getattr(cfg, "race_configs", None)),
@@ -167,10 +169,16 @@ def adapter_words(row: dict) -> str:
     if row.get("finetune"):
         return "fine-tune"
     kind = row.get("network_type", "lora")
-    name = (f"LoKr f{row.get('lokr_factor')}" if kind == "lokr" else f"OFT b{row.get('oft_block_size')}"
-            if kind == "oft" else
-            f"{ {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA', 'psoft': 'PSOFT', 'hra': 'HRA'}.get(kind, 'LoRA') } r{row.get('lora_rank')}")
-    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "delora", "psoft", "hra") else "") + (
+    if kind == "lokr":
+        name = f"LoKr f{row.get('lokr_factor')}"
+    elif kind == "oft":
+        name = f"OFT b{row.get('oft_block_size')}"
+    elif kind == "boft":
+        name = f"BOFT b{row.get('oft_block_size')} x{row.get('boft_stages', 2)}"
+    else:
+        names = {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA', 'psoft': 'PSOFT', 'hra': 'HRA'}
+        name = f"{names.get(kind, 'LoRA')} r{row.get('lora_rank')}"
+    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "delora", "psoft", "hra") else "") + (
         " (race)" if row.get("race") else "")
 
 
@@ -536,7 +544,8 @@ def fit(row: dict, want: dict, *, vram: float, per_block_gb: float, max_swap: in
     a_m = float(row.get("adapter_gb") or 0.0)
     if adapter_gb > 0 and a_m > 0:
         delta = (adapter_gb - a_m) * GIB_PER_GB
-    elif all(row.get(k) == want.get(k) for k in ADAPTER_KEYS):
+    elif all((row.get(k) or 2) == (want.get(k) or 2) if k == "boft_stages" else row.get(k) == want.get(k)
+             for k in ADAPTER_KEYS):  # (a row from before BOFT has no boft_stages: the default 2)
         delta = 0.0  # not counted (an unknown family), but the same adapter
     else:
         return None
