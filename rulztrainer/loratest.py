@@ -699,6 +699,7 @@ class LocalRunner:
         # load_lora_weights raises on a rank mismatch and a soup may have resized the slots: back to the config's rank
         lora.mirror_lora(lora.lora_snapshots(self.pristine), inj)
         blank_slots(inj)
+        lora.fit_ranks_to_file(inj, path)  # (an EVA LoRA has a rank per layer)
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")
         self.payload = _dump(lora.lora_state(inj))

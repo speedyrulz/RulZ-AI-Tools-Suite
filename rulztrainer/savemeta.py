@@ -53,7 +53,11 @@ def _clean(value):
 def public_config(cfg) -> dict:
     """cfg.to_dict() without the private fields and path-like values, at any depth (a `datasets` entry keeps its
     resolutions, repeats and kind but not its folder)."""
-    return _clean(cfg.to_dict())
+    out = _clean(cfg.to_dict())
+    if getattr(cfg, "lora_init", "default") == "default":  # the EVA settings do nothing here: a default run's files carry none
+        for key in ("lora_init", "eva_batches", "eva_rho", "eva_tau", "eva_whiten"):
+            out.pop(key, None)
+    return out
 
 
 def public_overrides(overrides: dict) -> dict:
