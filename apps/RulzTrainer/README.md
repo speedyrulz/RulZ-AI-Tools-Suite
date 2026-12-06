@@ -482,7 +482,7 @@ your vast.ai account (the rent dialog can add it). Nothing of this shows on an i
   **Ignore** hides that machine from every later search (with an optional note, such as "slow download"). Favorites
   that match the filters come first; ignored machines drop out, with "N ignored · Show" to see them again and
   **Un-ignore**. **Your instances** has **Favorite** and **Ignore this machine** for a machine you already rent (the
-  instance keeps running). The **vast.ai machines** card lists both, with the date, the $/hour seen and the note. The
+  instance keeps running), and so has each Fleet card's **⋮** menu. The **vast.ai machines** card lists both, with the date, the $/hour seen and the note. The
   lists mark the machine (vast.ai's machine id), not the offer, and are shared with every RulZ app that rents on
   vast.ai: they live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. A machine that becomes ignored after you
   searched is refused at **Rent**.
@@ -599,6 +599,10 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   way (`output/_update.log` on the instance says how it went). *Reboot the instance…* has vast.ai stop and start its
   container (`vastai reboot instance`): the disk is kept and the GPU stays yours, a run going there is killed (the
   dialog says so first), and the fleet waits up to 15 minutes for it before calling it out of reach.
+  *Favorite this machine…* and *Ignore this machine…* (new in 4.66.0) put the machine the instance runs on in the shared
+  list of favorite and ignored vast.ai machines (an optional note; the same list as the **Rent GPUs** tab, see
+  *Favorite and ignored machines*), and take it off again. The instance itself is not touched: it keeps running,
+  billing and taking queued runs. The card's title shows **Favorite machine** or **Machine ignored**.
 
 ```bash
 python scripts/vast/rulz_fleet.py instances --refresh      # find the running instances
