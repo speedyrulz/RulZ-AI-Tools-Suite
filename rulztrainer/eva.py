@@ -205,11 +205,14 @@ class _EvaHook:
 
 class EvaCollector:
     """Forward pre-hooks on LoRA wrappers (the layer's input before its dropout), each group's PCA and the settle test.
-    wanted[name]: the components that layer may use (round(base rank x rho), at most its input width)."""
+    wanted[name]: the components that layer may use (round(base rank x rho), at most its input width). redistribute
+    (rho above 1): the ranks are shared out by distribute_ranks; without it every group keeps the most components any
+    of its layers wants (as PEFT does at rho 1), so a race's highest-rank row gets directions that settled."""
 
     def __init__(self, wrappers: dict, wanted: dict[str, int], tau: float, max_rows: int = EVA_MAX_ROWS, seed: int = 0,
-                 base: dict | None = None):
+                 base: dict | None = None, redistribute: bool = True):
         self.wrappers, self.wanted = wrappers, dict(wanted)
+        self.redistribute = bool(redistribute)
         self.base = dict(base) if base is not None else {n: int(m.rank) for n, m in wrappers.items()}
         self.tau, self.max_rows = float(tau), int(max_rows)
         self.gen = torch.Generator().manual_seed(int(seed))  # the row subsets: not the run's generator
@@ -296,10 +299,15 @@ class EvaCollector:
 
     # -- after a forward
     def _available(self, group: _Group) -> int:
-        return min(min(self.wanted[m] for m in group.members), int(group.pca.components_.shape[0]))
+        """The most components the group can hand out: the most any of its layers wants (PEFT gives layers that share
+        an input the largest max_components), at most what its PCA holds."""
+        return min(max(self.wanted[m] for m in group.members), int(group.pca.components_.shape[0]))
 
     def distribution(self) -> dict[str, int]:
-        """The rank of each measured group's layers (distribute_ranks over the layers measured so far)."""
+        """The rank of each measured group's layers (distribute_ranks over the layers measured so far; without
+        redistribute, every group's available components)."""
+        if not self.redistribute:
+            return {g.head: self._available(g) for g in self.groups if g.pca is not None}
         ratios, members, budget = {}, {}, 0
         for g in self.groups:
             if g.pca is None:
@@ -393,7 +401,7 @@ def collect(wrappers: dict, run_batch: Callable[[int], bool], *, rho: float = 1.
         raise EvaError("EVA start: there are no LoRA layers to measure")
     base = {n: int((ranks or {}).get(n, wrappers[n].rank)) for n in names}
     wanted = {n: max(1, min(int(round(base[n] * rho)), int(wrappers[n].in_features))) for n in names}
-    col = EvaCollector(wrappers, wanted, tau, max_rows, seed, base)
+    col = EvaCollector(wrappers, wanted, tau, max_rows, seed, base, redistribute=float(rho) > 1.0)
     cuda = [torch.device(d) for d in devices if str(d).startswith("cuda") and torch.cuda.is_available()]
     before = {}
     for d in cuda:

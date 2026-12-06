@@ -3933,6 +3933,8 @@ class Trainer(RaceParallelMixin):
         if rows is None:
             stats = eva.apply_eva(res, injected, cfg.eva_whiten)
             eva.log_result(res, stats, cfg.eva_whiten)
+            res.components.clear()  # copied into the adapters: the directions would hold device memory all run
+            res.singular.clear()
         else:
             eva.log_result(res, {}, False, applied=False)
             seen = {}
