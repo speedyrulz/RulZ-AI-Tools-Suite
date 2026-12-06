@@ -28,6 +28,12 @@ _REPO_KEYS = {"model_path", "sample_model_path", "sam3_model"}
 _JOINED = {"sample_reference_images"}
 # Wan 2.2 A14B's expert pair: the trainer refuses one of them empty, so neither is ever made "standard" alone
 _PAIRED = {"transformer_file": "transformer_file_2", "transformer_file_2": "transformer_file"}
+# the settings whose names tell the model family (TrainConfig.arch_name reads these two)
+_FAMILY_NAMES = ("model_path", "transformer_file")
+# settings whose "auto" also hangs on a variant told by the model's names (Turbo, Base: samples_on_distilled_model,
+# samples_on_base_model, zimage_variant_resolved), the sampling model's included
+_VARIANT_KEYS = {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"}
+_VARIANT_NAMES = _FAMILY_NAMES + ("sample_model_path",)
 
 
 @dataclass
@@ -131,14 +137,17 @@ def network_text(value) -> bool:
     return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
 
 
-def _without_network(value):
-    """value with every network path in it (a text, or one inside a list or a row) replaced by ""."""
+def _without_network(value, joined: bool = False):
+    """value with every network path in it (a text, or one inside a list or a row) replaced by "". joined: the value
+    of a _JOINED setting, whose texts are items of several paths separated by ";": each piece is judged on its own."""
     if isinstance(value, str):
+        if joined and ";" in value:
+            return ";".join("" if network_text(piece) else piece for piece in value.split(";"))
         return "" if network_text(value) else value
     if isinstance(value, list):
-        return [_without_network(v) for v in value]
+        return [_without_network(v, joined) for v in value]
     if isinstance(value, dict):
-        return {k: _without_network(v) for k, v in value.items()}
+        return {k: _without_network(v, k in _JOINED) for k, v in value.items()}
     return value
 
 
@@ -147,29 +156,53 @@ def _standard(config, key, path, lexical=False):
     pair: one of them is the standard file only when the other is its standard partner too (both reset; the trainer
     refuses a pair with one of them empty). lexical: the config came from an instance (Fleet.plan "refuse"), so no
     file it names is looked at on this computer: the model family is told by the names (never a file's header), and an
-    Anima run with a sampling model set has no standard file (the planner would look that model up). A merge LoRA
-    (_ROWS) is the person's own file: never a standard download."""
+    Anima run with a sampling model set has no standard file (the planner would look that model up). In any mode a
+    network path is never handed to the planner; a network model_path or transformer_file still tells the family by
+    its name (a local transformer file's header first, outside lexical), and none when no name tells one. A setting
+    whose auto hangs on the model's variant (_VARIANT_KEYS) has no standard file while a network model_path,
+    transformer_file or sample_model_path is set. A merge LoRA (_ROWS) is the person's own file: never a standard
+    download."""
     if key in _ROWS:
         return None
     try:
-        from rulztrainer.config import TrainConfig
+        from rulztrainer.config import TrainConfig, family_named_in
         from rulztrainer.comfy_files import planned_downloads
         fields = TrainConfig.__dataclass_fields__
-        # (a network path is never handed to the planner, in any mode: it stats transformer_file to tell the family
-        # and sample_model_path for Anima, which on Windows reaches the host over SMB)
-        values = {k: _without_network(v) for k, v in config.items() if k in fields}
-        values[key] = "auto" if key in {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"} else ""
+        written = {k: v for k, v in config.items() if k in fields}  # (as written: a network path read as a name only)
+        written[key] = "auto" if key in _VARIANT_KEYS else ""
         partner = _PAIRED.get(key)
         partner_value = config.get(partner) if partner in fields else None  # (its name only is compared below)
         if partner_value:
-            values[partner] = ""
-        if lexical:
-            arch = values.get("model_arch")
-            if not (isinstance(arch, str) and arch and arch != "auto"):  # (JSON may hold false, 0, [] or {} too)
-                # by the model's names (arch_name reads no file); guess_arch_name would read transformer_file's header
-                values["model_arch"] = TrainConfig(**dict(values, model_arch="auto")).arch_name()
-            if values["model_arch"] == "anima" and values.get("sample_model_path"):
-                return None
+            written[partner] = ""
+        if key in _VARIANT_KEYS and any(network_text(written.get(k)) for k in _VARIANT_NAMES):
+            # the planner never sees a network model's name, so it cannot tell a Turbo or Base model by it: never
+            # judged standard on a guessed variant (the file goes up as the person's own)
+            return None
+        # (a network path is never handed to the planner, in any mode: it stats transformer_file to tell the family
+        # and sample_model_path for Anima, which on Windows reaches the host over SMB)
+        values = {k: _without_network(v, k in _JOINED) for k, v in written.items()}
+        arch = values.get("model_arch")
+        # a network model file still tells the family by its name: model_path and transformer_file are the names
+        # arch_name reads, so taking one of them out would plan the fallback family's files
+        lost = any(network_text(written.get(k)) for k in _FAMILY_NAMES)
+        if (lexical or lost) and not (isinstance(arch, str) and arch and arch != "auto"):  # (JSON: false, 0, [], {})
+            family = None
+            if not lexical:  # the person's own local transformer file names its family first, as guess_arch_name does
+                cfg = TrainConfig(**values)
+                if cfg.model_source == "files" and cfg.transformer_file:
+                    from rulztrainer.archs import arch_from_transformer_file
+                    family = arch_from_transformer_file(cfg.transformer_file)
+            # by the names as written (family_named_in reads no file; guess_arch_name would read transformer_file's
+            # header, and a network path is never looked up)
+            family = family or family_named_in(" ".join([written.get("model_path") or "",
+                                                         written.get("transformer_file") or ""]))
+            if family is None:
+                if lost:
+                    return None  # (no name tells the family: never a guessed family's standard file)
+                family = "moss_image"  # (arch_name's own fallback)
+            values["model_arch"] = family
+        if lexical and values.get("model_arch") == "anima" and values.get("sample_model_path"):
+            return None
         planned = planned_downloads(TrainConfig(**values))
 
         def named(field_name, name):
