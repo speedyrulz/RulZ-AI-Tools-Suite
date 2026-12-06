@@ -77,8 +77,8 @@ KIND_LABELS = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}
 
 def alpha_scaled_lora(cfg) -> bool:
     """Whether alpha / rank scales this run's updates: a plain LoRA, LoHa or GLoRA (DoRA included). A full fine-tune
-    has no adapter; LoKr and OFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for
-    lora.SCALED_KINDS only)."""
+    has no adapter; LoKr, OFT, DeLoRA and PSOFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha /
+    rank for lora.SCALED_KINDS only)."""
     return cfg.network_type in ALPHA_SCALED_KINDS and not cfg.finetune and cfg.lora_rank > 0
 
 
@@ -124,8 +124,8 @@ def lr_at_alpha_rank(cfg) -> float | None:
 def alpha_scale_reason(cfg) -> str:
     """Why lr_alpha_scale does nothing for this config (the WebUI greys the checkbox with it), "" when it applies."""
     if cfg.network_type not in ALPHA_SCALED_KINDS or cfg.finetune:
-        return ("Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT and DeLoRA train at "
-                "scale 1).")
+        return ("Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT, DeLoRA and PSOFT "
+                "train at scale 1).")
     if not alpha_differs(cfg):
         return "Alpha equals rank, so there is nothing to scale."
     name = effective_optimizer(cfg)[0]
@@ -1486,6 +1486,8 @@ class TrainConfig:
     #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py) |
     #                             delora (PEFT's DeLoRA, delora.py: direction and strength trained apart; saved as a
     #                             plain LoRA at scale 1, so lora_alpha does nothing)
+    #                             psoft (an r x r orthogonal transform in each layer's top-r singular directions,
+    #                             r = lora_rank; saved as a plain LoRA of rank r; lora_alpha has no effect)
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in <= this (8: Fizgig's default)
     oft_block_size: int = 32  # OFT: rotation block size (the largest divisor of each layer's outputs <= this)
     oft_constraint: float = 0.0  # OFT: cap on the rotation's size (COFT; the file's .alpha); 0 = none
@@ -1495,6 +1497,10 @@ class TrainConfig:
     oft_scaled_lr: bool = False
     delora_lambda: float = 15.0  # DeLoRA: lambda's start, the size of the change per layer in the column-norm-scaled
     #                              frame (PEFT's default 15; PEFT's image benchmark trained it at lr 1e-3, 10-100x a LoRA's)
+    psoft_svd: str = "lowrank"  # PSOFT: the SVD that finds each layer's top-r basis: lowrank (seeded, fast) | full
+    psoft_svd_niter: int = 10  # PSOFT: power iterations of the lowrank SVD (more: closer to the exact top-r directions)
+    psoft_scales: bool = True  # PSOFT: trained magnitude vectors (vb, va) on the rotation, R' = diag(vb) R diag(va)
+    psoft_orthogonal: bool = True  # PSOFT: R is Cayley-orthogonal; off: a free r x r matrix (I + the trained matrix)
     dora: bool = False  # DoRA on a LoRA, LoKr, LoHa or GLoRA: the weight split into a trained magnitude and a direction
     # LoRA start: default (A random, B zero) | eva (A starts as the top principal directions of each layer's real inputs,
     # found in a short pass over the data before step 1, B zero: the model is unchanged at step 0; eva.py). LoRA only.
@@ -1845,7 +1851,7 @@ class TrainConfig:
         if self.hull_ns_iters < 1 or self.hull_damping <= 0:
             raise ValueError("hull_ns_iters must be at least 1 and hull_damping above 0")
         if self.network_type != "lora" or self.dora or self.finetune:
-            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, DoRA or fine-tune")
+            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, DeLoRA, PSOFT, DoRA or fine-tune")
         if self.likeness_lr_control or self.likeness_curriculum:
             raise ValueError("optimizer hull: nothing driven by a score may raise its step, so likeness_lr_control and "
                              "likeness_curriculum are refused")
@@ -2218,6 +2224,24 @@ class TrainConfig:
             self.validate_delora()
         if self.dora and self.network_type == "oft":
             raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; OFT rotates the weights instead (turn one off)")
+        if self.psoft_svd not in ("lowrank", "full") or self.psoft_svd_niter < 0:
+            raise ValueError("psoft_svd must be lowrank or full and psoft_svd_niter 0 or more")
+        if self.network_type == "psoft":
+            if self.dora:
+                raise ValueError("dora works on a LoRA or a LoKr; PSOFT rotates a subspace instead (turn one off)")
+            if self.lora_plus_ratio > 1:
+                raise ValueError("lora_plus_ratio raises the learning rate of a LoRA's up matrix; PSOFT has no up / down "
+                                 "pair (set lora_plus_ratio to 0)")
+            if self.finetune:
+                raise ValueError("network_type psoft is an adapter; a fine-tune trains the weights themselves "
+                                 "(turn one off)")
+            if self.keel_face_gain > 0 and effective_optimizer(self)[0] in KEEL:
+                raise ValueError("keel_face_gain reads the face tokens' share of a LoRA pair's gradient; PSOFT has no "
+                                 "such pair (set keel_face_gain to 0, or use a LoRA)")
+            if self.resume_from:
+                from .psoft import REFUSE_FILE
+
+                raise ValueError(f"resume_from: {REFUSE_FILE}; use resume_state with a state folder")
         if self.dora and self.finetune:
             raise ValueError("dora is an adapter option; a fine-tune trains the weights themselves (turn one off)")
         self.validate_eva()
