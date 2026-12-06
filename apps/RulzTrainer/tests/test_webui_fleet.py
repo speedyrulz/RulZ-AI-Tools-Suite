@@ -685,13 +685,43 @@ def test_the_fleet_tab_and_history_plan_a_past_runs_settings_with_refuse():
     assert "fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound)" in history
     assert 'fl.plan(job, config, local="refuse", take_known=True)' in inspect.getsource(webui.fleet_again_flow)
     assert "fleet_queue_add_flow(" in inspect.getsource(webui.fleet_again_flow)
-    # the job name must be a plain name, and a network output_dir or resume_state is never looked up (SMB)
+    # a vast.ai run's record only (the instance wrote it; a run of this computer's own is the person's): the job name
+    # must be a plain name, and a network path in its settings is never looked up (SMB)
+    assert history.count("if instance_record(rec):") == 2
     assert "checked_job_name(job)" in history
-    assert "out, resume = record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=fl is not None)" in history
+    assert "far = record_network_paths(config) if fl is None else []" in history
+    assert ("out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)\n"
+            "                                   if fl is not None else (cfg.output_dir, cfg.resume_state))") in history
     assert "job = free_job_name(job, busy, out, resume)" in history
-    # Open in Train tab: the same name check, and a network output_dir / resume_state left out of the form
+    # Open in Train tab: the same name check, a network path refused, and a network output_dir / resume_state left out
     assert "checked_job_name(cfg.job_name)" in history
+    assert "far = [p for p in record_network_paths(data)" in history
     assert "if network_path_text(getattr(cfg, key)):" in history
+
+
+@pytest.mark.parametrize("rec, expected", [
+    ({"source": {"kind": "vast", "instance": 1}}, True), ({"source": {"kind": "local"}}, False), ({}, False),
+    ({"source": "vast"}, False), ({"source": None}, False), (None, False), ("vast", False)], ids=repr)
+def test_only_a_vast_runs_record_counts_as_written_by_an_instance(rec, expected):
+    assert webui.instance_record(rec) is expected
+
+
+def test_every_path_setting_of_a_record_is_checked_for_network_paths_by_its_text():
+    """record_network_paths walks every path setting by its text alone: merge LoRA rows, ";"-joined pictures,
+    datasets and their control folders, and the race configurations; a drive path or a relative one is not a network
+    path."""
+    share = "\\\\host\\share\\x.safetensors"
+    config = {"sample_lora": share, "output_dir": "//host/out", "transformer_file": "C:/models/t.safetensors",
+              "merge_loras": [{"path": "D:/a.safetensors", "strength": 1.0}, {"path": share, "strength": 0.5}],
+              "sample_reference_images": [f"pics/a.png; {share}"],
+              "datasets": [{"path": "datasets/anna", "control_dir": share}, share],
+              "race": True, "race_configs": [{"name": "r", "turbo_lora": share}, "not a row"]}
+    assert webui.record_network_paths(config) == [
+        "output_dir (//host/out)", f"sample_lora ({share})", f"sample_reference_images ({share})",
+        f"merge_loras ({share})", f"datasets[0].control_dir ({share})", f"datasets[1].path ({share})",
+        f"race_configs[0].turbo_lora ({share})"]
+    assert webui.record_network_paths({"sample_lora": "C:/x", "output_dir": "output"}) == []
+    assert webui.record_network_paths(None) == [] and webui.record_network_paths({"datasets": "x"}) == []
 
 
 @pytest.mark.parametrize("name", ["", " ", ".", "..", "a/b", "a\\b", "C:x", "C:\\out\\x", "//host/share/x",
