@@ -156,6 +156,11 @@ CASES: tuple[Case, ...] = (
                  "unexercised": [[r"oft_scaled_lr is ignored with (\S+)",
                                   "oft_scaled_lr is ignored with the optimizer {0}"]]},
          note="The optimizer is set to adamw for this run: the self-tuning optimizers and hull ignore the setting."),
+    Case("hra", "HRA (network_type hra): Householder reflections, saved as a plain LoRA",
+         overrides={"network_type": "hra", "lora_rank": 16, "dora": False, "lora_dropout": 0.0, "optimizer": "adamw"},
+         expect={"log": [r"HRA rank 16: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file should load in ComfyUI as a plain LoRA of the weight change."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,
@@ -480,8 +485,8 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
                                     include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                     names=arch.lora_module_names(model, lora_targets, blocks,
                                                                  cfg.train_text_embedder),
-                                    kind=cfg.network_type, factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                    constraint=cfg.oft_constraint, dora=cfg.dora)
+                                    kind=lora_mod.file_network_type(cfg.network_type), factor=cfg.lokr_factor,
+                                    block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
     if lora_mod.load_lora_weights(injected, lora_path) == 0:
         raise ValueError(f"{lora_path}: none of its layers fit the model")
     model.eval()

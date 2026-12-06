@@ -126,7 +126,7 @@ _SDXL = [
     _forbid("loss_weighting", "sigma_sqrt is a flow-matching weight with no meaning for SDXL's epsilon / "
                               "v-prediction loss; use none or min_snr", "sigma_sqrt", default="none"),
     _only("finetune", "SDXL trains a LoRA only here", False),
-    _only("network_type", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; use lora", "lora"),
+    _only("network_type", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; use lora", "lora", "hra"),
     _only("dora", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
     _only("train_text_embedder", "SDXL has no text projection inside its UNet, and its text encoders are not "
                                  "trained", False),
@@ -275,7 +275,7 @@ _ANIMA = [
                                 "or none", "auto", "none"),
     # the file is kohya's plain lora_down / lora_up layout (lora.export_state_dict refuses the rest when it saves)
     _only("network_type", "Anima's LoRA file is kohya's plain lora_down / lora_up layout, as sd-scripts writes it; use "
-                          "lora", "lora"),
+                          "lora (or hra, whose file is a plain LoRA)", "lora", "hra"),
     _only("dora", "Anima's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
 ]
 

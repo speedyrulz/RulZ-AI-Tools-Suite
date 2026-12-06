@@ -97,6 +97,9 @@ MANUAL_KINDS = ("tree",)
 RECENT_KEPT = 30
 FILLS_PER_TICK = 3  # runs whose settings and probes are fetched per instance and look
 PULL_RETRIES = 5
+# the files of one pulled training state: the two every run writes, plus a converted kind's own tensors (HRA)
+STATE_FILE_SETS = ({"train_state.pt", "lora.safetensors"},
+                   {"train_state.pt", "lora.safetensors", "adapter_native.safetensors"})
 STALE_DOWNLOAD = 60.0  # a download entry not updated for this long (seconds) has stopped answering
 DISPATCH_STALE = 900.0  # a dispatch that has not reported for this long is taken for dead
 SERIES_KEPT = 400
@@ -1120,9 +1123,9 @@ class Fleet:
                 if remote.listing_problem(files, under=rec["job"]):
                     raise Refused("Invalid training state listing.")
                 paths = [f["path"].replace("\\", "/").split("/") for f in files]
-                if (len(paths) != 2 or any(len(p) != 3 for p in paths) or
+                if (len(paths) not in (2, 3) or any(len(p) != 3 for p in paths) or
                         len({p[1] for p in paths}) != 1 or not re.fullmatch(r"state_\d+", paths[0][1]) or
-                        {p[2] for p in paths} != {"train_state.pt", "lora.safetensors"}):
+                        {p[2] for p in paths} not in STATE_FILE_SETS):
                     raise Refused("Invalid training state listing.")
                 state = str(listing["base"]).rstrip("/") + "/" + "/".join(paths[0][:2])
             else:
@@ -1148,7 +1151,9 @@ class Fleet:
                             marker_file = Path(tmp) / "pulled.json"
                             marker_file.write_text(json.dumps(marker or {"v": 1, "run": key}), encoding="utf-8")
                             rulz_files.upload_file(target, marker_file, f"{state}/pulled.json")
-                            for name in ("lora.safetensors", "train_state.pt"):
+                            for name in ("lora.safetensors", "adapter_native.safetensors", "train_state.pt"):
+                                if name == "adapter_native.safetensors" and not (folder / name).is_file():
+                                    continue  # (only an HRA-style run has it)
                                 rulz_files.upload_file(target, folder / name, f"{state}/{name}")
                     except rulz_files.FilesError as e:
                         raise Refused(str(e)) from e
@@ -1701,9 +1706,9 @@ class Fleet:
                 soft = True
                 raise ValueError("no complete training state is available")
             parts = [Path(f["path"].replace("\\", "/")).parts for f in files]
-            if (len(files) != 2 or any(len(p) != 3 for p in parts) or
+            if (len(files) not in (2, 3) or any(len(p) != 3 for p in parts) or
                     len({p[1] for p in parts}) != 1 or not re.fullmatch(r"state_\d+", parts[0][1]) or
-                    {p[2] for p in parts} != {"train_state.pt", "lora.safetensors"} or
+                    {p[2] for p in parts} not in STATE_FILE_SETS or
                     any(not isinstance(f.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) for f in files)):
                 raise ValueError("invalid training state listing")
             step = int(parts[0][1][6:])

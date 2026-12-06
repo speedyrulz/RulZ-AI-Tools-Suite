@@ -247,7 +247,7 @@ def _base_model_id(value) -> str | None:
 def _network(header: dict, cfg: dict) -> tuple[str, str]:
     kind = str(cfg.get("network_type") or "lora").lower()
     dora = bool(cfg.get("dora"))
-    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT"}.get(kind, kind)
+    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "hra": "HRA"}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -339,6 +339,10 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
               "the strength (1.0 is a good start).",
               f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
               "as you do with the base model.", ""]
+    if _network(header, cfg)[0] == "hra":
+        lines += ["This file was trained as HRA (Householder reflection adaptation) and saved as a plain LoRA of HRA's "
+                  "weight change: it is exact for the base weights it was trained on and slightly off on a base of "
+                  "another precision.", ""]
     notice = str(header.get("license_notice") or "").strip()
     if notice:
         lines += ["## License notice", "", notice, ""]
@@ -405,7 +409,7 @@ def build_readme(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores,
 
 def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n_images: int) -> str:
     kind, label = _network(header, cfg)
-    ctype = "DoRA" if label == "DoRA" else "LoRA" if kind == "lora" else "LoCon"
+    ctype = "DoRA" if label == "DoRA" else "LoRA" if kind in ("lora", "hra") else "LoCon"
     base = CIVITAI_BASES.get(arch.get("name") or "")
     base_line = base or "Other"
     real = f"{arch['label']}" + (f" ({header['ss_base_model']})" if header.get("ss_base_model") else "") \
@@ -425,6 +429,7 @@ def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores
 # ---------------------------------------------------------------- the cleaned copy and the images
 
 HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_dora", "rulztrainer_alpha",
+               "rulztrainer_trained_as",
                "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_config", "lora_adapter_metadata", "license",
                "license_link", "license_notice", "likeness_best"}
 
