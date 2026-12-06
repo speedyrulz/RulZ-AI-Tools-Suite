@@ -895,6 +895,72 @@ def test_fetch_state_says_interrupted_when_the_child_is_gone(inst):
     assert run_agent(FakeRemote(inst), "fetch-state", "models/sent/0123456789ab/none.bin")[1]["state"] == "none"
 
 
+def test_fetch_state_reads_again_when_the_child_ended_just_after_its_state_was_read(inst, monkeypatch):
+    dest = "models/sent/0123456789ab/x.bin"
+    state_file = agent.fetch_paths(dest)[0]
+    agent.write_json(state_file, {"dest": dest, "state": "running", "done": 5, "size": 10, "pid": 4242,
+                                  "updated": time.time()})
+
+    def ended(pid, created=None):  # the child writes its last state and ends right between the read and this look
+        agent.write_json(state_file, {"dest": dest, "state": "done", "done": 10, "size": 10, "pid": 4242,
+                                      "updated": time.time()})
+        return False
+
+    monkeypatch.setattr(agent, "pid_running", ended)
+    assert run_agent(FakeRemote(inst), "fetch-state", dest)[1]["state"] == "done"
+
+
+class Busy:
+    """A file another process is replacing (Windows refuses to open it then): read_text fails `busy` times."""
+
+    def __init__(self, busy):
+        self.busy, self.tries = busy, 0
+
+    def read_text(self, encoding=None):
+        self.tries += 1
+        if self.tries <= self.busy:
+            raise PermissionError(13, "The process cannot access the file")
+        return '{"state": "running"}'
+
+
+def test_read_json_waits_out_a_file_being_replaced_on_windows_and_a_missing_one_not_at_all(monkeypatch, tmp_path):
+    sleeps = Sleeps()
+    monkeypatch.setattr(agent.time, "sleep", sleeps)
+    windows = os.name == "nt"
+    assert agent.read_json(Busy(2), "gone") == ({"state": "running"} if windows else "gone")
+    assert len(sleeps) == (2 if windows else 0)
+    sleeps.clear()
+    assert agent.read_json(Busy(99), "gone") == "gone" and len(sleeps) == (5 if windows else 0)  # not forever
+    sleeps.clear()
+    assert agent.read_json(tmp_path / "missing.json", "gone") == "gone" and not sleeps
+
+
+def test_the_downloader_waits_out_a_reader_holding_the_state_file_on_windows(fetcher, tmp_path, monkeypatch):
+    src, dst = tmp_path / "s.json.tmp", tmp_path / "s.json"
+    src.write_text("new")
+    dst.write_text("old")
+    refusals = [3]
+
+    def replace(a, b):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        os.replace(a, b)
+
+    monkeypatch.setattr(fetcher, "os", SimpleNamespace(replace=replace, name=os.name))
+    fetcher.SLEEP = sleeps = Sleeps()
+    if os.name != "nt":
+        with pytest.raises(PermissionError):  # elsewhere a refusal is real: no waiting
+            fetcher.replace(str(src), str(dst))
+        return
+    fetcher.replace(str(src), str(dst))
+    assert dst.read_text() == "new" and len(sleeps) == 3
+    refusals[0] = 10 ** 6
+    with pytest.raises(PermissionError):  # a reader that never lets go: it gives up after a while
+        fetcher.replace(str(src), str(dst))
+    assert len(sleeps) == 3 + 39
+
+
 def test_the_agent_stays_ascii_and_the_new_commands_are_known_to_remote():
     assert all(ord(c) < 128 for c in (REPO / "scripts" / "vast" / "rulz_agent.py").read_text(encoding="utf-8"))
     assert all(ord(c) < 128 for c in agent.FETCH_PROGRAM + agent.WATCH_PROGRAM)
