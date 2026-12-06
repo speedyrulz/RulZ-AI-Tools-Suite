@@ -227,9 +227,10 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
                    dora: bool = False, psoft_scales: bool = True) -> int:
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
-    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); PSOFT r * r (the
-    rotation) + 2 r (the magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side;
-    DoRA adds a magnitude per input on LoRA and LoKr."""
+    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); LoHa two LoRA
+    pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); PSOFT r * r (the rotation) + 2 r (the
+    magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; DoRA adds a
+    magnitude per input on LoRA, LoKr, LoHa and GLoRA."""
     from .lora import factorization
 
     total = 0
@@ -241,12 +242,18 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "oft":
             size, _ = factorization(out_f, block)
             total += out_f * size
+        elif kind == "loha":
+            total += 2 * int(rank) * (in_f + out_f)
+        elif kind == "glora":
+            total += int(rank) * 2 * in_f + int(rank) * (in_f + out_f)
+        elif kind == "delora":  # A [r, in], B [out, r] and lambda
+            total += int(rank) * (in_f + out_f) + 1
         elif kind == "psoft":
             r = psoft_rank(rank, in_f, out_f)
             total += r * r + (2 * r if psoft_scales else 0)
         else:
             total += int(rank) * (in_f + out_f)
-        if dora and kind in ("lora", "lokr"):
+        if dora and kind != "oft":
             total += in_f
     return total
 
@@ -399,6 +406,11 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
     if state.is_file():
         state = state.parent
     if is_state(state):
+        if (getattr(cfg, "network_type", "") == "delora"
+                and not (state / "adapter_native.safetensors").is_file()):  # (a DeLoRA run's own tensors)
+            raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: a DeLoRA run resumes from the "
+                             "state folder's native file (copy the whole folder), not from lora.safetensors, which "
+                             "holds only the converted change.")
         if getattr(cfg, "network_type", "") == "psoft" and not (state / "adapter_native.safetensors").is_file():
             raise ValueError(f"Resume folder {state} was not saved by a PSOFT run (it has no adapter_native.safetensors): "
                              "PSOFT continues only from a state folder that holds its rotation and basis")

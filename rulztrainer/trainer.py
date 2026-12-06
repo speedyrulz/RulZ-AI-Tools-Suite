@@ -25,6 +25,7 @@ from . import atomic
 from . import attention
 from . import checkpointing as ckpt
 from . import compiling
+from . import delora as delora_mod
 from . import history
 from . import int8_attention
 from . import lora as lora_mod
@@ -686,6 +687,10 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
         if name == "normuon":
             log.info("normuon is experimental and untested in RulZ AI Trainer")
         return Muon(params, lr=lr, weight_decay=wd, normuon=name == "normuon")
+    if name == "adafactor" and cfg.steps_in_backward():  # the same maths, each layer stepped in the backward pass
+        from .optimizers.adafactor_backward import BackwardAdafactor
+
+        return BackwardAdafactor(params, lr=lr, weight_decay=wd)
     if name == "adafactor":
         from transformers.optimization import Adafactor
 
@@ -2023,7 +2028,8 @@ class Trainer(RaceParallelMixin):
                                             include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                             blocks=blocks, names=self._lora_names(model, blocks),
                                             kind=cfg.network_type, factor=cfg.lokr_factor,
-                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                            delora_lambda=cfg.delora_lambda)
             # blocks the backward runs from (None = all); a UNet's blocks are no chain (skip connections), so the
             # backward always runs through all of them; an expert pair has no one chain of blocks (each expert is one)
             backprop = (lora_mod.backprop_blocks(model, injected, blocks)
@@ -2088,7 +2094,8 @@ class Trainer(RaceParallelMixin):
                                            include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                            blocks=blocks, names=self._lora_names(m, blocks),
                                            kind=cfg.network_type, factor=cfg.lokr_factor,
-                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                           delora_lambda=cfg.delora_lambda)
                 self._attach_training_adapter(m)
                 reps.append((m, inj, dev))
                 self.replicas.append((m, inj, dev))
@@ -2102,6 +2109,16 @@ class Trainer(RaceParallelMixin):
             from .multigpu import split_model
 
             split_model(model, self.devices, trained=backprop, plan=cfg.split_plan)
+        n_fused = lora_mod.configure_fused_lora(model, cfg.fused_lora)
+        for m, _, _ in self.replicas[1:]:
+            lora_mod.configure_fused_lora(m, cfg.fused_lora)
+        if cfg.fused_lora:
+            if n_fused:
+                log.info("fused_lora: the LoRA of %d int8 W8A8 layers runs inside their kernels (forward: rescale "
+                         "pass; backward: grad_x GEMM)", n_fused)
+            else:
+                log.info("fused_lora does nothing in this run: it needs a plain LoRA (not DoRA, LoKr or OFT, not a "
+                         "fine-tune) on int8 / int8_convrot layers with int8_matmul on")
         if cfg.resume_from:
             n = self._load_resume_lora(injected, cfg.resume_from)
             log.info("Resumed %d LoRA modules from %s", n, cfg.resume_from)
@@ -2130,9 +2147,14 @@ class Trainer(RaceParallelMixin):
             n_params = sum(p.numel() for p in params)
             log.info("%s: %d modules, %.2fM trainable params%s", lora_mod.adapter_label(
                 cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size, cfg.dora,
-                cfg.oft_constraint), len(injected), n_params / 1e6,
+                cfg.oft_constraint, cfg.delora_lambda), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
                 " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
+                " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
+                " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
+                if cfg.network_type == "glora" else
+                " (DeLoRA: untested on real weights; saved as a plain LoRA, resumes from the state folder)"
+                if cfg.network_type == "delora" else
                 " (PSOFT: a rotation inside each layer's top-r singular directions)" if cfg.network_type == "psoft"
                 else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
@@ -2279,8 +2301,11 @@ class Trainer(RaceParallelMixin):
             self._enter_stage(self.res_stage, step, initial=True)
             self.loss_watch = self._make_loss_watch(items, optimizer)
             self.region_watch = self._make_region_watch(items, step)
+            # (a fine-tune stepping in the backward pass has stepped before the multiplier is known: per_image_lr
+            # then weights the loss, as it does at a batch size above 1)
             true_per_image_lr = (self.loss_watch is not None and cfg.per_image_lr and cfg.batch_size == 1
-                                 and cfg.gradient_accumulation == 1 and len(self.replicas) == 1)
+                                 and cfg.gradient_accumulation == 1 and len(self.replicas) == 1
+                                 and not cfg.steps_in_backward())
             id_w = idloss_weight(cfg.id_loss_weight)
             if cfg.resume_state and self.controller is not None:
                 self._resume_controller()
@@ -2583,6 +2608,10 @@ class Trainer(RaceParallelMixin):
             if snap is not None:
                 snap.start()
             optimizer.zero_grad(set_to_none=True)
+            in_backward = getattr(optimizer, "in_backward", False)  # finetune_step_in_backward: its layers step in
+            if in_backward:  # the backward pass, so the step's lr factor (clean_share) is set before it
+                optimizer.lr_scale = limit_step_mult(cfg, self._clean_lr_scale(
+                    cfg, step, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev))
             if self.id_align_opt is not None:
                 self.id_align_opt.zero_grad(set_to_none=True)
             accum_loss = 0.0
@@ -2722,22 +2751,28 @@ class Trainer(RaceParallelMixin):
             # fine-tune's old optimizer, and its window's fp32 weights, on the GPU through the next window's first step)
             if getattr(optimizer, "gather", None) is not None:  # Keel: the micro-batch sums join the replicas' on
                 optimizer.gather()                              # p.grad for the clip
-            grad_norm = step_grad_norm(params, cfg.clip_norm)
+            if in_backward:  # every layer has stepped already: the norm and the layers left out are its report
+                grad_norm, left_out, stepped = optimizer.step_report()
+                bad = grad_norm is None  # a layer left out (or, never seen, no layer stepped at all)
+            else:
+                grad_norm = step_grad_norm(params, cfg.clip_norm)
+                bad = bad_gradients(params, grad_norm)
             wn_stats = None  # weight_noise's norms, for the lines of this step that are logged
             saved_lrs = None
             scheduler_done = False
-            if bad_gradients(params, grad_norm):  # the step counts, but nothing of it reaches the LoRA
+            if bad:  # the step counts, but nothing of it reaches the LoRA (in the backward pass: the finite layers did)
                 if getattr(optimizer, "disarm", None) is not None:  # Keel: no step() to end its accumulation
                     optimizer.disarm()                              # (zero_grad arms it again)
                 self.bad_steps += 1
-                self._skip_bad_step(step + 1, self.bad_steps)
+                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None)
                 if not math.isfinite(accum_loss):  # (the chart and the running average stay readable)
                     accum_loss = losses[-1] if losses else 0.0
                 phase = "stepped"
             else:
                 self.bad_steps = 0
-                step_lr_mult *= self._clean_lr_scale(  # clean_share: half the lr on the lower-share epochs
-                    cfg, step, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
+                if not in_backward:  # (in the backward pass it was optimizer.lr_scale, set before the pass)
+                    step_lr_mult *= self._clean_lr_scale(  # clean_share: half the lr on the lower-share epochs
+                        cfg, step, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
                 step_lr_mult = limit_step_mult(cfg, step_lr_mult)
                 phase = "in_step"  # (from the lr scaling on: a state saved before the restore would keep the scaled lr)
                 if step_lr_mult != 1.0:  # true per-image lr: scale this step only (the scheduler restores it)
@@ -3085,8 +3120,9 @@ class Trainer(RaceParallelMixin):
         max_mp = max((side_to_mp(s) for s in cfg.training_sides()), default=1.0)
         reserve = cfg.finetune_reserve_gb or ft_mod.default_reserve_gb(max_mp)
         budget = ft_mod.plan_budget(free, reserve, cfg.finetune_window_gb)
-        bpp = ft_mod.BYTES_PER_PARAM.get(cfg.optimizer.lower(), 18) + (ft_mod.ANCHOR_BYTES if cfg.finetune_anchor > 0
-                                                                        else 0)
+        bpp = (ft_mod.BACKWARD_ADAFACTOR_BYTES if cfg.steps_in_backward() else
+               ft_mod.BYTES_PER_PARAM.get(cfg.optimizer.lower(), 18)) + (ft_mod.ANCHOR_BYTES if cfg.finetune_anchor > 0
+                                                                         else 0)
         if cfg.optimizer.lower() in KEEL and cfg.keel_lookahead:
             bpp += 4  # the lookahead's fp32 anchor copy
         if cfg.optimizer.lower() in KEEL and cfg.keel_consensus > 0:  # the consensus vote's buffer for the step
@@ -3099,10 +3135,18 @@ class Trainer(RaceParallelMixin):
         self.ft_pending_save = False
         self.ft_window = 0
         log.info("Fine-tune: %.2fB weights in %d layers, %d window(s) of up to %.1f GiB (free %.1f GiB, %.1f GiB kept "
-                 "for activations, %d bytes per weight with %s); each window trains %g epoch(s) = %d steps, a cycle "
+                 "for activations, %d bytes per weight with %s%s); each window trains %g epoch(s) = %d steps, a cycle "
                  "%d steps; saves extract rank %s", ft.n_params / 1e9, len(ft.slots), len(windows), budget / 2**30,
-                 free / 2**30, reserve, bpp, cfg.optimizer, cfg.finetune_rotate_epochs, self.ft_rotate_steps,
-                 self.ft_rotate_steps * len(windows), ", ".join(map(str, cfg.finetune_extract_ranks)))
+                 free / 2**30, reserve, bpp, cfg.optimizer,
+                 " stepped in the backward pass" if cfg.steps_in_backward() else "", cfg.finetune_rotate_epochs,
+                 self.ft_rotate_steps, self.ft_rotate_steps * len(windows),
+                 ", ".join(map(str, cfg.finetune_extract_ranks)))
+        if cfg.steps_in_backward():
+            log.warning("finetune_step_in_backward: each layer steps as soon as its gradient is complete and the "
+                        "gradient is freed, so max_grad_norm (%g) is not applied (Adafactor still clips each layer's "
+                        "update), and a layer whose gradient is not finite is left out of its step while the others "
+                        "step. Untested on a GPU in RulZ AI Trainer: compare a short run against plain adafactor",
+                        cfg.max_grad_norm)
         for i, names in enumerate(windows):
             log.info("  window %d: %s (%.2fB weights)", i + 1, ft_mod.describe_window(names), ft.window_params(i) / 1e9)
         if cfg.finetune_anchor > 0:
@@ -3297,8 +3341,9 @@ class Trainer(RaceParallelMixin):
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
                                                                                                cfg.lora_rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "psoft": cfg.lora_rank}.get(
-                    cfg.network_type, cfg.lora_alpha)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "delora": float(cfg.lora_rank),
+                                         "psoft": float(cfg.lora_rank)}.get(cfg.network_type, cfg.lora_alpha)),
+                # (delora, psoft: the file is a plain LoRA at scale 1)
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -3338,6 +3383,7 @@ class Trainer(RaceParallelMixin):
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
         lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
+        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)  # DeLoRA's own tensors (nothing otherwise)
         psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)  # PSOFT's rotation and basis (before train_state.pt)
         controller = getattr(self, "controller", None)
         align_state = align_opt_state = align_layer = id_loss_state = None
@@ -3466,12 +3512,18 @@ class Trainer(RaceParallelMixin):
                 self._lr_resets_total += cur - entry[2]
                 entry[2] = cur
 
-    def _skip_bad_step(self, step: int, streak: int) -> None:
+    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None) -> None:
         """A step with non-finite gradients is left out (streak: how many in a row, this one included). Many in a row
         end the run (its LoRA still healthy, which run() saves), as they do a race's winner training on alone; while
-        a race is undecided it goes on, since the configuration's probes then drop it."""
+        a race is undecided it goes on, since the configuration's probes then drop it. `partial`: (layers left out,
+        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped."""
         self.skipped_steps += 1
-        log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", step, streak)
+        if partial is not None and partial[1]:
+            log.warning("Step %d: %d layer(s) left out, their gradients are not finite; the other %d stepped in the "
+                        "backward pass (%d in a row)", step, partial[0], partial[1], streak)
+        else:
+            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", step,
+                        streak)
         self.status.update(skipped_steps=self.skipped_steps)
         if streak >= BAD_STEP_LIMIT and not self._race_running():
             raise RuntimeError(f"The gradients were not finite for {streak} steps in a row: the run is diverging. "
@@ -3604,8 +3656,11 @@ class Trainer(RaceParallelMixin):
             state_dir = state_dir.parent
         if getattr(self, "arch", None) is not None:  # (Anima: a state of the 2.9B's 40 blocks)
             self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
-        if any(getattr(m, "kind", "") == "psoft" for m in (injected.values() if hasattr(injected, "values") else injected)):  # the native rotation and basis, no SVD
+        kinds = {getattr(m, "kind", "") for m in (injected.values() if hasattr(injected, "values") else ())}
+        if "psoft" in kinds:  # PSOFT: the native rotation and basis, no SVD
             n = psoft_mod.load_native(injected, state_dir / psoft_mod.NATIVE_FILE)
+        elif kinds & set(lora_mod.CONVERTED_KINDS):  # DeLoRA: its own file, not the LoRA's
+            n = delora_mod.load_native(injected, state_dir / delora_mod.NATIVE_FILE)
         else:
             n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
@@ -4144,6 +4199,10 @@ class Trainer(RaceParallelMixin):
 
     def _load_resume_lora(self, injected, path) -> int:
         """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
+        if any(m.kind in lora_mod.CONVERTED_KINDS for m in injected.values()):
+            raise ValueError(f"resume_from {Path(str(path)).name}: a {self.cfg.network_type} run cannot continue from a "
+                             "LoRA file, which holds only the converted change, not the layers' own parameters. Use "
+                             "resume_state with a state_<step> folder (it holds adapter_native.safetensors)")
         if self.pair is None:
             self.arch.check_lora_file(path, cfg=self.cfg)  # (Anima: not a LoRA of the 2.9B's 40 blocks, none on the adapter)
             n = lora_mod.load_lora_weights(injected, path)
@@ -5158,7 +5217,8 @@ class Trainer(RaceParallelMixin):
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                        names=self._lora_names(m, blocks), kind=cfg.network_type,
                                        factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                       constraint=cfg.oft_constraint, dora=cfg.dora)
+                                       constraint=cfg.oft_constraint, dora=cfg.dora,
+                                       delora_lambda=cfg.delora_lambda)
             source = self.race.wrappers if self.race is not None else self.injected
             if set(inj) != set(source):
                 raise ValueError("Sampling model has different LoRA targets than the training model")

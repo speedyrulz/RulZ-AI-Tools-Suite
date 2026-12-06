@@ -526,15 +526,15 @@ def cmd_files(args) -> int:
             if not re.fullmatch(r"state_\d+", folder.name) or folder.is_symlink() or not folder.is_dir():
                 continue
             state, lora = folder / "train_state.pt", folder / "lora.safetensors"
+            native = folder / "adapter_native.safetensors"  # a DeLoRA / PSOFT state's own tensors: carried when present
             if (state.is_file() and lora.is_file() and not state.is_symlink() and not lora.is_symlink()
                     and time.time() - state.stat().st_mtime >= 10):
-                states.append((int(folder.name[6:]), state, lora))
+                states.append((int(folder.name[6:]), state, lora, native))
         if states:
-            _, state, lora = max(states, key=lambda item: item[0])
-            native = state.parent / "adapter_native.safetensors"  # a PSOFT state's rotation and basis (optional)
-            group = [state, lora] + ([native] if native.is_file() and not native.is_symlink() else [])
-            state_files.update(group)
-            picked += group
+            _, state, lora, native = max(states, key=lambda item: item[0])
+            extra = [native] if native.is_file() and not native.is_symlink() else []
+            state_files.update((state, lora, *extra))
+            picked += [state, lora, *extra]
     loras = sorted(d.glob("*.safetensors"))
     if what & {"loras", "all"}:
         picked += [p for p in loras if tag is None or tag in p.name]

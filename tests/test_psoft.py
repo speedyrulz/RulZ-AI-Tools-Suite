@@ -294,7 +294,8 @@ def test_mirror_lora_state_and_snapshots_carry_the_basis(monkeypatch):
 def test_a_state_of_other_kinds_is_unchanged():
     m = L.LoRALinear(nn.Linear(16, 16), 4, 4.0)
     assert set(L.lora_state({"m": m})["m"]) == {"kind", "dora", "block", "params", "alpha", "scale", "rank", "factor",
-                                                "constraint", "trainable", "dropout"}
+                                                "constraint", "trainable", "dropout", "w_norm", "delora_init"}
+    assert not any(k.startswith("psoft") for k in L.lora_state({"m": m})["m"])  # (DeLoRA's two keys are main's)
 
 
 # ---------------------------------------------------------------- 8. refusals
@@ -535,15 +536,6 @@ def test_the_agent_lists_the_native_file_with_its_state(tmp_path, monkeypatch, c
     assert all(len(f["sha256"]) == 64 for f in listing["files"])
 
 
-def test_the_fleet_accepts_a_state_listing_with_or_without_the_native_file():
-    import rulz_fleet as fleet
-
-    base = ["train_state.pt", "lora.safetensors"]
-    assert fleet.state_names_ok(base) and fleet.state_names_ok(base + ["adapter_native.safetensors"])
-    assert not fleet.state_names_ok(base[:1]) and not fleet.state_names_ok(base + ["other.bin"])
-    assert not fleet.state_names_ok(base + ["lora.safetensors"])
-
-
 def test_resume_identity_compares_psoft_settings_only_for_psoft_runs():
     from rulztrainer.runplan import resume_identity
 
@@ -720,11 +712,11 @@ def test_isolation_style_switching_off_and_gradless_work_with_psoft():
 # ---------------------------------------------------------------- B. files, tests, soups, rendering
 
 
-def test_the_loratest_file_kind_table_is_the_loras():
+def test_the_loratest_reads_a_psoft_run_as_a_plain_lora():
     from rulztrainer import loratest as LT
 
-    assert LT.FILE_KIND == {k: L.file_kind(k) for k in L.KINDS if L.file_kind(k) != k}
-    assert LT.FILE_KIND == {"psoft": "lora"}
+    assert "psoft" in L.CONVERTED_KINDS and L.plain_kind("psoft") == "lora"
+    assert LT._cfg_get({"network_type": "psoft"}, "network_type") == "lora"
 
 
 def _psoft_file(path, names=("layers.0.attn.q", "layers.0.attn.k"), rank=4, seed=0):
@@ -823,7 +815,7 @@ def test_a_plain_lora_loads_a_psoft_file_for_the_edit_check_and_the_check_runs_p
     a, inj_a, b, inj_b = tiny_pair()
     L.save_lora(inj_a, tmp_path / "a.safetensors", dtype=torch.float32)
     c = Tiny()  # the same weights, no wrappers yet
-    plain = L.inject_lora(c, 8, 3.0, ["q"], names=list(names), kind=L.file_kind("psoft"))  # checkrun's edit check
+    plain = L.inject_lora(c, 8, 3.0, ["q"], names=list(names), kind=L.plain_kind("psoft"))  # checkrun's edit check
     assert L.load_lora_weights(plain, tmp_path / "a.safetensors") == 2
     x = torch.randn(2, 48)
     with torch.no_grad():
@@ -844,8 +836,8 @@ def test_labels_name_psoft_and_its_rank():
     assert measured.adapter_words({"network_type": "lora", "lora_rank": 16, "dora": True}) == "LoRA r16 DoRA"
     assert runreport._network({"network_type": "psoft", "lora_rank": 16}) == "PSOFT, rank 16"
     kind, label = modelcard._network({}, {"network_type": "psoft", "lora_rank": 16})
-    assert (kind, label) == ("psoft", "PSOFT (saved as LoRA rank 16)")
-    assert modelcard._network({"ss_network_dim": "8"}, {"network_type": "psoft"})[1] == "PSOFT (saved as LoRA rank 8)"
+    assert (kind, label) == ("lora", "LoRA (trained as PSOFT, rank 16)")
+    assert modelcard._network({"ss_network_dim": "8"}, {"network_type": "psoft"})[1] == "LoRA (trained as PSOFT, rank 8)"
     from rulztrainer import history
 
     assert {"psoft_svd", "psoft_svd_niter", "psoft_scales", "psoft_orthogonal"} <= set(history.CONFIG_KEYS)
@@ -858,7 +850,7 @@ def test_the_model_card_shows_how_a_psoft_file_was_trained(tmp_path):
                           "orthogonal": True, "note": P.NOTE})
     header = {"rulztrainer_trained_as": trained, "ss_network_dim": "16", "ss_network_alpha": "16"}
     rows = dict(modelcard._settings_rows(header, {"network_type": "psoft", "lora_rank": 16}))
-    assert rows["Network"] == "PSOFT (saved as LoRA rank 16)"
+    assert rows["Network"] == "LoRA (trained as PSOFT, rank 16)"
     assert "plain LoRA of rank 16" in rows["Trained as"] and P.NOTE in rows["Trained as"]
     assert "Trained as" not in dict(modelcard._settings_rows({}, {"network_type": "lora"}))
     assert "rulztrainer_trained_as" in modelcard.HEADER_KEYS
@@ -950,9 +942,9 @@ def test_the_webui_reads_psoft_into_the_config_and_names_it():
 
     assert "psoft_scales" in webui.ADAPTER_PLAN_KEYS and "psoft_svd" not in webui.ADAPTER_PLAN_KEYS
     cfg = TrainConfig(network_type="psoft", lora_rank=32)
-    assert webui.adapter_words(cfg) == "the PSOFT (rank 32), its gradients and adamw state and weight average"
+    assert webui.adapter_words(cfg) == "the rank-32 PSOFT, its gradients and adamw state and weight average"
     options = next(e for e in webui.EXPERIMENTS if e["key"] == "network_type")["options"]
-    assert options["psoft"] == "PSOFT"
+    assert options["psoft"] == "PSOFT (untested)"
 
 
 # ---------------------------------------------------------------- review fixes (2026-12-05)

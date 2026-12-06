@@ -28,6 +28,7 @@ import json
 import logging
 import secrets
 import time
+from types import SimpleNamespace
 
 import torch
 from torch import nn
@@ -186,6 +187,25 @@ def export_factors(parts: dict, a: torch.Tensor, b: torch.Tensor, scales: bool =
     d = delta_matrix(rot, vb, va, orthogonal)
     af, bf = a.detach().float().to(d.device), b.detach().float().to(d.device)
     return af.contiguous(), (bf @ d).contiguous()
+
+
+def lora_view(m) -> SimpleNamespace:
+    """A PSOFT wrapper (or lora_state snapshot) as the plain LoRA module lora.export_state_dict and save_lora read
+    (lora.plain_view; delora.lora_view is DeLoRA's): down = A, up = B (R' - I), alpha = rank, scale 1, multiplier 1.
+    A stand-in without the basis is refused: PSOFT takes part in no race, weight average of stand-ins or fine-tune
+    extraction."""
+    if not hasattr(m, "export_factors") or getattr(m, "psoft_cfg", None) is None:
+        raise ValueError("a PSOFT layer can only be saved from the trainer's own wrapper or a lora_state snapshot, which "
+                         "hold its basis (this caller's stand-in has none)")
+    down, up = m.export_factors()
+    rank = int(down.shape[0])
+    parts = {"lora_down": down.detach(), "lora_up": up.detach()}
+    s = validate(m.psoft_cfg)
+    return SimpleNamespace(kind="lora", alpha=float(rank), scale=1.0, rank=rank, factor=getattr(m, "factor", 8),
+                           block=getattr(m, "block", 32), constraint=0.0, dora=False, multiplier=1.0,
+                           trainable=getattr(m, "trainable", True), adapter_params=lambda parts=parts: parts,
+                           trained_as={"kind": "psoft", "rank": rank, "svd": s["svd"], "niter": s["niter"],
+                                       "scales": s["scales"], "orthogonal": s["orthogonal"], "note": NOTE})
 
 
 # ---------------------------------------------------------------- the basis of a wrapper

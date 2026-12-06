@@ -96,7 +96,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
     "Seed": ("seed",),
     # the frozen quantized layers' backward (fp4 / int8 grad_x: faster, approximate): set on the model as a
     # configuration takes its turn
-    "Quantized backward": ("int8_backward", "nvfp4_backward"),
+    "Quantized backward": ("int8_backward", "nvfp4_backward", "fused_lora"),
 }
 ALLOWED = {k for keys in RACE_KEYS.values() for k in keys}
 # what a relay (race_follow) cannot change: the winner's weights must fit every configuration's LoRA as they are
@@ -285,6 +285,9 @@ def validate(cfg) -> None:
             vcfg.validate()
         except ValueError as e:
             raise ValueError(f"race configuration '{name}': {e}") from e
+        if vcfg.network_type == "delora":  # a race parks each configuration's weights and switches kinds on shared layers
+            raise ValueError(f"race configuration '{name}': delora cannot be raced (its layers hold a fixed column "
+                             "norm buffer and save through a converted view): run it on its own")
     drop_lowest = getattr(cfg, "race_drop_lowest", True) and not follow
     if not drop_lowest and cfg.steps % cfg.probe_every:
         raise ValueError(f"without dropping the lowest every configuration trains to the last step and is probed "
@@ -680,7 +683,9 @@ class Variant:
 
     @property
     def scale(self) -> float:
-        return self.alpha / self.rank if self.kind == "lora" else 1.0
+        from .lora import SCALED_KINDS
+
+        return self.alpha / self.rank if self.kind in SCALED_KINDS else 1.0
 
     @property
     def label(self) -> str:
@@ -775,12 +780,15 @@ def swap_in(v: Variant, wrappers: dict) -> None:
 
 
 def configure_backward(cfg, models) -> None:
-    """The quantized layers' backward (int8_backward, nvfp4_backward) a configuration trains with, on each model."""
+    """The quantized layers' backward (int8_backward, nvfp4_backward, fused_lora) a configuration trains with, on each
+    model."""
+    from . import lora as L
     from . import quant as Q
 
     for m in models:
         Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
         Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        L.configure_fused_lora(m, getattr(cfg, "fused_lora", False))
 
 
 @torch.no_grad()

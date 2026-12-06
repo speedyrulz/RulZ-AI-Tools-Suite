@@ -254,10 +254,15 @@ def _network(c: dict) -> str:
         return f"PSOFT, rank {c.get('lora_rank')}"
     if kind == "lokr":
         return f"LoKr, factor {c.get('lokr_factor')}"
+    if kind == "delora":
+        return f"DeLoRA, rank {c.get('lora_rank')} (lambda {_value(c.get('delora_lambda', 15.0))}; saved as a plain LoRA)"
     from .config import alpha_equivalent_text
 
     equal = alpha_equivalent_text(c)
-    return (f"{'DoRA' if c.get('dora') else 'LoRA'}, rank {c.get('lora_rank')} "
+    label = {"loha": "LoHa", "glora": "GLoRA"}.get(kind, "LoRA")
+    if c.get("dora"):
+        label = "DoRA" if label == "LoRA" else f"{label} + DoRA"
+    return (f"{label}, rank {c.get('lora_rank')} "
             f"(alpha {_value(c.get('lora_alpha'))}{'; ' + equal if equal else ''})")
 
 
