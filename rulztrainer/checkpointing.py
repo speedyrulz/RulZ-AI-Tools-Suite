@@ -135,10 +135,16 @@ def choose_kept_blocks(n_candidates: int, peak_one: float, per_block: float, bud
     return min(n_candidates, 1 + int((budget - peak_one) // per_block))
 
 
-def memory_margin(total: float, identity_loss: bool = False) -> float:
+def memory_margin(total: float, identity_loss: bool = False, thinning: bool = False,
+                  platform: str | None = None) -> float:
     """Memory left unused below the card's total: max(1.5 GB, 8%), plus 1.5 GB more while the identity loss runs (its
-    VAE decode with gradients happens inside the step, after the calibration's measurement)."""
-    return max(1.5 * GB, 0.08 * total) + (1.5 * GB if identity_loss else 0.0)
+    VAE decode with gradients happens inside the step, after the calibration's measurement), plus 1 GB on Windows with
+    background_kept (thinning): a token count that changes every step leaves spare blocks in the allocator (Fizgig
+    measured up to 1 GB on Krea 2; runplan.thinning_extra_gb). platform: sys.platform when None."""
+    import sys
+
+    extra = 1.0 * GB if thinning and (platform or sys.platform) == "win32" else 0.0
+    return max(1.5 * GB, 0.08 * total) + (1.5 * GB if identity_loss else 0.0) + extra
 
 
 # ------------------------------------------------------------------ verifying the calibrated count

@@ -94,7 +94,10 @@ EXTRAS = {"id_loss": lambda get: float(get("id_loss_weight", 0) or 0) > 0,
           "reward": lambda get: int(get("reward_steps", 0) or 0) > 0,
           # its kept W^T copies (half a byte per nvfp4 weight) are in the step's measured memory; a run's own row takes
           # whether they were really kept from its status.json (measurement)
-          "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False))}
+          "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False)),
+          # background_kept: fewer tokens a step, but a changing count (Windows holds up to 1 GB more); a row from
+          # before the setting reads as all
+          "background_kept": lambda get: str(get("background_kept", "all") or "all") != "all"}
 # What must agree for a row to be comparable (find); the block swap count and the adapter are adjusted for instead
 SAME_KEYS = ("family", "side", "batch_size", "gradient_checkpointing", "frames", "video_side", "extras")
 # The adapter as the row names it: compared as a whole when a size could not be counted for either side
@@ -102,10 +105,14 @@ ADAPTER_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "b
                 "race")
 
 
-def margin_gb(card_gb: float, id_loss: bool = False) -> float:
+def margin_gb(card_gb: float, id_loss: bool = False, thinning: bool = False, platform: str | None = None) -> float:
     """GiB the trainer leaves unused below a card's size when it budgets a step (checkpointing.memory_margin, kept in
-    step with it by a test): max(1.5, 8%), plus 1.5 while the identity loss runs."""
-    return max(1.5, 0.08 * float(card_gb)) + (1.5 if id_loss else 0.0)
+    step with it by a test): max(1.5, 8%), plus 1.5 while the identity loss runs, plus 1 on Windows with
+    background_kept (platform: sys.platform when None)."""
+    import sys
+
+    extra = 1.0 if thinning and (platform or sys.platform) == "win32" else 0.0
+    return max(1.5, 0.08 * float(card_gb)) + (1.5 if id_loss else 0.0) + extra
 
 
 # ---------------------------------------------------------------- what a run's settings say about memory
@@ -550,7 +557,8 @@ def fit(row: dict, want: dict, *, vram: float, per_block_gb: float, max_swap: in
     else:
         return None
     step = float(row["step_gb"])
-    keep_free = margin_gb(vram, bool((want.get("extras") or {}).get("id_loss"))) + SPARE_GB
+    extras = want.get("extras") or {}
+    keep_free = margin_gb(vram, bool(extras.get("id_loss")), bool(extras.get("background_kept"))) + SPARE_GB
     weights, inflight, sized = swapped_weights(row, per_block_gb, blocks)
 
     def needs(count: int) -> float:  # what the step is expected to need with `count` blocks swapped

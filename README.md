@@ -2355,6 +2355,21 @@ These levers change the training objective and data for likeness, all off by def
   1.5 / `background_loss_weight` 0.3, `face_margin`, `region_feather_cells`), normalised to mean 1 and stored as
   `<stem>_regions.safetensors`. The per-cell squared error is multiplied by it. `region_prior_weight` adds an
   optional prior-preservation term on background cells toward the base model's prediction (extra forward).
+- **Reduce the background sent through the model** (`background_kept: all | half | quarter`, Krea 2 only, since
+  4.XX.0; after Fizgig's background thinning): with the region-weighted loss on, each step sends only some of a
+  picture's image tokens through the model: every cell of the person mask and face box, a ring 2 cells wide around
+  them, and a fresh random half or quarter of the rest of the background. Each kept token keeps its own position.
+  The loss is the region-weighted loss over the kept cells, with their weights rescaled to mean 1 over them, so
+  keeping every cell gives exactly the ordinary loss. That rescaling also shifts weight toward the subject: on a
+  thinned step the background holds less of the weight sum than with all (the log's "kept weight share" says how
+  much of it the kept cells hold). Fizgig measured 24-30% faster steps at 1 MP with a quarter; on Krea 2 here it is
+  not yet measured. Pictures without a person mask (a face box alone, regularisation pictures) train whole; the log
+  counts them. Samples, likeness probes, region sweeps and the memory calibration always use every token. It needs
+  `region_weights: true` and `batch_size: 1`, and is refused with the settings that read every token or the whole
+  prediction: `isolation`, `id_loss_weight`, `attn_localize`, `id_align`, `body_align`, Keel's `keel_face_gain`,
+  `hull_regions: parts`, the region watch and steering, `region_class_weights`, `element_boost`, `loss_type: band`,
+  races and `multi_gpu: data_parallel` (`model_split` and block swap are fine). On Windows the memory plan counts
+  1 GB more (a token count that changes every step holds spare memory).
 - **Timestep emphasis**: `timestep_sampling: identity` (logit-normal mean -0.5, median sigma ~0.38),
   `content` (sigma = u^`content_power`, low-noise heavy) or `style` (mirror), plus `sigma_min` / `sigma_max`.
 - **Automatic crops** (`crop_augment: face | face+bust`): a square face crop (`crop_face_scale` x face size) and a
