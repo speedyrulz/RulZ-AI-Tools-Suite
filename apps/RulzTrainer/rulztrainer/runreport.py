@@ -252,6 +252,10 @@ def _network(c: dict) -> str:
         return f"OFT, block {c.get('oft_block_size')}"
     if kind == "boft":
         return f"BOFT, block {c.get('oft_block_size')}, {c.get('boft_stages', 2)} stages"
+    if kind == "oftlora":
+        ratio = c.get("oftlora_oft_lr_ratio", 1.0)
+        return (f"OFT + LoRA, block {c.get('oft_block_size')}, rank {c.get('lora_rank')}, alpha {_value(c.get('lora_alpha'))}"
+                + (f", rotation lr x{_value(ratio)}" if ratio not in (None, 1, 1.0) else ""))
     if kind == "psoft":
         return f"PSOFT, rank {c.get('lora_rank')}"
     if kind == "hra":

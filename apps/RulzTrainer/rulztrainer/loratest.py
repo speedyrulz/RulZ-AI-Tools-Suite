@@ -392,11 +392,11 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         for f in files:
             if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr", "loha") or _cfg_get(f["cfg"], "dora"):
                 raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA, LoKr and LoHa "
-                                f"files (GLoRA, OFT, BOFT and DoRA need one device); {f['id']} is not one")
+                                f"files (GLoRA, OFT + LoRA, OFT, BOFT and DoRA need one device); {f['id']} is not one")
 
     def file_kind(path: Path) -> str:
-        """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT or DoRA), "glora", or "" (comfy / PEFT LoRA, LoKr or LoHa):
-        from the key names only."""
+        """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT, OFT + LoRA or DoRA), "glora", or "" (comfy / PEFT LoRA, LoKr
+        or LoHa): from the key names only."""
         from safetensors import safe_open
 
         from . import lycoris_kinds as LY
@@ -421,7 +421,7 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])
             if kind:
-                what = {"kohya": "kohya", "glora": "GLoRA"}.get(kind, "OFT / BOFT / DoRA")
+                what = {"kohya": "kohya", "glora": "GLoRA"}.get(kind, "OFT / BOFT / OFT + LoRA / DoRA")
                 raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {what}"
                                 " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr / "
                                 "LoHa files")
@@ -634,18 +634,29 @@ def blank_slots(injected: dict) -> None:
 
 
 def rotation_layout(path: Path) -> tuple[str, int, int] | None:
-    """(kind, block size, stages) of an OFT or BOFT file, read from its oft_blocks tensors (3-D: OFT [n, b, b]; 4-D:
-    BOFT [m, n, b, b]), not from any config: the largest b and (BOFT) the largest m over its layers, which
+    """(kind, block size, stages) of an OFT, BOFT or OFT + LoRA file, read from its oft_blocks tensors (3-D: OFT [n, b,
+    b]; 4-D: BOFT [m, n, b, b]), not from any config: the largest b and (BOFT) the largest m over its layers, which
     reproduce each layer's own shape (oft_shape / boft_shape give every layer the largest block size up to the
-    block, and the most stages up to the stages, that fit it). None when the file has no oft_blocks; stages is 0
-    for OFT."""
+    block, and the most stages up to the stages, that fit it). An OFT + LoRA file (its keys under rz_oft. / rz_lora.)
+    is kind "oftlora": its rotation is the 3-D one. None when the file has no oft_blocks; stages is 0 for OFT and OFT +
+    LoRA."""
     from safetensors import safe_open
 
+    from .lora import OFT_PREFIX, is_oftlora_key
+
     with safe_open(str(path), framework="pt") as f:
-        shapes = [tuple(f.get_slice(k).get_shape()) for k in f.keys() if k.endswith(".oft_blocks")]
+        keys = list(f.keys())
+        both = any(is_oftlora_key(k) for k in keys)
+        shapes = [tuple(f.get_slice(k).get_shape()) for k in keys
+                  if k.endswith(".oft_blocks") and (not both or k.startswith(OFT_PREFIX))]
     if not shapes:
         return None
     dims = {len(s) for s in shapes}
+    if both:
+        if dims != {3}:
+            raise ValueError(f"{path}: an OFT + LoRA file's rz_oft. blocks are all 3-D ([n, b, b]), these are "
+                             f"{sorted(dims)}-D")
+        return "oftlora", max(s[-1] for s in shapes), 0
     if dims == {3}:
         return "oft", max(s[-1] for s in shapes), 0
     if dims == {4}:
@@ -736,6 +747,13 @@ class LocalRunner:
             kind, block, stages = layout
             for m in inj.values():
                 m.set_kind(kind, block=block, stages=stages or m.stages)
+        else:  # no rotation in the file: slots an OFT / BOFT / OFT + LoRA config built take this contestant's own kind
+            rotations = lora.ROTATION_KINDS + ("oftlora",)  # (a DoRA LoRA would otherwise be read into rotation layers)
+            want = str(_cfg_get(cfg, "network_type"))
+            if want not in rotations:
+                for m in inj.values():
+                    if m.kind in rotations:
+                        m.set_kind(want, dora=bool(_cfg_get(cfg, "dora")))
         lora.fit_ranks_to_file(inj, path)  # (an EVA LoRA has a rank per layer; other kinds are left alone)
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")

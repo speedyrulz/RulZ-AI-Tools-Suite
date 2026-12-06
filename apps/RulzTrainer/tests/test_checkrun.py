@@ -85,6 +85,8 @@ MESSAGES = {
     "normuon": ['"normuon is experimental and untested in RulZ AI Trainer"'],
     "boft": ['" (BOFT: output channels rotated in butterfly stages)" if cfg.network_type == "boft"'],
     "hra": ['"%s: %d modules, %.2fM trainable params%s"'],
+    "oftlora": ['"%s: %d modules, %.2fM trainable params%s"',
+                '" (OFT + LoRA: output channels rotated in blocks, and a LoRA added; untested on real weights)"'],
     "oft_scaled_lr": ['"Scaled OFT (experimental): %s"', 'f"block {g[\'name\'][5:]} lr {g[\'lr\']:.2e}',
                       '"oft_scaled_lr is ignored with %s (it sets its own step sizes)"'],
     "psoft": ['"%s: %d modules, %.2fM trainable params%s"',
@@ -345,6 +347,8 @@ LINES = {
     "normuon": ["normuon is experimental and untested in RulZ AI Trainer"],
     "boft": ["BOFT block 32, 2 stages: 300 modules, 117.00M trainable params (BOFT: output channels rotated in butterfly stages)"],
     "hra": ["HRA rank 16: 300 modules, 12.00M trainable params (HRA: Householder reflections)"],
+    "oftlora": ["OFT + LoRA block 32, rank 16, alpha 16: 300 modules, 129.00M trainable params (OFT + LoRA: output "
+                "channels rotated in blocks, and a LoRA added; untested on real weights)"],
     "oft_scaled_lr": ["Scaled OFT (experimental): block 64 lr 7.01e-05 (300 layers)"],
     "psoft": ["Krea 2 PSOFT rank 16 (saved as LoRA rank 16): 300 modules, 3.01M trainable params (PSOFT: a rotation "
               "inside each layer's top-r singular directions)"],
@@ -758,7 +762,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "16 of 30 cases" in out
+    assert "dry run: nothing is queued" in out and "17 of 31 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out

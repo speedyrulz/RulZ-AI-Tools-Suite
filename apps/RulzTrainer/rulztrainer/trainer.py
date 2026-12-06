@@ -816,7 +816,8 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
             own = [{"params": list(lora_mod.lora_parameters(sub)), "lr": lr, "name": "lora"}]
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
-            own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
+            own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
+                                             oft_ratio=cfg.oftlora_oft_lr_ratio)
         domain = {"ref_domain": expert} if name in AUTOMAGIC else {}
         groups += [{**g, "name": f"{expert}.{g['name']}", **domain} for g in own if g["params"]]
     return groups
@@ -2180,6 +2181,8 @@ class Trainer(RaceParallelMixin):
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
                 " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
                 " (BOFT: output channels rotated in butterfly stages)" if cfg.network_type == "boft" else
+                " (OFT + LoRA: output channels rotated in blocks, and a LoRA added; untested on real weights)"
+                if cfg.network_type == "oftlora" else
                 " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
                 " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
                 if cfg.network_type == "glora" else
@@ -3522,7 +3525,7 @@ class Trainer(RaceParallelMixin):
     def _apply_weight_noise(self, cfg, injected, step: int, want_stats: bool, skip=()) -> dict | None:
         """weight_noise after one optimizer step of the configuration `cfg` (never called for a skipped bad step):
         noise on its LoRA / LoKr tensors, the norms when `want_stats`. The first call per configuration says in the
-        log whether the noise is on or why it is not (a fine-tune, OFT). Seeded from (the configuration's seed, step)
+        log whether the noise is on or why it is not (a fine-tune, OFT; OFT + LoRA: on its LoRA half only). Seeded from (the configuration's seed, step)
         on a generator of its own, so no other random stream moves. skip: modules this step did not train (the audio
         layers on a step without sound), left as they are."""
         if skip:
@@ -3535,10 +3538,12 @@ class Trainer(RaceParallelMixin):
             if why:
                 log.warning("weight_noise %g does nothing here: %s", cfg.weight_noise, why)
             else:
-                log.info("Weight noise on: sigma %g (%s)%s, added to the adapter weights after every optimizer step. "
+                log.info("Weight noise on: sigma %g (%s)%s, added to the adapter weights%s after every optimizer step. "
                          "Ported from ai-toolkit-perceptual; not yet measured in RulZ AI Trainer",
                          cfg.weight_noise, cfg.weight_noise_mode, ", norm bound to its pre-noise value"
-                         if cfg.weight_noise_bound_norm else "")
+                         if cfg.weight_noise_bound_norm else "",
+                         " (the LoRA half only: the rotation blocks are left alone)"
+                         if cfg.network_type == "oftlora" else "")
         if why or self.ft is not None:
             return None
         return weightnoise.apply_weight_noise(
@@ -5218,10 +5223,18 @@ class Trainer(RaceParallelMixin):
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
-            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type in lora_mod.ROTATION_KINDS:
+            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type in lora_mod.ROTATION_KINDS + ("oftlora",):
                 log.warning("oft_scaled_lr is ignored with %s (it sets its own step sizes)", cfg.optimizer)
-            groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
+            oft_ratio = float(cfg.oftlora_oft_lr_ratio)
+            if cfg.network_type == "oftlora" and oft_ratio != 1.0 and name in AUTOMAGIC + ("hull",):
+                log.warning("oftlora_oft_lr_ratio is ignored with %s (it sets its own step sizes)", cfg.optimizer)
+                oft_ratio = 1.0
+            groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
+                                                oft_ratio=oft_ratio)
             named = {g["name"]: g for g in groups}
+            if cfg.network_type == "oftlora" and "oft" in named:
+                log.info("OFT + LoRA: the rotation blocks' lr = %.2e (x%g of the LoRA's %.2e)", named["oft"]["lr"],
+                         oft_ratio, lr)
             if "lora_up" in named:
                 log.info("LoRA+: lora_up lr = %.2e (x%g), lora_down lr = %.2e", named["lora_up"]["lr"],
                          cfg.lora_plus_ratio, named["lora_down"]["lr"])
@@ -5229,6 +5242,9 @@ class Trainer(RaceParallelMixin):
             if oft_groups:
                 if cfg.network_type == "boft":  # BOFT's blocks are grouped by their block size too
                     log.info("Scaled BOFT (experimental): %s", ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                elif cfg.network_type == "oftlora":  # (the lr shown includes oftlora_oft_lr_ratio)
+                    log.info("Scaled OFT + LoRA rotation (experimental): %s", ", ".join(
                         f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
                 else:
                     log.info("Scaled OFT (experimental): %s", ", ".join(
