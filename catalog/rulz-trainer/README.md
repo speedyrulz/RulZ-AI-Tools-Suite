@@ -3747,7 +3747,8 @@ loaded with and the trunk never accumulates re-quantization error.
   0 turns it off.
 - **Windows.** Planned at launch from the free VRAM after the model loads, less an activation reserve
   (`finetune_reserve_gb`, default 3 GB + 3 GB per megapixel), at 10 bytes per weight with adafactor (fp32 weight,
-  gradient, bf16 copy; 18 with adamw). A component larger than a window is cut into block ranges. `finetune_window_gb`
+  gradient, bf16 copy; 7 with `finetune_step_in_backward`, below; 18 with adamw). A component larger than a window is
+  cut into block ranges. `finetune_window_gb`
   sets the window size by hand. The log lists the plan. Each window change logs the GPU memory in use with no window
   up ("window 3 of 4 (...) from step 174, 6.8 GiB in use on the GPU"): it should be about the same at every change.
   With `finetune_window_gb` at 0 (auto) the plan is checked once, at the first window change: the trainer measures
@@ -3756,6 +3757,28 @@ loaded with and the trunk never accumulates re-quantization error.
   free at that moment less 8% of the card. The new plan is used when it has fewer windows, or when a planned window would not fit
   the measured cost; otherwise the plan stays. The log shows the measured bytes per weight, the limit, and the old and
   new window counts. A typed `finetune_window_gb` is never changed.
+- **Stepping in the backward pass** (`finetune_step_in_backward`, off; adafactor only; new in 4.49.0). Each layer is
+  stepped as soon as the backward pass has finished its gradient, and the gradient is freed there, so a window's fp32
+  gradients (4 bytes per weight) are never all on the card at once; a 2-D weight is also stepped a slice of rows at a
+  time (32M numbers a slice), so the step's own temporaries stay small. The window plan counts 7 bytes per weight
+  instead of 10, so the windows are larger and a cycle has fewer of them. That 7 is an estimate: on a CPU stand-in of
+  the fine-tune's layers (400M weights) the peak was 6.7 to 6.9 bytes per weight, against 9.1 to 10.4 for the stock
+  step; at the first window change the auto plan measures the real cost as usual. The update is the same Adafactor
+  (factored second moment, its own clip of each layer's update to RMS 1, the anchor and the lr schedule as before): a
+  CPU test matches transformers' Adafactor step for step, and a tiny fine-tune ends where a stock one with
+  `max_grad_norm: 0` does. After ai-toolkit's fused Adafactor (Ostris, MIT; commits 79e7881 and e811eda). What it
+  costs, all because each layer's step is over before the next layer's gradient exists:
+  - no `max_grad_norm` clip (the norm of all the gradients is only known once the last layer has stepped); the log
+    warns of this at launch;
+  - `gradient_accumulation` must be 1 (the config refuses more; raise `batch_size` instead);
+  - a layer whose gradient is not finite sits that step out while the others step; the log names how many, and it
+    counts toward the run's limit of steps in a row that are not finite;
+  - a step whose backward pass runs out of GPU memory part way keeps the layers it already stepped: the retry steps
+    only the others;
+  - `per_image_lr` weights each image's loss instead of scaling the step's learning rate, as at a batch size above 1.
+
+  Never run on a GPU or a real model: the measurements and tests are CPU ones. Compare a short run against plain
+  adafactor before relying on it.
 - **Fixed in 4.12.1: the last window staying on the GPU at a window change.** The train loop's learning-rate reader
   still named the old window's optimizer until the new window's first step, so the old window's fp32 weights (4 bytes
   per weight, 11.6 GiB for a 3.12B-weight window) sat beside the new window for that step, and the "in use on the

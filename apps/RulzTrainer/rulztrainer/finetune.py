@@ -57,6 +57,10 @@ BYTES_PER_PARAM = {"adafactor": 10, "adamw8bit": 12, "adamw": 18, "automagic3": 
                    "keel3": 18, "keel3_fb": 18,  # Keel on Automagic 3: its step, whole-tensor transients, as automagic3's
                    "muon": 14,  # one fp32 momentum; Newton-Schulz works on a bounded batch at a time
                    "normuon": 14}  # muon plus one fp32 number per row (a rounding error next to the momentum)
+# adafactor with finetune_step_in_backward: the fp32 weight and its bf16 copy, with no window-wide gradient (each layer's
+# is freed as it steps); the 7th byte covers the one layer stepping and its slices. An estimate: on a CPU stand-in of
+# TunedLinear (no checkpointing, 400M weights) the peak was 6.7 to 6.9 bytes per weight against 9.1 to 10.4 stock
+BACKWARD_ADAFACTOR_BYTES = 7
 ANCHOR_BYTES = 2  # the original weights kept for finetune_anchor (int8 / nvfp4 need less; bf16 needs this)
 DELTA_SUFFIX = "_finetune.safetensors"
 
