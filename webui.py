@@ -14694,6 +14694,604 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
                         ui.tooltip(lt_score_text(cell))
 
 
+# ---------------------------------------------------------------- Test LoRAs tab: intruder reduction (it_*)
+# rulztrainer/intruders.py turns down the "intruder" weight directions of a finished LoRA and saves one new LoRA per
+# lambda beside it. The WebUI starts it as a background process in output/_intruders/<time>-<stem>/ (status.json is
+# the tool's, run.json and log.txt are ours) and hands the outputs to the tester. The logic is plain functions here.
+
+IT_DIR = "_intruders"
+IT_STATE_WORDS = {"checking": "Checking the file", "loading": "Loading the base model", "running": "Finding intruders",
+                  "saving": "Saving the new LoRAs", "done": "Done", "failed": "Failed", "stopped": "Stopped"}
+IT_ACTIVE_STATES = ("checking", "loading", "running", "saving")
+IT_DEFAULT_LAMBDAS = "0.75, 0.5"
+IT_REMOTE_HINT = "Set Run on to This PC to use this."
+IT_EXPLAIN = ("Turns down the new directions a LoRA learned that nothing in the base model resembles (training rooms and "
+              "outfits leaking into pictures, full-body probes turning into portraits). One new LoRA per lambda is saved "
+              "beside the original; a lower lambda turns them down harder. It can cost likeness, so compare lambda 1.0 "
+              "(the original), 0.75 and 0.5 in the tester. A big model takes hours on the CPU.")
+
+
+def _it_mod():
+    from rulztrainer import intruders
+
+    return intruders
+
+
+def it_root() -> Path:
+    """output/_intruders/ of this install: one folder per run."""
+    return ROOT / "output" / IT_DIR
+
+
+def it_parse_lambdas(text) -> list[float]:
+    """"0.75, 0.5" as [0.75, 0.5] (a repeat is dropped); ValueError (a sentence) for nothing, a non-number, or a value
+    outside 0 <= x < 1 (1.0 is the original file itself)."""
+    out: list[float] = []
+    parts = [x for x in re.split(r"[,\s;]+", str(text or "").strip()) if x]
+    if not parts:
+        raise ValueError("Lambdas: write at least one number, for example 0.75, 0.5.")
+    for part in parts:
+        try:
+            x = float(part)
+        except ValueError:
+            raise ValueError(f"Lambdas: {part!r} is not a number.") from None
+        if not math.isfinite(x):
+            raise ValueError(f"Lambdas: {part!r} is not a number.")
+        if x == 1.0:
+            raise ValueError("Lambdas: 1.0 is the original file itself. Use a number from 0 up to, not including, 1.")
+        if not 0.0 <= x < 1.0:
+            raise ValueError(f"Lambdas: {part} is outside 0 up to, not including, 1.")
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def it_parse_top_k(text) -> int:
+    try:
+        n = int(str(text).strip())
+    except ValueError:
+        raise ValueError(f"Top k: {str(text).strip()!r} is not a whole number.") from None
+    if n < 1:
+        raise ValueError("Top k: at least 1.")
+    return n
+
+
+def it_parse_threshold(text) -> float:
+    try:
+        x = float(str(text).strip())
+    except ValueError:
+        raise ValueError(f"Threshold: {str(text).strip()!r} is not a number.") from None
+    if not math.isfinite(x) or not 0.0 < x <= 1.0:
+        raise ValueError("Threshold: a number above 0 and up to 1.")
+    return x
+
+
+def it_command(path, lambdas, top_k, threshold, lowrank: bool, device: str, status) -> list[str]:
+    """The command line of one run: python -m rulztrainer.intruders <file> --lambda ... ; "--no-lowrank" only when the
+    pre-filter is off."""
+    cmd = [sys.executable, "-m", "rulztrainer.intruders", str(path), "--lambda", *(f"{x:g}" for x in lambdas),
+           "--top-k", str(int(top_k)), "--threshold", f"{float(threshold):g}"]
+    if not lowrank:
+        cmd.append("--no-lowrank")
+    cmd += ["--device", str(device or "cpu"), "--status", str(status)]
+    return cmd
+
+
+def it_device_options(gpus: list[tuple[str, str]], held: dict[str, str]) -> dict[str, str]:
+    """The device select's options, {value: label} (what ui.select takes: a list would be read as the values
+    themselves): CPU first, then each GPU; one that a training job or a LoRA test holds is labelled busy, and Start
+    refuses it (it_start)."""
+    out = {"cpu": "CPU (slow)"}
+    for g, label in gpus:
+        out[g] = f"{label} (busy: {held[g]})" if g in held else label
+    return out
+
+
+def it_held_gpus(gpus: list[str], tests: Path | None = None) -> dict[str, str]:
+    """{gpu: reason} for the GPUs an intruder run must not use: the training job's (lt_current_job_gpus) and those of a
+    LoRA test that is running."""
+    held = dict(lt_current_job_gpus(gpus))
+    root = Path(tests) if tests is not None else lt_root()
+    live = lt_live_test(root)
+    if live:
+        for d in (lt_read_json(root / live / "spec.json") or {}).get("devices") or []:
+            if d in gpus:
+                held.setdefault(d, "a LoRA test uses it")
+    return held
+
+
+def it_log_tail(folder, n: int = 8) -> str:
+    try:
+        lines = Path(folder, "log.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(x.rstrip()[:300] for x in [x for x in lines if x.strip()][-n:])
+
+
+def it_pid_created(pid):
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time()
+    except Exception:  # noqa: BLE001  (no psutil, or the process is already gone)
+        return None
+
+
+def it_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
+    """Start the command detached from the WebUI (a reload or a restart leaves it running), output to <folder>/log.txt,
+    and note its pid in <folder>/run.json (loratest.pid_alive reads it). Returns the pid."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    if sys.platform == "win32":
+        detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    else:
+        detach = {"start_new_session": True}
+    with open(Path(folder) / "log.txt", "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(cmd, cwd=str(base or ROOT), env=env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, **detach)
+    meta = lt_read_json(Path(folder) / "run.json") or {}
+    meta.update(pid=proc.pid, pid_created=it_pid_created(proc.pid))
+    loratest.write_json(Path(folder) / "run.json", meta)
+    return proc.pid
+
+
+def it_state(folder, now: float | None = None) -> str:
+    """The state of a run folder: the tool's own final state (done, failed), else "stopped" after Stop, else the tool's
+    state while its process lives; a process that is gone without a final state means failed (the log says why)."""
+    d = Path(folder)
+    status = lt_read_json(d / "status.json") or {}
+    state = status.get("state")
+    if state in ("done", "failed"):
+        return state
+    meta = lt_read_json(d / "run.json") or {}
+    if meta.get("pid") is None:  # between making the folder and the process starting
+        try:
+            age = (time.time() if now is None else now) - (d / "run.json").stat().st_mtime
+        except OSError:
+            age = None
+        return "checking" if age is not None and age <= loratest.QUEUED_START_GAP else "failed"
+    if loratest.pid_alive(meta.get("pid"), meta.get("pid_created")):
+        return state if state in IT_ACTIVE_STATES else "checking"
+    return "stopped" if meta.get("stopped") else "failed"
+
+
+def it_latest_run(root: Path | None = None, now: float | None = None) -> Path | None:
+    """The newest run folder that is not in a final state and whose process lives (the page shows it after a reload),
+    else None."""
+    root = Path(root) if root is not None else it_root()
+    try:
+        dirs = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True)[:20]
+    except OSError:
+        return None
+    for d in dirs:
+        if it_state(d, now) in IT_ACTIVE_STATES:
+            return d
+    return None
+
+
+def it_stop(folder) -> bool:
+    """Kill the run's process (only while the pid is still that process). True when something was stopped."""
+    d = Path(folder)
+    meta = lt_read_json(d / "run.json") or {}
+    pid = meta.get("pid")
+    if not loratest.pid_alive(pid, meta.get("pid_created")):
+        return False
+    meta["stopped"] = True
+    loratest.write_json(d / "run.json", meta)
+    try:
+        import psutil
+
+        proc = psutil.Process(pid)
+        for child in proc.children(recursive=True):
+            try:
+                child.kill()
+            except psutil.Error:
+                pass
+        proc.kill()
+    except ImportError:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            os.kill(pid, 15)
+    except Exception:  # noqa: BLE001  (already gone)
+        pass
+    return True
+
+
+def it_duration(seconds) -> str:
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return ""
+    s = int(round(seconds))
+    if s >= 3600:
+        return f"{s // 3600} h {s % 3600 // 60:02d} min"
+    return f"{s // 60} min {s % 60:02d} s" if s >= 60 else f"{s} s"
+
+
+def it_status_text(state: str, status: dict | None) -> dict:
+    """What the page shows for a run: {"word", "progress" (0 to 1), "line", "eta"}."""
+    status = status or {}
+    layer, layers = status.get("layer"), status.get("layers")
+    layer = layer if isinstance(layer, int) else 0
+    layers = layers if isinstance(layers, int) else 0
+    line = ""
+    if state == "running" and layers:
+        found = status.get("directions") if isinstance(status.get("directions"), int) else 0
+        line = f"Layer {layer} of {layers}" + (f": {status['current']}" if status.get("current") else "") \
+            + f" · {found} direction{'s' if found != 1 else ''} found so far"
+    elif state in ("checking", "loading", "saving") and status.get("current"):
+        line = str(status["current"])
+    progress = 1.0 if state == "done" else (min(1.0, layer / layers) if layers and state in ("running", "saving") else 0.0)
+    return {"word": IT_STATE_WORDS.get(state, state), "progress": progress, "line": line,
+            "eta": lt_eta_text(status.get("eta_s")) if state == "running" else ""}
+
+
+def it_fail_text(status: dict | None, log_tail: str, stopped: bool = False) -> str:
+    """The error of a failed run and the last lines of its log."""
+    err = str((status or {}).get("error") or "").strip()
+    if not err and not stopped:
+        err = "The process ended before it finished."
+    return "\n".join(x for x in (err, f"Last lines of the log:\n{log_tail}" if log_tail else "") if x)
+
+
+def it_done_lines(report: dict, top: int = 5) -> list[str]:
+    """The result of a finished run, one line each: layers with intruders, directions turned down, the layers with the
+    most, the time taken, the new files."""
+    report = report or {}
+    per = report.get("per_layer") if isinstance(report.get("per_layer"), dict) else {}
+    most = sorted(((n, k) for n, k in per.items() if isinstance(k, int) and k > 0), key=lambda t: (-t[1], t[0]))[:top]
+    lines = [f"Layers with intruders: {report.get('layers_with', 0)} of {report.get('layers', 0)}",
+             f"Directions turned down: {report.get('directions', 0)}"]
+    if most:
+        lines.append("Most in: " + ", ".join(f"{n} ({k})" for n, k in most))
+    took = it_duration(report.get("seconds"))
+    if took:
+        lines.append(f"Time taken: {took}")
+    outs = [Path(str(o)).name for o in report.get("outs") or []]
+    if outs:
+        lines.append("New files: " + ", ".join(outs))
+    return lines
+
+
+def it_new_folder(path, root: Path | None = None, now: float | None = None) -> Path:
+    """A new run folder output/_intruders/<YYYYmmdd-HHMMSS>-<file stem>/ (a clash gets -2, -3, ...)."""
+    root = Path(root) if root is not None else it_root()
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(str(path)).stem).strip("._") or "lora"
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() if now is None else now))
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 100):
+        d = root / (f"{stamp}-{stem[:60]}" + (f"-{i}" if i > 1 else ""))
+        try:
+            d.mkdir()
+            return d
+        except FileExistsError:
+            continue
+    raise OSError("could not make a run folder")
+
+
+def it_busy_gpus(gpus: list[str], root: Path | None = None) -> dict[str, str]:
+    """{device: reason} for the GPU a live intruder run uses (its run.json "device"; a CPU run holds none)."""
+    live = it_latest_run(root)
+    if live is None:
+        return {}
+    dev = (lt_read_json(live / "run.json") or {}).get("device")
+    return {dev: "an intruder reduction run uses it"} if isinstance(dev, str) and dev.startswith("cuda") \
+        and dev in gpus else {}
+
+
+def it_local_options(target, options) -> list[dict]:
+    """The run options the section may use: the tester's own only when its Run on is This PC (an instance's files are
+    not here), else none."""
+    return list(options or []) if target == "pc" else []
+
+
+def it_saved_outputs(folder, mod=None) -> list[str]:
+    """Names of the output files of a run folder that exist now (status.json "outs", else the run's lambdas through
+    intruders.output_path)."""
+    d = Path(folder)
+    status = lt_read_json(d / "status.json") or {}
+    meta = lt_read_json(d / "run.json") or {}
+    paths = [Path(str(o)) for o in status.get("outs") or []]
+    if not paths and meta.get("file"):
+        try:
+            mod = mod or _it_mod()
+            paths = [Path(mod.output_path(meta["file"], lam, meta.get("top_k", 10), meta.get("threshold", 0.5)))
+                     for lam in meta.get("lambdas") or []]
+        except Exception:  # noqa: BLE001
+            paths = []
+    return [p.name for p in paths if p.is_file()]
+
+
+def it_stopped_text(folder, mod=None) -> str:
+    """"Stopped. Already saved: a.safetensors" (the tool saves the lambdas one after another) or "Stopped. Nothing was
+    saved."."""
+    saved = it_saved_outputs(folder, mod)
+    return f"Stopped. Already saved: {', '.join(saved)}" if saved else "Stopped. Nothing was saved."
+
+
+def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: dict[str, str],
+             root: Path | None = None, launch=None, now: float | None = None, held_fn=None) -> tuple[Path | None, str]:
+    """Check everything, make the run folder and start the process, all under the start lock (two pages cannot both
+    pass the checks). (folder, message): folder None means nothing was started and the message says why. Only one run
+    at a time; a busy GPU (held_fn() gives the busy GPUs now, else `held`), a file the tool refuses (check_file), a file
+    without its run's config and an output that already exists (output_path) are refused."""
+    root = Path(root) if root is not None else it_root()
+    with _start_lock:
+        live = it_latest_run(root, now)
+        if live is not None:
+            return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
+        busy = held_fn() if held_fn is not None else held
+        if device != "cpu" and device in busy:
+            return None, f"Not started: {device} is busy ({busy[device]}). Pick another device."
+        try:
+            mod = _it_mod()
+        except ImportError:
+            return None, "Not started: the intruder tool (rulztrainer/intruders.py) is not in this install."
+        try:
+            info = mod.check_file(path)
+            if not (info or {}).get("run_config"):
+                return None, ("Not started: no config.yaml next to this file; the base model comes from the run's "
+                              "config.")
+            for lam in lambdas:
+                out = Path(mod.output_path(path, lam, top_k, threshold))
+                if out.exists():
+                    return None, f"Not started: {out.name} already exists. Move or delete it, or use other lambdas."
+        except mod.IntruderError as e:
+            return None, f"Not started: {e}"
+        folder = it_new_folder(path, root, now)
+        loratest.write_json(folder / "run.json", {"file": str(path), "format": (info or {}).get("format"),
+                                                  "lambdas": list(lambdas), "device": device, "top_k": int(top_k),
+                                                  "threshold": float(threshold)})
+        cmd = it_command(path, lambdas, top_k, threshold, lowrank, device, folder / "status.json")
+        try:
+            (launch or it_launch)(folder, cmd)
+        except OSError as e:
+            loratest.write_json(folder / "status.json", {"state": "failed", "error": f"could not start: {e}"})
+            return folder, f"The run was saved but did not start: {e}"
+        return folder, "Started."
+
+
+def it_option_for(options: list[dict], path) -> tuple[dict, dict] | None:
+    """(run option, its file entry) for a LoRA file of a run listed in the tester, else None."""
+    try:
+        want = Path(path).resolve()
+    except OSError:
+        return None
+    for o in options or []:
+        for f_ in o.get("files") or []:
+            try:
+                if Path(f_["path"]).resolve() == want:
+                    return o, f_
+            except OSError:
+                continue
+    return None
+
+
+def it_out_label(path) -> str:
+    m = re.search(r"_intruders-l(.+?)(?:-k\d+)?(?:-t[\d.]+)?$", Path(str(path)).stem)
+    return f"lambda {m.group(1)}" if m else Path(str(path)).stem
+
+
+def it_prefill(option: dict, source: dict, outs: list, config_reader=None) -> dict:
+    """What the tester's form gets: {"error": text or None, "picks": {key: pick} (the original file, then each output of
+    the same run), "strengths": "1.0", "prompts": [{"text", "kind"}] (the first face and body presets)}. The picks are
+    the tester's own (path, config, run_id, label). Every layout goes: the tester resizes its slots to a file's ranks
+    (kohya files too, since EVA), so the outputs' rank r + k layers load. A run the tester refuses (Wan 2.2 A14B) is the
+    error."""
+    if option.get("problem"):
+        return {"error": str(option["problem"]), "picks": {}, "strengths": "1.0", "prompts": []}
+    by_path = {}
+    for f_ in option.get("files") or []:
+        by_path[Path(f_["path"]).name] = f_
+    base = option["label"]
+    picks = {str(source["path"]): {"path": source["path"], "config": option["config"], "run_id": option["run_id"],
+                                   "label": f"{base} · {source['label']} · original"}}
+    for o in outs or []:
+        name = Path(str(o)).name
+        f_ = by_path.get(name)
+        if f_ is None:
+            continue  # not in the run's folder (yet): the tester could not list it either
+        picks[str(f_["path"])] = {"path": f_["path"], "config": option["config"], "run_id": option["run_id"],
+                                  "label": f"{base} · {f_['label']} · {it_out_label(f_['path'])}"}
+    if len(picks) < 2:
+        return {"error": "The new files are not in the run's folder, so the tester cannot list them.", "picks": {},
+                "strengths": "1.0", "prompts": []}
+    trigger = subject = ""
+    try:
+        cfg = (config_reader or loratest.read_config)(option["config"])
+        trigger, subject = str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or "")
+    except Exception:  # noqa: BLE001  (a config that cannot be read: the presets keep their placeholders)
+        pass
+    prompts = []
+    for kind in ("face", "body"):
+        key = next(iter(probe_preset_options(kind)), None)
+        got = lt_preset_prompt(key, trigger, subject) if key else None
+        if got is not None:
+            prompts.append({"text": got[0], "kind": got[1]})
+    return {"error": None, "picks": picks, "strengths": "1.0", "prompts": prompts}
+
+
+def it_apply_prefill(st: dict, pre: dict, strengths_in, redraw) -> str | None:
+    """Put a prefill into the tester's form state (st: its picks, prompts, soups, target); redraw() redraws the form.
+    Returns a refusal text, or None when it was applied."""
+    if pre.get("error"):
+        return pre["error"]
+    if st.get("target") != "pc":
+        return "Set Run on to This PC first: these files are on this PC."
+    st["picks"].clear()
+    st["picks"].update(pre["picks"])
+    st["soups"].clear()
+    st["prompts"][:] = pre["prompts"]
+    strengths_in.value = pre["strengths"]
+    redraw()
+    return None
+
+
+def build_intruder_section(get_options, get_gpus, reload_runs, apply_prefill, is_visible=lambda: True,
+                           get_target=lambda: "pc") -> None:
+    """The collapsible "Intruder reduction" section of the Test LoRAs tab. get_options(): the tab's run options;
+    get_gpus(): [(cuda:N, label)] of this PC; reload_runs(): reload the tab's run list (so new files are listed);
+    apply_prefill(pre): it_apply_prefill into the form (returns a refusal text or None)."""
+    cur = {"folder": None, "sig": None, "runs_sig": None, "gpus_sig": None}
+    with card():
+        with ui.expansion("Intruder reduction", icon="content_cut").classes("w-full rz-section"):
+            hint(IT_EXPLAIN)
+            with ui.row().classes("items-end gap-3 w-full"):
+                run_sel = ui.select({}, label="Run").props("dense").classes("w-96")
+                file_sel = ui.select({}, label="LoRA file").props("dense").classes("w-72")
+            with ui.row().classes("items-end gap-4 w-full"):
+                lambdas_in = ui.input("Lambdas", value=IT_DEFAULT_LAMBDAS).props("dense").classes("w-48")
+                with lambdas_in:
+                    ui.tooltip("One new LoRA per lambda. 0 up to, not including, 1: lower turns the intruders down harder.")
+                topk_in = ui.input("Top k", value="10").props("dense").classes("w-24")
+                thr_in = ui.input("Threshold", value="0.5").props("dense").classes("w-28")
+                lowrank_sw = ui.switch("Low-rank pre-filter", value=True)
+                device_sel = ui.select(it_device_options([], {}), value="cpu", label="Device") \
+                    .props("dense").classes("w-80")
+            refusal = ui.label("").classes("rz-hint rz-warn")
+            with ui.row().classes("items-center gap-2"):
+                start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: start()).props("unelevated")
+                stop_btn = ui.button("Stop", icon="stop", on_click=lambda: stop(), color=None) \
+                    .props("outline dense no-caps")
+            with ui.column().classes("w-full gap-2") as run_box:
+                with ui.row().classes("items-center gap-3 w-full no-wrap"):
+                    state_label = ui.label("").classes("rz-run-state")
+                    bar = ui.linear_progress(value=0, show_value=False, size="8px").props("rounded").classes("grow")
+                    eta_label = ui.label("").classes("rz-hint")
+                line_label = ui.label("").classes("rz-hint")
+                error_label = ui.label("").classes("rz-mono").style("white-space: pre-wrap")
+                result_box = ui.column().classes("w-full gap-1")
+            run_box.visible = False
+
+    def run_options() -> dict:
+        return {o["key"]: o for o in get_options() if not o["problem"] and o["files"]}
+
+    def fill_runs() -> None:
+        opts = run_options()
+        sig = [(k, len(o["files"])) for k, o in opts.items()]
+        if sig == cur["runs_sig"]:
+            return
+        cur["runs_sig"] = sig
+        run_sel.set_options({k: o["label"] for k, o in opts.items()}, value=run_sel.value if run_sel.value in opts else None)
+        fill_files()
+
+    def fill_files() -> None:
+        o = run_options().get(run_sel.value)
+        files = {str(f_["path"]): f"{f_['label']} ({f_['name']})" for f_ in (o["files"] if o else [])}
+        file_sel.set_options(files, value=file_sel.value if file_sel.value in files else (next(iter(files), None)))
+
+    run_sel.on_value_change(lambda _: fill_files())
+
+    def fill_gpus() -> None:
+        gpus = get_gpus()
+        held = it_held_gpus([g for g, _ in gpus])
+        sig = (gpus, sorted(held.items()))
+        if sig == cur["gpus_sig"]:
+            return
+        cur["gpus_sig"] = sig
+        keep = device_sel.value if device_sel.value == "cpu" or (device_sel.value in dict(gpus) and device_sel.value not in held) else "cpu"
+        device_sel.set_options(it_device_options(gpus, held), value=keep)
+
+    async def start() -> None:
+        path = file_sel.value
+        if not path:
+            ui.notify("Pick a run and a LoRA file first", type="warning")
+            return
+        try:
+            lams = it_parse_lambdas(lambdas_in.value)
+            top_k = it_parse_top_k(topk_in.value)
+            thr = it_parse_threshold(thr_in.value)
+        except ValueError as e:
+            refusal.text = str(e)
+            return
+        refusal.text = ""
+        if get_target() != "pc":
+            refusal.text = IT_REMOTE_HINT
+            return
+        start_btn.set_enabled(False)
+        folder, msg = await run.io_bound(lambda: it_start(
+            path, lams, top_k, thr, bool(lowrank_sw.value), device_sel.value or "cpu", {},
+            held_fn=lambda: it_held_gpus([g for g, _ in get_gpus()])))
+        if folder is None:
+            refusal.text = msg
+        else:
+            cur["folder"], cur["sig"] = folder, None
+            ui.notify(msg, type="positive" if msg == "Started." else "warning")
+        refresh()
+
+    def stop() -> None:
+        if cur["folder"] is not None and it_stop(cur["folder"]):
+            ui.notify(it_stopped_text(cur["folder"]), type="info")
+        refresh()
+
+    def hand_off(folder: Path, report: dict) -> None:
+        meta = lt_read_json(folder / "run.json") or {}
+        reload_runs()
+        found = it_option_for(get_options(), meta.get("file"))
+        if found is None:
+            why = "That run or file is not in the tester's list any more."
+        else:
+            why = apply_prefill(it_prefill(found[0], found[1], report.get("outs") or []))
+        if why:
+            ui.notify(why, type="warning", multi_line=True)
+        else:
+            ui.notify("The tester's form is filled: the original and the new files at strength 1.0, a face and a body "
+                      "prompt. Press its Start test when ready.", type="positive", multi_line=True)
+
+    def refresh() -> None:
+        folder = cur["folder"]
+        if folder is None:
+            folder = cur["folder"] = it_latest_run()  # a run still going after a page reload
+        state = it_state(folder) if folder is not None else None
+        live = it_latest_run() is not None
+        remote = get_target() != "pc"
+        start_btn.set_enabled(not live and not remote)
+        if remote:
+            refusal.text = IT_REMOTE_HINT
+        elif refusal.text == IT_REMOTE_HINT:
+            refusal.text = ""
+        stop_btn.visible = state in IT_ACTIVE_STATES
+        run_box.visible = state is not None
+        if state is None:
+            return
+        status = lt_read_json(folder / "status.json") or {}
+        shown = it_status_text(state, status)
+        state_label.text = f"{shown['word']}  ·  {folder.name}"
+        bar.value, eta_label.text, line_label.text = shown["progress"], shown["eta"], shown["line"]
+        bar.visible = state in IT_ACTIVE_STATES or state == "done"
+        err = ""
+        if state in ("failed", "stopped"):
+            err = it_fail_text(status, it_log_tail(folder), stopped=state == "stopped") if state == "failed" else \
+                it_stopped_text(folder)
+        error_label.text, error_label.visible = err, bool(err)
+        sig = (folder.name, state)
+        if state == "done" and sig != cur["sig"]:
+            cur["sig"] = sig
+            report = status.get("report") or {}
+            result_box.clear()
+            with result_box:
+                for text in it_done_lines(report):
+                    ui.label(text).classes("rz-hint")
+                ui.button("Test in LoRA tester", icon="science", color=None,
+                          on_click=lambda _, f=folder, r=report: hand_off(f, r)).props("outline dense no-caps")
+        elif state != "done":
+            cur["sig"] = None
+            result_box.clear()
+
+    def tick() -> None:
+        if not is_visible():
+            return
+        fill_runs()
+        fill_gpus()
+        refresh()
+
+    ui.timer(2.0, while_connected(tick))
+    ui.timer(0.3, lambda: (fill_runs(), fill_gpus(), refresh()), once=True)
+
+
+def it_local_gpus() -> list[tuple[str, str]]:
+    """This PC's GPUs as the tester lists them: [(cuda:N, "GPU N: name, 24 GB")], none when there are none."""
+    return [(f"cuda:{s['index']}", f"GPU {s['index']}: {s['name']}, {s['total'] / 1024:.0f} GB")
+            for s in gpu_stats_cached() or []]
+
+
 def build_loratest_tab(is_visible=lambda: True) -> None:
     """Test LoRAs: build a test from finished runs, start it, follow it, read its grid, export it, reopen saved ones.
     is_visible(): whether the tab is the open one (the 2 s timer rests when it is not)."""
@@ -14720,6 +15318,11 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
         ui.label("Test LoRAs").classes("rz-step-title")
         hint("Renders LoRAs from your runs on the same prompts and seeds, at several strengths, and scores every picture "
              "the way the run's probes are scored. Pick LoRA files below, set the prompts, and press Start test.")
+
+    build_intruder_section(lambda: it_local_options(st["target"], st["options"]), it_local_gpus, lambda: load_runs(True),
+                           lambda pre: it_apply_prefill(st, pre, strengths_in, lambda: (
+                               draw_runs(), draw_soups(), draw_prompts(), changed())), is_visible,
+                           lambda: st["target"])
 
     with card():
         subhead("1. LoRAs")
@@ -15107,7 +15710,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                         cb = ui.checkbox(label, value=(g == names[0]), on_change=lambda _: changed())
                         note = ui.label("").classes("rz-hint rz-warn")
                     gpu_boxes[g], gpu_notes[g] = cb, note
-        held = {} if is_remote() else lt_current_job_gpus(names)  # an instance refuses a busy GPU itself
+        held = {} if is_remote() else {**lt_current_job_gpus(names), **it_busy_gpus(names)}  # an instance refuses a busy GPU itself
         if held != st["held"]:
             st["held"] = held
             for g, cb in gpu_boxes.items():
@@ -15209,7 +15812,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             return
         names = [g for g, _ in gpu_list()]
         start_btn.set_enabled(False)
-        tid, msg = await run.io_bound(lambda: lt_start(spec, {}, held_fn=lambda: lt_current_job_gpus(names)))
+        tid, msg = await run.io_bound(lambda: lt_start(spec, {}, held_fn=lambda: {**lt_current_job_gpus(names), **it_busy_gpus(names)}))
         ui.notify(msg, type="positive" if tid and msg.startswith("Started") else "warning")
         if tid:
             st["list_sig"] = None
