@@ -2118,6 +2118,19 @@ times larger than AdamW's at the same rate on a LoRA-shaped toy, so an AdamW-siz
 implementation (github.com/yangluo7/CAME, MIT, copied unchanged into `rulztrainer/optimizers/came.py`). The Wizard
 never picks it: it is only a choice. Race it against `adamw8bit` before relying on it.
 
+### Prodigy + Schedule-Free (`optimizer: prodigyplus`)
+
+Since 4.63.0. Prodigy finds its own learning rate, and Schedule-Free replaces the schedule with an average of the
+weights, so `learning_rate` is 1.0 (a multiplier on the rate it finds; the box is locked) and the schedule and warm-up
+are ignored. Saves, samples, probes, maps and sweeps all use the averaged weights; training goes on with its own, and
+the resume state keeps those. Its options go in `prodigyplus_args` (space-separated `key=value`); the default is
+Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with weight decay from the Weight decay field. Bias correction
+is left out on purpose: Fizgig found it held the rate at its 1e-5 start through a whole 312-step Krea 2 run;
+`use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
+full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled rates, weight noise, the reward
+stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0), vendored from Fizgig into
+`rulztrainer/optimizers/prodigy_plus.py`. The Wizard never picks it, and **it has not run on a real model here yet**.
+
 ## Self-tuning optimizers: Automagic 3 and 4 (`optimizer: automagic3 | automagic4`)
 
 Both are ported from ai-toolkit (Ostris, MIT) and run unfused, so gradient clipping and accumulation still apply. The
@@ -4198,6 +4211,10 @@ Samples and probes render with a turbo (step-distilled) LoRA by default: `turbo_
 family's own and the sampling defaults are the ones it is made for. It is applied only while generating sample and
 probe images, never during training steps.
 
+Since 4.63.0 a Turbo LoRA file of your own (`turbo_lora`, and `turbo_lora_2` for Wan 2.2 A14B's pair) that is no longer
+on disk stops Start and shows in Check settings, naming the setting and the path, instead of failing after the model
+has loaded. A Send to vast.ai also uploads `turbo_lora_2` now (before, only the first of the pair went).
+
 | Family | Turbo LoRA | Steps | CFG | Shift |
 |---|---|---|---|---|
 | MOSS-Image | lodestones' `8-steps-dmd-lora` ([lodestones/Kromoss](https://huggingface.co/lodestones/Kromoss)), Fizgig's pick, distilled from Base | 12 | 1 | 5 |
@@ -5334,6 +5351,16 @@ encoder's first 11 shards (layers 0-49), the tokenizer and `vae/` (since v3.11.2
 fp32 with the weight; before, the first sample failed with "BFloat16 and Float"; checked on the real folder, nvfp4, 13.7
 GB to render at 1 MP). A folder that holds only diffusers'
 `transformer_diffusers/` and `vae_diffusers/` loads too.
+
+**Tip: a smoother VAE in ComfyUI.** [ostris/ostris_h3_image_vae](https://huggingface.co/ostris/ostris_h3_image_vae) is a
+fine-tune of the H3 Image VAE's decoder only (the encoder is the stock one), which takes the over-sharp edge off skin,
+hair and small text. Put `ostris_h3_image_vae_fp16.safetensors` in `ComfyUI/models/vae/` and pick it in the *Load VAE*
+node. Because the encoder is unchanged it works with any H3 Image LoRA, the ones trained here included. (From Fizgig's
+H3 Image guide.) In this trainer the same file can be set as `vae_file` (with `model_source: files`): that one VAE
+decodes the samples and probes, and encodes the training pictures that are not cached yet, which stays safe only
+because the encoder is the stock one. The loader refuses a file without both an encoder and a decoder. Not tried here:
+the file has not been run through this trainer, and probes scored on its smoother decode are not comparable with
+earlier runs' scores.
 
 **The w4a8 file** is ComfyUI's 4-bit format (`asym_w4a8_int8`, comfy-kitchen's `AsymW4A8Int8Layout`): each weight a
 4-bit index into a 16-level codebook, times an fp8 scale per 16 columns, which ComfyUI rounds onto an int8 grid before

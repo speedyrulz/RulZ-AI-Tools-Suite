@@ -38,7 +38,49 @@ MODEL_PRESETS = {
 ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b",
               "minimax_h3")
 OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel_fb", "keel3",
-              "keel3_fb", "hull", "muon", "normuon", "came")
+              "keel3_fb", "hull", "muon", "normuon", "came", "prodigyplus")
+SCHEDULE_FREE = ("prodigyplus",)  # Prodigy + Schedule-Free (optimizers/prodigy_plus.py): finds its own rate (the learning
+#                                   rate field is a multiplier, 1.0) and trains on weights that are not the ones to
+#                                   save: saves, samples and probes use its average (trainer._averaged, schedulefree.py)
+# Its Optimizer args (prodigyplus_args), "key=value key=value" with Python literals (trainer.build_optimizer).
+# Fizgig's recipe (4 Dec 2026; its requester trained with it for a year): d0 1e-5 (the package's 1e-6 starts slowly),
+# OrthoGrad, Adam-atan2 (eps=None, which also does the job of gradient clipping) and weight decay scaled by the rate
+# (the Weight decay field, 0.01; weight_decay_by_lr is the package's default). The factored second moment,
+# Schedule-Free and stochastic rounding are the package's defaults. use_bias_correction is NOT in it: Fizgig's own run
+# (Krea 2, 312 steps) showed it holds Prodigy's rate at d0 (1e-5, against Muon's 2.8e-4), so Fizgig took it out of its
+# defaults (4 Dec 2026, 908643ab) and documents use_bias_correction=True as an opt-in warm-up.
+PRODIGYPLUS_DEFAULT_ARGS = "d0=1e-5 use_orthograd=True eps=None"
+# What the args may name: the constructor's keywords (tests check this list against it) minus the ones the trainer
+# owns: lr (the learning rate field, locked to 1.0), fused_back_pass (the trainer steps once per step) and
+# weight_decay (its own field).
+PRODIGYPLUS_KEYS = ("betas", "beta3", "weight_decay_by_lr", "d0", "d_coef", "d_limiter", "prodigy_steps",
+                    "schedulefree_c", "eps", "split_groups", "split_groups_mean", "factored", "factored_fp32",
+                    "use_bias_correction", "use_stableadamw", "use_schedulefree", "use_speed",
+                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "use_focus")
+_PRODIGYPLUS_OWNED = {"lr": "the learning rate field (locked to 1.0)", "weight_decay": "the Weight decay field",
+                      "fused_back_pass": "nothing the trainer sets (it steps once per step)"}
+
+
+def parse_prodigyplus_args(text: str) -> dict:
+    """prodigyplus_args as keyword arguments: "key=value" words separated by spaces, each value a Python literal (True,
+    1e-5, None, 0.9,0.99 for a pair). ValueError says which word is wrong; names it does not take are refused."""
+    import ast
+
+    out: dict = {}
+    for word in str(text or "").split():
+        key, eq, raw = word.partition("=")
+        if not eq or not key:
+            raise ValueError(f"prodigyplus_args: {word!r} is not key=value")
+        if key not in PRODIGYPLUS_KEYS:
+            what = f"is set by {_PRODIGYPLUS_OWNED[key]}" if key in _PRODIGYPLUS_OWNED else "is not an option"
+            raise ValueError(f"prodigyplus_args: {key} {what}; the options are {', '.join(PRODIGYPLUS_KEYS)}")
+        try:
+            value = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            raise ValueError(f"prodigyplus_args: {word!r}: the value is not a number, True, False or None "
+                             "(a pair is 0.9,0.99)") from None
+        out[key] = value
+    return out
 # Layer groups Muon's authors, Moonshot and OneTrainer keep on AdamW (embedders, modulation, text projection, final
 # layer): RulZ AI Trainer's muon / normuon orthogonalize them too and warn when they are trained.
 MUON_EDGE_TARGETS = ("embed", "modulation", "text_in")
@@ -67,7 +109,8 @@ def effective_optimizer(cfg):
     return name, lr, None
 
 
-SELF_SETTING_RATE = AUTOMAGIC + ("hull",)  # the learning_rate field is not the rate their weights get (Hull's step is hull_rho)
+SELF_SETTING_RATE = AUTOMAGIC + ("hull",) + SCHEDULE_FREE  # the learning_rate field is not the rate their weights get
+#                                   (Hull's step is hull_rho; prodigyplus's 1.0 multiplies the rate it finds)
 ROTATION_KINDS = ("oft", "boft")  # lora.ROTATION_KINDS (config stays free of torch): rotate, add nothing
 ALPHA_LR_WARN_FACTOR = 3.0  # the alpha = rank equivalent this many times above or below the recommendation draws a warning
 
@@ -1244,6 +1287,8 @@ class TrainConfig:
     #                           | hull | muon (orthogonalized momentum, step matched to AdamW's: AdamW's rates apply)
     #                           | normuon (muon with each row's step evened out; experimental, untested)
     weight_decay: float = 0.01
+    prodigyplus_args: str = PRODIGYPLUS_DEFAULT_ARGS  # prodigyplus only: its options as key=value words (config.py has
+    #                                                   the recipe and what may be named); ignored with other optimizers
     lr_alpha_scale: bool = False  # LoRA: take learning_rate as the rate at alpha = rank and train at learning_rate x
     #                               rank / alpha (weight decay divided by the same), so a LoRA whose alpha differs
     #                               from its rank behaves like one at alpha = rank (config.alpha_lr_factor). Off:
@@ -1785,6 +1830,20 @@ class TrainConfig:
                 out.append(f"{key}: {value} (a {named} file)")
         return out
 
+    def missing_turbo_lora_files(self) -> list[str]:
+        """The Turbo LoRA files of the user's own (turbo_lora, and turbo_lora_2 on Wan 2.2 A14B, whose Lightning LoRA is a
+        pair) that are not on this PC, as "setting: path" lines. "auto" and "" are never missing. Not a validate() rule:
+        validate() also runs where the paths are the other machine's (a config the job on a vast.ai instance reads), so
+        the WebUI's Start and Check settings call this (webui._start_training, review_issues) the way they check the
+        model files; a Send to vast.ai uploads these files from this PC, so the same check holds for it."""
+        keys = ["turbo_lora"] + (["turbo_lora_2"] if self.arch_name() in WAN22_14B_FAMILIES else [])
+        out = []
+        for key in keys:
+            value = str(getattr(self, key) or "").strip()
+            if value and value != "auto" and not Path(value).is_file():
+                out.append(f"{key}: {value}")
+        return out
+
     def trains_on_arcface(self) -> bool:
         """Something optimizes the probes' own ArcFace: the reward stage, the identity loss on its arcface backend, or
         identity alignment (it pulls the face tokens toward the photos' ArcFace embeddings)."""
@@ -1894,6 +1953,70 @@ class TrainConfig:
             if self.multi_gpu == "data_parallel" or self.race_parallel:
                 raise ValueError("hull_regions parts runs on the primary model copy only: multi_gpu data_parallel and "
                                  "race_parallel would dilute or skip its gains")
+
+    def validate_prodigyplus(self) -> None:
+        """What optimizer prodigyplus (Prodigy + Schedule-Free) cannot run with: it finds its own rate and keeps two sets
+        of weights (the ones training steps on and their average, which saves, samples and probes use), so anything that
+        averages or clips on top, moves the rate or the weights from outside, or splits its parameters is refused here
+        instead of failing or quietly breaking the run later. The WebUI sets the three it can (rate 1.0, average
+        off, clipping off) when the optimizer is picked."""
+        if self.finetune:
+            raise ValueError("optimizer prodigyplus trains a LoRA, LoKr, LoHa, GLoRA, OFT, BOFT, DeLoRA, PSOFT or HRA "
+                             "adapter, not a full fine-tune (it keeps two copies of the weights it steps; use adafactor)")
+        if self.race:
+            raise ValueError("optimizer prodigyplus cannot be raced: a race parks and swaps each configuration's "
+                             "weights, which would leave its Schedule-Free average behind (race the others, then "
+                             "train the winner's settings with prodigyplus)")
+        if abs(self.learning_rate - 1.0) > 1e-12:
+            raise ValueError("optimizer prodigyplus finds its own learning rate: set learning_rate to 1.0 (it is a "
+                             f"multiplier on the rate it finds), got {self.learning_rate:g}")
+        if self.lora_ema > 0:
+            raise ValueError("optimizer prodigyplus averages its own weights (Schedule-Free), so an EMA on top would "
+                             "average an average: set lora_ema to 0")
+        if self.max_grad_norm > 0:
+            raise ValueError("optimizer prodigyplus bounds its own steps (Adam-atan2), and clipping the gradient "
+                             "throws its rate estimate off: set max_grad_norm to 0")
+        if self.multi_gpu == "model_split":
+            raise ValueError("optimizer prodigyplus keeps its rate statistics on one device, so a model split across "
+                             "GPUs (multi_gpu model_split) fails on its first step: use off or data_parallel")
+        if self.per_image_lr or self.likeness_lr_control:
+            raise ValueError("optimizer prodigyplus finds its own rate, so per_image_lr and likeness_lr_control (which "
+                             "move the rate from outside) are refused: turn them off")
+        if self.lora_plus_ratio > 1.0 or self.oft_scaled_lr:
+            raise ValueError("optimizer prodigyplus estimates a rate for each parameter group, which would cancel "
+                             "lora_plus_ratio's and oft_scaled_lr's different rates: set both to 0 / off")
+        if self.weight_noise > 0:
+            raise ValueError("optimizer prodigyplus: weight_noise changes the weights outside the optimizer, and "
+                             "Schedule-Free's average would carry the noise: set weight_noise to 0")
+        if self.reward_steps > 0:
+            raise ValueError("optimizer prodigyplus does not take the reward stage (reward_steps): it starts from the "
+                             "averaged LoRA with an optimizer of its own; set reward_steps to 0")
+        if self.steps_in_backward():
+            raise ValueError("optimizer prodigyplus does not step in the backward pass")
+        kwargs = parse_prodigyplus_args(self.prodigyplus_args)  # (raises on a word it cannot read)
+        if self.weight_decay < 0:
+            raise ValueError("optimizer prodigyplus: weight_decay must be 0 or more")
+        if not kwargs.get("d0", 1e-5) > 0:
+            raise ValueError("prodigyplus_args: d0 must be above 0")
+        if kwargs.get("eps") is not None and not kwargs["eps"] > 0:
+            raise ValueError("prodigyplus_args: eps must be above 0, or None for Adam-atan2")
+        if kwargs.get("use_schedulefree", True) is not True:
+            raise ValueError("prodigyplus_args: use_schedulefree must stay True: saves, samples and probes use the "
+                             "Schedule-Free average (pick prodigy-style training with another optimizer instead)")
+        betas = kwargs.get("betas")
+        if betas is not None and not (isinstance(betas, (tuple, list)) and len(betas) == 2
+                                      and 0.0 < betas[0] < 1.0 and (betas[1] is None or 0.0 <= betas[1] < 1.0)):
+            raise ValueError("prodigyplus_args: betas must be two numbers, the first above 0 and both below 1 "
+                             "(betas=0.9,0.99); the average's weight divides by the first")
+        # the optimizer's own checks (beta3, schedulefree_c, d_limiter ...) now, not after the model has loaded
+        import torch
+        from .optimizers.prodigy_plus import ProdigyPlusScheduleFree
+
+        try:
+            ProdigyPlusScheduleFree([torch.zeros(1, requires_grad=True)], lr=1.0, weight_decay=self.weight_decay,
+                                    **kwargs)
+        except (ValueError, TypeError) as e:
+            raise ValueError(f"prodigyplus_args: {e}") from e
 
     def validate_element_boost(self) -> None:
         """Element boost: raises ValueError with what to change (nothing is checked while it is off)."""
@@ -2117,6 +2240,8 @@ class TrainConfig:
         self.validate_h3_references()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
+        if self.optimizer.lower() in SCHEDULE_FREE:
+            self.validate_prodigyplus()
         self.validate_region_actions()
         if self.body_score not in BODY_SCORES:
             raise ValueError(f"body_score must be one of {BODY_SCORES}, got {self.body_score!r}")

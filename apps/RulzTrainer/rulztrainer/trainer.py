@@ -40,9 +40,10 @@ from . import weightnoise
 from .trainclock import Clock
 from .ema import LoraEMA, ema_placement
 from . import quant as Q
-from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
-    alpha_lr_factor, _saved_alpha_cfg, \
+from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
+    alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason
+from . import schedulefree
 from .config import side_to_mp
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
                       ideogram4_caption_warning, items_for_side, load_batch,
@@ -706,6 +707,17 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
             log.warning("came at learning rate %g: its steps run larger than AdamW's at the same rate (4 to 30 times on Fizgig's LoRA-shaped test), so an AdamW-sized rate can overtrain; Fizgig uses 5e-5", top)
         log.info("came is untested on a real model in RulZ AI Trainer")
         return CAME(params, lr=lr, weight_decay=wd)
+    if name == "prodigyplus":  # Prodigy + Schedule-Free: lr 1.0 is a multiplier on the rate it finds
+        from .optimizers.prodigy_plus import ProdigyPlusScheduleFree
+
+        if lr != 1.0:  # (validate refuses it; a race row or a direct caller is told once)
+            log.warning("prodigyplus finds its own learning rate: learning_rate %g is a multiplier on it (1.0 is the "
+                        "setting)", lr)
+        # the recipe's options, then any the args name (weight decay: the Weight decay field)
+        kw = {**parse_prodigyplus_args(PRODIGYPLUS_DEFAULT_ARGS), **parse_prodigyplus_args(cfg.prodigyplus_args)}
+        log.info("prodigyplus (Prodigy + Schedule-Free): learning rate %g x the rate it finds, weight decay %g, %s; "
+                 "saves, samples and probes use its averaged weights", lr, wd, " ".join(f"{k}={v}" for k, v in kw.items()))
+        return ProdigyPlusScheduleFree(params, lr=lr, weight_decay=wd, **kw)
     if name == "hull":
         from .optimizers.hull import Hull
 
@@ -884,6 +896,9 @@ def current_lr(optimizer, scheduler) -> float:
     """Adapted lr for self-tuning optimizers, scheduler lr otherwise."""
     if hasattr(optimizer, "get_avg_learning_rate"):
         return float(optimizer.get_avg_learning_rate())
+    if optimizer.__class__.__name__ == "ProdigyPlusScheduleFree":  # the rate it found (d) times the multiplier
+        groups = optimizer.param_groups
+        return sum(float(g["lr"]) * float(g.get("d", 1.0)) for g in groups) / max(1, len(groups))
     return float(scheduler.get_last_lr()[0])
 
 
@@ -968,7 +983,7 @@ def lr_factor(cfg: TrainConfig, step: int) -> float:
 
 def build_scheduler(cfg: TrainConfig, optimizer, offset: int = 0):
     """offset: the run's step this optimizer starts at (a fine-tune rebuilds its optimizer every window)."""
-    if effective_optimizer(cfg)[0] in AUTOMAGIC:  # self-tuning lr: no warmup/decay from outside
+    if effective_optimizer(cfg)[0] in AUTOMAGIC + SCHEDULE_FREE:  # self-tuning lr: no warmup/decay from outside
         if cfg.lr_scheduler != "constant" or cfg.lr_min_factor or cfg.warmup_fraction:
             log.info("The learning-rate schedule is ignored with %s (it adapts its own rate)",
                      effective_optimizer(cfg)[0])
@@ -1159,6 +1174,8 @@ class Trainer(RaceParallelMixin):
         self.vae_park_rows: list | None = None
         self.kept: dict[int, list[int]] = {}  # id(model copy) -> blocks keeping their activations
         self.ema = None  # LoraEMA: the weight average saves, samples and probes use (lora_ema)
+        self.sf_optimizer = None  # a Schedule-Free optimizer (prodigyplus): its average is what saves and probes use
+        self._sf_applied = False  # its average is in the LoRA right now (_averaged does not nest)
         self.resumed_ema = None  # its state from a resumed training state
         self.ema_placement_why = ""  # why the average is where it is (the setup log line)
         self.resumed_alignment = None
@@ -2165,6 +2182,8 @@ class Trainer(RaceParallelMixin):
                 " (HRA: Householder reflections on the layer's input; untested on real weights; saved as a plain LoRA "
                 "of the weight change, resumes from the state folder)" if cfg.network_type == "hra" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
+            if schedulefree.is_schedule_free(optimizer):  # saves, samples and probes use its average (_averaged)
+                self.sf_optimizer = optimizer
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
         step = 0
@@ -3327,12 +3346,23 @@ class Trainer(RaceParallelMixin):
     def _averaged(self, replicas: bool = False):
         """The weight average (lora_ema) in the LoRA while saving, sampling or probing; training goes on with the raw
         weights. replicas=True hands it to the data-parallel copies too (they render samples and probes) and the raw
-        weights back afterwards. A no-op without an average, or inside another _averaged."""
-        if self.ema is None or self.ema.applied_now:
+        weights back afterwards. A no-op without an average, or inside another _averaged. The average is the EMA's
+        (lora_ema) or, with prodigyplus, Schedule-Free's (schedulefree.applied: the optimizer's eval() / train()); every
+        save, sample, probe, map, sweep and render goes through here, so each gets whichever the run has."""
+        sf = getattr(self, "sf_optimizer", None)
+        sf_in = sf is not None and not getattr(self, "_sf_applied", False)
+        ema_in = self.ema is not None and not self.ema.applied_now
+        if not sf_in and not ema_in:
             yield
             return
         try:
-            with self.ema.applied():
+            with contextlib.ExitStack() as stack:
+                if sf_in:  # (Schedule-Free's average first; an EMA, refused with it, would go on top)
+                    stack.enter_context(schedulefree.applied(sf))
+                    self._sf_applied = True
+                    stack.callback(setattr, self, "_sf_applied", False)
+                if ema_in:
+                    stack.enter_context(self.ema.applied())
                 if replicas and self.dp is not None:
                     self.dp.sync_weights()
                 yield
