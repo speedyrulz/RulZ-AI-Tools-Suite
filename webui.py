@@ -25527,7 +25527,8 @@ so the LoRA loads onto it too. Captions can be plain `.txt` sentences or structu
 next to the image wins). The 8B transformer is quantized to int8 (W8A8) automatically on 16 GB cards; the Qwen3-VL
 text encoder (8.9 GB) fits one card for caching and is unloaded afterwards.
 
-FIBO LoRAs are saved in the diffusers / PEFT format (ComfyUI has no FIBO support yet):
+FIBO LoRAs are saved in the diffusers / PEFT format. ComfyUI runs FIBO 2.0, but its LoRA loader does not map these
+names, so use the LoRA in diffusers:
 
 ```python
 from diffusers import BriaFibo2Pipeline  # diffusers main (PR #14991)
