@@ -549,7 +549,7 @@ def _hfzip():
 _PATH_SETTINGS = ("dataset_dir", "reg_dir", "model_path", "transformer_file", "text_encoder_file", "vae_file",
                   "tokenizer_path", "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter",
                   "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files",
-                  "noise_files", "face_refs", "body_refs")
+                  "noise_files", "face_refs", "body_refs", "merge_loras")
 
 
 def _path_texts(value) -> list[str]:

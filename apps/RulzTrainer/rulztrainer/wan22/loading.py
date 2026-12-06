@@ -35,6 +35,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import nn
 
+from .. import lora_merge
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
@@ -450,21 +451,26 @@ def get_experts(cfg: TrainConfig, model_dir: Path | None, device: str | None = N
     # is the one that holds an expert, so it decides for a float file; a file that is already int8 / nvfp4 keeps its own
     # format (build_transformer's rule, as the 5B's)
     where = [gpu] if gpu is not None else None
+    # (lora_merge.expert_scope: merge_loras rows for "high" / "low" land on their expert only, "both" on each)
     with sf.quantize_staged_on(gpu):
         if use_file:
-            high = load_transformer_file(cfg.transformer_file, "cpu", quant, quant_devices=where, family=fam,
-                                         auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
-            low = load_transformer_file(cfg.transformer_file_2, "cpu", quant, quant_devices=where, family=fam,
-                                        auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+            with lora_merge.expert_scope("high"):
+                high = load_transformer_file(cfg.transformer_file, "cpu", quant, quant_devices=where, family=fam,
+                                             auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+            with lora_merge.expert_scope("low"):
+                low = load_transformer_file(cfg.transformer_file_2, "cpu", quant, quant_devices=where, family=fam,
+                                            auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
         else:
             model_dir = Path(model_dir)
             if not (model_dir / "transformer_2").is_dir():
                 raise FileNotFoundError(f"{model_dir} has no transformer_2/ (the low-noise expert): it is not a "
                                         "Wan 2.2 A14B diffusers folder")
-            high = load_transformer_dir(model_dir / "transformer", "cpu", quant, quant_devices=where, family=fam,
-                                        auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
-            low = load_transformer_dir(model_dir / "transformer_2", "cpu", quant, quant_devices=where, family=fam,
-                                       auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+            with lora_merge.expert_scope("high"):
+                high = load_transformer_dir(model_dir / "transformer", "cpu", quant, quant_devices=where, family=fam,
+                                            auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
+            with lora_merge.expert_scope("low"):
+                low = load_transformer_dir(model_dir / "transformer_2", "cpu", quant, quant_devices=where, family=fam,
+                                           auto_gb=(AUTO_BF16_FROM_GB_14B, AUTO_INT8_FROM_GB_14B))
     for key in ("in_channels", "out_channels", "num_layers", "num_attention_heads", "ffn_dim"):
         if high.config[key] != low.config[key]:
             raise ValueError(f"the two experts differ in {key} ({high.config[key]} and {low.config[key]}): they are "

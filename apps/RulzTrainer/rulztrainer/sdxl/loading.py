@@ -344,6 +344,17 @@ def _quantize_unet(unet, quant, device):
     return unet
 
 
+def _unet_model(unet, quant, device, prediction_type, zero_terminal_snr) -> SdxlUNet:
+    """The SdxlUNet of a float UNet: merge_loras merged into it first (lora_merge; the facade's unet. names, as a
+    sampling LoRA lands), then its transformer-block Linears quantized."""
+    from .. import lora_merge
+
+    model = SdxlUNet(unet, prediction_type, zero_terminal_snr)
+    lora_merge.merge_now(model)
+    _quantize_unet(model.unet, quant, device)
+    return model
+
+
 def load_unet_dir(model_dir: Path, device, prediction_type: str = "epsilon", zero_terminal_snr: bool = False,
                   dtype=torch.bfloat16, quant: str = "auto") -> SdxlUNet:
     _validate_quant(quant)
@@ -352,14 +363,14 @@ def load_unet_dir(model_dir: Path, device, prediction_type: str = "epsilon", zer
     d = Path(model_dir) / "unet"
     variant = _variant(d, "unet")
     unet = UNet2DConditionModel.from_pretrained(str(d), torch_dtype=dtype, variant=variant)
-    model = SdxlUNet(_quantize_unet(unet, quant, device), prediction_type, zero_terminal_snr)
+    model = _unet_model(unet, quant, device, prediction_type, zero_terminal_snr)
     return model.to(device).eval().requires_grad_(False)
 
 
 def load_unet_file(path, device, prediction_type="epsilon", zero_terminal_snr=False, quant="auto"):
     _validate_quant(quant)
     unet = sf.load_unet_file(path, "cpu")
-    model = SdxlUNet(_quantize_unet(unet, quant, device), prediction_type, zero_terminal_snr)
+    model = _unet_model(unet, quant, device, prediction_type, zero_terminal_snr)
     return model.to(device).eval().requires_grad_(False)
 
 

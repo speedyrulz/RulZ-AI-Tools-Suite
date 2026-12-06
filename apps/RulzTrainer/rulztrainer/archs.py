@@ -80,7 +80,16 @@ class Arch:
 
     # ---- loading / encoding (see rulztrainer.moss.loading / rulztrainer.fibo.loading)
     def resolve_for_config(self, cfg: TrainConfig) -> Path | None: ...
-    def get_transformer(self, cfg: TrainConfig, model_dir: Path | None, device: str | None = None): ...
+    def get_transformer(self, cfg: TrainConfig, model_dir: Path | None, device: str | None = None):
+        """The frozen transformer (the family's _get_transformer) with cfg.merge_loras merged into its weights as it
+        loads, before any quantize-on-load (lora_merge.load_merged), stamped with what was merged. Every transformer
+        the trainer, its replicas, the probe worker, a check run and the intruder check load comes from here: a family
+        implements _get_transformer and never overrides this (tests/test_lora_merge.py checks that)."""
+        from . import lora_merge
+
+        return lora_merge.load_merged(self, cfg, lambda: self._get_transformer(cfg, model_dir, device))
+
+    def _get_transformer(self, cfg: TrainConfig, model_dir: Path | None, device: str | None = None): ...
     def get_vae(self, cfg: TrainConfig, model_dir: Path | None): ...
     def get_text_encoder(self, cfg: TrainConfig, model_dir: Path | None): ...
     def load_any_transformer(self, path: str, device, quant: str = "auto", models_dir: str = "models"): ...
@@ -308,7 +317,7 @@ class MossArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -414,7 +423,7 @@ class FiboArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -545,7 +554,7 @@ class Krea2Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -657,7 +666,7 @@ class QwenImage21Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -790,7 +799,7 @@ class Flux3KleinArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -924,7 +933,7 @@ class Flux2KleinArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1107,7 +1116,7 @@ class Ideogram4Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1261,7 +1270,7 @@ class MiniMaxH3Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1511,7 +1520,7 @@ class Pan2Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1805,7 +1814,7 @@ class Wan22A14BArch(Wan22Arch):
         """(high, low), both built on the CPU, quantized per transformer_quant (wan22.loading.get_experts)."""
         return self._loading.get_experts(cfg, model_dir, device, self.name)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         """The WanExpertPair of the two experts (wan22.pair), on the CPU until the trainer activates one."""
         from .wan22.pair import WanExpertPair
 
@@ -2016,7 +2025,7 @@ class LtxArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -2337,7 +2346,7 @@ class SdxlArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device, quant=cfg.transformer_quant)
 
     def get_vae(self, cfg, model_dir):
@@ -2462,7 +2471,7 @@ class ZImageArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -2592,7 +2601,7 @@ class AnimaArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):

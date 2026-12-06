@@ -501,6 +501,9 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
         targets = [arch.encode_images(vae, pixels(t)[None].to(vdev))[0].cpu() for t, _, _ in pairs]
         controls = [arch.encode_images(vae, pixels(c)[None].to(vdev))[0].cpu() for _, c, _ in pairs]
     model = arch.get_transformer(cfg, model_dir, device=device)
+    from . import lora_merge
+
+    lora_merge.require_merged(model, cfg, "the check run's model")
     blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(model.layers))
     lora_targets = cfg.lora_targets or list(arch.default_targets)  # not `targets`: those are the target latents
     injected = lora_mod.inject_lora(model, cfg.lora_rank, cfg.lora_alpha, lora_targets,
