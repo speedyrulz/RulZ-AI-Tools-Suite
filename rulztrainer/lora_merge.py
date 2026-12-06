@@ -14,7 +14,7 @@ and a layer the file holds already quantized is dequantized, merged and quantize
 Everything the install did not see (norms, convs, SDXL's UNet, fp32 islands loaded after the install) is merged when
 the loader returns (finish), into the float weights, or a quantized layer dequantized and requantized. The model is
 then stamped with the merge's identity (require_merged checks it). A file that reaches no layer of the model stops the
-load; one that reaches only some of it is a warning.
+load (the training model's and a separate sampling model's alike); one that reaches only some of it is a warning.
 
 The merge math is ComfyUI's (comfy/weight_adapter, comfy/lora.calculate_weight): LoRA up @ down x alpha / rank (a conv
 LoRA reshaped to the kernel), LoKr kron(w1, w2) x scale, LoHa (w1a @ w1b) * (w2a @ w2b) x alpha / rank, full weight
@@ -22,7 +22,8 @@ LoRA reshaped to the kernel), LoKr kron(w1, w2) x scale, LoHa (w1a @ w1b) * (w2a
 when dora_scale's first dimension is the layer's out_features, else the input axis, as ComfyUI tells them apart).
 Refused: GLoRA (depends on the input), Tucker LoKr / LoHa / LoCon (lokr_t2, hada_t1 / t2, lora_mid), OFT / BOFT
 (rotations), OFT + LoRA files, PEFT's DoRA magnitude vector, a 1-D DoRA scale on a square layer whose convention the
-file does not state. Text-encoder entries (lora_te*, text_encoder*, te1 / te2, clip_* ...) are counted and not merged.
+file does not state, a file the family's converter (extra_lora_converter) does not carry whole (_converted).
+Text-encoder entries (lora_te*, text_encoder*, te1 / te2, clip_* ...) are counted and not merged.
 """
 from __future__ import annotations
 
@@ -156,8 +157,8 @@ def classify(keys, meta: dict, shapes: dict | None = None) -> dict:
     """What a LoRA file's keys hold, from the keys alone: {"te": text-encoder keys, "refused": [why], "entries":
     diffusion-model entries (a layer's change, a bias offset), "stems": {stem: kind}}. refused is non-empty for a file
     that cannot be merged (a kind the merge does not apply, a half entry, a key it does not know). shapes: {key: shape}
-    for the DoRA scales and LoRA factors, when the caller read them (a 1-D DoRA scale on a square layer is refused
-    unless the metadata states its axis)."""
+    for the DoRA scales and LoRA factors, when the caller read them (a 1-D DoRA scale on a plain LoRA's square layer
+    is refused unless the metadata states its axis; on a LoKr / LoHa the load decides, from the layer's own shape)."""
     from . import lora as L
 
     keys = list(keys)
@@ -210,11 +211,12 @@ def classify(keys, meta: dict, shapes: dict | None = None) -> dict:
             s = k[: -len(".dora_scale")]
             if s not in stems:
                 refused.append(f"a DoRA scale with no LoRA / LoKr / LoHa entry of its own ({k})")
-            elif shapes is not None and len(shapes.get(k, ())) == 1 and dora_hint(meta) is None:
+            elif stems[s] == "lora" and shapes is not None and len(shapes.get(k, ())) == 1 and dora_hint(meta) is None:
+                # (a LoKr / LoHa stem's layer shape is not in the header: the load decides with the real weight)
                 down, up = shapes.get(f"{s}.lora_down.weight", shapes.get(f"{s}.lora_A.weight")), \
                     shapes.get(f"{s}.lora_up.weight", shapes.get(f"{s}.lora_B.weight"))
                 if down is None or up is None or len(up) < 1 or len(down) < 2 or \
-                        dora_axis(shapes[k], up[0], math.prod(down[1:]), None) is None:
+                        dora_axis(shapes[k], up[0], down[1], None) is None:  # (a conv's input axis: in_channels)
                     refused.append(f"a 1-D DoRA scale whose axis (input or output) the file does not state ({k}); "
                                    "ComfyUI reads [out, 1] as the output axis and [1, in] as the input axis")
     entries = len(stems) + sum(1 for k in rest if k.endswith(_WEIGHT_DIFFS + _BIAS_DIFFS))
@@ -455,6 +457,44 @@ class _File:
         self.hint: str | None = None
 
 
+def _carried(t, after: list) -> bool:
+    """Whether a tensor's data is still in the converted state: an output tensor that starts inside its memory (the
+    same tensor renamed, or a slice of it split per part)."""
+    if not isinstance(t, torch.Tensor) or t.numel() == 0:
+        return True
+    lo = t.data_ptr()
+    hi = lo + t.numel() * t.element_size()
+    return any(isinstance(v, torch.Tensor) and v.numel() and v.device == t.device and lo <= v.data_ptr() < hi
+               for v in after)
+
+
+def _converted(before: dict, after: dict, label: str) -> dict:
+    """The family's converter's result (arch.extra_lora_converter, shared with the sampling-only LoRAs), refused when
+    it lost part of what the file holds: a key that is no LoRA factor or alpha (dora_scale, lokr_*, hada_*, diff,
+    diff_b, w_norm, b_norm) gone without its data being carried to another key (renamed, or split per part), or a
+    DoRA scale left on LoRA factors the converter rewrote, moved or removed (a fused layer's parts: the norm the
+    scale was made against is not the one the merge would normalize)."""
+    free = _LORA_PARTS + (".alpha",)
+    out = list(after.values())
+    for k, v in before.items():
+        if k not in after and not k.endswith(free) and not _carried(v, out):
+            raise ValueError(f"{label}: cannot be merged: the model family's conversion of LoRA files drops {k} (it "
+                             "rewrites that layer's LoRA factors only)")
+    factors = _LORA_PARTS + _LOKR_PARTS + _LOHA_PARTS
+    stem_of = {id(v): k[: -len(".dora_scale")] for k, v in before.items() if k.endswith(".dora_scale")}
+    for k, v in after.items():
+        if not k.endswith(".dora_scale"):
+            continue
+        s, s0 = k[: -len(".dora_scale")], stem_of.get(id(v))
+        now = {p: after[s + p] for p in factors if s + p in after}
+        was = {p: before[s0 + p] for p in factors if s0 is not None and s0 + p in before}
+        if now.keys() != was.keys() or any(now[p] is not was[p] for p in now):
+            raise ValueError(f"{label}: cannot be merged: the model family's conversion of LoRA files rewrites the "
+                             f"LoRA factors {k} belongs to (a fused layer's parts), so its DoRA norm no longer fits "
+                             "them")
+    return after
+
+
 def _read_file(idx: int, row: dict, arch) -> _File:
     """A merge row's file read into its changes (the text-encoder entries counted and dropped)."""
     from safetensors.torch import load_file
@@ -473,7 +513,7 @@ def _read_file(idx: int, row: dict, arch) -> _File:
     f.kohya = any(k.startswith("lora_unet_") for k in state)
     convert = getattr(arch, "extra_lora_converter", None) if arch is not None else None
     if convert is not None:
-        state = convert(state)
+        state = _converted(state, convert(state), label)
     peft = L.read_peft_metadata(str(Path(row["path"]).expanduser()))
     entries = L.parse_comfy_lora(state, default_alpha=peft.get("lora_alpha"), alpha_pattern=peft.get("alpha_pattern"))
     stem_of = {}
@@ -536,13 +576,15 @@ def _delta(entry, shape) -> torch.Tensor | None:
         return None
     if kind == "lokr":
         w1, w2 = first, second
-        if w2.dim() == 4:
-            w1 = w1[:, :, None, None]
+        if w2.dim() > w1.dim():  # a conv's w2 [out2, in2, k...]: w1 gets the kernel's dims as 1s
+            w1 = w1.reshape(*w1.shape, *[1] * (w2.dim() - w1.dim()))
         d = torch.kron(w1, w2)
         if tuple(d.shape) == shape:
             return d * scale
-        if len(shape) >= 3 and d.dim() == 2 and first.shape[1] == 1 and tuple(d.shape) == (shape[0], math.prod(shape[1:])):
-            return d.reshape(shape) * scale  # (a conv LoHa built whole: [out, in x kh x kw])
+        # a conv's w2 kept 2-D ([out2, in2 x kh x kw]: LyCORIS' decomposed w2, a LoHa built whole): ComfyUI reshapes
+        # the product to the weight's shape
+        if len(shape) >= 3 and d.dim() == 2 and tuple(d.shape) == (shape[0], math.prod(shape[1:])):
+            return d.reshape(shape) * scale
         return None
     return None
 
@@ -569,25 +611,27 @@ def _decompose(w: torch.Tensor, delta: torch.Tensor, dora: torch.Tensor, strengt
 
 
 def _apply_weight(w: torch.Tensor, ch: _Change) -> torch.Tensor | None:
-    """The fp32 weight with one change merged at its file's strength, or None when the change does not fit."""
+    """The fp32 weight with one change merged at its file's strength, or None when the change does not fit. At
+    strength 0 every fit check runs and w comes back as it was."""
     s = ch.file.strength
     if ch.what == "diff":
         t = ch.tensor
         if tuple(t.shape) != tuple(w.shape):
             return None
-        return w.add_(t.to(w.device, torch.float32), alpha=s)
+        return w if s == 0 else w.add_(t.to(w.device, torch.float32), alpha=s)
     delta = _delta(ch.entry, w.shape)
     if delta is None:
         return None
     delta = delta.to(w.device)
     if ch.dora is None:
-        return w.add_(delta, alpha=s)
-    in_features = math.prod(w.shape[1:]) if ch.dora.dim() == 1 else w.shape[1]
-    axis = dora_axis(ch.dora.shape, w.shape[0], in_features, ch.file.hint)
+        return w if s == 0 else w.add_(delta, alpha=s)
+    # ComfyUI's input axis has one norm per input channel: w.shape[1] (a conv's in_channels, not in x kh x kw)
+    axis = dora_axis(ch.dora.shape, w.shape[0], w.shape[1], ch.file.hint)
     if axis is None:
         raise ValueError(f"{ch.file.name}: the DoRA scale of {ch.name} is 1-D on a square layer and the file does not "
                          "say which axis it is on; it cannot be merged")
-    return _decompose(w, delta, ch.dora, s, axis)
+    got = _decompose(w, delta, ch.dora, s, axis)
+    return w if got is not None and s == 0 else got
 
 
 # ---------------------------------------------------------------- the context, its plans and the install hook
@@ -626,21 +670,25 @@ class _Plan:
 
     def merge(self, name: str, w, b):
         """(weight, bias) of layer `name` with its changes merged: weight fp32 (on w's device) when a weight change
-        was merged, else w as given (None or a QuantWeight included); bias in its own dtype. w may be a QuantWeight
-        (dequantized here when a weight change needs it)."""
+        was merged at a strength other than 0, else w as given (None or a QuantWeight included, so nothing is
+        quantized again for a change that missed or merges nothing); bias likewise, in its own dtype. w may be a
+        QuantWeight (dequantized here when a weight change needs it). A change at strength 0 that fits still counts
+        as landing (a file at strength 0 is not "fits no layer")."""
         from . import quant as Q
 
         self.pending.discard(name)
         changes = self.targets.get(name, [])
         wf = bf = None
+        changed = False  # a weight change merged at a strength other than 0
         for ch in changes:
             if ch.param == "bias":
                 if b is None or tuple(b.shape) != tuple(ch.tensor.shape):
                     self.missed[ch.file.idx].append(name + " (bias)")
                     continue
-                if bf is None:
-                    bf = b.detach().to(torch.float32, copy=True)
-                bf.add_(ch.tensor.to(bf.device), alpha=ch.file.strength)
+                if ch.file.strength != 0:
+                    if bf is None:
+                        bf = b.detach().to(torch.float32, copy=True)
+                    bf.add_(ch.tensor.to(bf.device), alpha=ch.file.strength)
             else:
                 if w is None or (isinstance(w, torch.Tensor) and w.device.type == "meta"):
                     self.missed[ch.file.idx].append(name)
@@ -653,10 +701,11 @@ class _Plan:
                     self.missed[ch.file.idx].append(name)
                     continue
                 wf = got
+                changed = changed or ch.file.strength != 0
             self.ok[ch.file.idx] += 1
             self.layers[ch.file.idx].add(name)
             self.ctx.touched.add(id(self.model))
-        return (w if wf is None else wf), (b if bf is None else bf.to(b.dtype))
+        return (wf if changed else w), (b if bf is None else bf.to(b.dtype))
 
     def install(self, name: str, w, b, quant: str, dtype, quantize: bool, on_work=None, from_work=None):
         """install_state's hook for one Linear: (w, b) to install, with the changes for `name` merged before any
@@ -713,12 +762,15 @@ class _Plan:
 
 
 def _resolve(res, ch: _Change) -> str | None:
-    """The model's module a change lands on (attach_extra_lora's rules), or None."""
+    """The model's module a change lands on (attach_extra_lora's rules), or None. A LoRA / LoKr / LoHa entry also lands
+    on an nn.Conv1d or nn.Conv3d of that name (or its rename), which the sampling-only LoRAs do not reach (Wan 2.2's
+    patch_embedding, PAN 2's x_embedder); its weight is merged when the loader returns (apply_pending)."""
     kind, target = res.layer(ch.name)
     if kind is not None:
         return target
     if ch.what == "delta":
-        return None
+        name = res.own_name(target)
+        return name if isinstance(res.module(name), (nn.Conv1d, nn.Conv3d)) else None
     target, module = res.norm(ch.name)
     if module is None:
         return None
@@ -855,6 +907,7 @@ def _finish(ctx: _Context, model: nn.Module) -> list[str]:
                          "model is)")
     for n in notes:
         warn_once(n)
+    # (stamped only here, after every file of every root passed the fit check: a refused load is never stamped)
     setattr(model, STAMP, [dict(e) for e in ctx.ident])
     setattr(model, NOTES, list(notes))
     return notes
@@ -899,12 +952,13 @@ def load_merged(arch, cfg, load):
 
 
 def load_sample(arch, cfg, path: str, device, quant: str = "auto", models_dir: str = "models"):
-    """The sampling model (sample_model_path, arch.load_any_transformer) with the same merge as the training model;
-    a file that reaches none of it is a warning (the sampling model may be another checkpoint of the family)."""
+    """The sampling model (sample_model_path, arch.load_any_transformer) with the same merge as the training model,
+    by the same rules: a file that reaches none of it stops the load (ValueError naming the file and the sampling
+    model; no model comes back, so none is stamped), one that reaches only some of it is a warning."""
     load = lambda: arch.load_any_transformer(path, device, quant, models_dir)  # noqa: E731
     if not rows(cfg):
         return load()
-    ctx = _context(arch, cfg, strict=False, what="sampling model")
+    ctx = _context(arch, cfg, strict=True, what="sampling model")
     with _opened(ctx):
         model = load()
         _finish(ctx, model)

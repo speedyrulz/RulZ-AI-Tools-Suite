@@ -2440,8 +2440,8 @@ MERGE_EXPERTS = {"both": "Both experts", "high": "High-noise expert", "low": "Lo
 MERGE_LORAS_HINT = ("The LoRAs are added to the model's own weights as it loads, before it is quantized, in list "
                     "order, each at its strength. On for training, samples and probes. Not in the saved LoRA, whose "
                     "file names them: load them first at the same strength in ComfyUI. Refused: OFT, BOFT, OFT + "
-                    "LoRA, GLoRA and Tucker training, and a LoRA that fits no layer of the model; text-encoder "
-                    "parts are not merged. Untested on real weights.")
+                    "LoRA and GLoRA files, Tucker-decomposed LoKr / LoHa / LoCon files, and a LoRA that fits no "
+                    "layer of the model; text-encoder parts are not merged. Untested on real weights.")
 
 
 def merge_loras_clean(rows, family: str | None = None, keep_empty: bool = False) -> list[dict]:

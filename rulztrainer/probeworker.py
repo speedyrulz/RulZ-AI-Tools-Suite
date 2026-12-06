@@ -439,7 +439,9 @@ class Renderer:
         self.maps = None
         t0 = time.time()
         if probes:
-            if cfg.sample_model_path:  # (merge_loras merged into it too, as into the trainer's sampling model)
+            # (merge_loras is merged into a separate sampling model too, as into the trainer's: a file that fits none
+            # of it stops this process with a ValueError, which the trainer reads as the second GPU's process failing)
+            if cfg.sample_model_path:
                 m = lora_merge.load_sample(tr.arch, cfg, cfg.sample_model_path, device, cfg.sample_model_quant,
                                            cfg.models_dir)
                 lora_merge.require_merged(m, cfg, "the probe worker's sampling model")

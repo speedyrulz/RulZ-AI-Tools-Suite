@@ -5525,7 +5525,8 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if self.sample_model is None:
             log.info("Loading sampling model %s (quant=%s)", cfg.sample_model_path, cfg.sample_model_quant)
-            # (merge_loras merged into it too: a file that fits none of it is a warning, not an error)
+            # (merge_loras merged into it too, by the training model's rules: a file that fits none of it raises a
+            # ValueError, which fails the render that asked for this model; one that fits only some of it warns)
             m = lora_merge.load_sample(self.arch, cfg, cfg.sample_model_path, "cpu", cfg.sample_model_quant,
                                        cfg.models_dir)
             lora_merge.require_merged(m, cfg, "the sampling model", self._merged_ident())
@@ -5577,9 +5578,9 @@ class Trainer(RaceParallelMixin):
         for m, _ in train_models:
             m.to("cpu")
         free_cuda()
-        base = self._get_sample_model()  # on the CPU, with the current LoRA weights
-        copies = []
-        try:
+        base, copies = None, []
+        try:  # (a sampling model that cannot load still puts the training copies back below)
+            base = self._get_sample_model()  # on the CPU, with the current LoRA weights
             for d in devices[1:]:
                 self.status.update(stage=f"copying sampling model to {d} (step {step})")
                 copies.append(clone_to(base, d))
@@ -5590,7 +5591,8 @@ class Trainer(RaceParallelMixin):
         finally:
             slots = None
             copies.clear()
-            base.to("cpu")
+            if base is not None:
+                base.to("cpu")
             self._park_vae()
             free_cuda()
             for m, d in train_models:
