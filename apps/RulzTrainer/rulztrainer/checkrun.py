@@ -489,6 +489,7 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
                                                                  cfg.train_text_embedder),
                                     kind=lora_mod.plain_kind(cfg.network_type), factor=cfg.lokr_factor,
                                     block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+    lora_mod.fit_ranks_to_file(injected, lora_path)  # (an EVA LoRA has a rank per layer)
     if lora_mod.load_lora_weights(injected, lora_path) == 0:
         raise ValueError(f"{lora_path}: none of its layers fit the model")
     model.eval()
