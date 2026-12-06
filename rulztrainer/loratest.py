@@ -405,12 +405,11 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
 
     for sp in soups:
-        cfg0 = by_id[sp["of"][0]]["cfg"]  # (network_type and dora are shared: BASE_KEYS)
-        net = str(_cfg_get(cfg0, "network_type"))
-        if net in ("lokr", "loha") and _cfg_get(cfg0, "dora"):  # a soup is a plain LoRA file: LoKr / LoHa DoRA slots
-            raise SpecError(f"soup {sp['id']}: the contestants' configs train a {'LoKr' if net == 'lokr' else 'LoHa'} "
-                            "with DoRA, whose layers cannot take a soup (a plain LoRA file); soup files of runs "
-                            "without DoRA")
+        # A soup is a plain LoRA file, which DoRA slots cannot take: LoKr / LoHa ones load none of it, LoRA ones refuse
+        # its rank (an exact soup's is the sum of its files'). (dora is shared by every contestant: BASE_KEYS.)
+        if _cfg_get(by_id[sp["of"][0]]["cfg"], "dora"):
+            raise SpecError(f"soup {sp['id']}: the contestants' configs train with DoRA, whose layers cannot take a "
+                            "soup (a plain LoRA file); soup files of runs without DoRA")
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])
             if kind:
