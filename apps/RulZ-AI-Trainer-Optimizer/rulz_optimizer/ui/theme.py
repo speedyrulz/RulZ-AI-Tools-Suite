@@ -395,7 +395,7 @@ def choose_look(look: PageLook) -> None:
     picked = {'light': False, 'saved': False}
     with ui.dialog() as dialog, ui.card().classes('rulz-card gap-4 p-6').style('width: 540px; max-width: 94vw'):
         ui.label('Choose your look').classes('rz-dialog-title')
-        ui.label('You can change it any time with the sun / moon button at the top right, or in Settings.') \
+        ui.label('You can change it any time with the sun / moon button at the top right.') \
             .classes('text-sm rulz-muted')
         cards = {}
         with ui.element('div').classes('rz-look-grid'):
