@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Wrench } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
 import type { AppView } from '@shared/types'
-import { formatVersion } from '../lib/format'
+import { cn, formatVersion } from '../lib/format'
 import { AppActions } from './AppActions'
 import { Badge } from './ui'
 
@@ -76,25 +76,42 @@ function openOnKey(onOpen: () => void) {
   }
 }
 
+/** Shown in place of the version on the search result Enter would act on. */
+function EnterHint({ action }: { action: 'launch' | 'open' }) {
+  return (
+    // Too narrow: the word wraps to a second line that is clipped, and the key cap stays whole.
+    <span className="flex h-[22px] min-w-0 flex-wrap content-start gap-x-1.5 overflow-hidden text-xs leading-4 whitespace-nowrap text-muted">
+      <kbd className="shrink-0 rounded border border-border bg-panel-2 px-1.5 font-sans text-[11px] leading-5 text-faint">Enter</kbd>
+      <span className="leading-[22px]">{action === 'launch' ? 'Launch' : 'Open'}</span>
+    </span>
+  )
+}
+
 interface ItemProps {
   view: AppView
   onOpen: () => void
   onInstall: () => void
   /** Hides the category label where a section heading already names it. */
   showCategory?: boolean
+  /** Set on the search result Enter would act on: draws the focus ring and the key hint. */
+  enterHint?: 'launch' | 'open'
 }
 
 /** The grid view's card: a screenshot, the name and tagline, the version and the main button. */
-export function AppCard({ view, onOpen, onInstall, showCategory = true }: ItemProps) {
+export function AppCard({ view, onOpen, onInstall, showCategory = true, enterHint }: ItemProps) {
   const { app } = view
   return (
     <div
       role="button"
       tabIndex={0}
       data-app-id={app.id}
+      data-enter-hint={enterHint}
       onClick={onOpen}
       onKeyDown={openOnKey(onOpen)}
-      className="card-glow group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-panel transition-[box-shadow,transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-transparent"
+      className={cn(
+        'card-glow group scroll-my-2 flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-panel transition-[box-shadow,transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-transparent',
+        enterHint && 'search-ring'
+      )}
     >
       <div className="relative aspect-[16/9] overflow-hidden bg-media">
         <Cover
@@ -127,7 +144,7 @@ export function AppCard({ view, onOpen, onInstall, showCategory = true }: ItemPr
           {app.tagline}
         </p>
         <div className="mt-auto flex items-center justify-between gap-3 pt-3.5">
-          <span className="truncate text-xs text-faint">{versionText(view)}</span>
+          {enterHint ? <EnterHint action={enterHint} /> : <span className="truncate text-xs text-faint">{versionText(view)}</span>}
           <AppActions view={view} onInstall={onInstall} compact />
         </div>
       </div>
@@ -136,16 +153,20 @@ export function AppCard({ view, onOpen, onInstall, showCategory = true }: ItemPr
 }
 
 /** The list view's row: the same facts on one line, so every app fits on one screen. */
-export function AppRow({ view, onOpen, onInstall, showCategory = true }: ItemProps) {
+export function AppRow({ view, onOpen, onInstall, showCategory = true, enterHint }: ItemProps) {
   const { app } = view
   return (
     <div
       role="button"
       tabIndex={0}
       data-app-id={app.id}
+      data-enter-hint={enterHint}
       onClick={onOpen}
       onKeyDown={openOnKey(onOpen)}
-      className="group flex cursor-pointer items-center gap-4 rounded-xl border border-border bg-panel px-3.5 py-2.5 transition-colors hover:border-accent/60 hover:bg-panel-2"
+      className={cn(
+        'group scroll-my-2 flex cursor-pointer items-center gap-4 rounded-xl border border-border bg-panel px-3.5 py-2.5 transition-colors hover:border-accent/60 hover:bg-panel-2',
+        enterHint && 'search-ring'
+      )}
     >
       <img src={view.icon} alt="" draggable={false} className="size-10 shrink-0 rounded-lg border border-border bg-panel-2" />
       <div className="min-w-0 flex-1">
@@ -160,7 +181,13 @@ export function AppRow({ view, onOpen, onInstall, showCategory = true }: ItemPro
         </p>
       </div>
       {showCategory && <Badge className="max-[1100px]:hidden">{app.category}</Badge>}
-      <span className="w-[128px] shrink-0 truncate text-right text-xs text-faint">{versionText(view)}</span>
+      {enterHint ? (
+        <span className="flex w-[128px] shrink-0 justify-end">
+          <EnterHint action={enterHint} />
+        </span>
+      ) : (
+        <span className="w-[128px] shrink-0 truncate text-right text-xs text-faint">{versionText(view)}</span>
+      )}
       <div className="flex w-[210px] shrink-0 justify-end">
         <AppActions view={view} onInstall={onInstall} compact />
       </div>
