@@ -404,22 +404,6 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
             return "glora"
         return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
 
-    def intruder_directions(path: Path) -> int:
-        """How many directions rulztrainer.intruders added to this file (its rulztrainer_intruders metadata), else 0."""
-        from safetensors import safe_open
-
-        try:
-            with safe_open(str(path), framework="pt") as f:
-                meta = json.loads((f.metadata() or {}).get("rulztrainer_intruders") or "{}")
-            return int(meta.get("directions") or 0) if isinstance(meta, dict) else 0
-        except Exception:  # noqa: BLE001 - not readable here: the run reports it when it loads
-            return 0
-
-    for f in files:  # its layers with intruders have rank r + k; kohya files load into slots of the run's rank
-        if file_kind(f["lora_path"]) == "kohya" and intruder_directions(f["lora_path"]) > 0:
-            raise SpecError(f"{f['lora']} is an intruder-reduced kohya file (SDXL, Anima): its rank is above the "
-                            "run's, which the tester loads kohya files at; load it in ComfyUI instead")
-
     for sp in soups:
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])

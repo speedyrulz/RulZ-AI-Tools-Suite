@@ -231,16 +231,15 @@ def _option(tmp_path, with_outs=True, problem=None):
     return opt, next(f for f in files if f["name"] == "job1.safetensors"), d
 
 
-def test_kohya_and_a14b_hand_off_refused(tmp_path):
-    assert webui.it_handoff_refusal("kohya") == webui.IT_KOHYA_REFUSAL
-    assert "ComfyUI" in webui.IT_KOHYA_REFUSAL and "kohya" in webui.IT_KOHYA_REFUSAL
-    for fmt in ("comfy", "peft", "folded", "comfy_ab", None):
-        assert webui.it_handoff_refusal(fmt) is None
+def test_only_a_run_the_tester_refuses_stops_the_hand_off(tmp_path):
+    """Kohya outputs (SDXL, Anima) go to the tester like the rest: it resizes its slots to a file's ranks since EVA
+    (test_intruders proves the load). A Wan 2.2 A14B run, which the tester refuses, is the error."""
     opt, src, d = _option(tmp_path)
     outs = [str(d / "job1_intruders-l0.5.safetensors")]
-    assert webui.it_prefill(opt, src, outs, "kohya")["error"] == webui.IT_KOHYA_REFUSAL
+    pre = webui.it_prefill(opt, src, outs, config_reader=lambda p: {})
+    assert pre["error"] is None and len(pre["picks"]) == 2
     a14b = {**opt, "problem": webui.WAN22_14B_TOOLS_REASON}
-    assert webui.it_prefill(a14b, src, outs, "comfy")["error"] == webui.WAN22_14B_TOOLS_REASON
+    assert webui.it_prefill(a14b, src, outs)["error"] == webui.WAN22_14B_TOOLS_REASON
 
 
 def test_prefill_is_original_plus_outputs_at_strength_one_and_passes_the_testers_validation(tmp_path, monkeypatch):
@@ -248,7 +247,7 @@ def test_prefill_is_original_plus_outputs_at_strength_one_and_passes_the_testers
     outs = [str(d / "job1_intruders-l0.75.safetensors"), str(d / "job1_intruders-l0.5.safetensors")]
     monkeypatch.setattr(webui, "probe_preset_options", lambda kind: {f"{kind}-key": kind})
     monkeypatch.setattr(webui, "lt_preset_prompt", lambda key, trig, subj, mine=None: (f"prompt {key} {trig}", key.split("-")[0]))
-    pre = webui.it_prefill(opt, src, outs, "comfy", config_reader=lambda p: {"trigger_word": "zxq", "probe_subject": "a woman"})
+    pre = webui.it_prefill(opt, src, outs, config_reader=lambda p: {"trigger_word": "zxq", "probe_subject": "a woman"})
     assert pre["error"] is None and pre["strengths"] == "1.0"
     labels = [p["label"] for p in pre["picks"].values()]
     assert labels[0] == "Run one · final · original"
@@ -264,7 +263,7 @@ def test_prefill_is_original_plus_outputs_at_strength_one_and_passes_the_testers
 
 def test_prefill_needs_the_outputs_in_the_run(tmp_path):
     opt, src, d = _option(tmp_path, with_outs=False)
-    pre = webui.it_prefill(opt, src, [str(d / "job1_intruders-l0.5.safetensors")], "comfy")
+    pre = webui.it_prefill(opt, src, [str(d / "job1_intruders-l0.5.safetensors")])
     assert pre["error"] and not pre["picks"]
 
 

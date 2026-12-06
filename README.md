@@ -2881,8 +2881,8 @@ finds those directions in a finished LoRA and turns them down. Ported from PEFT 
 In the WebUI, the **Test LoRAs** tab's **Intruder reduction** section picks a LoRA of a run on this PC and runs the
 tool in the background (CPU by default; a GPU that a training job or a test uses cannot be picked). It shows the
 progress, and **Test in LoRA tester** fills the tester's form with the original and the new files at strength 1.0 and a
-face and a body prompt. That hand-off is not available for kohya files (SDXL, Anima): the tester loads those at the
-run's rank, so load the new files in ComfyUI.
+face and a body prompt. This works for every file layout, kohya files (SDXL, Anima) included: the tester fits its
+slots to each file's ranks, so the layers with directions added load as they are.
 
 From the command line, in the trainer's folder: `python -m rulztrainer.intruders <lora> --lambda 0.75 0.5 [--top-k
 10] [--threshold 0.5] [--no-lowrank] [--device cpu|cuda:N] [--config <run>/config.yaml] [--quant <fmt>] [--status

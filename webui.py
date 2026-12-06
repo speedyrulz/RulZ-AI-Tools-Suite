@@ -14548,8 +14548,6 @@ IT_STATE_WORDS = {"checking": "Checking the file", "loading": "Loading the base 
                   "saving": "Saving the new LoRAs", "done": "Done", "failed": "Failed", "stopped": "Stopped"}
 IT_ACTIVE_STATES = ("checking", "loading", "running", "saving")
 IT_DEFAULT_LAMBDAS = "0.75, 0.5"
-IT_KOHYA_REFUSAL = ("The LoRA tester loads kohya files at the run's rank, and the new files have other ranks on some "
-                    "layers. Load these in ComfyUI.")
 IT_REMOTE_HINT = "Set Run on to This PC to use this."
 IT_EXPLAIN = ("Turns down the new directions a LoRA learned that nothing in the base model resembles (training rooms and "
               "outfits leaking into pictures, full-body probes turning into portraits). One new LoRA per lambda is saved "
@@ -14894,16 +14892,6 @@ def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: 
         return folder, "Started."
 
 
-def it_handoff_refusal(fmt, option: dict | None = None) -> str | None:
-    """Why the outputs cannot go to the tester: kohya files (the tester loads them at the run's rank), a run the tester
-    refuses (Wan 2.2 A14B). None when they can."""
-    if option is not None and option.get("problem"):
-        return str(option["problem"])
-    if fmt == "kohya":
-        return IT_KOHYA_REFUSAL
-    return None
-
-
 def it_option_for(options: list[dict], path) -> tuple[dict, dict] | None:
     """(run option, its file entry) for a LoRA file of a run listed in the tester, else None."""
     try:
@@ -14925,13 +14913,14 @@ def it_out_label(path) -> str:
     return f"lambda {m.group(1)}" if m else Path(str(path)).stem
 
 
-def it_prefill(option: dict, source: dict, outs: list, fmt=None, config_reader=None) -> dict:
+def it_prefill(option: dict, source: dict, outs: list, config_reader=None) -> dict:
     """What the tester's form gets: {"error": text or None, "picks": {key: pick} (the original file, then each output of
     the same run), "strengths": "1.0", "prompts": [{"text", "kind"}] (the first face and body presets)}. The picks are
-    the tester's own (path, config, run_id, label)."""
-    why = it_handoff_refusal(fmt, option)
-    if why:
-        return {"error": why, "picks": {}, "strengths": "1.0", "prompts": []}
+    the tester's own (path, config, run_id, label). Every layout goes: the tester resizes its slots to a file's ranks
+    (kohya files too, since EVA), so the outputs' rank r + k layers load. A run the tester refuses (Wan 2.2 A14B) is the
+    error."""
+    if option.get("problem"):
+        return {"error": str(option["problem"]), "picks": {}, "strengths": "1.0", "prompts": []}
     by_path = {}
     for f_ in option.get("files") or []:
         by_path[Path(f_["path"]).name] = f_
@@ -15078,16 +15067,12 @@ def build_intruder_section(get_options, get_gpus, reload_runs, apply_prefill, is
 
     def hand_off(folder: Path, report: dict) -> None:
         meta = lt_read_json(folder / "run.json") or {}
-        fmt = meta.get("format")
-        why = it_handoff_refusal(fmt)
-        if not why:
-            reload_runs()
-            found = it_option_for(get_options(), meta.get("file"))
-            if found is None:
-                why = "That run or file is not in the tester's list any more."
-            else:
-                pre = it_prefill(found[0], found[1], report.get("outs") or [], fmt)
-                why = apply_prefill(pre)
+        reload_runs()
+        found = it_option_for(get_options(), meta.get("file"))
+        if found is None:
+            why = "That run or file is not in the tester's list any more."
+        else:
+            why = apply_prefill(it_prefill(found[0], found[1], report.get("outs") or []))
         if why:
             ui.notify(why, type="warning", multi_line=True)
         else:
