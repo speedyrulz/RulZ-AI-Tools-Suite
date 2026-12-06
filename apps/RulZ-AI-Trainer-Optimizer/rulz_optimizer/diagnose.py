@@ -37,7 +37,8 @@ DIVERGED_LOSS = 100.0
 ALPHA_LR_WARN_FACTOR = 3.0
 # Optimizers whose learning_rate field is not the rate the weights get. Mirrors config.py in RulZ AI Trainer
 # (AUTOMAGIC + hull). A copy, because the trainer is not importable from this app.
-SELF_SETTING_RATE = ('automagic3', 'automagic4', 'keel', 'keel_fb', 'keel3', 'keel3_fb', 'hull')
+SELF_SETTING_RATE = ('automagic3', 'automagic4', 'keel', 'keel_fb', 'keel3', 'keel3_fb', 'hull',
+                     'prodigyplus')
 
 
 @dataclass

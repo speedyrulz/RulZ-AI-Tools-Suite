@@ -5335,6 +5335,16 @@ fp32 with the weight; before, the first sample failed with "BFloat16 and Float";
 GB to render at 1 MP). A folder that holds only diffusers'
 `transformer_diffusers/` and `vae_diffusers/` loads too.
 
+**Tip: a smoother VAE in ComfyUI.** [ostris/ostris_h3_image_vae](https://huggingface.co/ostris/ostris_h3_image_vae) is a
+fine-tune of the H3 Image VAE's decoder only (the encoder is the stock one), which takes the over-sharp edge off skin,
+hair and small text. Put `ostris_h3_image_vae_fp16.safetensors` in `ComfyUI/models/vae/` and pick it in the *Load VAE*
+node. Because the encoder is unchanged it works with any H3 Image LoRA, the ones trained here included. (From Fizgig's
+H3 Image guide.) In this trainer the same file can be set as `vae_file` (with `model_source: files`): that one VAE
+decodes the samples and probes, and encodes the training pictures that are not cached yet, which stays safe only
+because the encoder is the stock one. The loader refuses a file without both an encoder and a decoder. Not tried here:
+the file has not been run through this trainer, and probes scored on its smoother decode are not comparable with
+earlier runs' scores.
+
 **The w4a8 file** is ComfyUI's 4-bit format (`asym_w4a8_int8`, comfy-kitchen's `AsymW4A8Int8Layout`): each weight a
 4-bit index into a 16-level codebook, times an fp8 scale per 16 columns, which ComfyUI rounds onto an int8 grid before
 it multiplies. The trainer decodes it to that int8 ConvRot weight as it reads the file. Nothing is lost against what
