@@ -106,7 +106,7 @@ pip install -r requirements.txt
 ```
 
 Requires Python 3.10+ (`install.bat` asks for 3.10 to 3.12), a CUDA build of PyTorch 2.9+, diffusers 0.41+ and
-transformers 5.3+ (Qwen3.5 support).
+transformers 5.14.1+ (`requirements.txt`; Qwen3.5 support needs 5.3 or newer).
 
 **No telemetry.** Importing RulZ AI Trainer sets `ORT_DISABLE_TELEMETRY=1` and `HF_HUB_DISABLE_TELEMETRY=1` before
 anything loads onnxruntime or Hugging Face's libraries, so the WebUI and every job it starts inherit them, and it
@@ -1279,14 +1279,21 @@ and a run cannot disagree. There are two kinds:
 - **Refused**: the run would fail or train something other than you asked. The setting is put back to its default
   (once, with a message naming it), a choice list loses the values the model refuses (for SDXL the optimizer list has
   no `keel_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
-  with the reason. Today these are SDXL's (see [SDXL](#sdxl)) and clip frames above 1 on a model that is not a video
-  model (only MiniMax H3 and PAN 2 are), and Anima's: no full fine-tune, no text projection, no quantized text encoder
-  (see [Anima](#anima)), where LoKr, LoHa, GLoRA, OFT, DeLoRA and DoRA are refused too (the LoRA file is kohya's plain
-  layout; PSOFT and HRA save exactly that layout, so they are allowed on SDXL and Anima).
+  with the reason. Today these are SDXL's (see [SDXL](#sdxl)); Anima's: no full fine-tune, no text projection, no
+  quantized text encoder (see [Anima](#anima)), where LoKr, LoHa, GLoRA, OFT, DeLoRA and DoRA are refused too (the
+  LoRA file is kohya's plain layout; PSOFT and HRA save exactly that layout, so they are allowed on SDXL and Anima);
+  LTX-2.3's and LTX-2.5's (the settings that read the attention taps or the region maps, the `keel_fb`, `keel3_fb` and
+  `hull` optimizers, the identity loss, reward steps and the text projection); Wan 2.2 A14B's (the same, plus what
+  needs one model, since its two experts swap through the GPU, such as block swap, compile, a full fine-tune, two
+  GPUs, races, the async helpers, seed soups and probe noise checks); and clip frames above 1 on a model that is
+  not a video model (the video models are PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, Wan 2.2 A14B text-to-video and
+  image-to-video, LTX-2.3 and LTX-2.5).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
-  model that trains on stills, and text-encoder quantization on SDXL.
+  model that trains on stills, text-encoder quantization on SDXL, the token length on Wan 2.2 and LTX (each always
+  encodes its own fixed length), `resolution_shift` on MiniMax-H3-Image, and the weight average (EMA) and render
+  helper on Wan 2.2 A14B.
 
 Configuration-race rows are not greyed out (they are free text); a row that sets a refused value is stopped by the same
 check when the race starts.
@@ -5972,11 +5979,13 @@ its header, so a file named `ponyDiffusionV6XL.safetensors` or `illustrious.safe
 file that sets one stops the run at the start with a message naming the setting (since 3.26.0 both read one table,
 see [Settings a model cannot use](#settings-a-model-cannot-use)): `block_swap`, `multi_gpu: model_split`,
 `activation_offload`, `checkpoint_save_attention`, `checkpoint_keep_blocks` above 0, `attn_localize`, `id_align`, `body_align`, `training_maps`,
-the `keel_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quant` or `sample_model_quant` other than
-auto, none, int8 or int8_convrot (so `nvfp4`), `compile_model: true`,
-`loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora or psoft, `dora`,
-`train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
-GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, muon, normuon, came) work.
+the `keel_fb`, `keel3_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quant` or `sample_model_quant`
+other than auto, none, int8 or int8_convrot (so `nvfp4`),
+`loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora, psoft or hra,
+`dora`, `train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
+GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, keel3, muon, normuon, came) work.
+`compile_model` works too: it compiles the UNet's 70 transformer blocks one by one (the resnets and samplers stay
+uncompiled).
 
 **int8 UNet** (since 3.26.0). `transformer_quant: int8` or `int8_convrot` trains the LoRA on a UNet whose transformer
 blocks hold int8 weights: the plain linear layers of their attention and feed-forward (640 wide and up; under

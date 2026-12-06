@@ -20,7 +20,7 @@ A Windows app that finds your favorite image by single-elimination tournament. I
 ## Get it
 
 The easiest way is the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher: find
-RulZ Image Tournament under **Photos** and click **Install**. Without the launcher, download
+RulZ Image Tournament under **Images** and click **Install**. Without the launcher, download
 `RulZ-Image-Tournament-v<version>-win64.zip` from the newest `image-tournament-v…` release on the suite's
 [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases), unzip it anywhere and run
 `RulZ Image Tournament.exe`. To run it from this source folder instead, read on.

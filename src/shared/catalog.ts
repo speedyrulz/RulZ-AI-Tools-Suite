@@ -374,8 +374,9 @@ export const CATALOG: CatalogApp[] = [
     tagline: 'Frame-accurate clip extraction with lossless cuts and NVENC export',
     description:
       'A small video trimmer: step frame by frame or keyframe by keyframe, mark In and Out, and export losslessly or ' +
-      're-encoded with NVIDIA NVENC. Crop, rotate, fixed-length clips, Quick export and skin-tone colour matching ' +
-      'included, plus a ' +
+      're-encoded with NVIDIA NVENC. A clip list exports several clips of a video in one go, scene cuts find where ' +
+      'the shots change, and a sound waveform under the timeline helps place In and Out. Crop, rotate, ' +
+      'fixed-length clips, Quick export and skin-tone colour matching included, plus a ' +
       'Distortion repair window (lens, perspective, horizon, reshape and miniature effect) applied to the preview, ' +
       'frame PNGs and every export.',
     category: 'Video',

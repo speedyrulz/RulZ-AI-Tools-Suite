@@ -27,7 +27,7 @@ from . import config, vast_ignore
 BASE = "https://console.vast.ai/api/v0/"
 # vast.ai's own base image (it has python3), as rulz-llm-suite uses it. llama.cpp comes from a pinned release.
 IMAGE = "vastai/base-image:@vastai-automatic-tag"
-LLAMA_TAG = "b12407"  # the build rulz-llm-suite's tests use; not yet run with these models (unverified)
+LLAMA_TAG = "b12407"  # the build rulz-llm-suite's tests use; run live with the 16 GB model only (README, vast.ai)
 LLAMA_CUDA = "12.8"   # the release packages are built for CUDA 12.8: offers need cuda_max_good >= 12.8
 REMOTE = "/root/cap"
 ONSTART_LIMIT = 4000  # vast.ai limits onstart to 4048 characters
