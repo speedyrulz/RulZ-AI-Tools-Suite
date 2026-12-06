@@ -257,20 +257,30 @@ def test_a_new_instance_gets_the_code_the_requirements_and_the_service(instance)
     assert "[WARN]" not in r.stdout
 
 
+def missing_commit(folder: Path, commit: str) -> bool:
+    return subprocess.run(["git", "-C", str(folder), "cat-file", "-e", commit], capture_output=True).returncode != 0
+
+
+def fetched_branches(folder: Path) -> list[str]:
+    """The branches of origin this checkout holds (git 2.48 and later also note which one is origin's HEAD)."""
+    refs = git(folder, "for-each-ref", "--format=%(refname)", "refs/remotes").splitlines()
+    return [ref.removeprefix("refs/remotes/origin/") for ref in refs if ref != "refs/remotes/origin/HEAD"]
+
+
 @scripts
 def test_only_the_trainers_branch_is_downloaded(instance):
     """The suite's repository holds every app and a few hundred branches: 168 MB against the trainer's 14 MB."""
     assert_installed(instance, instance.provision())
-    assert git(instance.dir, "for-each-ref", "--format=%(refname)", "refs/remotes") == f"refs/remotes/origin/{BRANCH}"
-    missing = subprocess.run(["git", "-C", str(instance.dir), "cat-file", "-e", instance.other], capture_output=True)
-    assert missing.returncode != 0, "the other branch's commit was downloaded"
+    assert fetched_branches(instance.dir) == [BRANCH]
+    assert missing_commit(instance.dir, instance.other), "the other branch's commit was downloaded"
     assert git(instance.dir, "tag") == ""
     # and a later update of the instance (rulz_agent.py fetches the branch by name) still finds it
     new = instance.commit("update", **{"VERSION": "2\n"})
     git(instance.dir, "fetch", "--quiet", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
     assert git(instance.dir, "rev-parse", f"origin/{BRANCH}") == new
-    git(instance.dir, "fetch", "--quiet", "origin")
-    assert git(instance.dir, "for-each-ref", "--format=%(refname)", "refs/remotes") == f"refs/remotes/origin/{BRANCH}"
+    git(instance.dir, "fetch", "--quiet", "origin")  # a plain fetch too: the remote was added for this branch alone
+    assert fetched_branches(instance.dir) == [BRANCH]
+    assert missing_commit(instance.dir, instance.other)
 
 
 @scripts
