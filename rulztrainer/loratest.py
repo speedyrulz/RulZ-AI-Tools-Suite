@@ -182,7 +182,12 @@ def read_config(path: Path) -> dict:
 
 
 def _cfg_get(cfg: dict, key: str):
-    """A config's value, the TrainConfig default when the file does not have it (imported only then)."""
+    """A config's value, the TrainConfig default when the file does not have it (imported only then). The network
+    type is the kind the run's file is read as: a DeLoRA run's file is a plain LoRA (lora.plain_kind)."""
+    if key == "network_type":
+        from .lora import plain_kind
+
+        return plain_kind(str(cfg["network_type"]) if cfg.get("network_type") is not None else "lora")
     if key in cfg and cfg[key] is not None:
         return cfg[key]
     try:
@@ -754,7 +759,11 @@ def trainer_cfg_dict(cfg: dict) -> dict:
     from .config import TrainConfig
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
-    return {k: v for k, v in cfg.items() if k in known}
+    out = {k: v for k, v in cfg.items() if k in known}
+    if out.get("network_type") == "delora":  # its file is a plain LoRA: the Renderer builds plain layers to read it
+        out["network_type"] = "lora"
+        out["lora_alpha"] = float(out.get("lora_rank") or TrainConfig.lora_rank)
+    return out
 
 
 def make_runner(cfg: dict, devices: list[str], test_dir: Path):

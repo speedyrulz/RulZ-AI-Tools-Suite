@@ -581,10 +581,13 @@ def test_the_lora_tester_renders_a_loha_file_and_a_loha_soup(tmp_path):
 
 
 def test_the_wizard_shows_rank_and_alpha_for_loha_and_glora():
-    """The Wizard's Rank and Alpha settings show for every adapter that uses them (4.52.1: LoHa and GLoRA hid them)."""
+    """The Wizard's Rank and Alpha settings show for every adapter that uses them (before 4.53.1 only plain LoRA did).
+    DeLoRA has a rank but lambda instead of alpha."""
     webui = pytest.importorskip("webui")
     wz = webui.Wizard.__new__(webui.Wizard)
-    for kind, finetune, want in (("lora", False, True), ("loha", False, True), ("glora", False, True),
-                                 ("lokr", False, False), ("oft", False, False), ("loha", True, False)):
+    for kind, finetune, rank, alpha in (("lora", False, True, True), ("loha", False, True, True),
+                                        ("glora", False, True, True), ("delora", False, True, False),
+                                        ("lokr", False, False, False), ("oft", False, False, False),
+                                        ("loha", True, False, False)):
         wz.w = {"finetune": SimpleNamespace(value=finetune), "network_type": SimpleNamespace(value=kind)}
-        assert wz.uses_rank() is want, (kind, finetune)
+        assert (wz.uses_rank(), wz.uses_alpha()) == (rank, alpha), (kind, finetune)
