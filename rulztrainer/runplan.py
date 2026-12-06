@@ -245,6 +245,8 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             total += 2 * int(rank) * (in_f + out_f)
         elif kind == "glora":
             total += int(rank) * 2 * in_f + int(rank) * (in_f + out_f)
+        elif kind == "delora":  # A [r, in], B [out, r] and lambda
+            total += int(rank) * (in_f + out_f) + 1
         elif kind == "hra":
             total += in_f * int(rank)
         else:
@@ -385,11 +387,14 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
     if state.is_file():
         state = state.parent
     if is_state(state):
-        from .lora import CONVERTED_KINDS, NATIVE_STATE_FILE
+        from .lora import CONVERTED_KINDS
 
-        if str(getattr(cfg, "network_type", "lora")) in CONVERTED_KINDS and not (state / NATIVE_STATE_FILE).is_file():
-            raise ValueError(f"{state}: this state has no {NATIVE_STATE_FILE}; HRA cannot continue from its "
-                             "plain-LoRA file")
+        kind = str(getattr(cfg, "network_type", ""))
+        if kind in CONVERTED_KINDS and not (state / "adapter_native.safetensors").is_file():  # (the run's own tensors)
+            raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: a "
+                             f"{ {'delora': 'DeLoRA', 'hra': 'HRA'}.get(kind, kind) } run resumes "
+                             "from the state folder's native file (copy the whole folder), not from lora.safetensors, "
+                             "which holds only the converted change.")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:
