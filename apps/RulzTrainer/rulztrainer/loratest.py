@@ -181,18 +181,14 @@ def read_config(path: Path) -> dict:
     return data
 
 
-FILE_KIND = {"psoft": "lora"}  # lora.CONVERTED_KINDS: a PSOFT run's file is a plain LoRA of its rank (a test checks this)
-
-
 def _cfg_get(cfg: dict, key: str):
-    """A config's value, the TrainConfig default when the file does not have it (imported only then). network_type is
-    the kind of the contestant's FILE (a PSOFT run's is "lora"), so a PSOFT file tests, soups and shares a renderer
-    with plain LoRA files of the same rank and layout."""
-    value = _cfg_value(cfg, key)
-    return FILE_KIND.get(str(value), value) if key == "network_type" else value
+    """A config's value, the TrainConfig default when the file does not have it (imported only then). The network
+    type is the kind the run's file is read as: a DeLoRA or PSOFT run's file is a plain LoRA
+    (lora.plain_kind)."""
+    if key == "network_type":
+        from .lora import plain_kind
 
-
-def _cfg_value(cfg: dict, key: str):
+        return plain_kind(str(cfg["network_type"]) if cfg.get("network_type") is not None else "lora")
     if key in cfg and cfg[key] is not None:
         return cfg[key]
     try:
@@ -387,13 +383,16 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
 
     if len(devices) >= 2:  # renderpool's workers take a state, not a multiplier: strength is baked into LoRA / LoKr
         for f in files:
-            if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr") or _cfg_get(f["cfg"], "dora"):
-                raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA and LoKr files "
-                                f"(OFT and DoRA need one device); {f['id']} is not one")
+            if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr", "loha") or _cfg_get(f["cfg"], "dora"):
+                raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA, LoKr and LoHa "
+                                f"files (GLoRA, OFT and DoRA need one device); {f['id']} is not one")
 
     def file_kind(path: Path) -> str:
-        """"kohya" (lora_unet_ keys), "oft_dora", or "" (comfy / PEFT LoRA or LoKr): from the key names only."""
+        """"kohya" (lora_unet_ keys), "oft_dora", "glora", or "" (comfy / PEFT LoRA, LoKr or LoHa): from the key names
+        only."""
         from safetensors import safe_open
+
+        from . import lycoris_kinds as LY
 
         try:
             with safe_open(str(path), framework="pt") as f:
@@ -402,14 +401,18 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
             return ""
         if any(k.endswith((".oft_blocks", ".dora_scale")) for k in keys):
             return "oft_dora"
+        if "glora" in LY.file_entries(set(keys)).values():
+            return "glora"
         return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
 
     for sp in soups:
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])
             if kind:
-                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {'kohya' if kind == 'kohya' else 'OFT / DoRA'}"
-                                " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr files")
+                what = {"kohya": "kohya", "glora": "GLoRA"}.get(kind, "OFT / DoRA")
+                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {what}"
+                                " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr / "
+                                "LoHa files")
     if len(devices) >= 2:
         for f in files:
             if file_kind(f["lora_path"]) == "kohya":
@@ -620,7 +623,7 @@ def blank_slots(injected: dict) -> None:
 
 def payload_from_file(path: Path, cfg: dict, strength: float) -> bytes:
     """The bytes renderpool's workers take (what Renderer.render loads: torch.save of lora.lora_state) built from a
-    LoRA or LoKr file without a model: the layers soup.read_ingredient reads, with `strength` folded into each layer's
+    LoRA, LoKr or LoHa file without a model: the layers soup.read_ingredient reads, with `strength` folded into each layer's
     scale (a LoRA / LoKr change is linear in its scale, so this is exactly what lora.set_multiplier does to it). Used
     for two or more GPUs, where there is no model in this process to load the file into. OFT / DoRA files are refused
     (soup.read_ingredient raises); a layer the file lacks keeps whatever the worker held, so contestants of one test
@@ -658,7 +661,7 @@ class LocalRunner:
         self.payload = b""
 
     def use(self, path: Path, cfg: dict) -> None:
-        """Plain LoRA / LoKr files and soups (comfy / PEFT layouts) become a state built from the file
+        """Plain LoRA / LoKr / LoHa files and soups (comfy / PEFT layouts) become a state built from the file
         (payload_from_file) that Renderer.render's mirror_lora copies into the slots, resizing a layer whose rank
         differs: correct in any contestant order. Layers the file lacks get zeroed copies of the slots' own entries, so
         nothing of the previous contestant stays. A file that route cannot read or that maps to no slot (kohya SDXL
@@ -679,7 +682,8 @@ class LocalRunner:
             for entry in self.pristine.values():
                 entry["params"] = {k: torch.zeros_like(v) for k, v in entry["params"].items()}
         state = None
-        if str(_cfg_get(cfg, "network_type")) in ("lora", "lokr") and not _cfg_get(cfg, "dora"):
+        # (LoHa: its files and its soups, which are plain LoRA files, both read as LoRA / LoKr entries)
+        if str(_cfg_get(cfg, "network_type")) in ("lora", "lokr", "loha") and not _cfg_get(cfg, "dora"):
             try:
                 state = torch.load(io.BytesIO(payload_from_file(path, cfg, 1.0)), weights_only=True)
             except ValueError:  # OFT / DoRA keys or no layers: not readable without a model
@@ -750,11 +754,12 @@ def trainer_cfg_dict(cfg: dict) -> dict:
     from .config import TrainConfig
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
-    result = {k: v for k, v in cfg.items() if k in known}
-    if result.get("network_type") in FILE_KIND:  # the renderer loads a FILE, which a converted kind saves as a plain
-        result["network_type"] = FILE_KIND[result["network_type"]]  # LoRA: wrappers with no basis to build would fail
-        result["lora_alpha"] = result.get("lora_rank", TrainConfig.lora_rank)  # (the file's alpha is its rank)
-    return result
+    out = {k: v for k, v in cfg.items() if k in known}
+    if out.get("network_type") in ("delora", "psoft"):  # lora.CONVERTED_KINDS: its file is a plain LoRA, the
+        # Renderer builds plain layers to read it (a PSOFT wrapper would need a basis it has no weights for)
+        out["network_type"] = "lora"
+        out["lora_alpha"] = float(out.get("lora_rank") or TrainConfig.lora_rank)
+    return out
 
 
 def make_runner(cfg: dict, devices: list[str], test_dir: Path):
@@ -799,11 +804,14 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
 
 
 def cook_soup(paths: list[Path], out: Path, weights: list[float], cfg: dict, device: str = "cpu") -> dict:
-    """soup.make_soup on the CPU: exact (rank 0) for LoRA files, the config's rank for LoKr (not low-rank)."""
+    """soup.make_soup on the CPU: exact (rank 0) for LoRA files, the config's rank for LoKr (not low-rank), its square
+    for LoHa (a LoHa's change reaches rank r^2)."""
     from . import soup
 
     kind = str(_cfg_get(cfg, "network_type"))
     rank = 0 if kind == "lora" else int(_cfg_get(cfg, "lora_rank") or 32)
+    if kind == "loha":
+        rank = rank * rank
     out.parent.mkdir(parents=True, exist_ok=True)
     return soup.make_soup([str(p) for p in paths], out, rank=rank, weights=weights, device=device)
 

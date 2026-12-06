@@ -246,9 +246,16 @@ def _base_model_id(value) -> str | None:
 
 def _network(header: dict, cfg: dict) -> tuple[str, str]:
     kind = str(cfg.get("network_type") or "lora").lower()
+    try:
+        trained = str(json.loads(header.get("rulztrainer_trained_as") or "{}").get("kind") or "")
+    except (TypeError, ValueError, AttributeError):
+        trained = ""
+    if kind == "delora" or trained == "delora":  # a converted kind: the file is a plain LoRA of the DeLoRA's change
+        return "lora", "LoRA (trained as DeLoRA)"
+    if kind == "psoft" or trained == "psoft":  # a converted kind: the file is a plain LoRA of rank r
+        return "lora", f"LoRA (trained as PSOFT, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
     dora = bool(cfg.get("dora"))
-    rank = cfg.get("lora_rank") or header.get("ss_network_dim") or "?"
-    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "psoft": f"PSOFT (saved as LoRA rank {rank})"}.get(kind, kind)
+    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "loha": "LoHa", "glora": "GLoRA"}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -279,7 +286,7 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     put("ss_network_dim", pick(size_key))
     own = str(header.get("rulztrainer_alpha") or "")  # lora.py writes "folded into lora_B: read at alpha = rank"
     own = "same as rank" if "alpha = rank" in own else own if re.fullmatch(r"[0-9.eE+-]+", own) else ""
-    put("ss_network_alpha", own or (pick("lora_alpha") if kind == "lora" else None))
+    put("ss_network_alpha", own or (pick("lora_alpha") if kind in ("lora", "loha", "glora") else None))
     put("ss_optimizer", pick("optimizer"))
     put("ss_learning_rate", pick("learning_rate"))
     put("ss_lr_scheduler", pick("lr_scheduler"))
@@ -422,7 +429,7 @@ def build_readme(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores,
 
 def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n_images: int) -> str:
     kind, label = _network(header, cfg)
-    ctype = "DoRA" if label == "DoRA" else "LoRA" if kind in ("lora", "psoft") else "LoCon"  # (a PSOFT file is a plain LoRA)
+    ctype = "DoRA" if label == "DoRA" else "LoRA" if kind == "lora" else "LoCon"
     base = CIVITAI_BASES.get(arch.get("name") or "")
     base_line = base or "Other"
     real = f"{arch['label']}" + (f" ({header['ss_base_model']})" if header.get("ss_base_model") else "") \
@@ -441,9 +448,9 @@ def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores
 
 # ---------------------------------------------------------------- the cleaned copy and the images
 
-HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_trained_as", "rulztrainer_dora",
-               "rulztrainer_alpha", "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_config",
-               "lora_adapter_metadata", "license", "license_link", "license_notice", "likeness_best"}
+HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_dora", "rulztrainer_alpha",
+               "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_config", "rulztrainer_trained_as", "lora_adapter_metadata", "license",
+               "license_link", "license_notice", "likeness_best"}
 
 def clean_header(header: dict, job_dir, scanner=None) -> dict:
     """A LoRA's metadata without anything personal: rulztrainer_config loses job_name and every private or path-like

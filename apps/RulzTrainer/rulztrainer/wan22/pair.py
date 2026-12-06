@@ -30,8 +30,9 @@ from torch import nn
 from .routing import GRID, boundary_step, expert_of_sigma, expert_of_timestep  # noqa: F401  (re-exported)
 
 EXPERTS = ("high", "low")
-ADAPTER_PARTS = ("lora_down", "lora_up", "lokr_w1", "lokr_w2", "oft_blocks", "dora_scale", "psoft_rot", "psoft_vb",
-                 "psoft_va")
+ADAPTER_PARTS = ("lora_down", "lora_up", "lokr_w1", "lokr_w2", "oft_blocks", "dora_scale",
+                 "loha_w1_a", "loha_w1_b", "loha_w2_a", "loha_w2_b", "glora_a1", "glora_a2", "glora_b1", "glora_b2",
+                 "delora_A", "delora_B", "delora_lambda", "psoft_rot", "psoft_vb", "psoft_va")
 
 
 def expert_of_step(k: int, boundary: float) -> str:

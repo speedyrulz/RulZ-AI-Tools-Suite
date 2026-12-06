@@ -14,17 +14,19 @@ The noise has a torch.Generator of its own, seeded from (run seed, step): turnin
 (data order, timesteps, dropout, the global torch RNG), and a resumed run draws what the uninterrupted one would have.
 It is drawn in fp32 on each tensor's own device; a bf16 / fp16 tensor is updated through an fp32 copy and rounded once.
 
-Applies to the LoRA and LoKr tensors. DoRA's magnitude vector and OFT's rotation generators are left alone (see
+Applies to the LoRA and LoKr tensors and DeLoRA's A and B (the noise lands on its directions; B's own norm and A's
+cancel out of the change, so only the direction moves). DoRA's magnitude vector, DeLoRA's lambda and OFT's rotation generators are left alone (see
 config.weight_noise_reason): a fine-tune has no adapter at all."""
 from __future__ import annotations
 
 import torch
 
 MODES = ("relative", "absolute")
-NOISE_KINDS = ("lora", "lokr", "psoft")  # the adapter kinds whose tensors are plain weights (PSOFT: its rotation)
-# magnitude vectors, not weight updates: DoRA's (about the base weight's column norms) and PSOFT's (start at 1: relative
-# noise on them would move every layer's rotated subspace from step 1)
-SKIPPED_PARTS = ("dora_scale", "psoft_vb", "psoft_va")
+NOISE_KINDS = ("lora", "lokr", "loha", "glora", "delora", "psoft")  # the adapter kinds whose tensors are plain
+#                                                                    weights (DeLoRA: A and B; PSOFT: its rotation)
+# a magnitude, not a weight update: DoRA's vector, DeLoRA's one number per layer (relative noise on it is sigma x
+# lambda), PSOFT's vectors (start at 1: relative noise on them would move every rotated subspace from step 1)
+SKIPPED_PARTS = ("dora_scale", "delora_lambda", "psoft_vb", "psoft_va")
 
 
 def noise_seed(seed: int, step: int) -> int:
