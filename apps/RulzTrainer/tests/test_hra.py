@@ -357,6 +357,16 @@ def test_check_state_paths_requires_the_native_file(tmp_path):
     check_state_paths(SimpleNamespace(job_dir=lambda: job, resume_state=str(state), network_type="lora"))
 
 
+def test_the_expert_pair_keeps_the_hra_vectors_on_the_adapter_device():
+    """A Wan 2.2 A14B pair moves the idle expert's frozen weights to the CPU: the Householder vectors are adapter
+    tensors (the optimizer holds their state on the training device), so they stay. Every kind's parts are listed."""
+    from rulztrainer.wan22 import pair
+
+    assert {p for parts in L.PARTS.values() for p in parts} <= set(pair.ADAPTER_PARTS)
+    m = _layer()
+    assert id(m.hra_u) in pair.adapter_tensors(nn.ModuleList([m]))
+
+
 # ------------------------------------------------------------------ race, mirror, optimizer groups
 
 def test_a_race_configuration_of_kind_hra(tmp_path):
