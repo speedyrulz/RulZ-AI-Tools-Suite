@@ -2000,10 +2000,23 @@ class TrainConfig:
             raise ValueError("prodigyplus_args: d0 must be above 0")
         if kwargs.get("eps") is not None and not kwargs["eps"] > 0:
             raise ValueError("prodigyplus_args: eps must be above 0, or None for Adam-atan2")
+        if kwargs.get("use_schedulefree", True) is not True:
+            raise ValueError("prodigyplus_args: use_schedulefree must stay True: saves, samples and probes use the "
+                             "Schedule-Free average (pick prodigy-style training with another optimizer instead)")
         betas = kwargs.get("betas")
         if betas is not None and not (isinstance(betas, (tuple, list)) and len(betas) == 2
-                                      and 0.0 <= betas[0] < 1.0 and (betas[1] is None or 0.0 <= betas[1] < 1.0)):
-            raise ValueError("prodigyplus_args: betas must be two numbers below 1 (betas=0.9,0.99)")
+                                      and 0.0 < betas[0] < 1.0 and (betas[1] is None or 0.0 <= betas[1] < 1.0)):
+            raise ValueError("prodigyplus_args: betas must be two numbers, the first above 0 and both below 1 "
+                             "(betas=0.9,0.99); the average's weight divides by the first")
+        # the optimizer's own checks (beta3, schedulefree_c, d_limiter ...) now, not after the model has loaded
+        import torch
+        from .optimizers.prodigy_plus import ProdigyPlusScheduleFree
+
+        try:
+            ProdigyPlusScheduleFree([torch.zeros(1, requires_grad=True)], lr=1.0, weight_decay=self.weight_decay,
+                                    **kwargs)
+        except (ValueError, TypeError) as e:
+            raise ValueError(f"prodigyplus_args: {e}") from e
 
     def validate_element_boost(self) -> None:
         """Element boost: raises ValueError with what to change (nothing is checked while it is off)."""

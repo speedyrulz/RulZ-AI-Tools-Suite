@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
              "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
-             "turbo_lora", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
+             "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
              "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs"}
 NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora"}
 _MODELS = PATH_KEYS - {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "face_refs", "body_refs"}
@@ -116,7 +116,7 @@ def _standard(config, key, path):
         from rulztrainer.comfy_files import planned_downloads
         fields = TrainConfig.__dataclass_fields__
         values = {k: v for k, v in config.items() if k in fields}
-        values[key] = "auto" if key in {"turbo_lora", "sample_lora", "training_adapter"} else ""
+        values[key] = "auto" if key in {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"} else ""
         cfg = TrainConfig(**values)
         for field_name, repo, filename in planned_downloads(cfg):
             if field_name == key and Path(filename).name.casefold() == path.name.casefold():
@@ -369,7 +369,7 @@ def apply(plan: SendPlan, choices: dict) -> dict:
             if choice["how"] == "standard":
                 if not entry["standard"]:
                     raise ValueError(f"No standard file for {path}")
-                target = "auto" if loc[-1] in ("turbo_lora", "sample_lora", "training_adapter") else ""
+                target = "auto" if loc[-1] in ("turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter") else ""
             else:
                 target = choice.get("remote", "")
                 if not remote_ok(target):
