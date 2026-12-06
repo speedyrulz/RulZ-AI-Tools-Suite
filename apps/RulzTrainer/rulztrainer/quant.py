@@ -24,6 +24,8 @@ dot against the stored weight, scaled and stored in the grad dtype; bit-identica
 RULZ_INT8_GRAD_TRITON=0 turns off just that kernel.
 The nvfp4 fp4 backward requantizes W^T straight from the stored codes in one kernel (nvfp4_weight_t, bit-identical to
 dequantize -> transpose -> quantize); RULZ_NVFP4_WT_TRITON=0 turns off just that kernel.
+The int8 backward kernel compiles without triton's prefetch pass on triton 3.8+ (install_prefetch_skip: the pass spills
+8-bit GEMMs on RTX 30 / 40); RULZ_TRITON_PREFETCH=1 keeps it.
 """
 from __future__ import annotations
 
@@ -108,13 +110,51 @@ def rotate_weight(w: torch.Tensor, group: int) -> torch.Tensor:
     return (w.reshape(out_f, in_f // group, group) @ h.T).reshape(out_f, in_f)
 
 
-def quantize_int8(w: torch.Tensor, convrot: bool, group: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
-    w = w.float()
-    if convrot:
-        w = rotate_weight(w, group)
-    scale = (w.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-12)
-    q = torch.round(w / scale).clamp(-128, 127).to(torch.int8)
+# Quantizing a whole weight at once makes several fp32 copies of it (the float copy, the rotation, |w|, w / scale, the
+# rounding): about 12-16 bytes a weight for int8 and 30 for nvfp4, so a Krea 2 feed-forward weight (16384 x 6144, 100M
+# weights) took 1.2-3 GB beside the model while it loaded. The weight is quantized in row chunks instead (after
+# OneTrainer's quantize_int8_tensorwise_chunked); every scale is per row (nvfp4's per-tensor one is the largest |w|,
+# found in a first pass over the same chunks), so the bytes are the same. The chunks are balanced (no chunk of a few
+# rows at the end): the rotation's matmul can round differently at a handful of rows (seen on the CPU below about 150
+# matmul rows), and a weight that fits in one chunk runs exactly the old code.
+QUANT_CHUNK_ELEMENTS = 16 * 2**20  # int8: about 3 fp32 chunk copies at a time, ~200 MB
+NVFP4_CHUNK_ELEMENTS = 4 * 2**20  # nvfp4's rounding makes ~30 bytes of temporaries a weight: ~130 MB
+
+
+def _row_chunks(rows: int, cols: int, elements: int) -> list[tuple[int, int]]:
+    """[start, stop) row ranges of at most about `elements` weights each, balanced (sizes differ by at most one row);
+    one range when the weight fits; one row per range when a single row is larger."""
+    if rows <= 0:
+        return []
+    n = max(1, min(rows, _ceil_div(rows * cols, max(1, elements))))
+    base, extra = divmod(rows, n)
+    bounds = [0]
+    for k in range(n):
+        bounds.append(bounds[-1] + base + (k < extra))
+    return list(zip(bounds, bounds[1:]))
+
+
+def _quantize_int8_rows(read, rows: int, cols: int, convrot: bool, group: int,
+                        device) -> tuple[torch.Tensor, torch.Tensor]:
+    """quantize_int8 of the [rows, cols] weight that read(start, stop) gives a row range of (any float dtype; it is
+    never written to), a row chunk at a time."""
+    q = torch.empty((rows, cols), dtype=torch.int8, device=device)
+    scale = torch.empty((rows, 1), dtype=torch.float32, device=device)
+    for i, j in _row_chunks(rows, cols, QUANT_CHUNK_ELEMENTS):
+        w = read(i, j).float()  # (the caller's own tensor when it is fp32: only read)
+        if convrot:
+            w = rotate_weight(w, group)
+        s = (w.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-12)
+        t = w / s
+        del w
+        t.round_().clamp_(-128, 127)
+        q[i:j] = t  # (whole numbers in the int8 range: the cast is exact)
+        scale[i:j] = s
     return q, scale
+
+
+def quantize_int8(w: torch.Tensor, convrot: bool, group: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
+    return _quantize_int8_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], convrot, group, w.device)
 
 
 def dequantize_int8(q: torch.Tensor, scale: torch.Tensor, convrot: bool, group: int, dtype) -> torch.Tensor:
@@ -161,28 +201,45 @@ def _f32_to_e2m1_codes(x: torch.Tensor) -> torch.Tensor:
     return code | (sign << 3)
 
 
+def _quantize_nvfp4_rows(read, rows: int, cols: int, device, per_tensor_scale: torch.Tensor | None = None):
+    """quantize_nvfp4 of the [rows, cols] weight that read(start, stop) gives a row range of (never written to), a row
+    chunk at a time: the largest |w| in a first pass over the chunks, then each chunk's blocks."""
+    pr, pc = _roundup(rows, 16), _roundup(cols, 16)
+    chunks = _row_chunks(rows, cols, NVFP4_CHUNK_ELEMENTS)
+    if per_tensor_scale is None:
+        amax = None  # (the padding the weight gets below is zeros: it never raises the largest |w|)
+        for i, j in chunks:
+            a = read(i, j).float().abs().amax()
+            amax = a if amax is None else torch.maximum(amax, a)
+        per_tensor_scale = amax / (F8_E4M3_MAX * F4_E2M1_MAX)
+    # an all-zero weight (a zero-initialised layer) would divide 0 by 0: every block then NaN
+    per_tensor_scale = torch.as_tensor(per_tensor_scale, dtype=torch.float32, device=device).clamp(min=1e-12)
+    packed = torch.empty((pr, pc // 2), dtype=torch.uint8, device=device)
+    scales = torch.empty((pr, pc // 16), dtype=torch.float8_e4m3fn, device=device)
+    for i, j in chunks:
+        w = read(i, j).float()
+        last = j == rows and pr != rows  # the zero rows up to a multiple of 16 go with the last chunk
+        if pc != cols or last:
+            w = nn.functional.pad(w, (0, pc - cols, 0, pr - rows if last else 0))
+        n = w.shape[0]
+        x = w.reshape(n, -1, 16)
+        block_scale = x.abs().amax(dim=-1) / F4_E2M1_MAX
+        scaled = (block_scale / per_tensor_scale).clamp(max=F8_E4M3_MAX)
+        scaled_fp8 = scaled.to(torch.float8_e4m3fn)
+        total = per_tensor_scale * scaled_fp8.float()
+        safe = torch.where(total == 0, torch.ones_like(total), total)
+        data = (x / safe.unsqueeze(-1)).clamp(-F4_E2M1_MAX, F4_E2M1_MAX)
+        data = torch.where((total == 0).unsqueeze(-1), torch.zeros_like(data), data).reshape(n, pc)
+        del w, x
+        codes = _f32_to_e2m1_codes(data).reshape(-1)
+        packed[i:i + n] = (codes[::2] << 4 | codes[1::2]).reshape(n, pc // 2)
+        scales[i:i + n] = scaled_fp8
+    return packed, to_blocked(scales), per_tensor_scale
+
+
 def quantize_nvfp4(w: torch.Tensor, per_tensor_scale: torch.Tensor | None = None):
     """Returns (packed uint8 [rows_p, cols_p/2], block scales fp8 swizzled, per-tensor fp32 scale)."""
-    w = w.float()
-    rows, cols = w.shape
-    pr, pc = _roundup(rows, 16), _roundup(cols, 16)
-    if (pr, pc) != (rows, cols):
-        w = nn.functional.pad(w, (0, pc - cols, 0, pr - rows))
-    if per_tensor_scale is None:
-        per_tensor_scale = w.abs().amax() / (F8_E4M3_MAX * F4_E2M1_MAX)
-    # an all-zero weight (a zero-initialised layer) would divide 0 by 0: every block then NaN
-    per_tensor_scale = torch.as_tensor(per_tensor_scale, dtype=torch.float32, device=w.device).clamp(min=1e-12)
-    x = w.reshape(pr, -1, 16)
-    block_scale = x.abs().amax(dim=-1) / F4_E2M1_MAX
-    scaled = (block_scale / per_tensor_scale).clamp(max=F8_E4M3_MAX)
-    scaled_fp8 = scaled.to(torch.float8_e4m3fn)
-    total = per_tensor_scale * scaled_fp8.float()
-    safe = torch.where(total == 0, torch.ones_like(total), total)
-    data = (x / safe.unsqueeze(-1)).clamp(-F4_E2M1_MAX, F4_E2M1_MAX)
-    data = torch.where((total == 0).unsqueeze(-1), torch.zeros_like(data), data).reshape(pr, pc)
-    codes = _f32_to_e2m1_codes(data).reshape(-1)
-    packed = (codes[::2] << 4 | codes[1::2]).reshape(pr, pc // 2)
-    return packed, to_blocked(scaled_fp8), per_tensor_scale
+    return _quantize_nvfp4_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], w.device, per_tensor_scale)
 
 
 def dequantize_nvfp4(packed: torch.Tensor, block_scales: torch.Tensor, per_tensor_scale: torch.Tensor,
@@ -228,11 +285,30 @@ class QuantWeight:
             return dequantize_int8(self.qdata, self.scale, self.fmt == "int8_convrot", self.group, dtype)
         return dequantize_nvfp4(self.qdata, self.scale, self.scale2, self.orig_shape, dtype)
 
+    def dequantize_rows(self, start: int, stop: int, dtype=torch.float32) -> torch.Tensor:
+        """Rows start..stop of dequantize(dtype), the same values, without dequantizing the other rows."""
+        if self.fmt in ("int8", "int8_convrot"):
+            return dequantize_int8(self.qdata[start:stop], self.scale[start:stop], self.fmt == "int8_convrot",
+                                   self.group, dtype)
+        # the eager lookup's maths (fp8 block scale x per-tensor scale, then x the e2m1 value: what the kernel computes)
+        # on just these rows; the swizzled block scales are unswizzled whole (1/16 byte a weight)
+        pr, half = self.qdata.shape
+        pc = half * 2
+        packed = self.qdata[start:stop]
+        n = packed.shape[0]
+        lut = _E2M1_LUT.to(packed.device, torch.float32)
+        codes = torch.stack([packed >> 4, packed & 0x0F], dim=-1).reshape(n, pc)
+        vals = lut[codes.int()].reshape(n, pc // 16, 16)
+        del codes
+        scales = from_blocked(self.scale, pr, pc // 16)[start:stop].float() * self.scale2.float()
+        return (vals * scales.unsqueeze(-1)).reshape(n, pc)[:, : self.orig_shape[1]].to(dtype)
+
     def split_rows(self, n: int) -> list["QuantWeight"]:
         """Split along out_features into n equal parts (used to unfuse qkv)."""
-        if self.fmt == "nvfp4":
-            parts = self.dequantize(torch.float32).chunk(n, 0)
-            return [quantize_weight(p, "nvfp4") for p in parts]
+        if self.fmt == "nvfp4":  # (torch.chunk's parts: ceil(rows / n) rows each, the last one fewer)
+            rows = self.orig_shape[0]
+            size = _ceil_div(rows, n)
+            return [requantize(self, "nvfp4", rows=(a, min(rows, a + size))) for a in range(0, rows, size)]
         return [QuantWeight(self.fmt, q, s, None, (q.shape[0], self.orig_shape[1]), self.group)
                 for q, s in zip(self.qdata.chunk(n, 0), self.scale.chunk(n, 0))]
 
@@ -240,16 +316,33 @@ class QuantWeight:
         return self.qdata.numel() * self.qdata.element_size() + self.scale.numel() * self.scale.element_size()
 
 
+def quantize_rows(read, rows: int, cols: int, fmt: str, group: int = 256, device=None) -> QuantWeight:
+    """quantize_weight of the [rows, cols] weight that read(start, stop) returns a row range of, a row chunk at a time
+    (see QUANT_CHUNK_ELEMENTS), so the whole weight never has to exist in fp32. read's result is only read."""
+    if fmt == "int8" or fmt == "int8_convrot":
+        convrot = fmt == "int8_convrot" and cols % group == 0
+        q, s = _quantize_int8_rows(read, rows, cols, convrot, group, device)
+        return QuantWeight("int8_convrot" if convrot else "int8", q, s, None, (rows, cols), group)
+    if fmt == "nvfp4":
+        packed, bs, s2 = _quantize_nvfp4_rows(read, rows, cols, device)
+        return QuantWeight("nvfp4", packed, bs, s2, (rows, cols))
+    raise ValueError(f"Unknown quant format {fmt}")
+
+
 def quantize_weight(w: torch.Tensor, fmt: str, group: int = 256) -> QuantWeight:
     w = w.detach()
-    if fmt == "int8" or fmt == "int8_convrot":
-        convrot = fmt == "int8_convrot" and w.shape[1] % group == 0
-        q, s = quantize_int8(w, convrot, group)
-        return QuantWeight("int8_convrot" if convrot else "int8", q, s, None, tuple(w.shape), group)
-    if fmt == "nvfp4":
-        packed, bs, s2 = quantize_nvfp4(w)
-        return QuantWeight("nvfp4", packed, bs, s2, tuple(w.shape))
-    raise ValueError(f"Unknown quant format {fmt}")
+    return quantize_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], fmt, group, w.device)
+
+
+def requantize(qw: QuantWeight, fmt: str, group: int = 256, rows: tuple[int, int] | None = None,
+               cols: int | None = None) -> QuantWeight:
+    """quantize_weight(qw.dequantize(torch.float32)[r0:r1, :cols], fmt, group), the same bytes, with each row chunk
+    dequantized only as it is quantized: a format change on load (int8 file -> nvfp4, say) or a cut of a quantized
+    weight never holds the whole weight in fp32. rows: (r0, r1), default all; cols: the first `cols` columns."""
+    r0, r1 = rows if rows is not None else (0, qw.orig_shape[0])
+    c = qw.orig_shape[1] if cols is None else cols
+    return quantize_rows(lambda i, j: qw.dequantize_rows(r0 + i, r0 + j)[:, :c], r1 - r0, c, fmt, group,
+                         qw.qdata.device)
 
 
 def can_quantize(w: torch.Tensor, fmt: str, min_dim: int = 1024) -> bool:
@@ -373,6 +466,15 @@ if os.environ.get("RULZ_W8A8_TRITON", "1") != "0":
 USE_TRITON = HAS_TRITON  # flipped off on the first launch failure (see _disable_triton)
 # The fused int8 backward GEMM has its own switch, so a failure there leaves the proven kernels on.
 USE_TRITON_INT8_GRAD = HAS_TRITON and os.environ.get("RULZ_INT8_GRAD_TRITON", "1") != "0"
+# Whether that GEMM reads a k-major copy of the weight (int8_grad_k_major): auto (RTX 30 / 40 at enough tokens), 1, 0.
+INT8_GRAD_KMAJOR = os.environ.get("RULZ_INT8_GRAD_KMAJOR", "auto").strip().lower() or "auto"
+INT8_GRAD_KMAJOR_MIN_M = 1536  # OneTrainer's threshold (Ada); below it the copy's 2*N*K bytes of traffic cost more
+USE_INT8_GRAD_KMAJOR = True  # flipped off on the first failure of the copy or the k-major launch
+# fused_lora's epilogues (a LoRA added inside the W8A8 rescale and int8 backward kernels) have their own switch too
+USE_TRITON_LORA = HAS_TRITON and os.environ.get("RULZ_FUSED_LORA_TRITON", "1") != "0"
+# triton's interpreter runs the kernels on CPU tensors (the tests' way to check them without a GPU): fused_lora's
+# kernels then take CPU tensors; the older kernels keep their CUDA-only dispatch
+_TRITON_INTERPRET = os.environ.get("TRITON_INTERPRET") == "1"
 
 if HAS_TRITON:
 
@@ -482,6 +584,77 @@ if HAS_TRITON:
                                                       num_warps=4)
         return out
 
+    @triton.jit
+    def _lora_acc(acc, a_ptr, b_ptr, rows, cols, M, N, R, sam, sbr, sbc,
+                  BLOCK_R: tl.constexpr, R_TILES: tl.constexpr):
+        """acc[rows, cols] += a[rows, :R] @ b[:R, cols], input dtype on the tensor cores, fp32 accumulate: a LoRA's
+        low-rank term added to a GEMM tile before its one rounding (fused_lora). a is [M, R] with unit stride along
+        R; b is read through (sbr, sbc), so a row-major [N, R] up weight is read as up^T without a copy."""
+        for r0 in tl.static_range(R_TILES):
+            r = r0 * BLOCK_R + tl.arange(0, BLOCK_R)
+            a = tl.load(a_ptr + rows[:, None] * sam + r[None, :], mask=(rows[:, None] < M) & (r[None, :] < R),
+                        other=0.0)
+            b = tl.load(b_ptr + r[:, None] * sbr + cols[None, :] * sbc, mask=(r[:, None] < R) & (cols[None, :] < N),
+                        other=0.0)
+            acc = tl.dot(a, b, acc)
+        return acc
+
+    @triton.jit
+    def _rescale_lora_kernel(y_ptr, rs_ptr, cs_ptr, b_ptr, hd_ptr, up_ptr, out_ptr, M, N, R, lora_scale,
+                             sym, som, shd, sur, sun, HAS_BIAS: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
+                             BLOCK_R: tl.constexpr, R_TILES: tl.constexpr):
+        """out = y_i32 * rs[m] * cs[n] (+ bias[n]) + lora_scale * (hd @ up^T): the W8A8 rescale with a LoRA's up
+        projection in the same pass, all in fp32 and stored with one rounding (fused_lora)."""
+        rm = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
+        rn = tl.program_id(1) * BN + tl.arange(0, BN)
+        mask = (rm[:, None] < M) & (rn[None, :] < N)
+        y = tl.load(y_ptr + rm[:, None] * sym + rn[None, :], mask=mask, other=0).to(tl.float32)
+        v = y * tl.load(rs_ptr + rm, mask=rm < M, other=0.0)[:, None]  # (y * rs) * cs, as _rescale_kernel
+        v = v * tl.load(cs_ptr + rn, mask=rn < N, other=0.0)[None, :]
+        if HAS_BIAS:
+            v = v + tl.load(b_ptr + rn, mask=rn < N, other=0.0).to(tl.float32)[None, :]
+        lora = _lora_acc(tl.zeros((BM, BN), dtype=tl.float32), hd_ptr, up_ptr, rm, rn, M, N, R, shd, sur, sun,
+                         BLOCK_R, R_TILES)
+        v = v + lora * lora_scale
+        tl.store(out_ptr + rm[:, None] * som + rn[None, :], v.to(out_ptr.dtype.element_ty), mask=mask)
+
+    @torch.compiler.disable
+    def _rescale_lora_triton(y_i32: torch.Tensor, row_scale: torch.Tensor, col_scale: torch.Tensor,
+                             bias: torch.Tensor | None, hd: torch.Tensor, up: torch.Tensor, lora_scale: float,
+                             dtype) -> torch.Tensor:
+        """_rescale(y_i32, row_scale, col_scale) (+ bias) + lora_scale * hd [M, R] @ up [N, R]^T as one kernel."""
+        if y_i32.stride(1) != 1:
+            y_i32 = y_i32.contiguous()
+        m, n = y_i32.shape
+        r = hd.shape[1]
+        if hd.shape[0] != m or tuple(up.shape) != (n, r) or hd.dtype != up.dtype:
+            raise ValueError(f"LoRA must be hd [{m}, R] and up [{n}, R] of one dtype, got {tuple(hd.shape)} "
+                             f"{hd.dtype} and {tuple(up.shape)} {up.dtype}")
+        out = torch.empty((m, n), dtype=dtype, device=y_i32.device)
+        if m == 0 or n == 0:
+            return out
+        rs = row_scale.reshape(-1)
+        if rs.numel() != m or rs.dtype != torch.float32:
+            raise ValueError(f"row_scale must hold {m} fp32 values, got {tuple(row_scale.shape)} {row_scale.dtype}")
+        rs = rs.contiguous()
+        cs = col_scale.reshape(-1)
+        if cs.numel() != n:
+            raise ValueError(f"col_scale must hold {n} values, got {tuple(col_scale.shape)}")
+        cs = cs.contiguous().float()
+        if bias is not None and bias.numel() != n:
+            raise ValueError(f"bias must hold {n} values, got {tuple(bias.shape)}")
+        b = bias.reshape(-1).contiguous() if bias is not None else cs  # (cs: unused placeholder, HAS_BIAS=False)
+        if hd.stride(1) != 1:
+            hd = hd.contiguous()
+        block_r, tiles = _lora_tiles(r)
+        bm, bn = _RESCALE_LORA_TILE
+        with _on_device(y_i32.device):
+            _rescale_lora_kernel[(_ceil_div(m, bm), _ceil_div(n, bn))](
+                y_i32, rs, cs, b, hd, up, out, m, n, r, float(lora_scale), y_i32.stride(0), out.stride(0),
+                hd.stride(0), up.stride(1), up.stride(0), HAS_BIAS=bias is not None, BM=bm, BN=bn,
+                BLOCK_R=block_r, R_TILES=tiles, num_warps=4)
+        return out
+
     def _int8_grad_configs():
         out = []
         for bm, bk, bn, w, s in [(128, 128, 64, 8, 3), (128, 128, 32, 4, 4), (128, 256, 64, 8, 3),
@@ -494,12 +667,21 @@ if HAS_TRITON:
         return out
 
     # Keyed on a power-of-two bucket of M (M_KEY), not on M: training sees many token counts and must not re-tune
-    # for each. The kernel itself is correct for any M whatever config is picked.
-    @triton.autotune(configs=_int8_grad_configs(), key=["M_KEY", "N", "K"])
+    # for each. The kernel itself is correct for any M whatever config is picked. sqk tells the two layouts of q apart
+    # (1: the stored [N, K] weight; N: its k-major [K, N] copy), so each layout gets its own pick; fused_lora's rank
+    # tiling is in the key too (a LoRA epilogue's rank changes which tile shape is fastest).
+    @triton.autotune(configs=_int8_grad_configs(), key=["M_KEY", "N", "K", "sqk", "BLOCK_R", "R_TILES"])
     @triton.jit
-    def _i8_grad_mm_kernel(g_ptr, q_ptr, gs_ptr, o_ptr, M, N, K, M_KEY, sgm, sqn, som,
-                           BM: tl.constexpr, BK: tl.constexpr, BN: tl.constexpr, GROUP_M: tl.constexpr):
-        """o[M, K] = (g8[M, N] @ q[N, K]) (int32 accumulate) * gs[M], stored as o's dtype."""
+    def _i8_grad_mm_kernel(g_ptr, q_ptr, gs_ptr, o_ptr, M, N, K, M_KEY, sgm, sqn, sqk, som,
+                           BM: tl.constexpr, BK: tl.constexpr, BN: tl.constexpr, GROUP_M: tl.constexpr,
+                           NO_PREFETCH: tl.constexpr,
+                           xd_ptr=None, dn_ptr=None, R=None, sxd=None, sdn=None,
+                           BLOCK_R: tl.constexpr = None, R_TILES: tl.constexpr = None):
+        """o[M, K] = (g8[M, N] @ q[N, K]) (int32 accumulate) * gs[M], stored as o's dtype; with xd_ptr (fused_lora)
+        + xd[M, R] @ dn[R, K] before the one rounding (without it, None specializes that epilogue away). q is read
+        through its two strides: the stored weight (sqk 1, n-major for the int8 MMA) or its transposed copy (sqn 1,
+        k-major). NO_PREFETCH is not read here: it is INT8_GRAD_NO_PREFETCH at launch, so a kernel compiled with
+        triton's prefetch pass and one compiled without it get different cache keys (see install_prefetch_skip)."""
         pid = tl.program_id(0)
         num_m = tl.cdiv(M, BM)
         num_k = tl.cdiv(K, BK)
@@ -516,17 +698,24 @@ if HAS_TRITON:
         for n0 in range(0, N, BN):
             n = n0 + rn
             g = tl.load(g_ptr + rm[:, None] * sgm + n[None, :], mask=(rm[:, None] < M) & (n[None, :] < N), other=0)
-            q = tl.load(q_ptr + n[:, None].to(tl.int64) * sqn + rk[None, :],
+            q = tl.load(q_ptr + n[:, None].to(tl.int64) * sqn + rk[None, :].to(tl.int64) * sqk,
                         mask=(n[:, None] < N) & (rk[None, :] < K), other=0)
             acc = tl.dot(g, q, acc, out_dtype=tl.int32)
         gs = tl.load(gs_ptr + rm, mask=rm < M, other=0.0)
         out = acc.to(tl.float32) * gs[:, None]
+        if xd_ptr is not None:
+            out = _lora_acc(out, xd_ptr, dn_ptr, rm, rk, M, K, R, sxd, sdn, 1, BLOCK_R, R_TILES)
         tl.store(o_ptr + rm[:, None] * som + rk[None, :], out.to(o_ptr.dtype.element_ty),
                  mask=(rm[:, None] < M) & (rk[None, :] < K))
 
     @torch.compiler.disable
-    def _int8_grad_mm_triton(g_i8: torch.Tensor, g_scale: torch.Tensor, qdata: torch.Tensor, dtype) -> torch.Tensor:
-        """(g_i8 [M, N] @ qdata [N, K]) in int32, times g_scale [M, 1], as one kernel; returns [M, K] in `dtype`."""
+    def _int8_grad_mm_triton(g_i8: torch.Tensor, g_scale: torch.Tensor, qdata: torch.Tensor, dtype,
+                             k_major: bool | None = None,
+                             lora: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
+        """(g_i8 [M, N] @ qdata [N, K]) in int32, times g_scale [M, 1], as one kernel; returns [M, K] in `dtype`.
+        k_major: read a transposed [K, N] copy of qdata (made per call) instead of qdata itself; None decides by the
+        GPU and M (int8_grad_k_major). Both layouts give the same bytes (the int32 sums are exact).
+        `lora` = (xd [M, R], dn [R, K]) of one float dtype adds xd @ dn in the same kernel (fused_lora)."""
         if g_i8.stride(1) != 1:
             g_i8 = g_i8.contiguous()
         if qdata.stride(1) != 1:
@@ -542,11 +731,73 @@ if HAS_TRITON:
         if gs.numel() != m or gs.dtype != torch.float32:
             raise ValueError(f"g_scale must hold {m} fp32 values, got {tuple(g_scale.shape)} {g_scale.dtype}")
         gs = gs.contiguous()
+        lora_kw = {}
+        if lora is not None:
+            xd, dn = lora
+            r = xd.shape[1]
+            if xd.shape[0] != m or tuple(dn.shape) != (r, k) or xd.dtype != dn.dtype:
+                raise ValueError(f"LoRA must be xd [{m}, R] and dn [R, {k}] of one dtype, got {tuple(xd.shape)} "
+                                 f"{xd.dtype} and {tuple(dn.shape)} {dn.dtype}")
+            xd, dn = (t if t.stride(1) == 1 else t.contiguous() for t in (xd, dn))
+            block_r, tiles = _lora_tiles(r)
+            lora_kw = dict(xd_ptr=xd, dn_ptr=dn, R=r, sxd=xd.stride(0), sdn=dn.stride(0), BLOCK_R=block_r,
+                           R_TILES=tiles)
+        if k_major is None:
+            k_major = int8_grad_k_major(m, g_i8.device)
+        kmajor_error = None
+        if k_major and n > 0:
+            try:
+                q_t = _transpose_i8_triton(qdata)  # [K, N], freed when this call returns
+                return _int8_grad_mm_launch(g_i8, gs, q_t, out, m, n, k, 1, q_t.stride(0), **lora_kw)
+            except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+                raise
+            except Exception as e:  # noqa: BLE001
+                kmajor_error = e
+        out = _int8_grad_mm_launch(g_i8, gs, qdata, out, m, n, k, qdata.stride(0), 1, **lora_kw)
+        if kmajor_error is not None:
+            # blamed on the copy only once the stored order ran: when both fail (a LoRA epilogue, say) the error is
+            # not the copy's, goes to the caller's own fallback and the k-major copy stays on
+            _disable_int8_grad_kmajor(kmajor_error)  # this call and the rest of the run read the weight as stored
+        return out
+
+    def _int8_grad_mm_launch(g_i8, gs, q, out, m, n, k, sqn, sqk, **lora_kw) -> torch.Tensor:
         with _on_device(g_i8.device):
             grid = lambda meta: (triton.cdiv(m, meta["BM"]) * triton.cdiv(k, meta["BK"]),)  # noqa: E731
-            _i8_grad_mm_kernel[grid](g_i8, qdata, gs, out, m, n, k, triton.next_power_of_2(m),
-                                     g_i8.stride(0), qdata.stride(0), out.stride(0))
+            _i8_grad_mm_kernel[grid](g_i8, q, gs, out, m, n, k, triton.next_power_of_2(m),
+                                     g_i8.stride(0), sqn, sqk, out.stride(0), NO_PREFETCH=INT8_GRAD_NO_PREFETCH,
+                                     **lora_kw)
         return out
+
+    # The int8 MMA wants its B operand contiguous along the reduction (k-major). The stored weight is [N, K] with K
+    # contiguous, and the backward reduces over N, so the grad GEMM reads it n-major; GPUs without an 8-bit transposing
+    # ldmatrix (Ampere, Ada) then reorder bytes in the main loop, which OneTrainer measured about 30% slower on an RTX
+    # 4070 Ti SUPER. A tiled copy through shared memory reads and writes whole 32-byte sectors (128-byte source rows,
+    # 64-byte destination rows), where torch's .t().contiguous() reads one byte per row of the source in every warp.
+    _T8_ROWS, _T8_COLS = 64, 128
+
+    @triton.jit
+    def _transpose_i8_kernel(src_ptr, dst_ptr, R, C, s_src, s_dst, BR: tl.constexpr, BC: tl.constexpr):
+        """dst[C, R] = src[R, C]^T for one-byte elements, one BR x BC tile per program."""
+        rr = tl.program_id(0) * BR + tl.arange(0, BR)
+        cc = tl.program_id(1) * BC + tl.arange(0, BC)
+        tile = tl.load(src_ptr + rr[:, None].to(tl.int64) * s_src + cc[None, :],
+                       mask=(rr[:, None] < R) & (cc[None, :] < C))
+        tl.store(dst_ptr + cc[:, None].to(tl.int64) * s_dst + rr[None, :], tl.trans(tile),
+                 mask=(cc[:, None] < C) & (rr[None, :] < R))
+
+    @torch.compiler.disable
+    def _transpose_i8_triton(src: torch.Tensor, rows: int = _T8_ROWS, cols: int = _T8_COLS,
+                             num_warps: int = 4) -> torch.Tensor:
+        """src [R, C] (contiguous along C, any one-byte dtype) -> a new contiguous [C, R] tensor."""
+        if src.stride(1) != 1:
+            src = src.contiguous()
+        r, c = src.shape
+        dst = torch.empty((c, r), dtype=src.dtype, device=src.device)
+        if r and c:
+            with _on_device(src.device):
+                _transpose_i8_kernel[(triton.cdiv(r, rows), triton.cdiv(c, cols))](
+                    src, dst, r, c, src.stride(0), dst.stride(0), BR=rows, BC=cols, num_warps=num_warps)
+        return dst
 
     @triton.jit
     def _rot_quant_act_kernel(x_ptr, h_ptr, q_ptr, s_ptr, M, K, stride_xm, stride_qm,
@@ -864,6 +1115,179 @@ def _disable_int8_grad_triton(exc: Exception) -> None:
                     type(exc).__name__, exc)
 
 
+def _disable_int8_grad_kmajor(exc: Exception) -> None:
+    global USE_INT8_GRAD_KMAJOR
+    if USE_INT8_GRAD_KMAJOR:
+        USE_INT8_GRAD_KMAJOR = False
+        log.warning("int8 backward with a k-major weight copy failed (%s: %s); the fused kernel reads the weight as "
+                    "stored for the rest of the run", type(exc).__name__, exc)
+
+
+_CAPABILITY: dict = {}
+
+
+def _cuda_capability(device) -> tuple[int, int] | None:
+    """(major, minor) of a CUDA device, cached; None for anything else (CPU, ROCm)."""
+    device = torch.device(device)
+    if device.type != "cuda" or torch.version.hip is not None:
+        return None
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _CAPABILITY:
+        _CAPABILITY[index] = tuple(torch.cuda.get_device_capability(index))
+    return _CAPABILITY[index]
+
+
+def int8_grad_k_major(m: int, device) -> bool:
+    """Whether the fused int8 backward GEMM of M token rows reads a k-major copy of the weight (RULZ_INT8_GRAD_KMAJOR).
+    auto: on compute capability 8.x (RTX 30 / 40, A100), whose int8 MMA reorders the stored weight's bytes in the main
+    loop, from INT8_GRAD_KMAJOR_MIN_M rows on; Hopper and Blackwell read the weight as stored (not measured either way:
+    scripts/bench_i8_grad.py compares both). 1 always, 0 never."""
+    if not USE_INT8_GRAD_KMAJOR or INT8_GRAD_KMAJOR in ("0", "off", "false", "no"):
+        return False
+    if INT8_GRAD_KMAJOR in ("1", "on", "true", "yes"):
+        return True
+    if m < INT8_GRAD_KMAJOR_MIN_M:
+        return False
+    cap = _cuda_capability(device)
+    return cap is not None and cap[0] == 8
+
+
+# ---- triton's prefetch pass and the int8 backward kernel (RTX 30 / RTX 40)
+#
+# Since triton 3.8 the prefetch pass, which triton runs on sm_8x only (Ampere and Ada: RTX 30, RTX 40, A100), carries
+# the 8-bit operands of a GEMM loop's next iteration one byte per register, so an int8 GEMM can spill registers
+# (OneTrainer found it slow on its own 8-bit matmul and compiles that without the pass; scripts/check_triton_prefetch.py
+# shows the spills for this kernel). install_prefetch_skip leaves the pass out of the int8 backward kernel only: the
+# instruction schedule changes, the results are bit for bit the same. Other kernels, and other GPUs, compile as
+# before. RULZ_TRITON_PREFETCH=1 keeps the pass and touches nothing of triton's, for comparing.
+KEEP_TRITON_PREFETCH = os.environ.get("RULZ_TRITON_PREFETCH", "0") == "1"
+PREFETCH_SKIP_MIN_TRITON = (3, 8)  # older triton keeps the pass (see scripts/check_triton_prefetch.py)
+PREFETCH_SKIP_KERNELS = ("_i8_grad_mm_kernel",)
+PREFETCH_SKIP_STATE = "not tried"  # what install_prefetch_skip did: "installed", or why not
+# The int8 backward kernel's NO_PREFETCH constexpr, True while the pass is left out of it. triton keys a compiled kernel
+# on its constexprs, not on how its passes were patched, so this keeps a kernel compiled with the pass (in triton's
+# cache on disk from an earlier version, or from a RULZ_TRITON_PREFETCH=1 run) from being reused without it, and the
+# other way round.
+INT8_GRAD_NO_PREFETCH = False
+_PREFETCH_LOGGED: set = set()
+
+
+def _triton_version(version: str) -> tuple[int, int]:
+    """(major, minor) of a triton version string: "3.9.0" and triton-windows' "3.9.0.post30" -> (3, 9)."""
+    parts = [int("".join(itertools.takewhile(str.isdigit, p)) or 0) for p in str(version).split(".")[:2]]
+    return tuple(parts + [0] * (2 - len(parts)))
+
+
+def _prefetch_patch():
+    """(the patched make_ttgir's set of kernel names, triton's passes module, CUDABackend), the set None while triton
+    is not patched. Raises when this triton has no such internals (triton-windows or a later triton may differ)."""
+    from triton._C.libtriton import passes
+    from triton.backends.nvidia.compiler import CUDABackend
+
+    passes.ttgpuir.add_prefetch  # noqa: B018  (the pass this is about must exist)
+    current = CUDABackend.__dict__["make_ttgir"]
+    return getattr(getattr(current, "__func__", current), "_rulz_skip_prefetch", None), passes, CUDABackend
+
+
+def _patch_prefetch(passes, CUDABackend) -> set:
+    """Wrap triton's make_ttgir (records which kernel it compiles, per thread) and add_prefetch (adds the pass unless
+    that kernel's name is in the returned set). Installed once per process: a reload of this module finds the set."""
+    add_prefetch = passes.ttgpuir.add_prefetch
+    current = CUDABackend.__dict__["make_ttgir"]
+    if not isinstance(current, staticmethod):
+        raise TypeError("CUDABackend.make_ttgir is not a staticmethod in this triton")
+    make_ttgir = current.__func__
+    names: set = set()
+    local = threading.local()
+
+    def add_prefetch_unless_skipped(*args, **kwargs):
+        name = getattr(local, "kernel", None)
+        if name is None or name not in names:
+            return add_prefetch(*args, **kwargs)
+        if name not in _PREFETCH_LOGGED:  # only sm_8x gets here: triton adds the pass for no other GPU
+            _PREFETCH_LOGGED.add(name)
+            log.info("Compiling %s without triton's prefetch pass (RTX 30 / 40 int8 GEMM; RULZ_TRITON_PREFETCH=1 "
+                     "keeps it)", name)
+        return None
+
+    def make_ttgir_skipping_prefetch(mod, *args, **kwargs):
+        try:
+            name = mod.get_entry_func_name()
+        except Exception:  # noqa: BLE001  (no name: the pass stays)
+            name = None
+        before = getattr(local, "kernel", None)
+        local.kernel = name
+        try:
+            return make_ttgir(mod, *args, **kwargs)
+        finally:
+            local.kernel = before
+
+    make_ttgir_skipping_prefetch._rulz_skip_prefetch = names
+    add_prefetch_unless_skipped._rulz_original = add_prefetch
+    passes.ttgpuir.add_prefetch = add_prefetch_unless_skipped
+    try:
+        CUDABackend.make_ttgir = staticmethod(make_ttgir_skipping_prefetch)
+    except Exception:
+        passes.ttgpuir.add_prefetch = add_prefetch
+        raise
+    return names
+
+
+def install_prefetch_skip(names=PREFETCH_SKIP_KERNELS, force: bool = False) -> str:
+    """Leave triton's prefetch pass out of the kernels `names` from their next compile on (sm_8x only; triton runs the
+    pass nowhere else). Without `force`, RULZ_TRITON_PREFETCH=1 and a triton older than 3.8 keep it. Never raises:
+    returns (and keeps in PREFETCH_SKIP_STATE) "installed", or why triton was left as it is."""
+    global PREFETCH_SKIP_STATE, INT8_GRAD_NO_PREFETCH
+    state = "installed"
+    try:
+        if not HAS_TRITON:
+            state = "kept: triton unavailable"
+        else:
+            patched, passes, backend = _prefetch_patch()
+            version = getattr(triton, "__version__", "0")
+            if not force and KEEP_TRITON_PREFETCH:
+                state = "kept: RULZ_TRITON_PREFETCH=1"
+            elif not force and _triton_version(version) < PREFETCH_SKIP_MIN_TRITON:
+                state = f"kept: triton {version} is older than 3.8"
+            if state != "installed":
+                if patched is not None:  # an earlier import of this module patched triton: leave these kernels out
+                    patched.difference_update(names)
+            else:
+                (patched if patched is not None else _patch_prefetch(passes, backend)).update(names)
+    except Exception as e:  # noqa: BLE001  (triton laid out otherwise: compile as before)
+        state = f"kept: triton's prefetch pass could not be patched ({type(e).__name__}: {e})"
+    PREFETCH_SKIP_STATE = state
+    if "_i8_grad_mm_kernel" in names:
+        INT8_GRAD_NO_PREFETCH = state == "installed"
+    log.debug("triton prefetch pass for %s: %s", ", ".join(names), state)
+    return state
+
+
+def remove_prefetch_skip(names=PREFETCH_SKIP_KERNELS) -> None:
+    """Give the kernels `names` triton's prefetch pass back from their next compile on (an A/B in one process)."""
+    global INT8_GRAD_NO_PREFETCH, PREFETCH_SKIP_STATE
+    try:
+        patched = _prefetch_patch()[0] if HAS_TRITON else None
+    except Exception:  # noqa: BLE001
+        patched = None
+    if patched is not None:
+        patched.difference_update(names)
+    if "_i8_grad_mm_kernel" in names:
+        INT8_GRAD_NO_PREFETCH = False
+        PREFETCH_SKIP_STATE = "kept: remove_prefetch_skip"
+
+
+install_prefetch_skip()
+
+
+def _disable_lora_triton(stage: str, exc: Exception) -> None:
+    global USE_TRITON_LORA
+    if USE_TRITON_LORA:
+        USE_TRITON_LORA = False
+        log.warning("triton fused-LoRA %s kernel failed (%s: %s); fused_lora adds the LoRA with torch matmuls",
+                    stage, type(exc).__name__, exc)
+
+
 def quantize_act_int8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-token symmetric int8 of a [M, K] float tensor: returns (int8 [M, K], fp32 scale [M, 1]).
 
@@ -940,26 +1364,52 @@ def _warn_w8a8_fallback(stage: str, exc: Exception) -> None:
                     stage, type(exc).__name__, exc)
 
 
-def w8a8_forward(x2d: torch.Tensor, qw: "QuantWeight", bias: torch.Tensor | None) -> torch.Tensor:
-    """x2d [M, K] (any float dtype) -> [M, N] in x2d.dtype using torch._int_mm on the stored int8 weight."""
+def _w8a8_int32(x2d: torch.Tensor, qw: "QuantWeight") -> tuple[torch.Tensor, torch.Tensor]:
+    """x2d's per-token int8 activations (rotated first for int8_convrot) times the stored int8 weight: the int32
+    product [M, N] and the activations' fp32 scale [M, 1]."""
     if qw.fmt == "int8_convrot":
         a_i8, a_scale = rotate_quantize_act_int8(x2d, qw.group)  # one fused kernel when triton is available
     else:
         a_i8, a_scale = quantize_act_int8(x2d)
-    y = _int_mm_padded(a_i8, qw.qdata.t())  # int32 [M, N]
+    return _int_mm_padded(a_i8, qw.qdata.t()), a_scale
+
+
+def w8a8_forward(x2d: torch.Tensor, qw: "QuantWeight", bias: torch.Tensor | None) -> torch.Tensor:
+    """x2d [M, K] (any float dtype) -> [M, N] in x2d.dtype using torch._int_mm on the stored int8 weight."""
+    y, a_scale = _w8a8_int32(x2d, qw)
     y = _rescale(y, a_scale, qw.scale.t(), x2d.dtype)
     if bias is not None:
         y.add_(bias.to(y.dtype))
     return y
 
 
-def w8a8_backward_x(grad2d: torch.Tensor, qw: "QuantWeight", mode: str) -> torch.Tensor:
-    """grad wrt x for y = x W^T with W the (rotated) int8 weight; grad2d is [M, N]. Returns [M, K] in grad dtype."""
+def w8a8_backward_x(grad2d: torch.Tensor, qw: "QuantWeight", mode: str,
+                    lora: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
+    """grad wrt x for y = x W^T with W the (rotated) int8 weight; grad2d is [M, N]. Returns [M, K] in grad dtype.
+
+    `lora` = (gh [M, R], down [R, K]) in grad2d's dtype (fused_lora) adds a LoRA's input gradient gh @ down: in the
+    int8 kernel's epilogue, else as an addmm onto the GEMM's output (never a separate [M, K] tensor and add)."""
+    gh = dn = None
+    if lora is not None:
+        gh, dn = lora
+        if qw.fmt == "int8_convrot":
+            # added before the inverse rotation at the end, as gh @ (down H): rotate_act is self-inverse (H
+            # symmetric and orthonormal), so rotate(gx_rot + gh @ down H) == rotate(gx_rot) + gh @ down, and
+            # rotating the [R, K] weight is free next to the extra [M, K] pass an add after the rotation would be
+            dn = rotate_act(dn.float(), qw.group).to(grad2d.dtype)
     if mode == "int8":
         g = grad2d * qw.scale.t().to(grad2d.dtype)  # fold the per-output-row weight scale into grad_out
         g_i8, g_scale = quantize_act_int8(g)
         gx = None
-        if USE_TRITON_INT8_GRAD and grad2d.is_cuda:  # one fused kernel: int8 GEMM + per-token rescale
+        if dn is not None and USE_TRITON_INT8_GRAD and USE_TRITON_LORA and _lora_kernel_device(grad2d):
+            try:
+                gx = _int8_grad_mm_triton(g_i8, g_scale, qw.qdata, grad2d.dtype, lora=(gh, dn))
+                dn = None  # added in the epilogue
+            except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+                raise
+            except Exception as e:  # noqa: BLE001
+                _disable_lora_triton("int8 backward", e)
+        if gx is None and USE_TRITON_INT8_GRAD and grad2d.is_cuda:  # one fused kernel: int8 GEMM + per-token rescale
             try:
                 gx = _int8_grad_mm_triton(g_i8, g_scale, qw.qdata, grad2d.dtype)
             except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
@@ -973,22 +1423,69 @@ def w8a8_backward_x(grad2d: torch.Tensor, qw: "QuantWeight", mode: str) -> torch
         w_rot = torch.empty(qw.qdata.shape, dtype=grad2d.dtype, device=grad2d.device)
         torch.mul(qw.qdata, qw.scale, out=w_rot)
         gx = grad2d @ w_rot
+    if dn is not None:
+        gx.addmm_(gh, dn)
     if qw.fmt == "int8_convrot":
         gx = rotate_act(gx, qw.group)  # inverse Hadamard: the forward rotated x, so grad_x = grad_xrot @ H
     return gx
 
 
-def _save_qw(ctx, qw: "QuantWeight") -> None:
+# ---- fused_lora: a plain LoRA folded into a W8A8 layer's own kernels (after OneTrainer's LinearW8A8LoRAFunction)
+
+_LORA_BLOCK_R_CAP = 64  # rank tile cap: bounds the epilogue's staged tiles (and shared memory) whatever the rank
+_RESCALE_LORA_TILE = (64, 64)  # (BM, BN) of the forward's rescale + LoRA kernel
+
+
+def _lora_tiles(r: int) -> tuple[int, int]:
+    """(BLOCK_R, R_TILES) for rank r: a power of two from 16 (tl.dot's smallest K) to the cap, and the tile count."""
+    block = min(max(16, 1 << max(r - 1, 0).bit_length()), _LORA_BLOCK_R_CAP)
+    return block, _ceil_div(r, block)
+
+
+def _lora_kernel_device(t: torch.Tensor) -> bool:
+    return t.is_cuda or (_TRITON_INTERPRET and t.device.type == "cpu")
+
+
+def _rescale_lora(y_i32: torch.Tensor, row_scale: torch.Tensor, col_scale: torch.Tensor, bias: torch.Tensor | None,
+                  hd: torch.Tensor, up: torch.Tensor, scale: float, dtype) -> torch.Tensor:
+    """_rescale(y_i32, row_scale, col_scale) (+ bias) + scale * hd @ up^T: one triton pass with a single rounding
+    where it runs, else _rescale, the bias and one addmm (the LoRA product in fp32 onto the rescaled output)."""
+    if USE_TRITON_LORA and _lora_kernel_device(y_i32):
+        try:
+            return _rescale_lora_triton(y_i32, row_scale, col_scale, bias, hd, up, scale, dtype)
+        except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+            raise
+        except Exception as e:  # noqa: BLE001
+            _disable_lora_triton("forward", e)
+    y = _rescale(y_i32, row_scale, col_scale, dtype)
+    if bias is not None:
+        y.add_(bias.to(dtype))
+    return y.addmm_(hd, up.t(), alpha=scale)
+
+
+def w8a8_lora_forward(x2d: torch.Tensor, qw: "QuantWeight", bias: torch.Tensor | None, hd: torch.Tensor,
+                      up: torch.Tensor, scale: float) -> torch.Tensor:
+    """w8a8_forward(x2d, qw, bias) + scale * hd @ up^T, the LoRA's up projection added in the rescale pass;
+    hd = the LoRA's down projection [M, R] and up [N, R], both in x2d's dtype. Returns [M, N] in x2d's dtype.
+    (The LoRA reads x itself: an int8_convrot layer's rotation is its int8 path's alone.)"""
+    y, a_scale = _w8a8_int32(x2d, qw)
+    return _rescale_lora(y, a_scale, qw.scale.t(), bias, hd, up, scale, x2d.dtype)
+
+
+def _save_qw(ctx, qw: "QuantWeight", *extra: torch.Tensor) -> None:
     """Keep a quantized weight for the backward through save_for_backward, not as a ctx attribute: gradient
     checkpointing then drops it with the rest of a checkpointed block's saved tensors and the recomputation saves it
-    again (block swap relies on it: a ctx attribute would hold every streamed block's GPU copy until the backward)."""
+    again (block swap relies on it: a ctx attribute would hold every streamed block's GPU copy until the backward).
+    `extra` tensors are saved after it the same way (the last len(extra) of ctx.saved_tensors)."""
     ctx.qw_meta = (qw.fmt, tuple(qw.orig_shape), qw.group, qw.scale2 is not None)
-    ctx.save_for_backward(qw.qdata, qw.scale, *([qw.scale2] if qw.scale2 is not None else []))
+    ctx.save_for_backward(qw.qdata, qw.scale, *([qw.scale2] if qw.scale2 is not None else []), *extra)
 
 
-def _load_qw(ctx) -> "QuantWeight":
+def _load_qw(ctx, saved: tuple | None = None) -> "QuantWeight":
+    """The weight _save_qw kept. Pass `saved` (ctx.saved_tensors) when the backward needs the extras too: a
+    checkpointed block's saved tensors can be unpacked only once."""
     fmt, shape, group, has2 = ctx.qw_meta
-    saved = ctx.saved_tensors
+    saved = ctx.saved_tensors if saved is None else saved
     return QuantWeight(fmt, saved[0], saved[1], saved[2] if has2 else None, shape, group)
 
 
@@ -1019,6 +1516,64 @@ class _W8A8LinearFn(torch.autograd.Function):
             _warn_w8a8_fallback("backward", e)
             gx = g2d @ qw.dequantize(grad_out.dtype)
         return gx.reshape(*grad_out.shape[:-1], gx.shape[-1]), None, None, None
+
+
+class _W8A8LoRAFn(torch.autograd.Function):
+    """A W8A8 QuantLinear plus a plain LoRA in one function (fused_lora): y = base(x) + scale * (h down^T) up^T.
+
+    The up projection is added in the forward's rescale pass and the down projection's input gradient in the backward
+    GEMM (int8: its epilogue; bf16: an addmm onto it), so the LoRA's [M, N] output and its [M, K] input gradient are
+    never tensors of their own. h is the LoRA's input where it is not x (dropout, applied by the caller: autograd
+    keeps its mask and a checkpoint's recomputation draws the same one); its gradient then goes back through the
+    dropout's own backward, and only the forward is fused. h None: the LoRA reads x and its input gradient is
+    folded into grad_x. down [R, K] and up [N, R] are the adapter's parameters (used in x's dtype, gradients in
+    their own); bias is the frozen layer's (no gradient)."""
+
+    @staticmethod
+    def forward(ctx, x, h, down, up, bias, qw: QuantWeight, backward_mode: str, scale: float):
+        x2d = x.reshape(-1, x.shape[-1])
+        src = x2d if h is None else h.reshape(-1, h.shape[-1])
+        dt = x.dtype
+        up_c = up.to(dt)
+        hd = nn.functional.linear(src, down.to(dt))  # [M, R]
+        try:
+            y = w8a8_lora_forward(x2d, qw, bias, hd, up_c, scale)
+        except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+            raise
+        except Exception as e:  # noqa: BLE001  (kernel rejected the shape/layout, ...)
+            _warn_w8a8_fallback("forward", e)
+            y = nn.functional.linear(x2d, qw.dequantize(dt), bias).addmm_(hd, up_c.t(), alpha=scale)
+        _save_qw(ctx, qw, src, hd, down, up)
+        ctx.backward_mode, ctx.scale, ctx.has_h = backward_mode, scale, h is not None
+        return y.reshape(*x.shape[:-1], y.shape[-1])
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        saved = ctx.saved_tensors  # (once: see _load_qw)
+        qw = _load_qw(ctx, saved)
+        src, hd, down, up = saved[-4:]
+        need_x, need_h, need_down, need_up = ctx.needs_input_grad[:4]
+        g2d = grad_out.reshape(-1, grad_out.shape[-1])
+        dt, s = g2d.dtype, ctx.scale
+        gh = (g2d @ up.to(dt)).mul_(s) if (need_x or need_h or need_down) else None  # grad wrt h down^T, [M, R]
+        grad_up = (g2d.t() @ hd).to(up.dtype).mul_(s) if need_up else None
+        grad_down = (gh.t() @ src).to(down.dtype) if need_down else None
+        gx = gx_h = None
+        if need_x:
+            lora = (gh, down.to(dt)) if not ctx.has_h else None
+            try:
+                gx = w8a8_backward_x(g2d, qw, ctx.backward_mode, lora=lora)
+            except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+                raise
+            except Exception as e:  # noqa: BLE001
+                _warn_w8a8_fallback("backward", e)
+                gx = g2d @ qw.dequantize(dt)
+                if lora is not None:
+                    gx.addmm_(*lora)
+            gx = gx.reshape(*grad_out.shape[:-1], gx.shape[-1])
+        if ctx.has_h and need_h:
+            gx_h = (gh @ down.to(dt)).reshape(*grad_out.shape[:-1], down.shape[1])
+        return gx, gx_h, grad_down, grad_up, None, None, None, None
 
 
 # ---------------------------------------------------------------- native NVFP4 (FP4 tensor cores, Blackwell)
@@ -1414,6 +1969,12 @@ class QuantLinear(nn.Module):
 
     def uses_native_fp4(self, x: torch.Tensor) -> bool:
         return self.nvfp4_matmul and nvfp4_native_supported(x, self.qw)
+
+    def forward_lora(self, x, h, down, up, scale: float):
+        """forward(x) + scale * (h down^T) up^T with the LoRA folded into this layer's W8A8 kernels (fused_lora,
+        _W8A8LoRAFn). h: the LoRA's input where it is not x itself (dropout), else None. The caller checks
+        uses_w8a8(x)."""
+        return _W8A8LoRAFn.apply(x, h, down, up, self.bias, self.qw, self.int8_backward, float(scale))
 
     def forward(self, x):
         qw = self.qw

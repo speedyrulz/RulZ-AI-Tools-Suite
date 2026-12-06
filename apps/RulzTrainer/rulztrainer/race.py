@@ -96,7 +96,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
     "Seed": ("seed",),
     # the frozen quantized layers' backward (fp4 / int8 grad_x: faster, approximate): set on the model as a
     # configuration takes its turn
-    "Quantized backward": ("int8_backward", "nvfp4_backward"),
+    "Quantized backward": ("int8_backward", "nvfp4_backward", "fused_lora"),
 }
 ALLOWED = {k for keys in RACE_KEYS.values() for k in keys}
 # what a relay (race_follow) cannot change: the winner's weights must fit every configuration's LoRA as they are
@@ -667,7 +667,7 @@ class Variant:
         self.kind, self.factor = str(getattr(cfg, "network_type", "lora")), int(getattr(cfg, "lokr_factor", 8))
         self.block, self.constraint = int(getattr(cfg, "oft_block_size", 32)), float(getattr(cfg, "oft_constraint", 0))
         self.stages = int(getattr(cfg, "boft_stages", 2))
-        self.dora = bool(getattr(cfg, "dora", False)) and self.kind in ("lora", "lokr")
+        self.dora = bool(getattr(cfg, "dora", False)) and self.kind not in ("oft", "boft")  # (rotations: no DoRA)
         self.weights: dict[str, dict[str, torch.Tensor]] = {}  # {module: {part: CPU fp32 tensor}} while parked
         self.started = False  # optimizer, scheduler and the rest are built on its first turn
         self.state: dict = {}  # the trainer's per-run state (optimizer, scheduler, ema, step, losses, ...)
@@ -677,7 +677,9 @@ class Variant:
 
     @property
     def scale(self) -> float:
-        return self.alpha / self.rank if self.kind == "lora" else 1.0
+        from .lora import SCALED_KINDS
+
+        return self.alpha / self.rank if self.kind in SCALED_KINDS else 1.0
 
     @property
     def label(self) -> str:
@@ -780,12 +782,15 @@ def swap_in(v: Variant, wrappers: dict) -> None:
 
 
 def configure_backward(cfg, models) -> None:
-    """The quantized layers' backward (int8_backward, nvfp4_backward) a configuration trains with, on each model."""
+    """The quantized layers' backward (int8_backward, nvfp4_backward, fused_lora) a configuration trains with, on each
+    model."""
+    from . import lora as L
     from . import quant as Q
 
     for m in models:
         Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
         Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        L.configure_fused_lora(m, getattr(cfg, "fused_lora", False))
 
 
 @torch.no_grad()

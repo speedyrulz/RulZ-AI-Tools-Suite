@@ -71,10 +71,15 @@ ROTATION_KINDS = ("oft", "boft")  # lora.ROTATION_KINDS (config stays free of to
 ALPHA_LR_WARN_FACTOR = 3.0  # the alpha = rank equivalent this many times above or below the recommendation draws a warning
 
 
+ALPHA_SCALED_KINDS = ("lora", "loha", "glora")  # lora.SCALED_KINDS (config does not import lora at load)
+KIND_LABELS = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}
+
+
 def alpha_scaled_lora(cfg) -> bool:
-    """Whether alpha / rank scales this run's updates: a plain LoRA (DoRA included). A full fine-tune has no adapter;
-    LoKr, OFT and BOFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for kind "lora" only)."""
-    return cfg.network_type == "lora" and not cfg.finetune and cfg.lora_rank > 0
+    """Whether alpha / rank scales this run's updates: a plain LoRA, LoHa or GLoRA (DoRA included). A full fine-tune
+    has no adapter; LoKr, OFT and BOFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for
+    lora.SCALED_KINDS only)."""
+    return cfg.network_type in ALPHA_SCALED_KINDS and not cfg.finetune and cfg.lora_rank > 0
 
 
 def alpha_differs(cfg) -> bool:
@@ -118,8 +123,8 @@ def lr_at_alpha_rank(cfg) -> float | None:
 
 def alpha_scale_reason(cfg) -> str:
     """Why lr_alpha_scale does nothing for this config (the WebUI greys the checkbox with it), "" when it applies."""
-    if cfg.network_type != "lora" or cfg.finetune:
-        return "Only a plain LoRA has an alpha scale (a fine-tune, LoKr, OFT and BOFT train at scale 1)."
+    if cfg.network_type not in ALPHA_SCALED_KINDS or cfg.finetune:
+        return "Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT and BOFT train at scale 1)."
     if not alpha_differs(cfg):
         return "Alpha equals rank, so there is nothing to scale."
     name = effective_optimizer(cfg)[0]
@@ -158,7 +163,7 @@ def alpha_lr_note(cfg, recommended: float | None = None) -> tuple[str, bool] | N
             return "Scale LR to alpha = rank does nothing: alpha equals rank.", False
         return None
     rank, alpha = int(cfg.lora_rank), float(cfg.lora_alpha)
-    scale = f"LoRA alpha {alpha:g} at rank {rank} scales each update by {alpha:g}/{rank}"
+    scale = f"{KIND_LABELS.get(cfg.network_type, 'LoRA')} alpha {alpha:g} at rank {rank} scales each update by {alpha:g}/{rank}"
     eq = lr_at_alpha_rank(cfg)
     if eq is None:
         extra = " Scale LR to alpha = rank does nothing here." if getattr(cfg, "lr_alpha_scale", False) else ""
@@ -1083,6 +1088,9 @@ class TrainConfig:
     int8_matmul: bool = True  # int8/int8_convrot layers: W8A8 (int8 activations x int8 weight via torch._int_mm)
     int8_backward: str = "int8"  # int8 (default since 4.33.0: also quantizes grad_out, -13 to -18% step time on a 5090;
     #                                2026-12-02 Krea 2 likeness race: no loss seen, within noise) | bf16 (exact: grad = grad_out @ W in bf16)
+    fused_lora: bool = False  # plain LoRA on int8 W8A8 layers: its up projection added in the rescale pass and its
+    #                           input gradient in the backward GEMM (one rounding each, no extra [tokens, features]
+    #                           tensors); same result up to rounding; nothing for DoRA / LoKr / OFT or other layers
     nvfp4_matmul: bool = True  # nvfp4 layers on Blackwell GPUs (RTX 50): activations to NVFP4, FP4 tensor-core matmul
     #                            (W4A4, backward exact in bf16); off, or on older GPUs: weight dequantized to bf16
     nvfp4_backward: str = "bf16"  # native nvfp4 layers' grad_x: bf16 (exact) | fp4 (FP4 tensor cores, faster, approx.)
@@ -1190,6 +1198,10 @@ class TrainConfig:
     finetune_resume: str = ""  # a delta file to continue a fine-tune from
     finetune_anchor: float = 0.01  # a fine-tune's weights decay toward the original model's (x lr per step; 0 = off).
     #                                 Replaces weight_decay, which would shrink the model's own weights toward zero
+    finetune_step_in_backward: bool = False  # adafactor only: each layer steps in the backward pass and its gradient
+    #                                 is freed there (optimizers/adafactor_backward.py, after ai-toolkit): about 7
+    #                                 bytes per weight instead of 10, so larger windows; no max_grad_norm clip and no
+    #                                 gradient accumulation. Untested on a GPU
     lora_save_dtype: str = "bf16"  # bf16 | fp16 | fp32 for the exported LoRA files
     lora_ema: float = 0.98  # weight average (EMA) decay per image for saves, samples and probes; 0 = off (see ema.py)
     save_state: bool = True  # also save optimizer/scheduler/RNG state (resumable), and the final state with it
@@ -1467,7 +1479,9 @@ class TrainConfig:
     lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/4
     network_type: str = "lora"  # lora | lokr (LyCORIS Kronecker factors: w1 up to lokr_factor square, w2 the rest) |
     #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks) |
-    #                             boft (butterfly OFT: oft in boft_stages stages)
+    #                             boft (butterfly OFT: oft in boft_stages stages) |
+    #                             loha (LyCORIS: Hadamard product of two rank-lora_rank pairs) | glora (LyCORIS: a change
+    #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py)
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in <= this (8: Fizgig's default)
     oft_block_size: int = 32  # OFT: rotation block size (the largest divisor of each layer's outputs <= this)
     oft_constraint: float = 0.0  # OFT: cap on the rotation's size (COFT; the file's .alpha); 0 = none
@@ -1479,7 +1493,7 @@ class TrainConfig:
     # step as a block of 32 (OneTrainer's Scaled OFT, as an lr factor: the saved file is unchanged). Off: one lr, and
     # bigger blocks step further (64: about 2x 16's). Experimental; not with the self-tuning optimizers or hull.
     oft_scaled_lr: bool = False
-    dora: bool = False  # DoRA on a LoRA or LoKr: the weight split into a trained magnitude and a direction
+    dora: bool = False  # DoRA on a LoRA, LoKr, LoHa or GLoRA: the weight split into a trained magnitude and a direction
     # --- identity training: automatic crops ---
     crop_augment: str = "none"  # none | face | face+bust: add face / bust crops of each image as extra items
     crop_augment_min_px: int = 0  # min crop side in source px; 0 = the training resolution (never upscale crops)
@@ -1781,8 +1795,13 @@ class TrainConfig:
     @property
     def clip_norm(self) -> float:
         """The gradient norm clip in force: hull only measures the norm (a clip on factor gradients is gauge-dependent;
-        it clips per channel itself)."""
-        return 0.0 if self.optimizer.lower() == "hull" else self.max_grad_norm
+        it clips per channel itself), and none when a fine-tune steps in the backward pass (each layer has stepped
+        before the norm of all of them is known)."""
+        return 0.0 if self.optimizer.lower() == "hull" or self.steps_in_backward() else self.max_grad_norm
+
+    def steps_in_backward(self) -> bool:
+        """A fine-tune whose optimizer steps each layer inside the backward pass (finetune_step_in_backward)."""
+        return bool(self.finetune and self.finetune_step_in_backward)
 
     def validate_hull(self) -> None:
         if not self.hull_rho > 0:
@@ -1798,7 +1817,7 @@ class TrainConfig:
         if self.hull_ns_iters < 1 or self.hull_damping <= 0:
             raise ValueError("hull_ns_iters must be at least 1 and hull_damping above 0")
         if self.network_type != "lora" or self.dora or self.finetune:
-            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, OFT, BOFT, DoRA or fine-tune")
+            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, BOFT, DoRA or fine-tune")
         if self.likeness_lr_control or self.likeness_curriculum:
             raise ValueError("optimizer hull: nothing driven by a score may raise its step, so likeness_lr_control and "
                              "likeness_curriculum are refused")
@@ -2082,6 +2101,8 @@ class TrainConfig:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
         if self.int8_backward not in ("bf16", "int8"):
             raise ValueError(f"int8_backward must be bf16 or int8, got {self.int8_backward!r}")
+        if not isinstance(self.fused_lora, bool):
+            raise ValueError(f"fused_lora must be true or false, got {self.fused_lora!r}")
         if self.nvfp4_backward not in ("bf16", "fp4"):
             raise ValueError(f"nvfp4_backward must be bf16 or fp4, got {self.nvfp4_backward!r}")
         if self.nvfp4_backward_cache:  # (with nvfp4_backward bf16 it does nothing: a race's bf16 rows, their winner.yaml)
@@ -2168,8 +2189,8 @@ class TrainConfig:
         if self.boft_stages < 1:
             raise ValueError("boft_stages must be 1 or more")
         if self.dora and self.network_type in ROTATION_KINDS:
-            raise ValueError(f"dora works on a LoRA or a LoKr; {self.network_type.upper()} rotates the weights "
-                             "instead (turn one off)")
+            raise ValueError(f"dora works on a LoRA, LoKr, LoHa or GLoRA; {self.network_type.upper()} rotates the "
+                             "weights instead (turn one off)")
         if self.dora and self.finetune:
             raise ValueError("dora is an adapter option; a fine-tune trains the weights themselves (turn one off)")
         if self.oom_retries < 0:
@@ -2617,6 +2638,13 @@ class TrainConfig:
                              "match for the full checkpoint)")
         if self.finetune_rotate_epochs <= 0:
             raise ValueError("finetune_rotate_epochs must be above 0")
+        if self.finetune_step_in_backward:
+            if self.optimizer.lower() != "adafactor":
+                raise ValueError(f"finetune_step_in_backward is for optimizer adafactor, not {self.optimizer} (turn "
+                                 "it off, or train with adafactor)")
+            if int(self.gradient_accumulation) != 1:
+                raise ValueError("finetune_step_in_backward steps once per backward pass, so gradient_accumulation "
+                                 "must be 1 (raise batch_size instead, or turn it off)")
 
     def validate_schedule(self) -> None:
         """The learning-rate schedule's and Adam's numbers."""

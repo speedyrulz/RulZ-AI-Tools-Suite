@@ -6,15 +6,16 @@ low-loss basin, so averaging their weights keeps what they agree on and loses wh
 greedy soup (add an ingredient only when the held-out score does not drop) beat the best single model on ImageNet.
 Here the starting point is the base model and each LoRA is a change to it.
 
-What is averaged is each layer's weight change, delta = up @ down x scale (LoKr: kron(w1, w2)), never the factors:
+What is averaged is each layer's weight change, delta = up @ down x scale (LoKr: kron(w1, w2); LoHa: its Hadamard
+product, read as a rank r^2 LoRA), never the factors:
 two runs can reach the same change with entirely different up / down, so averaging those would be meaningless. The
 average of k rank-r changes has rank up to k x r; it is saved either exactly (rank 0, LoRA ingredients: the factors
 side by side) or as its best rank-r approximation (an SVD, finetune.lowrank_factors), which keeps the directions the
 ingredients share and drops the ones only one of them has. Where they disagree the average is smaller than each of
 them, so a soup can act like a lower LoRA strength: `strength` scales it back, and the greedy soup tries a few.
 
-OFT, BOFT and DoRA files change the weights through the base weights themselves, so they cannot be averaged from the files
-alone: not supported.
+OFT, BOFT, DoRA and GLoRA files change the weights through the base weights themselves, so they cannot be averaged
+from the files alone: not supported.
 """
 from __future__ import annotations
 
@@ -29,17 +30,21 @@ log = logging.getLogger("rulztrainer")
 
 
 def read_ingredient(path) -> dict[str, tuple]:
-    """{module name: (kind, first, second, scale)} of a LoRA or LoKr file (ComfyUI, PEFT or LyCORIS keys)."""
+    """{module name: (kind, first, second, scale)} of a LoRA, LoKr or LoHa file (ComfyUI, PEFT or LyCORIS keys)."""
+    from . import lycoris_kinds as LY
     from .lora import parse_comfy_lora, read_peft_metadata
 
     state = load_file(str(path))
     if any(k.endswith((".oft_blocks", ".dora_scale")) for k in state):
         raise ValueError(f"{Path(path).name}: OFT, BOFT and DoRA change the weights through the base weights, so they "
-                         "cannot be averaged from the files alone; soup LoRA or LoKr files")
+                         "cannot be averaged from the files alone; soup LoRA, LoKr or LoHa files")
+    if "glora" in LY.file_entries(state).values():
+        raise ValueError(f"{Path(path).name}: a GLoRA change is W @ a1 @ a2 + b1 @ b2, so it depends on the base "
+                         "weights and cannot be averaged from the files alone; soup LoRA, LoKr or LoHa files")
     peft = read_peft_metadata(path)
     entries = parse_comfy_lora(state, default_alpha=peft.get("lora_alpha"), alpha_pattern=peft.get("alpha_pattern"))
     if not entries:
-        raise ValueError(f"{Path(path).name}: no LoRA or LoKr layers found")
+        raise ValueError(f"{Path(path).name}: no LoRA, LoKr or LoHa layers found")
     return entries
 
 

@@ -21,7 +21,7 @@ from __future__ import annotations
 import torch
 
 MODES = ("relative", "absolute")
-NOISE_KINDS = ("lora", "lokr")  # the adapter kinds whose tensors are plain weights
+NOISE_KINDS = ("lora", "lokr", "loha", "glora")  # the adapter kinds whose tensors are plain weights
 SKIPPED_PARTS = ("dora_scale",)  # a magnitude vector (about the base weight's column norms), not a weight update
 
 
