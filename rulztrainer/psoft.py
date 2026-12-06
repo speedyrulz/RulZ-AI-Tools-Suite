@@ -23,8 +23,10 @@ prepare(), never when a model is built, mirrored or resumed.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import logging
+import secrets
 import time
 
 import torch
@@ -41,7 +43,9 @@ NOTE = "exact for the base weights it trained on"
 REFUSE_FILE = ("PSOFT continues only from a training state folder (state_<step>), not from a LoRA file: the file holds "
                "the converted LoRA")
 
-_BASIS_TAGS = iter(range(1, 1 << 62))  # a new number for every basis made or loaded: lets a mirror skip copying one it has
+# a new number for every basis made or loaded: lets a mirror skip copying one it has. It starts at a random point so
+# two processes (two runs sending states to one long-lived render worker) do not hand out the same numbers
+_BASIS_TAGS = itertools.count(secrets.randbits(52) + 1)
 _LAZY = {"warned": False}
 
 
@@ -77,7 +81,9 @@ def validate(s: dict) -> dict:
 def basis(weight: torch.Tensor, rank: int, svd: str = "lowrank", niter: int = 10) -> tuple[torch.Tensor, torch.Tensor]:
     """(A [r, in], B [out, r]) in fp32 on weight's device from the top-r singular triplets of `weight` [out, in]:
     A = V_r^T (row-orthonormal), B = U_r diag(S_r). "lowrank" is torch.svd_lowrank(q=r, niter) seeded with SEED inside
-    fork_rng (the global random state is left as it was, the device's included); "full" is torch.linalg.svd."""
+    fork_rng (the global random state is left as it was, the device's included); "full" is torch.linalg.svd. Only the
+    CPU generator and the weight's own GPU are seeded: torch.manual_seed would also reseed every other GPU, whose
+    state fork_rng does not put back (a data-parallel run's replicas would lose the run's seed)."""
     w = weight.detach().float()
     r = min(int(rank), *w.shape)
     if svd == "full":
@@ -86,7 +92,10 @@ def basis(weight: torch.Tensor, rank: int, svd: str = "lowrank", niter: int = 10
     elif svd == "lowrank":
         devices = [w.device] if w.device.type == "cuda" else []
         with torch.random.fork_rng(devices=devices):
-            torch.manual_seed(SEED)
+            torch.default_generator.manual_seed(SEED)
+            if devices:
+                with torch.cuda.device(w.device):
+                    torch.cuda.manual_seed(SEED)
             u, s, v = torch.svd_lowrank(w, q=r, niter=int(niter))
         a, b = v[:, :r].t().contiguous(), (u[:, :r] * s[:r]).contiguous()
     else:
@@ -122,38 +131,42 @@ def _frozen_round() -> int | None:
     return lora._FROZEN["round"] if lora._FROZEN["depth"] and not torch.is_grad_enabled() else None
 
 
-def delta_of(m) -> torch.Tensor:
-    """D of a wrapper. Training forwards always recompute it; inside lora.frozen_adapters() without gradients it is kept
-    for the render round (keyed on the round and the trainable tensors' storage and version, as DoRA's norm is), so a
-    sample's denoising steps do one Cayley solve per layer, not one per step."""
+def up_of(m) -> torch.Tensor:
+    """B (R' - I) [out, r] in fp32: the saved file's up factor, which the forward uses too. Training forwards always
+    recompute it; inside lora.frozen_adapters() without gradients it is kept for the render round (keyed on the round,
+    the basis and the trainable tensors' storage and version, as DoRA's norm is), so a sample's denoising steps do one
+    Cayley solve per layer, not one per step."""
     s = m.psoft_cfg
     round_ = _frozen_round()
     key = None
     if round_ is not None:
-        key = (round_, bool(s["orthogonal"]), *((p.data_ptr(), p._version) for p in (m.psoft_rot, m.psoft_vb, m.psoft_va)))
+        key = (round_, bool(s["orthogonal"]), getattr(m, "_psoft_tag", None),
+               *((p.data_ptr(), p._version) for p in (m.psoft_rot, m.psoft_vb, m.psoft_va)))
         cached = getattr(m, "_psoft_d", None)
         if cached is not None and cached[0] == key:
             return cached[1]
     d = delta_matrix(m.psoft_rot, m.psoft_vb, m.psoft_va, s["orthogonal"])
-    m._psoft_d = (key, d) if key is not None else None
-    return d
+    up = m.psoft_B.to(d.device).float() @ d
+    m._psoft_d = (key, up) if key is not None else None
+    return up
 
 
 def added(m, x: torch.Tensor) -> torch.Tensor:
-    """The layer's added output for x: ((dropout(x) A^T) D^T) B^T in x's dtype, D from fp32. The basis is frozen (a
-    buffer): gradients reach psoft_rot / psoft_vb / psoft_va only."""
+    """The layer's added output for x: (dropout(x) A^T) (B D)^T in x's dtype, with B D formed in fp32 (as the saved
+    file's up factor is) before the cast: D cast on its own would lose a small rotation in fp16 that the file keeps.
+    The basis is frozen (a buffer): gradients reach psoft_rot / psoft_vb / psoft_va only."""
     if m.psoft_A.numel() == 0 or m.psoft_A.shape[0] != m.psoft_rot.shape[0]:
         ensure_basis(m)
     h = m.dropout(x)
-    a, b = m.psoft_A.to(x.device, x.dtype), m.psoft_B.to(x.device, x.dtype)
-    d = delta_of(m).to(x.device, x.dtype)
-    return nn.functional.linear(nn.functional.linear(nn.functional.linear(h, a), d), b)
+    a = m.psoft_A.to(x.device, x.dtype)
+    up = up_of(m).to(x.device, x.dtype)
+    return nn.functional.linear(nn.functional.linear(h, a), up)
 
 
 @torch.no_grad()
 def delta_weight(m) -> torch.Tensor:
     """delta W [out, in] in fp32: B (R' - I) A."""
-    if m.psoft_A.numel() == 0:
+    if m.psoft_A.numel() == 0 or m.psoft_A.shape[0] != m.psoft_rot.shape[0]:
         ensure_basis(m)
     d = delta_matrix(m.psoft_rot, m.psoft_vb, m.psoft_va, m.psoft_cfg["orthogonal"]).to(m.psoft_A.device)
     return m.psoft_B.float() @ d @ m.psoft_A.float()
@@ -204,7 +217,7 @@ def mirror_layout(d, s) -> None:
     src = getattr(s, "psoft_basis", None)
     if src is None and getattr(s, "psoft_A", None) is not None and s.psoft_A.numel():
         src = (s.psoft_A, s.psoft_B, getattr(s, "_psoft_tag", 0))
-    if src is None:
+    if src is None or src[0].numel() == 0:  # a snapshot taken before the basis existed: keep the destination's
         return
     a, b, tag = src
     if getattr(d, "_psoft_tag", None) != tag or d.psoft_A.shape != a.shape or d.psoft_B.shape != b.shape:
@@ -219,6 +232,14 @@ def basis_cpu(m) -> tuple[torch.Tensor, torch.Tensor, int]:
                   getattr(m, "_psoft_tag", 0))
         m._psoft_basis_cpu = cached
     return cached
+
+
+def drop_basis(m) -> None:
+    """Free a wrapper's basis when it stops being PSOFT (lora.LoRALinear.set_kind: a mirror switched to another kind)."""
+    if m.psoft_A.numel() or m.psoft_B.numel() or getattr(m, "_psoft_tag", None) is not None:
+        dev = m.psoft_rot.device
+        m.psoft_A, m.psoft_B = torch.empty(0, device=dev), torch.empty(0, device=dev)
+        m._psoft_tag, m._psoft_basis_cpu, m._psoft_d = None, None, None
 
 
 @torch.no_grad()
@@ -342,11 +363,21 @@ def load_native(injected: dict, path) -> int:
         saved = None
     psoft = layers(injected)
     now = trained_as(injected)
-    if isinstance(saved, dict) and now is not None:
-        differs = [k for k in ("rank", "svd", "niter", "scales", "orthogonal") if k in saved and saved[k] != now[k]]
-        if differs:
+    if not isinstance(saved, dict) or saved.get("kind") != "psoft":
+        raise ValueError(f"{NATIVE_FILE} ({path.parent}) does not record the PSOFT settings it was saved with "
+                         "(rulztrainer_trained_as): it is not a PSOFT training state this trainer wrote")
+    if now is not None:
+        differs = [k for k in ("rank", "scales", "orthogonal") if k in saved and saved[k] != now[k]]
+        if differs:  # (resume_force cannot help: the saved rotation means something else with other settings)
             raise ValueError("This PSOFT training state was made with other settings (" + ", ".join(
-                f"{k}: state {saved[k]}, this run {now[k]}" for k in differs) + ")")
+                f"{k}: state {saved[k]}, this run {now[k]}" for k in differs) + "); resume_force cannot change "
+                "that: set them as the state has them")
+        adopt = {k: saved[k] for k in ("svd", "niter") if k in saved and saved[k] != now[k]}
+        if adopt:  # the state's basis is used, so its SVD settings are what the files should keep saying
+            for m in psoft.values():
+                m.psoft_cfg = {**m.psoft_cfg, **adopt}
+            log.info("PSOFT: the state's basis was made with %s; it is kept (this run's SVD settings are not used)",
+                     ", ".join(f"{k} {v}" for k, v in adopt.items()))
     n = 0
     for name, m in psoft.items():
         for part, p in m.adapter_params().items():

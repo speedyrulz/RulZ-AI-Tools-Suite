@@ -388,7 +388,7 @@ def test_lowrank_basis_is_deterministic_and_leaves_the_global_rng_alone():
 # ---------------------------------------------------------------- 11. a race-style kind switch on one wrapper
 
 
-def test_kind_switches_lora_to_psoft_and_back_keep_the_basis(monkeypatch):
+def test_kind_switches_lora_to_psoft_and_back_free_the_basis():
     torch.manual_seed(0)
     m = L.LoRALinear(nn.Linear(48, 64), 8, 8.0, kind="lora")
     x = torch.randn(3, 48)
@@ -401,14 +401,10 @@ def test_kind_switches_lora_to_psoft_and_back_keep_the_basis(monkeypatch):
     assert m.lora_down.weight.shape == (8, 48) and m.psoft_rot.numel() == 0 and set(m.adapter_params()) == {
         "lora_down", "lora_up"}
     assert torch.equal(m(x), m.base(x))  # lora_up starts at zero
-    tag = m._psoft_tag
-
-    def boom(*a, **k):
-        raise AssertionError("the SVD ran")
-
-    monkeypatch.setattr(torch, "svd_lowrank", boom)
-    m.set_kind("psoft")  # the basis stayed on the wrapper
-    assert m._psoft_tag == tag and m.psoft_rot.shape == (8, 8)
+    assert m.psoft_A.numel() == 0 and m._psoft_tag is None  # switched away: the fp32 basis is freed
+    m.set_kind("psoft")
+    assert m.psoft_rot.shape == (8, 8) and m.psoft_A.numel() == 0
+    P.prepare({"lin": m}, P.DEFAULTS, "cpu")  # (only mirrors switch kinds in practice, and they copy the basis)
     assert torch.equal(m(x), m.base(x))  # a fresh rotation: identity again
     with torch.no_grad():
         m.psoft_rot.add_(torch.randn(8, 8) * 0.05)  # (a constant would cancel in Q = rot - rot^T)
@@ -438,6 +434,33 @@ def test_bf16_added_output_matches_the_fp32_delta_for_a_small_rotation():
     assert rel < 0.05, float(rel)
     assert (naive.float() - want).norm() / want.norm() > 0.3  # the cancellation would have been far off
     assert m(x).dtype == torch.bfloat16
+
+
+def test_fp16_forward_keeps_a_tiny_rotation_that_the_saved_up_factor_keeps():
+    # D's entries (~5e-9) are below fp16's smallest value, B D (~1e-4) is not: the forward forms B D in fp32 before
+    # the cast, as the file's up factor is, so training sees the change the file applies (it used to cast D alone: 0)
+    torch.manual_seed(0)
+    base = nn.Linear(64, 96, bias=False)
+    with torch.no_grad():
+        base.weight.mul_(40000.0)
+    m = L.LoRALinear(base, 8, 8.0, kind="psoft")
+    P.prepare({"lin": m}, {**P.DEFAULTS, "svd": "full", "scales": False}, "cpu")
+    with torch.no_grad():
+        m.psoft_rot.normal_(0, 1e-9)
+    assert P.delta_matrix(m.psoft_rot, m.psoft_vb, m.psoft_va).to(torch.float16).abs().max() == 0
+    x = torch.randn(4, 64)
+    with torch.no_grad():
+        added = m._added(x.to(torch.float16)).float()
+        want = x @ m.delta_weight().t()
+    assert want.abs().max() > 1e-5
+    assert ((added - want).norm() / want.norm()) < 0.05
+
+
+def test_lowrank_seeds_only_the_cpu_and_its_own_gpu(monkeypatch):
+    calls = []
+    monkeypatch.setattr(torch.cuda, "manual_seed_all", lambda seed: calls.append(seed))
+    P.basis(torch.randn(96, 64), 8, "lowrank", 4)
+    assert calls == []  # torch.manual_seed would reseed every GPU, which fork_rng does not put back
 
 
 def test_the_render_round_keeps_d_and_recomputes_it_when_the_weights_change(monkeypatch):
@@ -527,8 +550,8 @@ def test_resume_identity_compares_psoft_settings_only_for_psoft_runs():
     saved = TrainConfig(network_type="psoft", psoft_scales=True).to_dict()
     refusals, _ = resume_identity(saved, TrainConfig(network_type="psoft", psoft_scales=False))
     assert any("PSOFT magnitude vectors" in r for r in refusals)
-    refusals, _ = resume_identity(saved, TrainConfig(network_type="psoft", psoft_svd="full"))
-    assert any("PSOFT SVD" in r for r in refusals)
+    refusals, _ = resume_identity(saved, TrainConfig(network_type="psoft", psoft_svd="full", psoft_svd_niter=3))
+    assert refusals == []  # the SVD settings may differ: a resumed run uses the state's own basis
     assert resume_identity(saved, TrainConfig(network_type="psoft"))[0] == []
     lora_saved = TrainConfig().to_dict()
     assert resume_identity(lora_saved, TrainConfig(psoft_scales=False))[0] == []  # other kinds never read them
@@ -930,3 +953,59 @@ def test_the_webui_reads_psoft_into_the_config_and_names_it():
     assert webui.adapter_words(cfg) == "the PSOFT (rank 32), its gradients and adamw state and weight average"
     options = next(e for e in webui.EXPERIMENTS if e["key"] == "network_type")["options"]
     assert options["psoft"] == "PSOFT"
+
+
+# ---------------------------------------------------------------- review fixes (2026-12-05)
+
+
+def test_native_state_keeps_its_own_svd_settings_and_refuses_a_file_without_them(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    m = train(make(), scale=0.1)  # basis made with svd "full"
+    path = tmp_path / P.NATIVE_FILE
+    P.save_native({"lin": m}, path)
+    fresh = L.LoRALinear(m.base, 8, 8.0, kind="psoft")
+    fresh.set_psoft({**P.DEFAULTS, "svd": "lowrank", "niter": 3})
+    assert P.load_native({"lin": fresh}, path) == 1  # no refusal: the state's basis is used
+    assert fresh.psoft_cfg["svd"] == "full" and fresh.psoft_cfg["niter"] == P.DEFAULTS["niter"]
+    assert P.trained_as({"lin": fresh})["svd"] == "full"  # later files say how their basis was made
+    bare = tmp_path / "bare" / P.NATIVE_FILE
+    bare.parent.mkdir()
+    save_file(load_file(str(path)), str(bare))  # the same tensors, no rulztrainer_trained_as
+    with pytest.raises(ValueError, match="does not record the PSOFT settings"):
+        P.load_native({"lin": L.LoRALinear(m.base, 8, 8.0, kind="psoft")}, bare)
+
+
+def test_switching_away_from_psoft_frees_the_basis_and_an_empty_snapshot_keeps_one():
+    m = train(make(), scale=0.1)
+    plain = L.LoRALinear(nn.Linear(48, 64), 8, 8.0, kind="psoft")
+    L.mirror_lora({"lin": m}, {"lin": plain})
+    assert plain.psoft_A.numel() and plain._psoft_tag == m._psoft_tag
+    plain.set_kind("lora")
+    assert plain.psoft_A.numel() == 0 and plain.psoft_B.numel() == 0 and plain._psoft_tag is None
+    L.mirror_lora({"lin": m}, {"lin": plain})  # back to PSOFT: the basis is copied again
+    assert torch.equal(plain.psoft_A, m.psoft_A)
+    no_basis = L.LoRALinear(nn.Linear(48, 64), 8, 8.0, kind="psoft")  # a snapshot taken before any basis existed
+    P.mirror_layout(plain, L.LoraSnapshot(L.lora_state({"lin": no_basis})["lin"]))
+    assert torch.equal(plain.psoft_A, m.psoft_A)  # the destination's basis is kept, so no second SVD
+
+
+def test_basis_tags_do_not_start_at_the_same_number_in_every_process():
+    import subprocess
+
+    code = "import sys; sys.path.insert(0, sys.argv[1]); from rulztrainer import psoft; print(next(psoft._BASIS_TAGS))"
+    root = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
+    tags = {subprocess.run([sys.executable, "-c", code, root], capture_output=True, text=True, env=env,
+                           check=True).stdout.strip() for _ in range(2)}
+    assert len(tags) == 2
+
+
+@pytest.mark.parametrize("fmt", ["comfy", "kohya"])
+def test_the_header_alpha_is_the_rank_whatever_the_caller_passed(tmp_path, fmt):
+    m = train(make(), scale=0.1)
+    path = tmp_path / f"{fmt}.safetensors"
+    L.save_lora({"lin": m}, path, metadata={"ss_network_dim": "8", "ss_network_alpha": "3"}, dtype=torch.float32,
+                fmt=fmt)
+    with safe_open(str(path), framework="pt") as f:
+        assert float(f.metadata()["ss_network_alpha"]) == 8.0

@@ -525,6 +525,8 @@ class LoRALinear(nn.Module):
         if kind == "psoft":  # rank at most the layer's smaller side; alpha is the rank (it cancels), scale 1
             self.rank = _psoft.clamp_rank(self.rank, self.in_features, self.out_features)
             self.alpha, self.scale = float(self.rank), 1.0
+        else:
+            _psoft.drop_basis(self)  # (a mirror switched away from PSOFT: its fp32 basis is freed)
         dev = self.lora_down.weight.device
         empty = {"lora_down": (0, self.in_features), "lora_up": (self.out_features, 0), "lokr_w1": (0, 0),
                  "lokr_w2": (0, 0), "oft_blocks": (0, 0, 0), "dora_scale": (0,), "psoft_rot": (0, 0),
@@ -1205,6 +1207,8 @@ def save_lora(injected: dict[str, LoRALinear], path, metadata: dict | None = Non
     elif trained_as is not None:  # PSOFT: a plain LoRA of rank r; what trained it is recorded, the tensors are exact
         meta["rulztrainer_network"] = "lora"
         meta["rulztrainer_trained_as"] = json.dumps(trained_as)
+        if fmt != "kohya":  # (kohya's was set from the wrappers above; every layer's alpha is its rank)
+            meta["ss_network_alpha"] = str(meta.get("ss_network_dim") or trained_as["rank"])
     elif dora:
         meta["rulztrainer_network"] = "lora"
         meta["ss_network_args"] = json.dumps({"dora_wd": True, "wd_on_output": False})
