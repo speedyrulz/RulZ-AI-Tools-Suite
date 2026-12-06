@@ -22,7 +22,8 @@ can ask an AI assistant on your PC for a second opinion.
 3. **Ask AI**: send the knowledge for your model, the dataset summary, the recommendation and/or the run analysis to
    Claude Code, Codex, Grok Build or Antigravity (your choice) and read the answer.
 4. **Knowledge**: browse the knowledge base per model, read-only.
-5. **Settings**: the RulZ AI Trainer folder, the default AI helper, export folder, extra run folders, the look.
+5. **Settings**: the RulZ AI Trainer folder, the default AI helper, export folder, extra run folders. The look (dark
+   or light) is the sun / moon button at the top right.
 
 ## Install and run
 

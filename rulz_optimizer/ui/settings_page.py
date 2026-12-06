@@ -1,4 +1,5 @@
-"""Settings tab: the RulZ AI Trainer folder, the AI helper, export folder, extra run folders and the look."""
+"""Settings tab: the RulZ AI Trainer folder, the AI helper, export folder and extra run folders (the look is the
+sun / moon button in the header)."""
 
 from __future__ import annotations
 
