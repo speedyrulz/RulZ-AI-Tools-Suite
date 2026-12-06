@@ -570,7 +570,8 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
   state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
   refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA or target groups (a
-  PSOFT run also its PSOFT settings),
+  PSOFT run also its scale vectors and orthogonal setting; for PSOFT those and the rank are refused again when the
+  state loads, whatever `resume_force` says, and its SVD settings may differ: the state's own basis is used),
   unless you turn on *Resume even when the model, rank or targets differ* (`resume_force`), which makes those
   warnings. The model family and target groups are checked again after automatic model detection. A different
   transformer file or quantization only warns, so a run trained int8 on an instance can

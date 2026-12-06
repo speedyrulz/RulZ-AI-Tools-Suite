@@ -3067,7 +3067,8 @@ class Form:
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
-            psoft_svd=str(v("psoft_svd") or "lowrank"), psoft_svd_niter=int(v("psoft_svd_niter") or 10),
+            psoft_svd=str(v("psoft_svd") or "lowrank"),
+            psoft_svd_niter=int(10 if v("psoft_svd_niter") in (None, "") else v("psoft_svd_niter")),
             psoft_scales=bool(v("psoft_scales")), psoft_orthogonal=bool(v("psoft_orthogonal")),
             oft_block_size=int(v("oft_block_size") or 32), oft_constraint=float(v("oft_constraint") or 0.0),
             oft_scaled_lr=bool(v("oft_scaled_lr")), lr_alpha_scale=bool(v("lr_alpha_scale")),
@@ -20057,7 +20058,7 @@ def build_page(local: bool = True):
                                          "fresh run. Fast: a seeded approximation (seconds per layer on a CPU, "
                                          "quicker on a GPU). Exact: the true directions, but much slower (144 s for "
                                          "one 3072 x 3072 layer on a CPU).")
-                            w["psoft_svd_niter"] = ui.number("SVD iterations", value=d.psoft_svd_niter, min=1,
+                            w["psoft_svd_niter"] = ui.number("SVD iterations", value=d.psoft_svd_niter, min=0,
                                                              precision=0).classes("w-32") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
                                 .tooltip("Power iterations of the fast SVD (10 by default). More come closer to the "

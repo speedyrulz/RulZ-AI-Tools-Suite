@@ -421,9 +421,9 @@ _RESUME_REFUSE = (
     ("dora", "DoRA"),
     ("targets", "target groups"),
 )
-# PSOFT's settings a state must share when the run is PSOFT (only then compared: other runs do not read them)
-_RESUME_PSOFT = (("psoft_svd", "PSOFT SVD"), ("psoft_svd_niter", "PSOFT SVD iterations"),
-                 ("psoft_scales", "PSOFT magnitude vectors"), ("psoft_orthogonal", "PSOFT orthogonal"))
+# PSOFT's settings a state must share when the run is PSOFT (only then compared: other runs do not read them). Its SVD
+# settings may differ: a resumed run uses the state's own basis (psoft.load_native keeps the state's SVD settings)
+_RESUME_PSOFT = (("psoft_scales", "PSOFT magnitude vectors"), ("psoft_orthogonal", "PSOFT orthogonal"))
 # A different file or quantization is a warning: a run trained int8 on an instance may continue here on nvfp4.
 _RESUME_QUANT = (
     ("transformer_quant", "quantization"),
