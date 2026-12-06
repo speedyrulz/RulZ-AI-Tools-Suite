@@ -500,7 +500,9 @@ def test_plain_loras_from_other_sessions_with_a_trained_as_key_are_accepted(run)
     assert I.check_file(src)["layers"] == 3
     rep = reduce(run, src)
     assert json.loads(lora.read_metadata(rep["outs"][0])["rulztrainer_intruders"])["layers_with"] == 1
-    assert lora.read_metadata(rep["outs"][0])["rulztrainer_trained_as"] == "hra"
+    # dropped from the output, as from a soup or a post-hoc EMA (the shared converted-file contract: the key is in
+    # lora.FORMAT_META_KEYS): the reduced change is no longer what that adapter trained
+    assert "rulztrainer_trained_as" not in lora.read_metadata(rep["outs"][0])
 
 
 @pytest.mark.parametrize("lam", [1.0, -0.1, 1.5])
