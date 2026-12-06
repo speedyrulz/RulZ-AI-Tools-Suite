@@ -5974,6 +5974,40 @@ def record_lookup_paths(output_dir, resume_state, instance: bool = False) -> tup
     return kept(output_dir), kept(resume_state)
 
 
+def instance_record(rec) -> bool:
+    """Whether a History record is a vast.ai run's: the Fleet filled it from what the instance wrote, so its settings
+    are that instance's text and are never trusted to name places on this computer. A run of this computer's own is
+    not (its settings are the person's, a network share included)."""
+    return isinstance(rec, dict) and isinstance(rec.get("source"), dict) and rec["source"].get("kind") == "vast"
+
+
+def record_network_paths(config) -> list[str]:
+    """'setting (path)' for each path a run's settings name that is a network path by its text (network_path_text):
+    every path setting (HF_RUN_PATH_KEYS: merge LoRA rows and ";"-joined items included), the datasets and their
+    control folders, and the same in each race configuration. Looks nothing up."""
+    found: list[str] = []
+
+    def walk(row, prefix=""):
+        if not isinstance(row, dict):
+            return
+        for key in HF_RUN_PATH_KEYS:
+            found.extend(f"{prefix}{key} ({p})" for p in _hf_path_values(row.get(key), key in HF_JOINED_PATH_KEYS)
+                         if network_path_text(p))
+        datasets = row.get("datasets")
+        for i, d in enumerate(datasets if isinstance(datasets, list) else []):
+            for field in ("path", "control_dir"):
+                value = d.get(field) if isinstance(d, dict) else (d if field == "path" else None)
+                if isinstance(value, str) and network_path_text(value.strip()):
+                    found.append(f"{prefix}datasets[{i}].{field} ({value.strip()})")
+
+    if isinstance(config, dict):
+        walk(config)
+        rows = config.get("race_configs")
+        for i, row in enumerate(rows if isinstance(rows, list) else []):
+            walk(row, f"race_configs[{i}].")
+    return found
+
+
 async def fleet_again_flow(fl, job: str, config: dict, confirm, io) -> bool:
     """Queue again on the Fleet, one run: plan it from its record (local="refuse": paths of this computer in it are
     refused; a file this computer sent for it before goes along again as an optional upload), ask about what it
@@ -17196,11 +17230,17 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         cleared = []
         try:
             cfg, unknown = config_from_dict(data)
-            checked_job_name(cfg.job_name)  # (a record may come from an instance: a name that is a path is refused)
-            for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
-                if network_path_text(getattr(cfg, key)):  # never looked up here, and not put in the form
-                    cleared.append(f"{key} ({getattr(cfg, key)})")
-                    setattr(cfg, key, default)
+            if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
+                checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
+                far = [p for p in record_network_paths(data) if not p.startswith(("output_dir ", "resume_state "))]
+                if far:
+                    raise ValueError(f"its settings name a network path ({'; '.join(far)}), which this computer never "
+                                     "looks up for a vast.ai run's record: open your own run's settings, or pick the "
+                                     "file on the Train tab")
+                for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
+                    if network_path_text(getattr(cfg, key)):
+                        cleared.append(f"{key} ({getattr(cfg, key)})")
+                        setattr(cfg, key, default)
             cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
             f.from_config(cfg)
         except Exception as e:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
@@ -17309,20 +17349,20 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
                 config = {**config, **tags}  # the Fleet path carries them inside the config
                 try:
-                    # an instance may have written the record: its job name must be a plain name, and a network
-                    # path in it is never looked up here (SMB)
+                    # a vast.ai run's record was written by the instance: its job name must be a plain name, and a
+                    # network path in it is never looked up here (SMB); a run of this computer's own is the person's
                     cfg, _ = config_from_dict(config)
-                    checked_job_name(job)
-                    if fl is None:  # this PC would read and write them: refused, with what to do instead
-                        far = [f"{k} ({v})" for k, v in (("output_dir", cfg.output_dir),
-                                                         ("resume_state", cfg.resume_state)) if network_path_text(v)]
-                        if far:
-                            raise ValueError(f"its settings name a network path ({', '.join(far)}), which a run "
-                                             "queued again here never reads or writes: open it in the Train tab and "
-                                             "pick the folder there")
-                    # (on the Fleet the instance reads them: this computer looks up none but a relative one, and
-                    # fl.plan refuses a network resume_state it would read)
-                    out, resume = record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=fl is not None)
+                    if instance_record(rec):
+                        checked_job_name(job)
+                        far = record_network_paths(config) if fl is None else []
+                        if far:  # this PC would read and write them: refused, with what to do instead
+                            raise ValueError(f"its settings name a network path ({'; '.join(far)}), which a vast.ai "
+                                             "run queued again here never reads or writes: pick the files on the "
+                                             "Train tab and queue from there")
+                    # (on the Fleet the instance reads them, so this computer looks up none of them, and fl.plan
+                    # refuses a network path it would read)
+                    out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)
+                                   if fl is not None else (cfg.output_dir, cfg.resume_state))
                     job = free_job_name(job, busy, out, resume)
                     config = {**config, "job_name": job}
                     cfg.job_name = job
@@ -26305,7 +26345,7 @@ their probes are not the same test then. The images are kept with the run, as sm
 `output/_history/<run id>/`, so a later run with the same job name does not replace them; *Remove from history* deletes
 them too. Runs saved before v2.4.0 get theirs from *Import old runs* while their job folder still holds that same run.
 
-**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run; when a run would upload files of this computer, files it sent for that run before, it lists them with their sizes first and queues that run only on **Upload and queue**). A run whose settings were only partly recorded is not queued, and the notice says why, and so is one whose job name is a path or whose output folder or resume state is a network path (on This PC; Open in Train tab leaves such a path out). **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
+**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run; when a run would upload files of this computer, files it sent for that run before, it lists them with their sizes first and queues that run only on **Upload and queue**). A run whose settings were only partly recorded is not queued, and the notice says why. A vast.ai run's settings were written by the instance, so a job name in them that is a path is refused, and so is a network path (a shared folder of another computer) in any of its settings when it is queued again on This PC or opened in the Train tab (which leaves a network output folder or resume state out); a run of this computer's own is taken as it is. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
 
 **Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
 
