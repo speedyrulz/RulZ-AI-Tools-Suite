@@ -142,7 +142,8 @@ Walks a config (a race's per-configuration settings included) and returns, witho
 - `files`: local model files and folders that the instance does not have: `transformer_file`, `text_encoder_file`,
   `vae_file`, `tokenizer_path`, `model_path` when it is a local folder, `sample_model_path`, `turbo_lora`,
   `sample_lora`, `training_adapter`, `resume_from`, `finetune_resume`, `resume_state`, `nlf_model`, `sam3_model`,
-  `soup_files[]`, `noise_files[]`, and any other path-valued option found in `TrainConfig` (list it in
+  `soup_files[]`, `noise_files[]`, `merge_loras[].path` (only each row's `path` is rewritten to the uploaded copy;
+  its `strength` and `expert` are kept), and any other path-valued option found in `TrainConfig` (list it in
   `PATH_KEYS`; a test fails when a new TrainConfig field whose name ends in `_file`, `_path`, `_dir`, `_files`,
   `_lora`, `_model` or `_state` is in neither `PATH_KEYS` nor `NOT_PATHS`). Each `{key(s), path, bytes, kind,
   standard}`; `standard` = what the instance would download instead when the setting is cleared (the family's own
