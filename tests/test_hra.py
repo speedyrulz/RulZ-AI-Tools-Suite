@@ -498,3 +498,73 @@ def test_a_kind_switch_onto_a_wrapper_of_another_rank_uses_the_new_rank():
     dst = L.inject_lora(nn.Sequential(nn.Linear(16, 8)), 5, 5.0, [], names=["0"], kind="lora")
     L.mirror_lora(src, dst)
     assert dst["0"].hra_u.shape == (16, 6) and dst["0"].rank == 6
+
+
+# ------------------------------------------------------------------ resume through the trainer's own save_state / load_state
+
+def _hra_trainer(tmp_path, inj):
+    from rulztrainer import archs
+    from rulztrainer.ema import LoraEMA
+    from rulztrainer.trainer import Status, Trainer
+
+    tr = Trainer.__new__(Trainer)
+    tr.cfg = TrainConfig(job_name="t", output_dir=str(tmp_path), lora_ema=0.9, lora_save_dtype="fp32",
+                         network_type="hra", lora_rank=8, lora_dropout=0.0, optimizer="adamw")
+    tr.job_dir = tmp_path
+    tr.arch = archs.arch_by_name("moss_image")
+    tr.status = Status(tmp_path / "status.json")
+    tr.dp = tr.balancer = tr.race = None
+    tr.res_stage = 0
+    tr.replicas = [(nn.Module(), inj, "cpu")]
+    tr.ema = LoraEMA(inj, 0.9)
+    tr.resumed_ema = None
+    return tr
+
+
+def _hra_step(inj, opt, x):
+    opt.zero_grad()
+    inj["lin"](x).square().mean().backward()
+    opt.step()
+
+
+def test_a_resumed_hra_run_continues_exactly_like_an_uninterrupted_one(tmp_path):
+    import copy
+    import random
+
+    from rulztrainer.ema import LoraEMA
+    from rulztrainer.runplan import resume_identity
+    from rulztrainer.trainer import build_optimizer, build_scheduler, load_train_state
+
+    torch.manual_seed(3)
+    frozen = nn.Linear(32, 48)
+    xs = [torch.randn(4, 32) for _ in range(3)]
+    inj = {"lin": _layer(base=copy.deepcopy(frozen), moved=0.0)}
+    tr = _hra_trainer(tmp_path, inj)
+    opt = build_optimizer(tr.cfg, list(L.lora_parameters(inj)))
+    sched = build_scheduler(tr.cfg, opt)
+    for x in xs[:2]:
+        _hra_step(inj, opt, x)
+        tr.ema.update(images=4)
+    gen, rng = torch.Generator().manual_seed(0), random.Random(0)
+    state = tr.save_state(2, inj, opt, sched, gen, rng)
+    assert (state / L.NATIVE_STATE_FILE).is_file()
+    _hra_step(inj, opt, xs[2])  # the uninterrupted run's third step
+
+    # a fresh run on the same frozen layer, other starting vectors: load_state brings back the vectors exactly
+    inj2 = {"lin": _layer(base=copy.deepcopy(frozen), seed=7, moved=0.3)}
+    tr2 = _hra_trainer(tmp_path, inj2)
+    opt2 = build_optimizer(tr2.cfg, list(L.lora_parameters(inj2)))
+    tr2.load_state(state, inj2, opt2, build_scheduler(tr2.cfg, opt2), gen, rng)
+    saved_u = load_file(str(state / L.NATIVE_STATE_FILE))["lin.hra_u"]
+    assert torch.equal(inj2["lin"].hra_u.detach(), saved_u)
+    _hra_step(inj2, opt2, xs[2])
+    assert torch.equal(inj2["lin"].hra_u.detach(), inj["lin"].hra_u.detach())  # same next step, bit for bit
+    ema2 = LoraEMA(inj2, 0.9)
+    ema2.load_state_dict(tr2.resumed_ema)
+    assert ema2.images == 8 and ema2.keys == tr.ema.keys and "lin.hra_u" in ema2.keys
+
+    # the state's plain-LoRA file says lora, but its saved config says hra: a plain LoRA run is refused
+    saved = load_train_state(state)["config"]
+    refusals, _ = resume_identity(saved, TrainConfig(network_type="lora", lora_rank=8))
+    assert any("network type hra" in r for r in refusals)
+    assert not resume_identity(saved, tr.cfg)[0]

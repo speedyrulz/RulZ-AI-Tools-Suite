@@ -13,10 +13,12 @@ Two choices differ from a naive port:
     layer is not the base model any more) and the gradient norm was about 5e16. Without it, paired identical columns
     (the init below) make H = I exactly while the gradient stays finite and nonzero.
   * The r-dimensional projections run in fp32 whatever the activations' dtype. Near the init H - I is tiny, and in bf16
-    the relative error of the change was 820% (eps 1e-4) against 0.7% with fp32 projections.
+    the relative error of the input shift (x V) T^T V^T was 820% (eps 1e-4) against 0.7% with fp32 projections.
 
 The forward is y = base(x - s (x V) T^T V^T): one call of the frozen layer, so it also works on quantized (int8 / fp8 /
-nvfp4) bases, and equals W + s (W H - W) exactly (s the strength), which is what the exported LoRA gives in ComfyUI.
+nvfp4) bases, and in exact arithmetic equals W + s (W H - W) (s the strength), which is what the exported LoRA gives in
+ComfyUI. In bf16 the layer's output then carries the same rounding error as a plain LoRA's (base + up(down(x))) and as
+the exported LoRA merged into a bf16 weight: measured equal at every size of change (1024 x 1024 layer, rank 16).
 
 The shareable file is an exact plain LoRA of the weight change W (H - I) = -W V T V^T. Saving up = -W V T and
 down = V^T would lose it in bf16 near the init (measured 540% off), so V is re-factored by a QR in fp32:

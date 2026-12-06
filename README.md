@@ -3581,8 +3581,9 @@ adaptation via Householder reflection adaptation") ported from Hugging Face PEFT
   that they cancel) and keeps the weights' norms. Its parameters per layer are `in_features x r`, about half a LoRA
   of the same rank. It trains at scale 1: `lora_alpha` is ignored. There are no other new settings. Start the
   learning rate where OFT trains on that model (untested).
-- **Precision.** HRA computes its small projections in fp32: in bf16 the change was mostly rounding noise near the
-  start (measured: 820% error against 0.7% in fp32).
+- **Precision.** HRA computes its small projections in fp32: in bf16 the shift it subtracts from each layer's input
+  was mostly rounding noise near the start (measured: 820% error against 0.7% in fp32). At the layer's output, bf16
+  training then rounds HRA's change exactly as much as a plain LoRA's (measured equal at every size of change).
 - **The saved file is a plain LoRA.** `lora_down` / `lora_up` at rank r and alpha = rank, holding HRA's exact weight
   change, so it loads in ComfyUI, diffusers and every other LoRA loader with no new code, unlike OFT. It is exact
   for the base weights it trained on (the dequantized model the trainer loaded); on a base of another precision
