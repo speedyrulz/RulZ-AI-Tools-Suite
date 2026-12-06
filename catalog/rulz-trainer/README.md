@@ -570,6 +570,7 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
   state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
   refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, BOFT stages, DoRA, DeLoRA's
+  or HRA's
   `adapter_native.safetensors` or target groups (a PSOFT run also its scale vectors and orthogonal setting; for
   PSOFT those and the rank are refused again when the state loads, whatever `resume_force` says, and its SVD
   settings may differ: the state's own basis is used),
@@ -1274,8 +1275,8 @@ and a run cannot disagree. There are two kinds:
   no `keel_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
   with the reason. Today these are SDXL's (see [SDXL](#sdxl)) and clip frames above 1 on a model that is not a video
   model (only MiniMax H3 and PAN 2 are), and Anima's: no full fine-tune, no text projection, no quantized text encoder
-  (see [Anima](#anima)), where LoKr, OFT, DeLoRA and DoRA are refused too (the LoRA file is kohya's plain layout;
-  PSOFT saves exactly that layout, so it is allowed on SDXL and Anima).
+  (see [Anima](#anima)), where LoKr, LoHa, GLoRA, OFT, DeLoRA and DoRA are refused too (the LoRA file is kohya's plain
+  layout; PSOFT and HRA save exactly that layout, so they are allowed on SDXL and Anima).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -1400,7 +1401,9 @@ standard kohya `ss_*` training keys (`ss_seed`, `ss_learning_rate`, `ss_lr_sched
 `ss_max_train_steps`, `ss_batch_size_per_device`, `ss_gradient_accumulation_steps`, `ss_resolution`,
 `ss_training_comment`) and the run's settings as `rulztrainer_config`, with the private parts left out: folders and
 file paths, prompts, captions, trigger and class words, and anything named like a token, key or URL. Before 4.7.0 the
-whole config went in, so a shared file showed the folders it was trained from and its prompts.
+whole config went in, so a shared file showed the folders it was trained from and its prompts. An HRA file also
+carries `rulztrainer_network` = `lora` and `rulztrainer_trained_as` = `{"kind": "hra", "rank": r}` (see
+[HRA](#hra-network_type-hra)).
 
 ## Weight average (`lora_ema`)
 
@@ -1446,7 +1449,8 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
   uninterrupted one.
 - **Where it applies.** LoRA, LoKr, LoHa, GLoRA and DeLoRA (its A and B, not lambda) tensors, and PSOFT's rotation.
   DoRA's magnitude vector and PSOFT's two scale vectors are left alone. It does nothing on OFT
-  (rotation generators, not plain weights) or on a full fine-tune, and the WebUI greys the controls there with the
+  (rotation generators, not plain weights), on HRA (Householder vectors, not plain weights) or on a full fine-tune,
+  and the WebUI greys the controls there with the
   reason.
 - **Racing.** `weight_noise`, `weight_noise_mode` and `weight_noise_bound_norm` can vary per configuration in a race,
   for example `weight_noise=0` against `weight_noise=0.0125`.
@@ -1579,7 +1583,7 @@ alpha = rank, about five times lower than a copied "3e-4" looks. When alpha diff
 included), the wizard's Learning rate setting and the Train tab's optimization row show what the rate acts like at
 alpha = rank, in the warning colour when that is more than 3 times above or below the recommendation for the model; the
 run's start log, the run report's Network line and the review of the run say the same. The readout changes nothing:
-defaults, saved configs and training are as before. It is left out for a full fine-tune and for LoKr, OFT and PSOFT (they
+defaults, saved configs and training are as before. It is left out for a full fine-tune and for LoKr, OFT, PSOFT and HRA (they
 train at scale 1 whatever alpha says). Automagic, Keel and Hull set their own rate, so the learning rate field is not
 the rate their weights get: the note says so instead of giving a number (alpha still scales their updates).
 
@@ -1592,7 +1596,7 @@ trained rate and weight decay, and the 3x warning compares the rate you entered 
 the review and the run report show the rate actually trained at. The saved config keeps the rate you entered. Resuming a run after switching it on or off moves the saved rates and weight decay to the new setting.
 
 It does nothing, and the checkbox is greyed out with the reason, for Automagic, Keel and Hull (they set their own rate),
-for a full fine-tune, LoKr, OFT and PSOFT, and when alpha equals rank. Under LoRA Isolation an Automagic or Keel pick trains with
+for a full fine-tune, LoKr, OFT, PSOFT and HRA, and when alpha equals rank. Under LoRA Isolation an Automagic or Keel pick trains with
 AdamW, so the scaling applies to that AdamW rate (the scaled rate is not held to the 1e-3 limit that picks AdamW's rate).
 LoRA+ multiplies the scaled rate as usual, and warm-up and schedules act on it. With Adam-type optimizers the scaling
 makes lora_up's updates match alpha = rank exactly, but lora_down starts from the same random values and so moves further
@@ -2852,6 +2856,48 @@ too.
 The file format and the instance commands (`rulz_agent.py test-start | test-status | test-stop`, `rulz_remote.py
 pull --tests`) are in `docs/lora-test-contract.md`.
 
+## Intruder reduction (`python -m rulztrainer.intruders`, experimental, since 4.59.0)
+
+A LoRA learns its subject, but in some layers it also adds whole new directions that nothing in the base model
+resembles. The paper behind this ("LoRA vs Full Fine-tuning: An Illusion of Equivalence", Shuttleworth et al., 2024)
+calls them intruder dimensions and ties them to forgetting: the model drifts from what it knew. On a character LoRA
+that can show as training rooms and outfits leaking into probes, or full-body probes turning into portraits. This tool
+finds those directions in a finished LoRA and turns them down. Ported from PEFT 0.22.0's `reduce_intruder_dimension`
+(Apache-2.0). Not yet tested on real weights: compare by eye too.
+
+- **How it finds them:** per layer, the top `top_k` (10) directions of the base weight plus the LoRA's change are
+  compared with all of the base weight's own directions; one whose closest match has a cosine below `threshold` (0.5)
+  is an intruder. A quick low-rank pass picks the layers that get the full check (on by default; `--no-lowrank` checks
+  every layer in full, slower).
+- **What it changes:** each intruder is turned down to `lambda` of its size (0.75 by default; 0 removes it). One new
+  LoRA per lambda, next to the original: `<file>_intruders-l0.75.safetensors` (with `-k` / `-t` added when top_k or
+  threshold are not the defaults). It never overwrites a file. The change is saved exactly: a layer with k intruders
+  gets rank r + k, and layers without any are copied unchanged. (PEFT squeezes the result back to rank r, which also
+  drops part of the rest of the change.) The new file uses the original's layout (ComfyUI, PEFT, folded, comfy_ab or
+  kohya) and loads in ComfyUI like any LoRA.
+- **The cost:** PEFT warns that it "comes at a cost of task accuracy". Here that means some likeness can go with the
+  intruders. Try 0.75 first, then 0.5, and compare them with the original in Test LoRAs.
+- **What it needs:** the run's `config.yaml` next to the LoRA (or `--config`). The base model is loaded from it the
+  way the run loaded it (its quantization; `--quant` overrides), on the CPU, and each layer is checked on its own, so
+  memory is the model plus a few hundred MB. On the CPU a big model takes hours; `--device cuda:N` runs the checks on
+  a GPU, only when you pick one. If the run's base model files are no longer on this PC, the family's loader fetches
+  them again as a training run would (that can be many GB).
+- **What it refuses:** DoRA (no LoRA can hold its change), LoKr, OFT, BOFT, LoHa, GLoRA and other files that are not
+  plain LoRAs, PEFT files whose alpha is not their rank (ComfyUI and diffusers read those at different strengths), and
+  Wan 2.2 A14B LoRAs (two experts).
+- **The report:** how many directions were turned down in how many layers, the layers with the most, and the time
+  taken. The new file's metadata (`rulztrainer_intruders`) holds the same numbers.
+
+In the WebUI, the **Test LoRAs** tab's **Intruder reduction** section picks a LoRA of a run on this PC and runs the
+tool in the background (CPU by default; a GPU that a training job or a test uses cannot be picked). It shows the
+progress, and **Test in LoRA tester** fills the tester's form with the original and the new files at strength 1.0 and a
+face and a body prompt. This works for every file layout, kohya files (SDXL, Anima) included: the tester fits its
+slots to each file's ranks, so the layers with directions added load as they are.
+
+From the command line, in the trainer's folder: `python -m rulztrainer.intruders <lora> --lambda 0.75 0.5 [--top-k
+10] [--threshold 0.5] [--no-lowrank] [--device cpu|cuda:N] [--config <run>/config.yaml] [--quant <fmt>] [--status
+<file>.json]`.
+
 ## Post-hoc EMA (`scripts/posthoc_ema.py`)
 
 `lora_ema` averages the LoRA while it trains, with a decay chosen before the run. Post-hoc EMA (musubi-tuner's
@@ -3597,7 +3643,7 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   backgrounds in the probes, copy over 0.6 by step 200). At 5e-5 it held the face and was the only run that kept
   the full-body framing, second to Keel on likeness: on Qwen-Image 2.1 use about half Krea 2's lr
   ([test results](docs/experimental-test-results.md#qwen-image-21-optimizers-and-oft)).
-- **BOFT** (butterfly orthogonal fine-tuning; `network_type: boft`; since 4.59.0; **not yet tested on real weights**). OFT in
+- **BOFT** (butterfly orthogonal fine-tuning; `network_type: boft`; since 4.62.0; **not yet tested on real weights**). OFT in
   several stages: instead of one block-diagonal rotation, `boft_stages` (2) rotations are applied one after the other,
   each after a shuffle of the channels, so stage k mixes channels across twice the span of stage k - 1 and the stages
   together can move channels that one OFT's blocks never touch, with far fewer weights than one big block. Source:
@@ -3647,6 +3693,38 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   DoRA's extra time is the norm from the full (dequantized) weight in every forward and its recompute; while
   samples and probes render it is computed once per layer per round (a probe: 14-15 s, as LoKr's). ComfyUI's own
   loader (a 2026-10-20 build) read every key of the three race files above and merged them without errors.
+
+## HRA (`network_type: hra`)
+
+New in 4.60.0: another adapter to race against LoRA, LoKr and OFT. **Never run on real weights here: there are no likeness numbers
+yet.** HRA (Householder reflection adaptation; Yuan et al. 2024, "Bridging the gap between low-rank and orthogonal
+adaptation via Householder reflection adaptation") ported from Hugging Face PEFT's `tuners/hra` (Apache-2.0).
+
+- **What it trains.** `lora_rank` Householder vectors per layer (the rank must be **even**). The layer's weight
+  becomes W times a product of r reflections: an orthogonal, rotation-type change of the layer's input side, like
+  OFT's, which was the one confirmed gain on Krea 2. It starts exactly at the base model (the vectors are paired so
+  that they cancel) and keeps the weights' norms. Its parameters per layer are `in_features x r`, about half a LoRA
+  of the same rank. It trains at scale 1: `lora_alpha` is ignored. There are no other new settings. Start the
+  learning rate where OFT trains on that model (untested).
+- **Precision.** HRA computes its small projections in fp32: in bf16 the shift it subtracts from each layer's input
+  was mostly rounding noise near the start (measured: 820% error against 0.7% in fp32). At the layer's output, bf16
+  training then rounds HRA's change exactly as much as a plain LoRA's (measured equal at every size of change).
+- **The saved file is a plain LoRA.** `lora_down` / `lora_up` at rank r and alpha = rank, holding HRA's exact weight
+  change, so it loads in ComfyUI, diffusers and every other LoRA loader with no new code, unlike OFT. It is exact
+  for the base weights it trained on (the dequantized model the trainer loaded); on a base of another precision
+  (trained on int8, used on bf16) the change is very slightly off. The metadata carries `rulztrainer_network` =
+  `lora` and `rulztrainer_trained_as` = `{"kind": "hra", "rank": r}`. For SDXL and Anima the file is kohya's plain
+  LoRA layout, so HRA is allowed there (LoKr, LoHa, GLoRA and OFT are not).
+- **Resume.** An HRA run continues only from its training state folder (`state_<step>/`, which also holds
+  `adapter_native.safetensors` with the Householder vectors). Resuming from a saved LoRA file alone is refused: the
+  file holds the weight change, not the vectors.
+- **Refused with HRA** (the config says why): DoRA, LoRA dropout above 0, an odd rank or one below 2, the `hull`
+  optimizer and a full fine-tune. Weight noise is skipped with a warning (as on OFT), and `oft_scaled_lr` and
+  `lora_plus_ratio` do nothing (they act on OFT's blocks and on LoRA's up matrices).
+- **Left out: PEFT's Gram-Schmidt option (`apply_GS`).** Measured here, it does not start at the base model (the
+  step-0 change was 36% of the weight's size) and its gradient blew up.
+- Source: the paper above and PEFT's `tuners/hra`. In a race: rows like `network_type=hra, lora_rank=16` next to
+  an OFT row.
 
 ## LoHa and GLoRA (`network_type: loha` / `glora`)
 
@@ -4691,7 +4769,7 @@ commercially. The wizard's card and the review say so. Anima 2.9B is a community
   fp32 and is unloaded after caching.
 - **Not supported.** A full fine-tune (refused: the extraction's kohya export and the generic path have not run on Anima),
   `train_text_embedder`, LoKr, OFT and DoRA (the file is kohya's plain `lora_down` / `lora_up` layout, as for SDXL;
-  PSOFT saves exactly that layout and is allowed), a
+  PSOFT and HRA save exactly that layout and are allowed), a
   quantized text encoder (`text_encoder_quant` other than `auto` or `none`), the Turbo-LoRA
   previews Fizgig has (use the Turbo checkpoint as the sampling model instead). A kohya file also
   means the LoRA tester runs Anima LoRAs on one device and without seed soups, as for SDXL.

@@ -254,6 +254,8 @@ def _network(c: dict) -> str:
         return f"BOFT, block {c.get('oft_block_size')}, {c.get('boft_stages', 2)} stages"
     if kind == "psoft":
         return f"PSOFT, rank {c.get('lora_rank')}"
+    if kind == "hra":
+        return f"HRA, {c.get('lora_rank')} reflections (saved as a plain LoRA of rank {c.get('lora_rank')})"
     if kind == "lokr":
         return f"LoKr, factor {c.get('lokr_factor')}"
     if kind == "delora":

@@ -183,7 +183,7 @@ def read_config(path: Path) -> dict:
 
 def _cfg_get(cfg: dict, key: str):
     """A config's value, the TrainConfig default when the file does not have it (imported only then). The network
-    type is the kind the run's file is read as: a DeLoRA or PSOFT run's file is a plain LoRA
+    type is the kind the run's file is read as: a DeLoRA, PSOFT or HRA run's file is a plain LoRA
     (lora.plain_kind)."""
     if key == "network_type":
         from .lora import plain_kind
@@ -788,8 +788,10 @@ def trainer_cfg_dict(cfg: dict) -> dict:
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
     out = {k: v for k, v in cfg.items() if k in known}
-    if out.get("network_type") in ("delora", "psoft"):  # lora.CONVERTED_KINDS: its file is a plain LoRA, the
-        # Renderer builds plain layers to read it (a PSOFT wrapper would need a basis it has no weights for)
+    from .lora import CONVERTED_KINDS
+
+    if out.get("network_type") in CONVERTED_KINDS:  # DeLoRA, PSOFT, HRA: its file is a plain LoRA, the Renderer
+        # builds plain layers to read it (a PSOFT wrapper would need a basis it has no weights for)
         out["network_type"] = "lora"
         out["lora_alpha"] = float(out.get("lora_rank") or TrainConfig.lora_rank)
     return out

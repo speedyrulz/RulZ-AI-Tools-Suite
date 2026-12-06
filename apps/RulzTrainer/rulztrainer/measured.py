@@ -176,9 +176,9 @@ def adapter_words(row: dict) -> str:
     elif kind == "boft":
         name = f"BOFT b{row.get('oft_block_size')} x{row.get('boft_stages', 2)}"
     else:
-        names = {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA', 'psoft': 'PSOFT'}
+        names = {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA', 'psoft': 'PSOFT', 'hra': 'HRA'}
         name = f"{names.get(kind, 'LoRA')} r{row.get('lora_rank')}"
-    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "delora", "psoft") else "") + (
+    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "delora", "psoft", "hra") else "") + (
         " (race)" if row.get("race") else "")
 
 
