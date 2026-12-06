@@ -2136,7 +2136,7 @@ class LayerResolver:
     else by the name, or by `rename` of it (the Arch's lora_module_name: another trainer's names for the model's own)
     when the model has no module of that name. A norm's weight offset (a `diff` entry) goes to the module of the name
     (or its rename) when that has a weight and is no Linear; a kohya name goes through the model's kohya norm map
-    first (built when first asked)."""
+    first (built when first asked; kohya_norm refuses a stem a norm shares with a layer or another norm)."""
 
     def __init__(self, model: nn.Module, rename: Callable[[str], str] | None = None, kohya: bool = False):
         self.model = model
@@ -2167,18 +2167,25 @@ class LayerResolver:
             return "linear", target
         return None, name
 
+    def kohya_norm(self, name: str) -> str | None:
+        """The model's norm a kohya name (lora_unet_<path with _>) names, through the kohya norm map (built when first
+        asked); None when the file is not kohya or no norm has that path. A stem two modules share (two norms, or a
+        norm and a layer) is an error (ValueError), whatever the offset's shape."""
+        if not self.kohya:
+            return None
+        if self._norms is None:
+            self._norms = _kohya_norm_map(self.model, self.kmap)
+        found = self._norms.get(name)
+        if found and len(found) > 1:
+            raise ValueError(f"Ambiguous kohya module names: {found[0]} and {found[1]}")
+        return found[0] if found else None
+
     def norm(self, name: str) -> tuple[str, nn.Module | None]:
         """(target, module) of a norm's weight or bias offset (diff / w_norm, diff_b / b_norm): module None unless the
         model has a module of that name (or its rename) that is not Linear-like (the caller checks its weight or
         bias). A kohya name (lora_unet_<path with _>) is the model's norm of that path; one two modules share is an
-        error."""
-        if self.kohya:
-            if self._norms is None:
-                self._norms = _kohya_norm_map(self.model, self.kmap)
-            found = self._norms.get(name)
-            if found and len(found) > 1:
-                raise ValueError(f"Ambiguous kohya module names: {found[0]} and {found[1]}")
-            name = found[0] if found else name
+        error (kohya_norm)."""
+        name = self.kohya_norm(name) or name
         name = self.own_name(name)
         module = self.module(name)
         return name, (module if module is not None and not _is_linear_like(module) else None)
