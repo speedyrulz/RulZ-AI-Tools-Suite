@@ -4334,7 +4334,7 @@ levels). Previews and probes of all three decode on a bf16 copy of the fp32 VAE,
 8-bit level from the fp32 decode (PSNR 53-56 dB), at +1.3 GB instead of +2.0 GB (Krea 2) and +2.55 GB instead of
 +3.76 GB (Flux2) at 1 MP, and 25-40% faster. Training latents are still encoded in fp32.
 
-## Merge LoRAs into the model (`merge_loras`)
+## Merge LoRAs into the model (`merge_loras`, new in 4.68.0)
 
 Train a new LoRA on top of a model that already has other LoRAs in it (a style LoRA, a body LoRA, a distillation LoRA of
 your own) without first making a merged checkpoint.
