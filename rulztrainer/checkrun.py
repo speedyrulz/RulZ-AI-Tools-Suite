@@ -866,7 +866,9 @@ def queue_fleet(manifest: dict, fleet=None, instance=None, push=(), check: bool 
     refuses is left out and says why (state "refused"). The configs come from the person's own base config, so the
     files and folders of this computer they name outside `push` (a reference file, a model file, the regularisation
     folder) may go up with the run (rulz_fleet's local="upload"), but only with `upload` (--upload-local-files): without
-    it such a run is left out (state "refused") with each path and size listed."""
+    it such a run is left out (state "refused") with each path and size listed. With it the list is printed (stderr)
+    before the run is queued and kept in the manifest (the case's "uploads"), so the flag never stands for a list
+    nobody saw."""
     module = fleet_module()
     fleet = fleet or module.Fleet()
     from .storage import human_size
@@ -877,13 +879,17 @@ def queue_fleet(manifest: dict, fleet=None, instance=None, push=(), check: bool 
         try:
             made = fleet.plan(entry["job"], entry["config"], instance=instance, push=list(push),
                               download=dict(FLEET_DOWNLOAD), label=f"check run {manifest['tag']}: {entry['name']}",
-                              local="upload")
+                              local="upload", take_known=True)
             uploads = module.uploads_of(made, list(push))
             if uploads and not upload:
                 entry.update(state="refused", reason="it would upload these from this computer: " + "; ".join(
                     f"{u['path']} ({human_size(u['size'])})" for u in uploads)
                     + ": add --upload-local-files to send them")
                 continue
+            if uploads:
+                print(f"{entry['job']}: uploads these from this computer to the instance when it starts:\n"
+                      + module.upload_list_text(uploads), file=sys.stderr)
+                entry["uploads"] = uploads
             if check:
                 entry["checked"] = module.check_entries(fleet, made)
             fleet.enqueue(entries=made)

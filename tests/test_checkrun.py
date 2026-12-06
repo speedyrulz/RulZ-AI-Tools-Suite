@@ -314,9 +314,10 @@ def test_the_runs_go_into_the_fleet_queue(tmp_path):
     assert entry_of(again, "normuon")["state"] == "queued" and len(fleet.read()["queue"]["waiting"]) == 3
 
 
-def test_files_of_this_computer_outside_the_push_go_to_the_fleet_only_with_upload(tmp_path):
+def test_files_of_this_computer_outside_the_push_go_to_the_fleet_only_with_upload(tmp_path, capsys):
     """The base config is the person's own, so its files may go up, but only once listed and asked for
-    (--upload-local-files): a reference file or the regularisation folder outside the folders sent is listed."""
+    (--upload-local-files): a reference file or the regularisation folder outside the folders sent is listed, and
+    with the flag the list is printed (stderr) and kept in the manifest before the run is queued."""
     module = checkrun.fleet_module()
     fleet = module.Fleet(home=tmp_path / "fleet", list_instances=lambda: [])
     face = tmp_path / "refs" / "face.png"
@@ -331,9 +332,17 @@ def test_files_of_this_computer_outside_the_push_go_to_the_fleet_only_with_uploa
     assert str(face.resolve()) in base["reason"] and "(3 B)" in base["reason"]
     assert base["reason"].endswith("add --upload-local-files to send them")
     assert str((tmp_path / "reg").resolve()) in reg["reason"] and str(face.resolve()) in reg["reason"]
+    capsys.readouterr()
     again = planned(tmp_path, ["baseline", "reg_dir"], fleet=True, face_refs=[str(face)], body_refs=[], tag="t2")
     checkrun.queue_fleet(again, fleet=fleet, push=[tmp_path / "ds"], check=False, upload=True)
     assert entry_of(again, "baseline")["state"] == entry_of(again, "reg_dir")["state"] == "queued"
+    err = capsys.readouterr().err
+    assert "check_t2_baseline: uploads these from this computer to the instance when it starts:\n" in err
+    assert f"  {face.resolve()} (file, 3 B)\n  3 B in all (1 item)" in err
+    assert f"  {(tmp_path / 'reg').resolve()} (folder, 3 B)" in err
+    assert entry_of(again, "baseline")["uploads"] == [{"path": str(face.resolve()), "size": 3, "kind": "file"}]
+    assert {u["path"] for u in entry_of(again, "reg_dir")["uploads"]} == {str(face.resolve()),
+                                                                          str((tmp_path / "reg").resolve())}
     waiting = {e["job"]: e for e in fleet.read()["queue"]["waiting"]}
     assert [f["path"] for f in waiting["check_t2_baseline"]["files"]] == [str(face.resolve())]
     assert waiting["check_t2_reg_dir"]["push"][-1] == str((tmp_path / "reg").resolve())

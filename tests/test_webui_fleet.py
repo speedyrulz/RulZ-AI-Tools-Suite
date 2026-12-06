@@ -679,8 +679,70 @@ def test_the_fleet_tab_and_history_plan_a_past_runs_settings_with_refuse():
     src = inspect.getsource(webui.build_fleet_tab)
     assert 'local = "refuse" if q_source.value == "run" else "upload"' in src
     assert "fleet_queue_add_flow(" in src and "confirm_fleet_uploads" in src
+    assert "local=local,\n                          take_known=True)" in src  # (listed for the confirm)
     history = inspect.getsource(webui.build_history_tab)
-    assert 'fl.plan(job, config, local="refuse")' in history
-    # the Fleet path's job-name check never looks up a network output_dir or resume_state (SMB)
-    assert '("" if rulz_fleet.network_path(v) else v for v in (out, resume))' in history
+    # Queue again on the Fleet: planned with refuse, a known file listed, queued only after the same confirm
+    assert "fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound)" in history
+    assert 'fl.plan(job, config, local="refuse", take_known=True)' in inspect.getsource(webui.fleet_again_flow)
+    assert "fleet_queue_add_flow(" in inspect.getsource(webui.fleet_again_flow)
+    # the job name must be a plain name, and a network output_dir or resume_state is never looked up (SMB)
+    assert "checked_job_name(job)" in history
+    assert "out, resume = record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=fl is not None)" in history
     assert "job = free_job_name(job, busy, out, resume)" in history
+    # Open in Train tab: the same name check, and a network output_dir / resume_state left out of the form
+    assert "checked_job_name(cfg.job_name)" in history
+    assert "if network_path_text(getattr(cfg, key)):" in history
+
+
+@pytest.mark.parametrize("name", ["", " ", ".", "..", "a/b", "a\\b", "C:x", "C:\\out\\x", "//host/share/x",
+                                  "\\\\host\\share\\x", "/etc/x", "x/"])
+def test_a_recorded_job_name_that_is_a_path_is_refused(name):
+    with pytest.raises(ValueError, match="is not a job name"):
+        webui.checked_job_name(name)
+
+
+def test_a_plain_recorded_job_name_passes():
+    assert webui.checked_job_name("anna_v2.1 (s3)") == "anna_v2.1 (s3)"
+
+
+def test_a_records_network_paths_are_left_out_of_what_this_computer_looks_at():
+    import rulz_fleet
+
+    for value in ("\\\\host\\share\\out", "//host/share/out", "\\\\?\\C:\\out", "\\\\.\\pipe\\x", "/\\host\\x",
+                  "C:/out", "output", "/workspace/out", "", "\\out", None, 5):
+        assert webui.network_path_text(value) == (isinstance(value, str) and rulz_fleet.network_path(value)), value
+    assert webui.record_lookup_paths("\\\\host\\share\\out", "D:/states/s1") == ("", "D:/states/s1")
+    assert webui.record_lookup_paths("output", "//host/s/state") == ("output", "")
+    # bound for the Fleet: the instance reads them, so this computer looks up only a relative one
+    for far in ("Z:\\out", "Z:out", "D:/states/s1", "/workspace/output", "\\out", "\\\\host\\share\\out"):
+        assert webui.record_lookup_paths(far, far, instance=True) == ("", "")
+    assert webui.record_lookup_paths("output", "output/job/state_1", instance=True) == ("output", "output/job/state_1")
+
+
+def test_queue_again_on_the_fleet_asks_before_a_known_file_goes_along_again(tmp_path):
+    """History's Queue again on the Fleet (fleet_again_flow): a record naming the models/sent place this computer
+    sent a file to for the run takes that file along again only after the confirm; a no queues nothing; a run with
+    nothing to upload is not asked about; a path of this computer in a record is refused before anything is asked."""
+    import asyncio
+
+    import rulz_fleet
+
+    fl, lora, _plan, answer, _commit, _planned, asked, _committed = _queue_flow_fleet(tmp_path)
+    [rec] = fl.plan("first", {"steps": 1, "sample_lora": str(lora)}, local="upload")[0]["files"]
+    fl.remember_sent(rec["dest"], rec["path"])  # (what a send of that run wrote down)
+    record = {"steps": 1, "sample_lora": rec["dest"]}
+
+    async def io(func, *args):
+        return func(*args)
+
+    assert asyncio.run(webui.fleet_again_flow(fl, "q", record, answer(False), io)) is False
+    assert [r["path"] for r in asked[0]] == [str(lora.resolve())] and fl.read()["queue"]["waiting"] == []
+    assert asyncio.run(webui.fleet_again_flow(fl, "q", record, answer(True), io)) is True
+    [queued] = fl.read()["queue"]["waiting"]
+    assert queued["config"]["sample_lora"] == rec["dest"] and [f.get("optional") for f in queued["files"]] == [True]
+    asked.clear()
+    assert asyncio.run(webui.fleet_again_flow(fl, "p", {"steps": 1}, answer(False), io)) is True
+    assert asked == [] and len(fl.read()["queue"]["waiting"]) == 2
+    with pytest.raises(rulz_fleet.Refused):
+        asyncio.run(webui.fleet_again_flow(fl, "r", {"steps": 1, "sample_lora": str(lora)}, answer(True), io))
+    assert asked == [] and len(fl.read()["queue"]["waiting"]) == 2

@@ -274,6 +274,55 @@ class _Retry:
             return result
 
 
+def _answer(data, what: str) -> dict:
+    """An agent's JSON answer that must be an object (a hostile or broken instance may send anything)."""
+    if not isinstance(data, dict):
+        raise FilesError(f"The instance's answer to {what} is not one this computer can use.", "remote")
+    return data
+
+
+def _file_state(data, size: int) -> tuple[bool, int]:
+    """file-state's answer for one file of `size` bytes, checked: (done, bytes of the part there). done must be a
+    true or false, have a whole number from 0 to size; anything else is the instance's fault (FilesError "remote")."""
+    state = _answer(data, "file-state")
+    done = state.get("done", False)
+    if not isinstance(done, bool):
+        raise FilesError("The instance's answer to file-state is not one this computer can use.", "remote")
+    if done:
+        return True, size
+    have = state.get("have", 0)
+    if have is None:
+        have = 0
+    if isinstance(have, bool) or not isinstance(have, int) or not 0 <= have <= size:
+        raise FilesError(f"The instance says {scrub(repr(have))[:40]} bytes of a {size}-byte file are there, which "
+                         "cannot be.", "remote")
+    return False, have
+
+
+def _tree_state(data, by_rel: dict) -> list[dict]:
+    """file-state --tree's answer, checked: the files of the folder still missing there (names the folder does not
+    hold are left out). done must be a true or false and missing a list of names."""
+    state = _answer(data, "file-state --tree")
+    missing = state.get("missing")
+    if missing is None:
+        missing = []
+    if not isinstance(state.get("done", False), bool) or not isinstance(missing, list) or any(
+            not isinstance(r, str) for r in missing):
+        raise FilesError("The instance's answer to file-state --tree is not one this computer can use.", "remote")
+    return [by_rel[r] for r in dict.fromkeys(missing) if r in by_rel]
+
+
+def _too_much(sent: int, more: int, total: int, piece: int, what: str) -> None:
+    """Refused before `more` bytes go up when that would take the bytes that got through (`sent`) past twice the
+    total and a piece: the instance keeps asking for the same bytes. (Drops are not counted: MAX_FAILURES in a row
+    end the transfer as "ssh", and a piece that gets through starts that count again, so an instance that drops
+    pieces on purpose can make at most about MAX_FAILURES times that many bytes go out. In a folder, a large file
+    counts once here per time it is asked for, and upload_file caps its own pieces the same way.)"""
+    if sent + more > 2 * total + piece:
+        raise FilesError(f"{what}: the instance keeps asking for the same bytes, so the upload stopped "
+                         f"({sent} bytes got through for {total}).", "remote")
+
+
 # ---------------------------------------------------------------- straight upload
 
 def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = None, progress=None, cancel=None,
@@ -281,7 +330,8 @@ def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = N
     """Put one local file at models/sent/<sha12>/<name> (or `dest`, below models/sent) on the instance, resumable.
     progress(bytes there, total) after every piece. Returns {"kind": "file", "dest", "size", "sha256", "skipped"}.
     FilesError: kind "ssh" after MAX_FAILURES drops in a row, "checksum" when the copy there differs twice, "local" when
-    the file can't be read or changes, "cancelled"."""
+    the file can't be read or changes, "remote" when an answer of the instance can't be used or it keeps asking for
+    the same bytes (more than 2 x size + a piece got through), "cancelled"."""
     p = Path(path)
     if not p.is_file():
         raise FilesError(f"{p.name} was not found.", "local")
@@ -290,6 +340,7 @@ def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = N
     sha = sha256 or digest(p, home=home, cancel=cancel)
     dest = check_dest(dest or sent_dest(sha[:12], p.name))
     retry = _Retry(sleep, cancel)
+    sent = 0  # bytes of the pieces that got through
 
     def say(done: int) -> None:
         if progress:
@@ -297,10 +348,10 @@ def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = N
 
     for attempt in range(2):  # a checksum mismatch removes the part there: once more from the start
         _, state = retry.ask(remote, "file-state", dest, "--size", str(size))
-        if state.get("done"):
+        finished, have = _file_state(state, size)
+        if finished:
             say(size)
             return {"kind": "file", "dest": dest, "size": size, "sha256": sha, "skipped": True}
-        have = int(state.get("have") or 0)
         say(have)
         while have < size:
             _check(cancel)
@@ -312,18 +363,19 @@ def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = N
                 raise FilesError(f"Cannot read {p.name}: {e.strerror or e}", "local") from e
             if not data:
                 raise FilesError(f"{p.name} got shorter while it was sent.", "local")
+            _too_much(sent, len(data), size, piece, p.name)
             done = remote.run(put_command(dest, have), data=data, retry=False, timeout=PUT_TIMEOUT)
             if done.returncode == 0:
+                sent += len(data)
                 have += len(data)
                 retry.ok()
                 say(have)
                 continue
             retry.failed("a piece did not get through")  # the part there may hold some of it: ask how much
             _, state = retry.ask(remote, "file-state", dest, "--size", str(size))
-            if state.get("done"):
-                have = size
+            finished, have = _file_state(state, size)
+            if finished:
                 break
-            have = int(state.get("have") or 0)
             say(have)
         while size == 0:  # nothing to send, but file-done needs the (empty) part to exist
             done = remote.run(put_command(dest, 0), data=b"", retry=False, timeout=PUT_TIMEOUT)
@@ -334,6 +386,7 @@ def upload_file(remote, path, dest: str | None = None, *, sha256: str | None = N
         if now.st_size != size or now.st_mtime_ns != st.st_mtime_ns:
             raise FilesError(f"{p.name} changed while it was sent.", "local")
         code, answer = retry.ask(remote, "file-done", dest, "--size", str(size), "--sha256", sha)
+        answer = _answer(answer, "file-done")
         if code == 0 and answer.get("state") == "done":
             say(size)
             return {"kind": "file", "dest": dest, "size": size, "sha256": sha, "skipped": False}
@@ -352,7 +405,8 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
     bytes or more go through upload_file one by one; the rest through rulz_remote.send (staged, in batches by folder).
     A drop is asked about again (`file-state --tree` says which files are missing) up to MAX_FAILURES in a row.
     progress(bytes there, total). Returns {"kind": "folder", "dest", "size", "sha256" (tree digest), "files": count,
-    "skipped"}."""
+    "skipped"}. FilesError "remote" when an answer of the instance can't be used or it keeps asking for the same files
+    (more than 2 x the folder's size + a piece got through)."""
     sender = sender or rr.send
     plan = target or target_for(path, home=home, cancel=cancel)
     dest, files, total = plan["dest"], plan["files"], plan["size"]
@@ -361,6 +415,7 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
     retry = _Retry(sleep, cancel)
     skipped, clean_pass = True, False
     anomalies = 0
+    sent = 0  # bytes of the folder that got through (a file asked for again counts again)
 
     def say(done: int) -> None:
         if progress:
@@ -368,7 +423,7 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
 
     while True:
         _, state = retry.ask(remote, "file-state", dest, "--tree", config=config)
-        missing = [by_rel[r] for r in state.get("missing") or [] if r in by_rel]
+        missing = _tree_state(state, by_rel)
         there = total - sum(f["size"] for f in missing)
         say(there)
         if not missing:
@@ -380,10 +435,13 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                 raise FilesError("The folder keeps coming up incomplete on the instance.", "remote")
         clean_pass = False
         for f in (f for f in missing if f["size"] >= large):
+            _too_much(sent, f["size"], total, piece, posixpath.basename(dest))
+
             def sub(done, _t, base=there):
                 say(base + done)
             upload_file(remote, f["path"], f"{dest}/{f['rel']}", sha256=f["sha256"], progress=sub, cancel=cancel,
                         sleep=sleep, home=home, piece=piece)
+            sent += f["size"]
             there += f["size"]
             say(there)
         small = [f for f in missing if f["size"] < large]
@@ -400,6 +458,7 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                     continue
                 if batch:
                     _check(cancel)
+                    _too_much(sent, batch_bytes, total, piece, posixpath.basename(dest))
                     sent_before, counted = there, [0]
 
                     def sent_bytes(n, _files, before=sent_before, counted=counted, room=batch_bytes):
@@ -410,6 +469,7 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                         sender(remote, [(b["path"], posixpath.basename(b["rel"])) for b in batch],
                                posixpath.join(dest, folder) if folder else dest, hidden=True, staged=True,
                                progress=sent_bytes)
+                        sent += batch_bytes
                         there += batch_bytes
                         say(there)
                         retry.ok()
@@ -422,7 +482,7 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                 break
         clean_pass = not failed
     _, answer = retry.ask(remote, "file-done", dest, "--tree", "--sha256", plan["sha256"], config=config)
-    if answer.get("state") != "done":
+    if _answer(answer, "file-done --tree").get("state") != "done":
         raise FilesError("A file of the folder arrived changed (checksum differs).", "checksum")
     say(total)
     return {"kind": "folder", "dest": dest, "size": total, "sha256": plan["sha256"], "files": len(files),
