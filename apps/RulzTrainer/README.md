@@ -545,7 +545,13 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   goes with it: a folder changed here since (captions fixed, pictures added), or another folder of the same name, goes
   beside the old copy as `datasets/<name>_<8 hex>` (a run there may still be reading the old one) and the run reads
   that. A start whose connection drops is not sent again when the instance has the run queued or running. A run an
-  instance refuses is offered to the others, and one refused by all is set aside with the reason.
+  instance refuses is offered to the others, and one refused by all is set aside with the reason. Model and reference
+  files named by a path on this computer (a sampling LoRA, a turbo LoRA, a model file, a soup file, a reference file
+  outside a sent folder) are uploaded to `models/sent/<12 hex>/<name>` on the instance before the run starts, and the
+  settings read them there; a file already there is not sent again, a file that is that setting's standard download is
+  left to the instance to download, and a file changed since the run was queued is refused (queue it again). A path
+  with a drive that is not on this computer is refused when the run is queued; relative paths are still read on the
+  instance.
 - **A race split over instances.** `--split` (the tab's *Split a race over the instances*) deals a race's
   configurations over the instances, one part each. A part with one configuration trains as a plain run with that
   row's settings, a part with several as a race among them; the parts form a group that is compared by best likeness

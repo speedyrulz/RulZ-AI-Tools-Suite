@@ -16,6 +16,8 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts" / "vast"))
 
 import rulz_agent as agent  # noqa: E402
+import rulz_files  # noqa: E402
+import rulz_plan  # noqa: E402
 import rulz_fleet as fleet_module  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 from rulz_fleet import Fleet, Refused  # noqa: E402
@@ -136,11 +138,38 @@ def listing(machines, **status):
              "extra_env": [["RULZ_REPO", "x"]], "image_uuid": "vastai/pytorch"} for m in machines]
 
 
+class FakeFiles:
+    """rulz_files without ssh: its hashing and names are the real ones (target_for), its uploads are written down with
+    whether the run had been started on that instance by then."""
+
+    FilesError = rulz_files.FilesError
+
+    def __init__(self, machines):
+        self.machines, self.uploaded, self.fail = machines, [], None
+
+    def target_for(self, path, **kw):
+        return rulz_files.target_for(path, **kw)
+
+    def _up(self, remote_, kind, path, dest):
+        if self.fail:
+            raise self.fail
+        started = any(c[0] == "start" for c in self.machines[str(remote_.machine.id)].calls)
+        self.uploaded.append((remote_.machine.id, kind, Path(path).name, dest, started))
+        return {"dest": dest}
+
+    def upload_file(self, remote_, path, dest=None, **kw):
+        return self._up(remote_, "file", path, dest)
+
+    def upload_tree(self, remote_, path, target=None, **kw):
+        return self._up(remote_, "folder", path, target["dest"])
+
+
 class World:
     """A fleet over fake machines, with the files it fetched and sent written down."""
 
     def __init__(self, tmp_path, *ids):
         self.machines = {str(i): Machine(i) for i in ids}
+        self.files = FakeFiles(self.machines)
         self.listed = lambda: listing(self.machines.values())
         self.fetched: list[tuple] = []
         self.sent: list[tuple] = []
@@ -158,7 +187,7 @@ class World:
         return Fleet(home=tmp_path / "fleet", connect=lambda inst: FakeRemote(self.machines[str(inst["id"])]),
                      list_instances=lambda: self.listed(), fetch=fetch,
                      send=lambda target, items, where, hidden=True, **kw: self.sent.append(
-                         (target.machine.id, [name for _, name in items], where)), now=self.clock)
+                         (target.machine.id, [name for _, name in items], where)), now=self.clock, files=self.files)
 
     def tick(self, seconds=30.0):
         self.clock.t += seconds
@@ -1248,7 +1277,9 @@ def test_settings_that_point_into_a_pushed_folder_point_at_its_place_on_the_inst
     entry = world.fleet.plan("q", config, push=[local])[0]
     assert entry["config"] == dict(config, dataset_dir="datasets/anna", face_refs="datasets/anna/refs",
                                    datasets=[{"path": "datasets/anna"}])
-    assert world.fleet.plan("q", config)[0]["config"] == config
+    unsent = world.fleet.plan("q", config)[0]  # no folder pushed: a reference folder here goes up as a model file does
+    assert unsent["config"] == dict(config, face_refs=unsent["files"][0]["dest"])
+    assert unsent["files"][0]["kind"] == "folder" and unsent["files"][0]["path"] == str(local / "refs")
 
 
 def test_a_regularisation_folder_of_this_computer_is_sent_with_the_run(world, tmp_path):
@@ -1570,3 +1601,261 @@ def test_odd_strings_in_the_settings_do_not_break_the_zip_check(world, zips):
     config = {"dataset_dir": "datasets/anna", "sample_prompts": ["~nobody_here/x", "a photo"], "note": "~zz",
               "steps": 5}
     assert world.fleet.plan("q", config)[0]["config"] == config
+
+
+# ---------------------------------------------------------------- model files of this computer
+
+
+@pytest.fixture
+def lora(tmp_path):
+    path = tmp_path / "Downloads" / "Krea2_TextFusion_Refusal_Reduction.safetensors"
+    path.parent.mkdir()
+    path.write_bytes(b"lora weights")
+    return path
+
+
+def dest_of(path):
+    return rulz_files.target_for(path)["dest"]
+
+
+def test_a_local_sampling_lora_is_uploaded_before_the_run_starts_and_the_run_reads_it_there(world, lora):
+    """The real failure: sample_lora = "C:/Users/me/Downloads/x.safetensors" went to the instance as written (here with
+    forward slashes) and the first sample died with FileNotFoundError there."""
+    world.fleet.set_instance(2, enabled=False)
+    written = str(lora).replace("\\", "/")
+    entry = world.fleet.enqueue("q1", {"steps": 1, "sample_lora": written})[0]
+    dest = dest_of(lora)
+    assert dest.startswith("models/sent/") and dest.endswith("/Krea2_TextFusion_Refusal_Reduction.safetensors")
+    assert entry["config"]["sample_lora"] == dest
+    assert [{k: f[k] for k in ("path", "dest", "kind", "size")} for f in entry["files"]] == [
+        {"path": str(lora.resolve()), "dest": dest, "kind": "file", "size": 12}]
+    world.tick()
+    assert world.files.uploaded == [(1, "file", lora.name, dest, False)]  # uploaded, and before the start
+    assert world.starts(1) == ["q1"] and world.machines["1"].configs["q1"]["sample_lora"] == dest
+    assert world.fleet.read()["sent_files"] == {dest: str(lora.resolve())}
+
+
+def test_a_state_without_sent_files_reads_as_empty(world):
+    world.fleet.state_file.write_text(json.dumps({"instances": {}}), encoding="utf-8")
+    assert world.fleet.read()["sent_files"] == {}
+
+
+def test_a_standard_download_is_left_to_the_instance(world, lora, monkeypatch):
+    monkeypatch.setattr(rulz_plan, "_standard", lambda config, key, path: {"repo": "r", "file": path.name}
+                        if key in ("sample_lora", "transformer_file") else None)
+    other = lora.with_name("mine.safetensors")
+    other.write_bytes(b"x")
+    config = {"steps": 1, "sample_lora": str(lora), "transformer_file": str(lora), "turbo_lora": str(other)}
+    entry = world.fleet.plan("q", config)[0]
+    assert entry["config"]["sample_lora"] == "auto" and entry["config"]["transformer_file"] == ""
+    assert entry["config"]["turbo_lora"] == dest_of(other)
+    assert [f["path"] for f in entry["files"]] == [str(other.resolve())]
+
+
+def test_paths_that_are_not_here_are_refused_or_left_as_they_are(world, tmp_path):
+    with pytest.raises(Refused, match=r"sample_lora: C:/Users/gone/x.safetensors is not on this computer"):
+        world.fleet.plan("q", {"steps": 1, "sample_lora": "C:/Users/gone/x.safetensors"})
+    with pytest.raises(Refused, match="not on this computer"):
+        world.fleet.plan("q", {"steps": 1, "soup_files": ["models/a.safetensors", "\\\\server\\share\\b.safetensors"]})
+    same = {"steps": 1, "sample_lora": "loras/mine.safetensors", "turbo_lora": "auto", "turbo_lora_2": "",
+            "vae_file": "/workspace/models/vae.safetensors", "sample_model_path": "org/model", "model_path": "",
+            "soup_files": [], "face_refs": "datasets/anna/refs"}
+    entry = world.fleet.plan("q", same)[0]
+    assert entry["config"] == same and "files" not in entry
+
+
+def test_a_race_row_and_a_list_setting_are_rewritten_item_by_item(world, tmp_path):
+    a, b = tmp_path / "a.safetensors", tmp_path / "b.safetensors"
+    a.write_bytes(b"aaa")
+    b.write_bytes(b"bbbb")
+    config = {"steps": 1, "race": True, "soup_files": [str(a), "models/rel.safetensors", str(b)],
+              "race_configs": [{"name": "one", "sample_lora": str(a)}, {"name": "two", "turbo_lora": str(b)},
+                               {"name": "three"}]}
+    entry = world.fleet.plan("q", config)[0]
+    assert entry["config"]["soup_files"] == [dest_of(a), "models/rel.safetensors", dest_of(b)]
+    rows = entry["config"]["race_configs"]
+    assert rows[0]["sample_lora"] == dest_of(a) and rows[1]["turbo_lora"] == dest_of(b) and rows[2] == {"name": "three"}
+    assert sorted(f["path"] for f in entry["files"]) == sorted([str(a.resolve()), str(b.resolve())])  # each once
+    assert world.fleet.plan("q", dict(config, race_configs=config["race_configs"]), split=1 + 1)  # (planned alone)
+
+
+def test_the_models_the_run_does_not_read_are_left_alone(world, tmp_path):
+    models = tmp_path / "models_here"
+    models.mkdir()
+    (models / "m.safetensors").write_bytes(b"m")
+    entry = world.fleet.plan("q", {"steps": 1, "model_source": "files", "model_path": str(models)})[0]
+    assert entry["config"]["model_path"] == str(models) and "files" not in entry
+    folder = world.fleet.plan("q", {"steps": 1, "model_source": "folder", "model_path": str(models)})[0]
+    assert folder["config"]["model_path"] == dest_of(models) and folder["files"][0]["kind"] == "folder"
+
+
+def test_a_changes_item_naming_a_local_file_is_rewritten(world, lora, tmp_path):
+    other = tmp_path / "o.safetensors"
+    other.write_bytes(b"o")
+    sets = [f"sample_lora={lora}", "steps=3", f'soup_files=["{str(other).replace(chr(92), "/")}", "rel.safetensors"]',
+            "turbo_lora=auto"]
+    entry = world.fleet.plan("q", {"steps": 1}, sets=sets)[0]
+    assert entry["set"] == [f"sample_lora={dest_of(lora)}", "steps=3",
+                            f'soup_files={json.dumps([dest_of(other), "rel.safetensors"])}', "turbo_lora=auto"]
+    assert sorted(f["dest"] for f in entry["files"]) == sorted([dest_of(lora), dest_of(other)])
+    with pytest.raises(Refused, match="Changes"):
+        world.fleet.plan("q", {"steps": 1}, sets=["sample_lora=C:/gone/x.safetensors"])
+
+
+def test_an_entry_from_send_is_left_alone(world, lora):
+    entry = world.fleet.plan("q", {"steps": 1, "sample_lora": str(lora)}, sets=[f"turbo_lora={lora}"], send="s1")[0]
+    assert entry["config"]["sample_lora"] == str(lora) and entry["set"] == [f"turbo_lora={lora}"]
+    assert "files" not in entry and world.fleet.read()["sent_files"] == {}
+
+
+def test_a_sent_place_passes_through_and_goes_up_as_optional_when_this_computer_knows_the_file(world, lora):
+    world.fleet.set_instance(2, enabled=False)
+    dest = dest_of(lora)
+    stranger = "models/sent/0123456789ab/other.safetensors"
+    entry = world.fleet.plan("q", {"steps": 1, "sample_lora": dest, "turbo_lora": stranger})[0]
+    assert entry["config"]["sample_lora"] == dest and entry["config"]["turbo_lora"] == stranger
+    assert "files" not in entry  # nothing known about where it came from
+    world.fleet.enqueue("first", {"steps": 1, "sample_lora": str(lora)})  # (queued: the map now knows it)
+    again = world.fleet.plan("q", {"steps": 1, "sample_lora": dest, "turbo_lora": stranger})[0]
+    assert again["config"]["sample_lora"] == dest
+    assert [(f["dest"], f.get("optional")) for f in again["files"]] == [(dest, True)]
+    world.fleet.queue_edit("clear")
+    world.fleet.enqueue(entries=[again])
+    world.tick()
+    assert [u[1:4] for u in world.files.uploaded] == [("file", lora.name, dest)]
+
+
+def test_an_optional_file_that_changed_here_is_skipped_without_a_refusal(world, lora):
+    world.fleet.set_instance(2, enabled=False)
+    world.fleet.enqueue("first", {"steps": 1, "sample_lora": str(lora)})
+    world.fleet.queue_edit("clear")
+    dest = dest_of(lora)
+    again = world.fleet.plan("q", {"steps": 1, "sample_lora": dest})[0]
+    assert again["files"][0]["optional"]
+    lora.write_bytes(b"something else entirely")
+    world.fleet.enqueue(entries=[again])
+    world.tick()
+    assert world.files.uploaded == [] and world.starts(1) == ["q"]
+    assert world.machines["1"].configs["q"]["sample_lora"] == dest
+
+
+def test_a_file_that_changed_since_it_was_queued_is_refused_and_the_entry_does_not_stay_active(world, lora):
+    world.fleet.set_instance(2, enabled=False)
+    world.fleet.enqueue("q1", {"steps": 1, "sample_lora": str(lora)})
+    lora.write_bytes(b"changed after queueing")
+    world.tick()
+    assert world.files.uploaded == [] and world.starts(1) == []
+    st = world.fleet.read()
+    assert st["queue"]["active"] == [] and "dispatching" not in st["instances"]["1"]
+    [event] = world.kinds("dispatch_failed")
+    assert "changed (or is gone) since the run was queued" in event["error"] and lora.name in event["error"]
+
+
+def test_a_file_that_is_gone_at_dispatch_is_refused(world, lora):
+    world.fleet.set_instance(2, enabled=False)
+    world.fleet.enqueue("q1", {"steps": 1, "sample_lora": str(lora)})
+    lora.unlink()
+    world.tick()
+    assert world.starts(1) == [] and world.fleet.read()["queue"]["active"] == []
+    assert "changed (or is gone)" in world.kinds("dispatch_failed")[0]["error"]
+
+
+def test_a_connection_that_drops_during_the_upload_leaves_the_run_waiting(world, lora):
+    world.fleet.set_instance(2, enabled=False)
+    world.fleet.enqueue("q1", {"steps": 1, "sample_lora": str(lora)})
+    world.files.fail = rulz_files.FilesError("ssh dropped", "ssh")
+    world.tick()
+    st = world.fleet.read()
+    assert st["queue"]["active"] == [] and [e["job"] for e in st["queue"]["waiting"]] == ["q1"]
+    assert not st["queue"]["waiting"][0].get("refused_by") and world.starts(1) == []
+    world.files.fail = None
+    world.tick(60)
+    assert world.starts(1) == ["q1"] and len(world.files.uploaded) == 1
+
+
+def test_another_failed_upload_is_a_refusal_that_the_other_instance_may_answer(world, lora):
+    world.files.fail = rulz_files.FilesError("the copy there differs", "checksum")
+    world.fleet.enqueue("q1", {"steps": 1, "sample_lora": str(lora)})
+    world.tick()
+    waiting = world.fleet.read()["queue"]["waiting"]
+    assert world.starts(1) == [] and [e["refused_by"] for e in waiting] == [["1"]] and \
+        "the copy there differs" in waiting[0]["refusal"]
+    assert world.fleet.read()["queue"]["active"] == []
+
+
+def test_a_reference_file_inside_a_pushed_folder_is_not_uploaded_on_its_own(world, tmp_path):
+    local = tmp_path / "sets" / "anna"
+    (local / "refs").mkdir(parents=True)
+    ref = local / "refs" / "face.png"
+    ref.write_bytes(b"png")
+    entry = world.fleet.plan("q", {"dataset_dir": str(local), "face_refs": [str(ref)], "steps": 1}, push=[local])[0]
+    assert entry["config"]["face_refs"] == ["datasets/anna/refs/face.png"] and "files" not in entry
+
+
+def test_a_local_folder_goes_up_as_a_tree(world, tmp_path):
+    folder = tmp_path / "te"
+    folder.mkdir()
+    (folder / "a.bin").write_bytes(b"a")
+    world.fleet.set_instance(2, enabled=False)
+    entry = world.fleet.enqueue("q1", {"steps": 1, "model_source": "folder", "model_path": str(folder)})[0]
+    assert entry["files"][0]["kind"] == "folder"
+    world.tick()
+    assert world.files.uploaded == [(1, "folder", "te", dest_of(folder), False)]
+
+
+def test_a_name_the_instance_would_not_accept_is_refused_when_queued(world, lora, monkeypatch):
+    monkeypatch.setattr(rulz_plan, "remote_ok", lambda dest: False)
+    with pytest.raises(Refused, match="rename the file"):
+        world.fleet.plan("q", {"steps": 1, "sample_lora": str(lora)})
+
+
+def test_a_split_races_parts_carry_only_their_own_files(world, tmp_path):
+    base, a, b = (tmp_path / n for n in ("base.safetensors", "a.safetensors", "b.safetensors"))
+    for p in (base, a, b):
+        p.write_bytes(p.name.encode())
+    config = {"steps": 1, "race": True, "sample_lora": str(base),
+              "race_configs": [{"name": "A", "turbo_lora": str(a)}, {"name": "B", "turbo_lora": str(b)}]}
+    both = world.fleet.plan("q", config)[0]
+    assert len(both["files"]) == 3  # not split: all of them
+    part_a, part_b = world.fleet.plan("q", config, split=2)
+    assert part_a["race_rows"] == ["A"] and sorted(f["path"] for f in part_a["files"]) == sorted(
+        [str(base.resolve()), str(a.resolve())])
+    assert sorted(f["path"] for f in part_b["files"]) == sorted([str(base.resolve()), str(b.resolve())])
+    world.fleet.set_instance(2, enabled=False)
+    world.fleet.enqueue(entries=[part_a])
+    b.write_bytes(b"changed: only row B has it")
+    world.tick()
+    assert world.starts(1) == ["q_A"] and sorted(u[2] for u in world.files.uploaded) == sorted([a.name, base.name])
+
+
+def test_a_known_sent_place_met_first_takes_the_path_of_the_local_file_met_later(world, lora, tmp_path):
+    dest = dest_of(lora)
+    world.fleet.enqueue("first", {"steps": 1, "sample_lora": str(lora)})
+    world.fleet.queue_edit("clear")
+    copy = tmp_path / "Copy" / lora.name  # the same content, another place here
+    copy.parent.mkdir()
+    copy.write_bytes(lora.read_bytes())
+    entry = world.fleet.plan("q", {"steps": 1, "sample_lora": dest, "turbo_lora": str(copy)})[0]
+    [rec] = entry["files"]
+    assert rec["dest"] == dest and "optional" not in rec and rec["path"] == str(copy.resolve())
+
+
+def test_a_change_of_model_source_makes_the_local_model_path_read(world, tmp_path):
+    models = tmp_path / "models_here"
+    models.mkdir()
+    (models / "m.safetensors").write_bytes(b"m")
+    config = {"steps": 1, "model_source": "files", "model_path": str(models)}
+    assert "files" not in world.fleet.plan("q", config)[0]
+    entry = world.fleet.plan("q", config, sets=["model_source=folder"])[0]
+    assert entry["config"]["model_path"] == dest_of(models)
+    row = world.fleet.plan("q", dict(config, race=True, race_configs=[{"name": "a", "model_source": "folder"}]))[0]
+    assert row["config"]["model_path"] == dest_of(models)  # a row that reads it
+
+
+def test_a_base_setting_a_change_replaces_is_not_staged_or_refused(world, lora):
+    config = {"steps": 1, "sample_lora": "C:/Users/gone/x.safetensors"}
+    entry = world.fleet.plan("q", config, sets=[f"sample_lora={lora}"])[0]
+    assert entry["config"]["sample_lora"] == "C:/Users/gone/x.safetensors"  # (the change wins on the instance)
+    assert entry["set"] == [f"sample_lora={dest_of(lora)}"] and [f["path"] for f in entry["files"]] == [str(lora.resolve())]
+    with pytest.raises(Refused, match="not on this computer"):
+        world.fleet.plan("q", config, sets=["steps=3"])
