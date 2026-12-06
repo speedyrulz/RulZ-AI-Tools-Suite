@@ -326,6 +326,9 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
             [], ignored=True),
       _only("still_lora_blocks", "only video models mix clips and stills (it picks what a batch of stills trains)",
             "", ignored=True)], VIDEO_FAMILIES),
+    # refused, not ignored: a thinned run on another family would silently train every token
+    ([_only("background_kept", "reducing the background sent through the model is built for Krea 2 only so far: set "
+                               "background_kept: all", "all")], ("krea2",)),
 ]
 
 

@@ -3374,7 +3374,7 @@ class Form:
             region_weights=bool(v("region_weights")), face_loss_weight=float(v("face_loss_weight")),
             body_loss_weight=float(v("body_loss_weight")), background_loss_weight=float(v("background_loss_weight")),
             face_margin=float(v("face_margin")), region_feather_cells=int(v("region_feather_cells")),
-            region_prior_weight=float(v("region_prior_weight")),
+            region_prior_weight=float(v("region_prior_weight")), background_kept=v("background_kept") or "all",
             attn_localize=bool(v("attn_localize")), attn_localize_weight=num("attn_localize_weight", float),
             attn_localize_layers=s("attn_localize_layers"), id_align=bool(v("id_align")),
             id_align_weight=num("id_align_weight", float), id_align_layer=int(v("id_align_layer")),
@@ -8907,6 +8907,7 @@ RACE_LABELS = {
     "loss_type": "Loss type",
     "region_weights": "Region-weighted loss", "face_loss_weight": "Face loss weight",
     "body_loss_weight": "Body loss weight", "background_loss_weight": "Background loss weight",
+    "background_kept": "Reduce the background sent through the model",
     "id_loss_weight": "Identity loss weight", "attn_localize": "Trigger attention on the subject",
     "attn_localize_weight": "Trigger attention weight", "id_align": "Identity alignment",
     "id_align_weight": "Identity alignment weight", "body_align": "Body alignment",
@@ -9147,11 +9148,23 @@ ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size
 
 def adapter_extra_gb(cfg: TrainConfig, overrides: dict | None = None) -> float:
     """GB this run's adapter (and its gradients, optimizer state and weight average) holds beyond the default run's,
-    which STEP_HEADROOM_GB already covers; 0 when it cannot be counted (see rulztrainer/runplan.py)."""
+    which STEP_HEADROOM_GB already covers; 0 when it cannot be counted (see rulztrainer/runplan.py). With
+    background_kept on Windows, 1 GB more (runplan.thinning_extra_gb)."""
     try:
         from rulztrainer.runplan import adapter_extra_gb as extra
 
-        return extra(cfg, overrides)
+        got = extra(cfg, overrides)
+    except Exception:
+        got = 0.0
+    return got + thinning_extra_gb(cfg)
+
+
+def thinning_extra_gb(cfg: TrainConfig) -> float:
+    """GB the plan counts for background_kept on this PC (1 on Windows, else 0; rulztrainer/runplan.py)."""
+    try:
+        from rulztrainer.runplan import thinning_extra_gb as extra
+
+        return extra(cfg)
     except Exception:
         return 0.0
 
@@ -10199,8 +10212,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         measured, recorded = (None, False) if cfg.arch_name() in H3_PLAN_FAMILIES else measured_swap(cfg, vram, quant, r)
         extra = adapter_extra_gb(cfg, picks)
         swap, saved, tight = block_swap_fit(cfg, vram, quant, extra)
-        counted = (f" (counting {extra:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 LoRA's)"
-                   if extra >= 0.1 else "")
+        thin = thinning_extra_gb(cfg)
+        counted = (f" (counting {extra - thin:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 "
+                   "LoRA's" if extra - thin >= 0.1 else "")
+        if thin > 0:
+            counted += (f"{'; ' if counted else ' ('}+{thin:.0f} GB for the background left out (Windows)")
+        counted += ")" if counted else ""
         if measured is not None:
             r["block_swap"] = (measured["swap"], measured_reason(measured, vram))
         elif swap:
@@ -22221,6 +22238,18 @@ def build_page(local: bool = True):
                                 .props("outline")
                         region_info = hint("")
                         region_row = ui.row().classes("w-full gap-2")
+                        with fields():
+                            w["background_kept"] = ui.select(
+                                {"all": "Off", "half": "To half", "quarter": "To a quarter"},
+                                value=d.background_kept if d.background_kept in ("all", "half", "quarter") else "all",
+                                label="Reduce the background sent through the model (faster training)") \
+                                .classes("w-96 max-w-full").tooltip(
+                                    "Krea 2, with the region-weighted loss: each step runs the person, a 2-cell ring "
+                                    "around them and this share of the rest of the background, re-drawn every step; "
+                                    "the loss is taken over those cells. Samples and probes always use the whole "
+                                    "picture. Pictures without a person mask train whole. Batch size 1. It also "
+                                    "shifts some of the loss weight from the background to the subject. Windows "
+                                    "plans 1 GB more.")
                         with advanced():
                             with fields():
                                 w["face_margin"] = ui.number("Face box margin", value=d.face_margin, step=0.05) \
