@@ -17,9 +17,10 @@ then stamped with the merge's identity (require_merged checks it). A file that r
 load (the training model's and a separate sampling model's alike); one that reaches only some of it is a warning.
 
 The merge math is ComfyUI's (comfy/weight_adapter, comfy/lora.calculate_weight): LoRA up @ down x alpha / rank (a conv
-LoRA reshaped to the kernel), LoKr kron(w1, w2) x scale, LoHa (w1a @ w1b) * (w2a @ w2b) x alpha / rank, full weight
-`diff`, bias `diff_b`, a norm's w_norm / b_norm, and DoRA's weight_decompose against the running weight (output axis
-when dora_scale's first dimension is the layer's out_features, else the input axis, as ComfyUI tells them apart).
+LoRA reshaped to the kernel), LoKr kron(w1, w2) reshaped to the weight x scale, LoHa (w1a @ w1b) * (w2a @ w2b) x
+alpha / rank, full weight `diff`, bias `diff_b`, a norm's w_norm / b_norm, and DoRA's weight_decompose against the
+running weight (output axis when dora_scale's first dimension is the layer's out_features, else the input axis, as
+ComfyUI tells them apart).
 Refused: GLoRA (depends on the input), Tucker LoKr / LoHa / LoCon (lokr_t2, hada_t1 / t2, lora_mid), OFT / BOFT
 (rotations), OFT + LoRA files, PEFT's DoRA magnitude vector, a 1-D DoRA scale on a square layer whose convention the
 file does not state, a file the family's converter (extra_lora_converter) does not carry whole (_converted).
@@ -575,17 +576,19 @@ def _delta(entry, shape) -> torch.Tensor | None:
             return (u2 @ d2).reshape(shape) * scale
         return None
     if kind == "lokr":
+        # ComfyUI's comfy/weight_adapter/lokr.py exactly: w1 gets two kernel dims only when w2 is 4-D (a Conv2d's
+        # [out2, in2, kh, kw], or a 1x1 conv's on a Linear); then kron(w1, w2).reshape(weight.shape), so a w2 kept 2-D
+        # ([out2, in2 x kh x kw]: LyCORIS' decomposed w2, a LoHa built whole) and a 3-D / 5-D one (Conv1d / Conv3d: kron
+        # pads w1 with leading 1s) are the product reshaped; a reshape that fails (another element count) does not fit
         w1, w2 = first, second
-        if w2.dim() > w1.dim():  # a conv's w2 [out2, in2, k...]: w1 gets the kernel's dims as 1s
-            w1 = w1.reshape(*w1.shape, *[1] * (w2.dim() - w1.dim()))
+        if w2.dim() == 4:
+            if w1.dim() < 2:
+                return None
+            w1 = w1[:, :, None, None]
         d = torch.kron(w1, w2)
-        if tuple(d.shape) == shape:
-            return d * scale
-        # a conv's w2 kept 2-D ([out2, in2 x kh x kw]: LyCORIS' decomposed w2, a LoHa built whole): ComfyUI reshapes
-        # the product to the weight's shape
-        if len(shape) >= 3 and d.dim() == 2 and tuple(d.shape) == (shape[0], math.prod(shape[1:])):
-            return d.reshape(shape) * scale
-        return None
+        if d.numel() != math.prod(shape):
+            return None
+        return d.reshape(shape) * scale
     return None
 
 
@@ -764,7 +767,11 @@ class _Plan:
 def _resolve(res, ch: _Change) -> str | None:
     """The model's module a change lands on (attach_extra_lora's rules), or None. A LoRA / LoKr / LoHa entry also lands
     on an nn.Conv1d or nn.Conv3d of that name (or its rename), which the sampling-only LoRAs do not reach (Wan 2.2's
-    patch_embedding, PAN 2's x_embedder); its weight is merged when the loader returns (apply_pending)."""
+    patch_embedding, PAN 2's x_embedder); its weight is merged when the loader returns (apply_pending). A kohya
+    file's weight or bias offset (diff / w_norm, diff_b / b_norm) whose stem a norm shares with a layer or another
+    norm is refused (ValueError) before any target is taken, even when its shape fits the layer."""
+    if ch.what != "delta":
+        res.kohya_norm(ch.name)  # (raises for an ambiguous stem; a file that is not kohya: nothing)
     kind, target = res.layer(ch.name)
     if kind is not None:
         return target
