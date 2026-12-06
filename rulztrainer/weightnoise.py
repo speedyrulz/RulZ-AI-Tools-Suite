@@ -14,7 +14,7 @@ The noise has a torch.Generator of its own, seeded from (run seed, step): turnin
 (data order, timesteps, dropout, the global torch RNG), and a resumed run draws what the uninterrupted one would have.
 It is drawn in fp32 on each tensor's own device; a bf16 / fp16 tensor is updated through an fp32 copy and rounded once.
 
-Applies to the LoRA and LoKr tensors. DoRA's magnitude vector and OFT's rotation generators are left alone (see
+Applies to the LoRA and LoKr tensors. DoRA's magnitude vector and the rotation generators of OFT and BOFT are left alone (see
 config.weight_noise_reason): a fine-tune has no adapter at all."""
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def noise_seed(seed: int, step: int) -> int:
 
 def adapter_tensors(injected: dict) -> list[torch.Tensor]:
     """The tensors the noise goes on: every LoRA / LoKr adapter tensor of `injected` (lora.LoRALinear by name),
-    nothing else. OFT layers and DoRA's magnitude vectors are skipped."""
+    nothing else. OFT and BOFT layers and DoRA's magnitude vectors are skipped."""
     out = []
     for m in injected.values():
         if getattr(m, "kind", "lora") not in NOISE_KINDS:

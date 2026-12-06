@@ -52,8 +52,12 @@ def _clean(value):
 
 def public_config(cfg) -> dict:
     """cfg.to_dict() without the private fields and path-like values, at any depth (a `datasets` entry keeps its
-    resolutions, repeats and kind but not its folder)."""
-    return _clean(cfg.to_dict())
+    resolutions, repeats and kind but not its folder). boft_stages only when the run is a BOFT one, so the other
+    kinds' files carry the same settings as before BOFT."""
+    out = _clean(cfg.to_dict())
+    if out.get("network_type") != "boft":
+        out.pop("boft_stages", None)
+    return out
 
 
 def public_overrides(overrides: dict) -> dict:

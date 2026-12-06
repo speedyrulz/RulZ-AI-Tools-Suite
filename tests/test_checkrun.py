@@ -83,6 +83,7 @@ MESSAGES = {
                            '"Activation offload: %.2f GB of block inputs sent to RAM in step %d"'],
     "checkpoint_save_attention": ['"checkpoint_save_attention is experimental: checkpointed blocks'],
     "normuon": ['"normuon is experimental and untested in RulZ AI Trainer"'],
+    "boft": ['" (BOFT: output channels rotated in butterfly stages)" if cfg.network_type == "boft"'],
     "oft_scaled_lr": ['"Scaled OFT (experimental): %s"', 'f"block {g[\'name\'][5:]} lr {g[\'lr\']:.2e}',
                       '"oft_scaled_lr is ignored with %s (it sets its own step sizes)"'],
     "oom_recovery": ['f"[oom recovery] try {len(tries)} of {cfg.oom_retries}: the last try ran out of {what} at step',
@@ -338,6 +339,7 @@ LINES = {
                            "Activation offload: 1.42 GB of block inputs sent to RAM in step 1"],
     "checkpoint_save_attention": ["checkpoint_save_attention is experimental: checkpointed blocks keep their attention outputs"],
     "normuon": ["normuon is experimental and untested in RulZ AI Trainer"],
+    "boft": ["BOFT block 32, 2 stages: 300 modules, 117.00M trainable params (BOFT: output channels rotated in butterfly stages)"],
     "oft_scaled_lr": ["Scaled OFT (experimental): block 64 lr 7.01e-05 (300 layers)"],
     "oom_recovery": ["[oom recovery] try 1 of 3: the last try ran out of GPU memory at step 0; nothing saved yet"],
     "body_smplx_ratio": ["NLF loaded from nlf_l_multi.torchscript; SMPL-X shape scored on cuda:0",
@@ -453,7 +455,7 @@ def test_an_expert_pair_needs_every_trained_expert_s_file(tmp_path):
 
 def test_a_missing_log_line_fails_the_feature_and_says_which(tmp_path):
     manifest = planned(tmp_path)
-    for name in ("reg_dir", "normuon", "activation_offload", "checkpoint_save_attention", "relay_race_pick", "run_report", "oft_scaled_lr"):
+    for name in ("reg_dir", "normuon", "activation_offload", "checkpoint_save_attention", "relay_race_pick", "run_report", "oft_scaled_lr", "boft"):
         entry = entry_of(manifest, name)
         res = checkrun.evaluate(entry, make_job(tmp_path / "jobs", entry, lines=[]))
         assert res["verdict"] == "fail" and failed(res), name
@@ -749,7 +751,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "13 of 27 cases" in out
+    assert "dry run: nothing is queued" in out and "14 of 28 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out

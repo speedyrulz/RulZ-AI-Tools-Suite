@@ -3068,6 +3068,7 @@ class Form:
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
             oft_block_size=int(v("oft_block_size") or 32), oft_constraint=float(v("oft_constraint") or 0.0),
+            boft_stages=int(v("boft_stages") or 2),
             oft_scaled_lr=bool(v("oft_scaled_lr")), lr_alpha_scale=bool(v("lr_alpha_scale")),
             dora=bool(v("dora")),
             finetune=bool(v("finetune")), finetune_rotate_epochs=float(v("finetune_rotate_epochs") or 1),
@@ -4530,7 +4531,7 @@ def hint(text: str = "", warn: bool = False):
 
 ALPHA_SCALE_TIP = ("Trains at the learning rate x rank / alpha (weight decay divided by the same factor), so a LoRA "
                    "whose alpha differs from its rank acts like one at alpha = rank. Close to that, not identical, "
-                   "with Adam-type optimizers. Does nothing with Automagic, Keel or Hull, a fine-tune, LoKr, OFT, or "
+                   "with Adam-type optimizers. Does nothing with Automagic, Keel or Hull, a fine-tune, LoKr, OFT, BOFT, or "
                    "when alpha equals rank. Off: the learning rate is used as set.")
 
 
@@ -4545,7 +4546,7 @@ WEIGHT_NOISE_BOUND_TIP = ("After the noise, scales each weight tensor back to th
 
 
 def sync_weight_noise(cfg, boxes, why) -> None:
-    """Grey out the weight noise controls where it does nothing (a fine-tune, OFT) and say why in `why` (a hint)."""
+    """Grey out the weight noise controls where it does nothing (a fine-tune, OFT, BOFT) and say why in `why` (a hint)."""
     reason = weight_noise_reason(cfg)
     for box in boxes:
         (box.disable if reason else box.enable)()
@@ -8793,7 +8794,7 @@ RACE_LABELS = {
     "per_image_lr": "Per-image learning rate", "lora_rank": "LoRA rank", "lora_alpha": "LoRA alpha",
     "lora_targets": "LoRA layers", "lora_blocks": "LoRA blocks", "lora_dropout": "LoRA dropout",
     "network_type": "Adapter type", "lokr_factor": "LoKr factor", "oft_block_size": "OFT block size",
-    "oft_constraint": "OFT constraint", "dora": "DoRA", "caption_dropout": "Caption dropout",
+    "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "dora": "DoRA", "caption_dropout": "Caption dropout",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
     "selftrain_images": "Self-training pictures", "selftrain_min_likeness": "Self-training likeness floor",
@@ -8992,7 +8993,7 @@ MODEL_GB["ltx25"] = {"bf16": 38.0, "int8": 19.0, "nvfp4": 11.0}
 STEP_HEADROOM_GB = 4.5  # set for the default run's adapter; a bigger one adds runplan.adapter_extra_gb on top
 H3_PLAN_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")  # planned by h3_recommendations (21 GB, 50 blocks)
 # Adapter keys of the wizard's picks that change what the adapter holds (runplan.adapter_gb reads them)
-ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "dora", "optimizer", "lora_ema",
+ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "dora", "optimizer", "lora_ema",
                      "lora_targets", "lora_blocks", "train_text_embedder", "keel_lookahead", "finetune")
 
 
@@ -9025,8 +9026,10 @@ def adapter_words(cfg: TrainConfig, overrides: dict | None = None) -> str:
         return "the race's largest configuration (its adapter, gradients, optimizer state and weight average)"
     kind = get("network_type")
     name = (f"LoKr (factor {get('lokr_factor')})" if kind == "lokr" else
-            f"OFT (block {get('oft_block_size')})" if kind == "oft" else f"rank-{get('lora_rank')} LoRA")
-    name += " with DoRA" if get("dora") and kind != "oft" else ""
+            f"OFT (block {get('oft_block_size')})" if kind == "oft" else
+            f"BOFT (block {get('oft_block_size')}, {get('boft_stages')} stages)" if kind == "boft" else
+            f"rank-{get('lora_rank')} LoRA")
+    name += " with DoRA" if get("dora") and kind in ("lora", "lokr") else ""
     average = " and weight average" if get("lora_ema") else ""
     return f"the {name}, its gradients and {get('optimizer')} state{average}"
 
@@ -10185,6 +10188,9 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
     elif cfg.network_type == "oft":
         adapter = f"OFT, block {cfg.oft_block_size}" + (f", constraint {cfg.oft_constraint:g}"
                                                        if cfg.oft_constraint > 0 else "")
+    elif cfg.network_type == "boft":
+        adapter = f"BOFT, block {cfg.oft_block_size}, {cfg.boft_stages} stages" + (
+            f", constraint {cfg.oft_constraint:g}" if cfg.oft_constraint > 0 else "")
     elif cfg.network_type == "lokr":
         adapter = f"LoKr, factor {cfg.lokr_factor}" + (" + DoRA" if cfg.dora else "")
     else:
@@ -10720,28 +10726,35 @@ LIKENESS_GROUPS = ("Likeness boosters", "Compare setups")  # extras that need li
 # a key of EVIDENCE; what / tested / cost: the explanation dialog (from the README's measurements, with its numbers)
 EXPERIMENTS = [
     {"key": "network_type", "group": "Adapter and optimizer", "title": "Adapter type", "off": "lora",
-     "control": "select", "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT"}, "evidence": "measured",
-     "short": "LoKr or OFT instead of a plain LoRA.",
+     "control": "select", "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT"},
+     "evidence": "measured",
+     "short": "LoKr, OFT or BOFT instead of a plain LoRA.",
      "what": "A LoRA adds a small pair of matrices to each layer. LoKr uses a Kronecker pair instead (factor 8 by "
-             "default); OFT rotates each layer's output channels in blocks, which keeps the base model's structure.",
+             "default); OFT rotates each layer's output channels in blocks, which keeps the base model's structure. BOFT is "
+             "OFT in several butterfly stages (Butterfly stages, 2 by default): each stage mixes channels across twice "
+             "the span of the one before it.",
      "tested": "OFT is the one confirmed gain in RulZ AI Trainer's tests: 43.4 and 42.9 combined on two seeds, 14 to 15 "
                "points over its own base rows on face and body, on all 8 probe seeds, and still rising at step 2000. "
                "One small set of a generated character on Krea 2; the copy check crossed its limit once (0.59 at the "
                "last probe on one seed), so check the pictures. LoKr factor 8 tied plain here (29.5, one seed) with "
                "the lowest body score of the adapters, unlike Fizgig, who measured it as 'the highest likeness we've "
-               "ever measured, with noticeably more natural skin than standard LoRA on the same data'.",
+               "ever measured, with noticeably more natural skin than standard LoRA on the same data'. The badge and these "
+               "numbers are for OFT: BOFT is not tested yet. It is OFT's closest relative, and OFT is the one confirmed "
+               "gain here, which is the reason to try it; nobody has measured whether more stages help.",
      "cost": "OFT: about 25% slower steps on Krea 2. LoKr: about 20% slower steps and files of about 400 MB on a 12B "
              "model. Neither loads in diffusers (both load in ComfyUI). Rank, alpha and LoRA+ do not apply. OFT "
-             "cannot be souped or post-hoc averaged."},
+             "cannot be souped or post-hoc averaged. BOFT: each stage adds about one OFT's worth of step time and "
+             "activation memory (2 stages: about twice OFT's extra); it loads in ComfyUI's normal LoRA loader, not in "
+             "diffusers, and cannot be souped either."},
     {"key": "dora", "group": "Adapter and optimizer", "title": "DoRA", "off": False, "control": "switch",
-     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value != "oft",
+     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value not in ("oft", "boft"),
      "short": "Trains each weight's size and direction separately.",
      "what": "Splits every layer's weight into a direction, which the LoRA or LoKr changes, and a magnitude that "
              "trains on its own (weight-decomposed adaptation).",
      "tested": "35.1 combined on one seed against about 31 for plain AdamW, a gap too small to count on one run (one "
                "small set on Krea 2). Speed: LoKr 8 with DoRA ran 4.9 s a step against 3.5 s without.",
      "cost": "Slower steps (about 30 to 40% on Krea 2). Saved as keys ComfyUI applies; diffusers cannot read them. "
-             "Cannot be souped. Not with OFT."},
+             "Cannot be souped. Not with OFT or BOFT."},
     {"key": "optimizer", "group": "Adapter and optimizer", "title": "Optimizer", "off": "adamw8bit",
      "control": "select", "options": {"adamw8bit": "adamw8bit (default)", "adamw": "adamw", "adafactor": "adafactor",
                                       "automagic3": "automagic3", "automagic4": "automagic4", "keel": "keel",
@@ -10778,8 +10791,8 @@ EXPERIMENTS = [
              "muon's size) and takes the learning rate as set, but its steps grow where the update holds steady, so "
              "they run larger than AdamW's at the same rate: start near 5e-5, as Fizgig does."},
     {"key": "oft_scaled_lr", "group": "Adapter and optimizer", "title": "Scaled OFT learning rate", "off": False,
-     "control": "switch", "evidence": "untested", "when": lambda wz: wz.w["network_type"].value == "oft",
-     "short": "Every OFT block size steps about as far as a block of 32.",
+     "control": "switch", "evidence": "untested", "when": lambda wz: wz.w["network_type"].value in ("oft", "boft"),
+     "short": "Every OFT (or BOFT) block size steps about as far as a block of 32.",
      "what": "OFT rotates each layer's outputs in blocks, and at one learning rate a bigger block moves further per "
              "step (a block of 64 about twice as far as one of 16). This gives each block size its own rate, "
              "sqrt(31 / (size - 1)) times yours, so block 32 is unchanged and a race of block sizes compares the "
@@ -12721,7 +12734,8 @@ def history_rows(runs: list[dict]) -> list[dict]:
     for r in runs:
         cfg, probes = r.get("config") or {}, r.get("probes") or {}
         adapter = ("fine-tune" if cfg.get("finetune") else f"OFT b{cfg.get('oft_block_size', 32)}"
-                   if cfg.get("network_type") == "oft" else f"LoKr f{cfg.get('lokr_factor', 8)}"
+                   if cfg.get("network_type") == "oft" else f"BOFT b{cfg.get('oft_block_size', 32)} x{cfg.get('boft_stages', 2)}"
+                   if cfg.get("network_type") == "boft" else f"LoKr f{cfg.get('lokr_factor', 8)}"
                    if cfg.get("network_type") == "lokr" else f"LoRA r{cfg.get('lora_rank', '?')}") \
             + (" + DoRA" if cfg.get("dora") else "")
         comb = probes.get("combined") or []
@@ -19482,7 +19496,7 @@ def build_page(local: bool = True):
                              "stabilityai preset), or one all-in-one .safetensors checkpoint under Single files: the "
                              "VAE and both text encoders then come from that file unless you set them. Captions are "
                              "cut at 77 tokens (CLIP's limit). int8 / int8_convrot quantize the UNet's transformer blocks "
-                             "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / DoRA, likeness boosters "
+                             "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / BOFT / DoRA, likeness boosters "
                              "(attention, Keel face gain, hull) and the like are greyed out with the reason, and "
                              "a loaded config that sets one has it reset.").bind_visibility_from(
                             w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "sdxl")
@@ -19991,37 +20005,46 @@ def build_page(local: bool = True):
                     # ---- LoRA
                     with sections.section("Basics", "LoRA", "Adapter size, layers and blocks", "hub"):
                         with fields():
-                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT"},
+                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT"},
                                                           value=d.network_type, label="Adapter").classes("w-28") \
                                 .tooltip("LoRA: a rank-r pair per layer (rank, alpha). LoKr: a Kronecker pair, about "
                                          "1/64 of the weights at factor 8, which gave the highest likeness and more "
                                          "natural skin in Fizgig's tests, at ~20% slower steps. OFT: rotates each "
                                          "layer's output channels in blocks instead of adding to the weights, which "
-                                         "keeps the base model's structure. LoKr and OFT are LyCORIS files that load "
-                                         "in ComfyUI; diffusers has no loader for them. Rank, alpha and LoRA+ are "
-                                         "LoRA-only.")
+                                         "keeps the base model's structure. BOFT: OFT in butterfly stages (each mixes "
+                                         "channels across twice the span of the one before; untested). LoKr, OFT and "
+                                         "BOFT are LyCORIS files that load in ComfyUI; diffusers has no loader for "
+                                         "them. Rank, alpha and LoRA+ are LoRA-only.")
                             w["lora_rank"] = ui.number("Rank", value=d.lora_rank, min=1, max=256, precision=0) \
                                 .classes("w-28") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora")
                             w["lora_alpha"] = ui.number("Alpha", value=d.lora_alpha).classes("w-28") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
                                 .tooltip("Scales the LoRA's output by alpha / rank, so alpha equal to rank is a scale "
-                                         "of 1. LoKr and OFT do not use it.")
+                                         "of 1. LoKr, OFT and BOFT do not use it.")
                             w["oft_block_size"] = ui.number("OFT block size", value=d.oft_block_size, min=2, max=256,
                                                             precision=0).classes("w-36") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft")) \
                                 .tooltip("Each layer's output channels are rotated in blocks of this size (the "
                                          "largest divisor of the layer's outputs up to it). Larger blocks rotate more "
                                          "channels together: more freedom and weights (32: about as many as a rank "
                                          "16 LoRA on a square layer).")
+                            w["boft_stages"] = ui.number("Butterfly stages", value=d.boft_stages, min=1, max=16,
+                                                         precision=0).classes("w-36") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "boft") \
+                                .tooltip("BOFT: how many stages (2 by default). Each stage rotates the channels in "
+                                         "blocks after a shuffle, so stage k mixes channels across twice the span "
+                                         "of stage k - 1; each adds about one OFT's weights, step time and "
+                                         "activation memory. A layer without enough even blocks gets fewer stages "
+                                         "(logged). Untested in RulZ AI Trainer.")
                             w["oft_constraint"] = ui.number("OFT constraint (0 = off)", value=d.oft_constraint, min=0,
                                                             step=0.01).classes("w-48") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft")) \
                                 .tooltip("COFT: caps how far each layer may rotate away from the base model (the "
                                          "norm of its rotation generator), saved as the file's alpha, which ComfyUI "
                                          "applies the same way. 0 = no cap.")
                             w["oft_scaled_lr"] = ui.checkbox("Scaled OFT lr (experimental)", value=d.oft_scaled_lr) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft")) \
                                 .tooltip("An lr per block size, so every block size moves about as far per step as "
                                          "a block of 32 (OneTrainer's Scaled OFT). Off, a block of 64 steps about "
                                          "twice as far as one of 16 at the same lr, which skews a race of block "
@@ -20034,7 +20057,7 @@ def build_page(local: bool = True):
                                          "capacity and bigger files (8: ~400 MB on a 12B model, 16: ~100 MB). "
                                          "Fizgig found no quality gain above 8.")
                             w["dora"] = ui.switch("DoRA", value=d.dora) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x != "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x not in ("oft", "boft")) \
                                 .tooltip("Weight-decomposed LoRA / LoKr: each layer's weight is split into a "
                                          "direction (the adapter changes it) and a magnitude per input channel that "
                                          "trains on its own. Saved as dora_scale keys that ComfyUI applies; "
@@ -20241,7 +20264,7 @@ def build_page(local: bool = True):
                             w["resume_force"] = ui.checkbox(
                                 "Resume even when the model, rank or targets differ", value=d.resume_force) \
                                 .tooltip("Leave this off and a training state trained as a different model, network, "
-                                         "rank, LoKr factor, OFT block size, DoRA or target groups is refused. Turn "
+                                         "rank, LoKr factor, OFT block size, BOFT stages, DoRA or target groups is refused. Turn "
                                          "it on and those differences become warnings, and the run still starts. A "
                                          "different transformer file or quantization only warns either way.")
 
@@ -20488,7 +20511,7 @@ def build_page(local: bool = True):
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
                                              "(Riemannian preconditioned LoRA), so the update does not depend on "
                                              "how the delta is split between lora_down and lora_up and neither "
-                                             "factor takes it all. LoKr and OFT have no pairs: nothing happens.")
+                                             "factor takes it all. LoKr, OFT and BOFT have no pairs: nothing happens.")
                                 w["keel_gauge_eps"] = ui.number("Gauge eps", value=d.keel_gauge_eps, min=0.0001,
                                                                 max=1, step=0.01, format="%.3f").classes("w-32") \
                                     .tooltip("The preconditioner's floor as a fraction of the larger Gram's mean "
@@ -22371,7 +22394,7 @@ def build_page(local: bool = True):
                                  "finalists: their _best files), then average what each one changes in the model and "
                                  "save it as one LoRA: the model soup of Wortsman et al. (2022). What the runs agree on, "
                                  "likely the likeness, stays; what each learned on its own fades. LoRA and LoKr files of "
-                                 "the same model; not OFT or DoRA. The average of LoRAs that disagree is weaker than "
+                                 "the same model; not OFT, BOFT or DoRA. The average of LoRAs that disagree is weaker than "
                                  "each, so it is tried at a few strengths. Untested on this trainer: compare by eye too.")
                             w["soup_files"] = ui.textarea("LoRA files (one per line)").props("autogrow") \
                                 .classes("w-full")
@@ -22434,7 +22457,7 @@ def build_page(local: bool = True):
                                  "like (musubi-tuner's post-hoc EMA). Checkpoints of one run, in any order: they are put "
                                  "in step order by the step in each file name. If a name has none, all are ordered by "
                                  "modification time and treated as evenly spaced. Checkpoints to keep limits how far "
-                                 "back it can reach. LoRA and LoKr files; not OFT or DoRA.")
+                                 "back it can reach. LoRA and LoKr files; not OFT, BOFT or DoRA.")
                             ema_files = ui.textarea("Checkpoints (one per line)").props("autogrow").classes("w-full")
                             with fields():
                                 ema_mode = ui.select({"sigma_rel": "Power (EDM2)", "beta": "Decay per checkpoint"},
@@ -24258,7 +24281,7 @@ evened out by a running mean of its size (NorMuon, OneTrainer's default Muon): r
 its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
 preconditioned LoRA), so the update does not depend on how the delta is split between `lora_down` and `lora_up`
 and neither factor takes it all (*Gauge eps* is its floor); the *Cautious mask* drops a preconditioned gradient
-element that points against the raw gradient. LoKr and OFT have no pairs, so there Keel is Automagic 4. *Paired
+element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there Keel is Automagic 4. *Paired
 sigma* gives all of a step's micro-batches one noise level, and the *Noise bands* keep, per weight tensor, the
 gradient power seen in each band of the noise level, so a step's gradient enters at the tensor's overall scale
 whatever its band and the quiet bands (where the face forms) take steps as large as the loud ones; *Band weights*
@@ -24292,15 +24315,18 @@ no cap on the most sensitive weights and no *Vote*, *Sensitivity quantile* or *M
 the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them
 against `keel` before relying on them.
 
-## Adapters: LoRA, LoKr, OFT and DoRA
+## Adapters: LoRA, LoKr, OFT, BOFT and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a
 Kronecker pair (factor 8 is Fizgig's best measured likeness). **OFT**: rotates each layer's output channels in blocks
 (*OFT block size*, 32) instead of adding to the weights, which keeps the base model's structure; the OFT paper found
-better subject identity than LoRA and stable long runs. *OFT constraint* > 0 caps how far a layer rotates.
+better subject identity than LoRA and stable long runs. *OFT constraint* > 0 caps how far a layer rotates. **BOFT** (butterfly OFT, untested): OFT in *Butterfly stages*
+(2) stages, each mixing channels across twice the span of the one before; it reuses the OFT block size, constraint and
+scaled lr, and each stage costs about one OFT's step time and activation memory. Its files load in ComfyUI's normal
+LoRA loader, not in diffusers.
 *Scaled OFT lr* (experimental, untested) gives each block size its own learning rate so every size moves about as far
 per step as a block of 32 (block 32 itself unchanged). **DoRA**
 (a switch for LoRA and LoKr): a magnitude per input channel trains on its own while the adapter steers the
-direction; steps are about 30 to 40% slower on Krea 2. OFT and DoRA files load in ComfyUI exactly as trained (not in diffusers). To
+direction; steps are about 30 to 40% slower on Krea 2. OFT, BOFT and DoRA files load in ComfyUI exactly as trained (not in diffusers). To
 compare them, race rows such as `network_type=oft` or `dora=true` against a LoKr row.
 
 ## Trigger attention and identity alignment
@@ -24645,7 +24671,7 @@ model to preview on Base (20 steps at CFG 4.5, with the card's negative prompt).
 **Anima-2.9B**. A LoRA trained on it loads on 2.9B, not on Anima Base, and the other way round: a file with more blocks
 than the model has is refused. Anima Turbo has 28 blocks, so 2.9B previews render on itself.
 
-The LLM adapter is never a LoRA target (its output is baked into the cached text). A full fine-tune, LoKr, OFT and
+The LLM adapter is never a LoRA target (its output is baked into the cached text). A full fine-tune, LoKr, OFT, BOFT and
 DoRA (the file is kohya's plain LoRA layout), a trained text projection and a quantized text encoder are not available. fp8 files are refused (they train badly). LoRAs are saved in
 kohya's layout (`lora_unet_blocks_0_self_attn_q_proj.lora_down.weight`, with alpha), which ComfyUI loads. Anima is under
 the CircleStone Labs Non-Commercial License (NVIDIA's Open Model License beneath it): a LoRA trained on it is a

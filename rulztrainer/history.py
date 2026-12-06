@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 HISTORY_DIR = ROOT / "output" / "_history"  # the default; the user can choose another (history_dir())
 SCAN_DIRS = ("_history", "_crops")  # folders under output/ that are not jobs
-CONFIG_KEYS = ("job_name", "preset", "network_type", "lora_rank", "lokr_factor", "oft_block_size", "dora",
+CONFIG_KEYS = ("job_name", "preset", "network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "dora",
                "attn_localize", "id_align", "learning_rate", "optimizer", "lr_scheduler", "lr_min_factor",
                "adam_beta2", "steps", "batch_size", "lora_ema", "weight_noise", "weight_noise_mode",
                "weight_noise_bound_norm", "automagic_lr_reset", "automagic_lr_reset_to",

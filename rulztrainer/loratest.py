@@ -62,7 +62,7 @@ BASE_KEYS = ("model_arch", "model_source", "model_path", "transformer_file", "tr
 # ... and the shape of the LoRA slots the Renderer injects once from the first contestant's config: a file of another
 # rank or layer set would not load into them (lora.load_lora_weights raises on a rank mismatch), so that is refused
 # up front as well. Not in the contract's list: reported to the orchestrator.
-LAYOUT_KEYS = ("lora_targets", "lora_blocks", "lora_rank", "lokr_factor", "oft_block_size")
+LAYOUT_KEYS = ("lora_targets", "lora_blocks", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages")
 # the settings that decide which likeness scale a run's pictures were scored on (comfyui/rulztrainer_likeness/README.md)
 SCALE_KEYS = (("face_model", "buffalo_l"), ("body_score", "appearance"), ("face_gold", "auto"))
 
@@ -201,16 +201,23 @@ def _cfg_get(cfg: dict, key: str):
     return None
 
 
+def _layout_get(cfg: dict, key: str):
+    """_cfg_get, except that boft_stages counts only for a BOFT file (no other kind's tensors depend on it)."""
+    if key == "boft_stages" and str(_cfg_get(cfg, "network_type")) != "boft":
+        return None
+    return _cfg_get(cfg, key)
+
+
 def _same(cfgs: list[tuple[str, dict]], keys, what: str) -> None:
     """Raise SpecError when the configs (id, dict) differ in any of the keys."""
     first_id, first = cfgs[0]
     for key in keys:
-        want = json.dumps(_cfg_get(first, key), sort_keys=True, default=str)
+        want = json.dumps(_layout_get(first, key), sort_keys=True, default=str)
         for cid, cfg in cfgs[1:]:
-            got = json.dumps(_cfg_get(cfg, key), sort_keys=True, default=str)
+            got = json.dumps(_layout_get(cfg, key), sort_keys=True, default=str)
             if got != want:
                 raise SpecError(f"{what}: {first_id} and {cid} differ in {key} "
-                                f"({_cfg_get(first, key)!r} against {_cfg_get(cfg, key)!r})")
+                                f"({_layout_get(first, key)!r} against {_layout_get(cfg, key)!r})")
 
 
 # ---------------------------------------------------------------- the spec
@@ -379,10 +386,10 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         for f in files:
             if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr") or _cfg_get(f["cfg"], "dora"):
                 raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA and LoKr files "
-                                f"(OFT and DoRA need one device); {f['id']} is not one")
+                                f"(OFT, BOFT and DoRA need one device); {f['id']} is not one")
 
     def file_kind(path: Path) -> str:
-        """"kohya" (lora_unet_ keys), "oft_dora", or "" (comfy / PEFT LoRA or LoKr): from the key names only."""
+        """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT or DoRA), or "" (comfy / PEFT LoRA or LoKr): from the key names only."""
         from safetensors import safe_open
 
         try:
@@ -398,7 +405,7 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])
             if kind:
-                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {'kohya' if kind == 'kohya' else 'OFT / DoRA'}"
+                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {'kohya' if kind == 'kohya' else 'OFT / BOFT / DoRA'}"
                                 " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr files")
     if len(devices) >= 2:
         for f in files:
@@ -608,6 +615,26 @@ def blank_slots(injected: dict) -> None:
                     p.zero_()
 
 
+def rotation_layout(path: Path) -> tuple[str, int, int] | None:
+    """(kind, block size, stages) of an OFT or BOFT file, read from its oft_blocks tensors (3-D: OFT [n, b, b]; 4-D:
+    BOFT [m, n, b, b]), not from any config: the largest b and (BOFT) the largest m over its layers, which
+    reproduce each layer's own shape (oft_shape / boft_shape give every layer the largest block size up to the
+    block, and the most stages up to the stages, that fit it). None when the file has no oft_blocks; stages is 0
+    for OFT."""
+    from safetensors import safe_open
+
+    with safe_open(str(path), framework="pt") as f:
+        shapes = [tuple(f.get_slice(k).get_shape()) for k in f.keys() if k.endswith(".oft_blocks")]
+    if not shapes:
+        return None
+    dims = {len(s) for s in shapes}
+    if dims == {3}:
+        return "oft", max(s[-1] for s in shapes), 0
+    if dims == {4}:
+        return "boft", max(s[-1] for s in shapes), max(s[0] for s in shapes)
+    raise ValueError(f"{path}: its oft_blocks tensors are not all 3-D (OFT) or all 4-D (BOFT): {sorted(dims)}")
+
+
 def payload_from_file(path: Path, cfg: dict, strength: float) -> bytes:
     """The bytes renderpool's workers take (what Renderer.render loads: torch.save of lora.lora_state) built from a
     LoRA or LoKr file without a model: the layers soup.read_ingredient reads, with `strength` folded into each layer's
@@ -685,6 +712,11 @@ class LocalRunner:
         # load_lora_weights raises on a rank mismatch and a soup may have resized the slots: back to the config's rank
         lora.mirror_lora(lora.lora_snapshots(self.pristine), inj)
         blank_slots(inj)
+        layout = rotation_layout(path)
+        if layout is not None:  # an OFT / BOFT file: the slots take its kind, block size and stages, not the config's
+            kind, block, stages = layout
+            for m in inj.values():
+                m.set_kind(kind, block=block, stages=stages or m.stages)
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")
         self.payload = _dump(lora.lora_state(inj))
