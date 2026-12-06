@@ -96,6 +96,8 @@ Mean from step 1000 on. Peak copy is the highest at any probe.
 - **Resolution step-up** reached 0.5 MP only at step 1600, then nothing clearly moved and steps took twice as long.
   Nothing can be credited to it. A fair test has to reach the higher resolution much earlier.
 - **Reward fine-tuning** has one probe after its stage, 1 point lower. 150 steps took about 3.5 hours, 80 to 100 s each.
+- **HRA** (`network_type: hra`), a rotation-type adapter like OFT that saves as a plain LoRA, has not been run on real
+  weights yet.
 
 ## Qwen-Image 2.1: optimizers and OFT
 

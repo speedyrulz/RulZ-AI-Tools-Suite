@@ -230,8 +230,8 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
     to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); LoHa two LoRA
     pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); PSOFT r * r (the rotation) + 2 r (the
-    magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; DoRA adds a
-    magnitude per input on LoRA, LoKr, LoHa and GLoRA."""
+    magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; HRA in * rank (its
+    Householder vectors); DoRA adds a magnitude per input on LoRA, LoKr, LoHa and GLoRA."""
     from .lora import factorization
 
     total = 0
@@ -252,9 +252,11 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "psoft":
             r = psoft_rank(rank, in_f, out_f)
             total += r * r + (2 * r if psoft_scales else 0)
+        elif kind == "hra":
+            total += in_f * int(rank)
         else:
             total += int(rank) * (in_f + out_f)
-        if dora and kind != "oft":
+        if dora and kind not in ("oft", "hra"):
             total += in_f
     return total
 
@@ -426,6 +428,10 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
         if getattr(cfg, "network_type", "") == "psoft" and not (state / "adapter_native.safetensors").is_file():
             raise ValueError(f"Resume folder {state} was not saved by a PSOFT run (it has no adapter_native.safetensors): "
                              "PSOFT continues only from a state folder that holds its rotation and basis")
+        if getattr(cfg, "network_type", "") == "hra" and not (state / "adapter_native.safetensors").is_file():
+            raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: an HRA run resumes from the "
+                             "state folder's native file (copy the whole folder), not from lora.safetensors, which "
+                             "holds only the converted change.")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:
