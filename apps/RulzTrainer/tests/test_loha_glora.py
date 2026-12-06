@@ -578,3 +578,13 @@ def test_the_lora_tester_renders_a_loha_file_and_a_loha_soup(tmp_path):
     for i, label in enumerate(("file", "soup")):
         for n in names:
             assert torch.allclose(got[i][n], want[n], atol=2e-2, rtol=2e-2), (label, n)  # (the soup is saved in bf16)
+
+
+def test_the_wizard_shows_rank_and_alpha_for_loha_and_glora():
+    """The Wizard's Rank and Alpha settings show for every adapter that uses them (4.52.1: LoHa and GLoRA hid them)."""
+    webui = pytest.importorskip("webui")
+    wz = webui.Wizard.__new__(webui.Wizard)
+    for kind, finetune, want in (("lora", False, True), ("loha", False, True), ("glora", False, True),
+                                 ("lokr", False, False), ("oft", False, False), ("loha", True, False)):
+        wz.w = {"finetune": SimpleNamespace(value=finetune), "network_type": SimpleNamespace(value=kind)}
+        assert wz.uses_rank() is want, (kind, finetune)

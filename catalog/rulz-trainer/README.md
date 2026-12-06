@@ -2821,8 +2821,9 @@ too.
   the picture gets); a seed list; strengths from 0 to 2 (default 0.8, 1.0, 1.2). The size, steps, guidance and
   negative are the first run's sample settings, the same for every LoRA so the grid is fair. Strength scales the
   LoRA's change while rendering; 1.0 is exactly the probes' render, and no file is rewritten. At most 2000 pictures.
-- **Seed soups (optional):** average two or more of the ticked LoRA or LoKr files into one more contestant (exact for
-  LoRA files, the config's rank for LoKr; not OFT, DoRA or kohya files). The soup is saved in the test's folder.
+- **Seed soups (optional):** average two or more of the ticked LoRA, LoKr or LoHa files into one more contestant
+  (exact for LoRA files, the config's rank for LoKr, its square for LoHa; not OFT, DoRA, GLoRA or kohya files, and not
+  under a LoKr or LoHa config with DoRA). The soup is saved in the test's folder.
 - **Where it runs:** this PC's GPUs (a GPU a training job uses cannot be picked, and the training queue waits while a
   test runs), or a vast.ai instance from the **Run on** list, which renders with the instance's own files and GPUs and
   is downloaded when it ends. Each test runs as its own process (`python -m rulztrainer.loratest run <folder>`), so the
@@ -3625,7 +3626,8 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
 
 ## LoHa and GLoRA (`network_type: loha` / `glora`)
 
-Two more LyCORIS adapters, added as completeness options (new in 4.52.0). **Neither has been tested on real
+Two more LyCORIS adapters, added as completeness options (new in 4.52.0; the Wizard shows their Rank and
+Alpha since 4.52.1). **Neither has been tested on real
 weights**: the CPU tests check the math against ComfyUI's own formulas, and small saved files (both kinds, with and
 without DoRA) load in ComfyUI's own adapter code with the same weight change; nothing has trained on a real model or
 been rendered in ComfyUI yet.
