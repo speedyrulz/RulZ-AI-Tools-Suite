@@ -2052,7 +2052,7 @@ class TrainConfig:
                               "run Off and the thinned run one after another"),
             (self.multi_gpu == "data_parallel", "changes the token count every step, and data parallel steps never "
                                                 "compile a new shape: set multi_gpu: off or model_split"),
-            (bool(self.race_parallel), "changes the token count every step: set race_parallel: false"),
+            (bool(self.race and self.race_parallel), "changes the token count every step: set race_parallel: false"),
             (self.has_edit_data(), "would leave the edit pairs' reference tokens unmatched: take the edit pairs out of "
                                    "the dataset or set background_kept: all"),
         ]

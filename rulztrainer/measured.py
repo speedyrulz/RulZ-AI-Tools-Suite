@@ -95,9 +95,11 @@ EXTRAS = {"id_loss": lambda get: float(get("id_loss_weight", 0) or 0) > 0,
           # its kept W^T copies (half a byte per nvfp4 weight) are in the step's measured memory; a run's own row takes
           # whether they were really kept from its status.json (measurement)
           "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False)),
-          # background_kept: fewer tokens a step, but a changing count (Windows holds up to 1 GB more); a row from
-          # before the setting reads as all
-          "background_kept": lambda get: str(get("background_kept", "all") or "all") != "all"}
+          # background_kept: fewer tokens a step, but a changing count (Windows holds up to 1 GB more); one flag per
+          # share, so a quarter run's row never plans a half run (more tokens) or the reverse; a row from before the
+          # setting reads as all
+          "background_half": lambda get: str(get("background_kept", "all") or "all") == "half",
+          "background_quarter": lambda get: str(get("background_kept", "all") or "all") == "quarter"}
 # What must agree for a row to be comparable (find); the block swap count and the adapter are adjusted for instead
 SAME_KEYS = ("family", "side", "batch_size", "gradient_checkpointing", "frames", "video_side", "extras")
 # The adapter as the row names it: compared as a whole when a size could not be counted for either side
@@ -558,7 +560,8 @@ def fit(row: dict, want: dict, *, vram: float, per_block_gb: float, max_swap: in
         return None
     step = float(row["step_gb"])
     extras = want.get("extras") or {}
-    keep_free = margin_gb(vram, bool(extras.get("id_loss")), bool(extras.get("background_kept"))) + SPARE_GB
+    keep_free = margin_gb(vram, bool(extras.get("id_loss")),
+                          bool(extras.get("background_half") or extras.get("background_quarter"))) + SPARE_GB
     weights, inflight, sized = swapped_weights(row, per_block_gb, blocks)
 
     def needs(count: int) -> float:  # what the step is expected to need with `count` blocks swapped

@@ -4645,7 +4645,8 @@ class Trainer(RaceParallelMixin):
                              after[d].get("num_ooms", 0) - counters0[d].get("num_ooms", 0)) for d in devices}
                 clear_grads()  # after the except block, so its traceback no longer holds the failed step's tensors
                 free_cuda()
-                return ckpt.verify_outcomes(searching, stats, oom, identity_loss=self.id_loss is not None)
+                return ckpt.verify_outcomes(searching, stats, oom, identity_loss=self.id_loss is not None,
+                                            thinning=thinning.share(getattr(cfg, "background_kept", "all")) is not None)
 
             if self.compiled:
                 measure(0)  # compile first: the peaks below are then the compiled blocks' own, not compilation's
