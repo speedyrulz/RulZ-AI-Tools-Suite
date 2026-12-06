@@ -210,3 +210,150 @@ def test_states_of_an_earlier_run_in_the_folder_leave_the_new_runs_states_alone(
     second = trainer.save_state(500, inj, opt, sched, gen, rng)
     assert second.is_dir() and not first.exists() and old.is_dir()
     assert trainer.status.data["states"] == [str(second)]
+
+
+# ---------------------------------------------------------------- ema_on_cpu: the average in system memory
+
+def _perturb(inj, k):
+    with torch.no_grad():
+        for i, p in enumerate(params(inj)):
+            p.add_(0.01 * (k + 1) * (i + 1))
+
+
+def test_cpu_path_equals_default_path_after_varied_updates():
+    _, inj = lora()
+    a, b = LoraEMA(inj, 0.98), LoraEMA(inj, 0.98, on_cpu=True)
+    for k, images in enumerate([1, 3, 2, 1, 4, 1, 2, 5]):
+        _perturb(inj, k)
+        assert a.update(images) == b.update(images)
+    assert a.images == b.images and a.updates == b.updates
+    for x, y in zip(a.shadow, b.shadow):  # (b.shadow waits for the last update)
+        assert torch.allclose(x, y, atol=1e-6, rtol=0)
+
+
+def test_cpu_path_sync_state_round_trip_and_applied():
+    _, inj = lora()
+    ema = LoraEMA(inj, 0.9, on_cpu=True)
+    _perturb(inj, 0)
+    ema.update(2)
+    ema.sync()
+    ema.sync()  # nothing pending: a no-op
+    sd = ema.state_dict()
+    assert all(not t.is_pinned() and t.data_ptr() != s.data_ptr() for t, s in zip(sd["shadow"].values(), ema._shadow))
+    other = LoraEMA(inj, 0.9, on_cpu=True)
+    other.load_state_dict(sd)
+    assert all(torch.equal(x, y) for x, y in zip(other.shadow, ema.shadow))
+    raw = [p.detach().clone() for p in params(inj)]
+    _perturb(inj, 3)
+    raw = [p.detach().clone() for p in params(inj)]
+    ema.update()  # in flight while applied() starts: applied() must wait for it
+    with ema.applied():
+        assert all(torch.equal(p, s) for p, s in zip(params(inj), ema._shadow))
+        with pytest.raises(RuntimeError):
+            ema.update()
+    assert all(torch.equal(p, r) for p, r in zip(params(inj), raw))
+    ema.reset()
+    assert ema.images == 0 and all(torch.equal(s, p) for s, p in zip(ema.shadow, params(inj)))
+    assert ema.nbytes() == sum(p.numel() * 4 for p in params(inj))
+
+
+def test_cpu_path_job_failure_in_thread(monkeypatch):
+    _, inj = lora()
+    ema = LoraEMA(inj, 0.9, on_cpu=True)
+
+    def boom(*a, **k):
+        raise RuntimeError("lerp failed")
+
+    monkeypatch.setattr(torch, "_foreach_lerp_", boom)
+    ema.update()
+    with pytest.raises(RuntimeError, match="lerp failed"):
+        ema.sync()
+    with pytest.raises(RuntimeError, match="lerp failed"):
+        _ = ema.shadow  # still failed: not silently carried on
+
+
+def test_cpu_thread_is_daemon():
+    import threading
+
+    _, inj = lora()
+    ema = LoraEMA(inj, 0.9, on_cpu=True)
+    ema.update()
+    ema.sync()
+    assert [t for t in threading.enumerate() if t.name == "ema-cpu" and t.daemon]
+
+
+def test_placement_rule():
+    from rulztrainer.ema import EMA_CPU_MIN_BYTES, EMA_CPU_MIN_BYTES_SWAP, ema_placement
+
+    small, mid, big = 10 * 2**20, 100 * 2**20, 800 * 2**20
+    assert not ema_placement("auto", small)[0] and not ema_placement("auto", mid)[0]
+    assert ema_placement("auto", big)[0] and ema_placement("auto", EMA_CPU_MIN_BYTES)[0]
+    assert not ema_placement("auto", small, swaps_blocks=True)[0]
+    assert ema_placement("auto", mid, swaps_blocks=True)[0] and ema_placement("auto", EMA_CPU_MIN_BYTES_SWAP, True)[0]
+    assert ema_placement("on", small)[0] and not ema_placement("off", big)[0]
+    assert not ema_placement("on", big, cuda=False)[0]  # weights not on a GPU: nothing to gain
+    assert "256" in ema_placement("auto", big)[1]
+
+
+def test_config_ema_on_cpu():
+    from rulztrainer.config import TrainConfig
+
+    for v in ("auto", "on", "off"):
+        TrainConfig(ema_on_cpu=v).validate()
+    with pytest.raises(ValueError, match="ema_on_cpu"):
+        TrainConfig(ema_on_cpu="maybe").validate()
+    d = TrainConfig().to_dict()
+    d.pop("ema_on_cpu")
+    assert TrainConfig.from_dict(d).ema_on_cpu == "auto"
+    cfg, missing, _ = TrainConfig.parse_report("job_name: x\n")
+    assert cfg.ema_on_cpu == "auto" and "ema_on_cpu" in missing
+
+
+def test_trainer_make_ema_uses_the_rule(monkeypatch):
+    from rulztrainer.config import TrainConfig
+    from rulztrainer.trainer import Trainer
+
+    _, inj = lora()
+    t = Trainer.__new__(Trainer)
+    t.race_parallel, t.replicas, t.block_swap = False, [None], None
+    assert not t._make_ema(TrainConfig(ema_on_cpu="on"), inj).on_cpu  # CPU weights: no gain, stays where it is
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    assert t._make_ema(TrainConfig(ema_on_cpu="on"), inj).on_cpu
+    assert not t._make_ema(TrainConfig(ema_on_cpu="auto"), inj).on_cpu  # tiny shadow
+    t.block_swap = object()
+    assert not t._make_ema(TrainConfig(ema_on_cpu="auto"), inj).on_cpu  # still under 32 MiB
+    assert not t._make_ema(TrainConfig(ema_on_cpu="on"), inj, allow_cpu=False).on_cpu  # a race keeps the card
+
+
+def test_runplan_counts_the_average_off_the_card():
+    from rulztrainer import runplan
+
+    from rulztrainer.config import TrainConfig
+
+    base = dict(model_arch="moss_image", network_type="lokr", lokr_factor=8)
+    try:
+        gb = {m: runplan.adapter_gb(TrainConfig(**base, ema_on_cpu=m)) for m in ("on", "off", "auto")}
+    except Exception as e:  # pragma: no cover
+        pytest.skip(f"plan cannot build the model here: {e}")
+    if gb["off"] == 0:
+        pytest.skip("plan cannot count this family here")
+    n = gb["off"] * 1e9 / runplan.bytes_per_param("adamw", True)
+    assert gb["on"] == pytest.approx(n * runplan.bytes_per_param("adamw", False) / 1e9)
+    assert gb["on"] < gb["off"]
+    big = n * 4 >= 256 * 2**20
+    assert (gb["auto"] == gb["on"]) == big
+
+
+def test_runplan_auto_threshold_with_a_big_adapter_and_block_swap():
+    from rulztrainer import runplan
+    from rulztrainer.config import TrainConfig
+
+    kw = dict(model_arch="moss_image", lora_rank=2048)
+    big = {m: runplan.adapter_gb(TrainConfig(**kw, ema_on_cpu=m)) for m in ("on", "off", "auto")}
+    if big["off"] == 0:
+        pytest.skip("plan cannot count this family here")
+    assert big["auto"] == big["on"] < big["off"]  # far above 256 MiB
+    kw = dict(model_arch="moss_image", lora_rank=16)  # a small shadow stays on the card unless blocks are swapped
+    small = runplan.adapter_gb(TrainConfig(**kw, ema_on_cpu="auto"))
+    assert small == runplan.adapter_gb(TrainConfig(**kw, ema_on_cpu="off"))
+    assert runplan.adapter_gb(TrainConfig(**kw, ema_on_cpu="on")) < small

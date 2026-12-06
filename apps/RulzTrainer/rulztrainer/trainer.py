@@ -38,7 +38,7 @@ from . import sampleprompts as SP
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
 from . import weightnoise
 from .trainclock import Clock
-from .ema import LoraEMA
+from .ema import LoraEMA, ema_placement
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
     alpha_lr_factor, _saved_alpha_cfg, \
@@ -1160,6 +1160,7 @@ class Trainer(RaceParallelMixin):
         self.kept: dict[int, list[int]] = {}  # id(model copy) -> blocks keeping their activations
         self.ema = None  # LoraEMA: the weight average saves, samples and probes use (lora_ema)
         self.resumed_ema = None  # its state from a resumed training state
+        self.ema_placement_why = ""  # why the average is where it is (the setup log line)
         self.resumed_alignment = None
         self.resumed_id_loss = None
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
@@ -2174,16 +2175,18 @@ class Trainer(RaceParallelMixin):
         if cfg.lora_ema > 0 and self.race_rows is None and self.ft is None:
             per_step = cfg.batch_size * cfg.gradient_accumulation * len(self.replicas)
             self.ema = self._make_ema(cfg, injected)
-            if hasattr(optimizer, "bind_ema"):
-                optimizer.bind_ema(self.ema)
+            if hasattr(optimizer, "bind_ema"):  # (Hull moves the shadow with its factors: ema.shadow waits for the
+                optimizer.bind_ema(self.ema)  # update in flight, so that works with the average in system memory too)
             if self.resumed_ema is not None:
                 self.ema.load_state_dict(self.resumed_ema)
                 log.info("Weight average restored from the training state (%d images averaged)", self.ema.images)
             elif cfg.resume_state:
                 log.info("Weight average starts from the resumed weights (the state has none)")
             log.info("Weight average (EMA) of the LoRA for saves, samples and probes: decay %g per image (%.4f per "
-                     "step of %d images), %.0f MB", cfg.lora_ema, self.ema.steady_step_decay(per_step), per_step,
-                     self.ema.nbytes() / 2**20)
+                     "step of %d images), %.0f MB, kept %s", cfg.lora_ema, self.ema.steady_step_decay(per_step),
+                     per_step, self.ema.nbytes() / 2**20,
+                     f"in system memory ({self.ema_placement_why})" if self.ema.on_cpu
+                     else f"on the GPU ({self.ema_placement_why})")
         if self.balancer is not None and self.resumed_dp_counts and len(self.resumed_dp_counts) == self.balancer.n:
             self.balancer.counts, self.balancer.decided_at = list(self.resumed_dp_counts), step
             log.info("Data parallel balance from the training state: %s batches per step",
@@ -4819,7 +4822,7 @@ class Trainer(RaceParallelMixin):
         st["injected"] = v.master if self.race_parallel else {name: self.race.wrappers[name] for name in v.names}
         st["params"] = list(lora_mod.lora_parameters(st["injected"]))
         st["optimizer"], st["scheduler"] = self._make_optimizer(cfg, st["injected"])
-        st["ema"] = self._make_ema(cfg, st["injected"])
+        st["ema"] = self._make_ema(cfg, st["injected"], allow_cpu=False)
         if hasattr(st["optimizer"], "bind_ema"):
             st["optimizer"].bind_ema(st["ema"])
         st["rng"], st["gen"] = random.Random(cfg.seed), torch.Generator("cpu").manual_seed(cfg.seed)
@@ -5186,11 +5189,20 @@ class Trainer(RaceParallelMixin):
                 elif rcfg.wants_parts():
                     log.warning("%sHull regions were on, but no step was gained: this ran as plain Hull", who)
 
-    def _make_ema(self, cfg, injected):
+    def _make_ema(self, cfg, injected, allow_cpu: bool = True):
+        """The weight average. Its fp32 copy goes to system memory by the ema_on_cpu rule (ema.ema_placement); a race
+        keeps every configuration's on the card (allow_cpu False: it parks them on the CPU between turns itself)."""
         if cfg.lora_ema <= 0:
             return None
         per_step = cfg.batch_size * cfg.gradient_accumulation * (1 if self.race_parallel else len(self.replicas))
-        return LoraEMA(injected, cfg.lora_ema, total_images=cfg.steps * per_step)
+        params = [p for m in injected.values() for p in m.adapter_params().values()]
+        on_cpu, why = ema_placement(cfg.ema_on_cpu, 4 * sum(p.numel() for p in params),
+                                    swaps_blocks=getattr(self, "block_swap", None) is not None,
+                                    cuda=allow_cpu and any(p.is_cuda for p in params))
+        if not allow_cpu and str(cfg.ema_on_cpu).lower() == "on":
+            why = "a race keeps its averages on the card"
+        self.ema_placement_why = why
+        return LoraEMA(injected, cfg.lora_ema, total_images=cfg.steps * per_step, on_cpu=on_cpu)
 
     def _balance(self, step: int) -> None:
         """dp_balance: take a new split of the batches when the measured speeds call for one, and once point out

@@ -577,14 +577,14 @@ def test_steps_follow_fifty_epochs():
     assert r["steps"][0] == 2000 and "50" in r["steps"][1]
 
 
-def test_style_recipe_does_not_use_came():
+def test_style_recipe_uses_came_at_5e5():
     r = recs(REPO, "style")
-    assert r["optimizer"][0] == "adamw8bit" and r["learning_rate"][0] == 5e-5 and r["lora_rank"][0] == 16
-    assert "CAME" in r["optimizer"][1] and "not offer" in r["optimizer"][1]
+    assert r["optimizer"][0] == "came" and r["learning_rate"][0] == 5e-5 and r["lora_rank"][0] == 16
+    assert "Fizgig" in r["optimizer"][1] and "not offer" not in r["optimizer"][1]
     assert r["timestep_sampling"][0] == "reference"  # (not the generic style logsnr: Fizgig's Anima Style is logit-normal)
     obj = recs(REPO, "object")
     assert obj["optimizer"][0] == "muon" and obj["learning_rate"][0] == 1e-4  # an object trains as a character
-    assert "came" in C.OPTIMIZERS and "came" not in (r["optimizer"][0], obj["optimizer"][0])  # a choice, never the recipe's
+    assert "came" in C.OPTIMIZERS and obj["optimizer"][0] != "came"  # only the Style goal's recipe picks it
 
 
 def test_the_2_9b_previews_on_itself():
