@@ -540,3 +540,41 @@ def test_a_loha_training_adapter_is_read_whole_and_a_peft_loha_file_stays_peft(t
             path = tmp_path / f"{kind}_{fmt}.safetensors"
             L.save_lora(inj, path, fmt=fmt, dtype=torch.float32)
             assert L.file_format(path) == fmt, (kind, fmt)
+
+
+def test_the_lora_tester_renders_a_loha_file_and_a_loha_soup(tmp_path):
+    """LocalRunner.use reads a LoHa file, and a soup of LoHa files (saved as a plain LoRA), as LoRA / LoKr entries into
+    slots built from the LoHa config, so both render their exact change (layer 0 as a rank-9 LoRA, layer 2 built)."""
+    import io
+
+    from rulztrainer import loratest as T
+
+    names = ["0", "2"]
+    inj = L.inject_lora(_tiny_model(), 3, 6.0, [], names=names, kind="loha")
+    _trained(inj["0"], 1)
+    _trained(inj["2"], 2)
+    L.save_lora(inj, tmp_path / "a.safetensors", fmt="comfy", dtype=torch.float32)
+    want = {n: inj[n].delta_weight() for n in names}
+    cfg = {"network_type": "loha", "lora_rank": 3, "lora_alpha": 6.0}
+    slots = L.inject_lora(_tiny_model(), 3, 6.0, [], names=names, kind="loha")  # the Renderer's slots
+    got = []
+
+    class MirrorRenderer:
+        injected = slots
+
+        def render(self, jobs, payload):
+            L.mirror_lora(L.lora_snapshots(torch.load(io.BytesIO(payload), weights_only=True)), slots)
+            got.append({n: slots[n].delta_weight() for n in names})
+            return [], 0.0
+
+    r = T.LocalRunner.__new__(T.LocalRunner)
+    r.renderer, r.gpus, r.payload = MirrorRenderer(), ["x"], b""
+    r.use(tmp_path / "a.safetensors", cfg)
+    r.render([], 1.0)
+    soup = tmp_path / "soup.safetensors"
+    T.cook_soup([tmp_path / "a.safetensors", tmp_path / "a.safetensors"], soup, [1.0, 1.0], cfg)  # rank 3^2
+    r.use(soup, cfg)
+    r.render([], 1.0)
+    for i, label in enumerate(("file", "soup")):
+        for n in names:
+            assert torch.allclose(got[i][n], want[n], atol=2e-2, rtol=2e-2), (label, n)  # (the soup is saved in bf16)
