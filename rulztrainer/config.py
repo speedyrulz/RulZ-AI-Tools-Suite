@@ -70,10 +70,15 @@ SELF_SETTING_RATE = AUTOMAGIC + ("hull",)  # the learning_rate field is not the 
 ALPHA_LR_WARN_FACTOR = 3.0  # the alpha = rank equivalent this many times above or below the recommendation draws a warning
 
 
+ALPHA_SCALED_KINDS = ("lora", "loha", "glora")  # lora.SCALED_KINDS (config does not import lora at load)
+KIND_LABELS = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}
+
+
 def alpha_scaled_lora(cfg) -> bool:
-    """Whether alpha / rank scales this run's updates: a plain LoRA (DoRA included). A full fine-tune has no adapter;
-    LoKr and OFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for kind "lora" only)."""
-    return cfg.network_type == "lora" and not cfg.finetune and cfg.lora_rank > 0
+    """Whether alpha / rank scales this run's updates: a plain LoRA, LoHa or GLoRA (DoRA included). A full fine-tune
+    has no adapter; LoKr and OFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for
+    lora.SCALED_KINDS only)."""
+    return cfg.network_type in ALPHA_SCALED_KINDS and not cfg.finetune and cfg.lora_rank > 0
 
 
 def alpha_differs(cfg) -> bool:
@@ -117,8 +122,8 @@ def lr_at_alpha_rank(cfg) -> float | None:
 
 def alpha_scale_reason(cfg) -> str:
     """Why lr_alpha_scale does nothing for this config (the WebUI greys the checkbox with it), "" when it applies."""
-    if cfg.network_type != "lora" or cfg.finetune:
-        return "Only a plain LoRA has an alpha scale (a fine-tune, LoKr and OFT train at scale 1)."
+    if cfg.network_type not in ALPHA_SCALED_KINDS or cfg.finetune:
+        return "Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr and OFT train at scale 1)."
     if not alpha_differs(cfg):
         return "Alpha equals rank, so there is nothing to scale."
     name = effective_optimizer(cfg)[0]
@@ -157,7 +162,7 @@ def alpha_lr_note(cfg, recommended: float | None = None) -> tuple[str, bool] | N
             return "Scale LR to alpha = rank does nothing: alpha equals rank.", False
         return None
     rank, alpha = int(cfg.lora_rank), float(cfg.lora_alpha)
-    scale = f"LoRA alpha {alpha:g} at rank {rank} scales each update by {alpha:g}/{rank}"
+    scale = f"{KIND_LABELS.get(cfg.network_type, 'LoRA')} alpha {alpha:g} at rank {rank} scales each update by {alpha:g}/{rank}"
     eq = lr_at_alpha_rank(cfg)
     if eq is None:
         extra = " Scale LR to alpha = rank does nothing here." if getattr(cfg, "lr_alpha_scale", False) else ""
@@ -1472,7 +1477,9 @@ class TrainConfig:
     # --- identity training: LoRA+ ---
     lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/4
     network_type: str = "lora"  # lora | lokr (LyCORIS Kronecker factors: w1 up to lokr_factor square, w2 the rest) |
-    #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks)
+    #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks) |
+    #                             loha (LyCORIS: Hadamard product of two rank-lora_rank pairs) | glora (LyCORIS: a change
+    #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py)
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in <= this (8: Fizgig's default)
     oft_block_size: int = 32  # OFT: rotation block size (the largest divisor of each layer's outputs <= this)
     oft_constraint: float = 0.0  # OFT: cap on the rotation's size (COFT; the file's .alpha); 0 = none
@@ -1480,7 +1487,7 @@ class TrainConfig:
     # step as a block of 32 (OneTrainer's Scaled OFT, as an lr factor: the saved file is unchanged). Off: one lr, and
     # bigger blocks step further (64: about 2x 16's). Experimental; not with the self-tuning optimizers or hull.
     oft_scaled_lr: bool = False
-    dora: bool = False  # DoRA on a LoRA or LoKr: the weight split into a trained magnitude and a direction
+    dora: bool = False  # DoRA on a LoRA, LoKr, LoHa or GLoRA: the weight split into a trained magnitude and a direction
     # LoRA start: default (A random, B zero) | eva (A starts as the top principal directions of each layer's real inputs,
     # found in a short pass over the data before step 1, B zero: the model is unchanged at step 0; eva.py). LoRA only.
     lora_init: str = "default"
@@ -1811,7 +1818,7 @@ class TrainConfig:
         if self.hull_ns_iters < 1 or self.hull_damping <= 0:
             raise ValueError("hull_ns_iters must be at least 1 and hull_damping above 0")
         if self.network_type != "lora" or self.dora or self.finetune:
-            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, OFT, DoRA or fine-tune")
+            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, DoRA or fine-tune")
         if self.likeness_lr_control or self.likeness_curriculum:
             raise ValueError("optimizer hull: nothing driven by a score may raise its step, so likeness_lr_control and "
                              "likeness_curriculum are refused")
@@ -2181,7 +2188,7 @@ class TrainConfig:
         if self.oft_block_size < 2 or self.oft_constraint < 0:
             raise ValueError("oft_block_size must be 2 or more and oft_constraint 0 (off) or more")
         if self.dora and self.network_type == "oft":
-            raise ValueError("dora works on a LoRA or a LoKr; OFT rotates the weights instead (turn one off)")
+            raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; OFT rotates the weights instead (turn one off)")
         if self.dora and self.finetune:
             raise ValueError("dora is an adapter option; a fine-tune trains the weights themselves (turn one off)")
         self.validate_eva()

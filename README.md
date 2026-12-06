@@ -1440,7 +1440,7 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
   gradients get none. It has its own random generator, seeded from the run's seed and the step, so turning it on
   changes no other random draw (data order, timesteps, dropout), and a resumed run draws the same noise as an
   uninterrupted one.
-- **Where it applies.** LoRA and LoKr tensors only. DoRA's magnitude vector is left alone. It does nothing on OFT
+- **Where it applies.** LoRA, LoKr, LoHa and GLoRA tensors only. DoRA's magnitude vector is left alone. It does nothing on OFT
   (rotation generators, not plain weights) or on a full fine-tune, and the WebUI greys the controls there with the
   reason.
 - **Racing.** `weight_noise`, `weight_noise_mode` and `weight_noise_bound_norm` can vary per configuration in a race,
@@ -2776,8 +2776,9 @@ what each learned on its own fades. Untested on this trainer: compare by eye too
 
 - **What is averaged** is each layer's weight change (up @ down x alpha / rank; LoKr: kron(w1, w2)), never the
   factors: two runs can reach the same change with entirely different factors. A layer one file does not change counts
-  as zero for it. LoRA and LoKr files of the same model (ComfyUI, PEFT or LyCORIS keys); OFT and DoRA change the
-  weights through the base weights, so they cannot be averaged from the files alone.
+  as zero for it. LoRA, LoKr and LoHa files of the same model (ComfyUI, PEFT or LyCORIS keys; a LoHa is read as a
+  rank r squared LoRA); OFT, DoRA and GLoRA change the weights through the base weights, so they cannot be averaged
+  from the files alone.
 - **Rank** (`soup_rank`, 32): the average of three rank-16 LoRAs has rank up to 48. `0` saves it exactly (LoRA files
   only: the factors side by side); a rank keeps the directions the files share and drops the ones only one has (an
   SVD, the full fine-tune's extraction). A LoKr changes nearly every direction of a layer, so a low rank keeps little
@@ -3622,6 +3623,47 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   samples and probes render it is computed once per layer per round (a probe: 14-15 s, as LoKr's). ComfyUI's own
   loader (a 2026-10-20 build) read every key of the three race files above and merged them without errors.
 
+## LoHa and GLoRA (`network_type: loha` / `glora`)
+
+Two more LyCORIS adapters, added as completeness options (new in 4.52.0). **Neither has been tested on real
+weights**: the CPU tests check the math against ComfyUI's own formulas, and small saved files (both kinds, with and
+without DoRA) load in ComfyUI's own adapter code with the same weight change; nothing has trained on a real model or
+been rendered in ComfyUI yet.
+LoKr and DoRA tied a plain LoRA on Krea 2 ([test results](docs/experimental-test-results.md)), and LoHa is the same
+kind of adapter as LoKr, so do not expect a gain. Source: LyCORIS (`lycoris/modules/loha.py`, `glora.py`); PEFT has
+LoHa too. ComfyUI's weight adapters (`loha.py`, `glora.py`) read the files as saved; diffusers has no loader.
+
+- **LoHa** (Hadamard product). Two rank-r pairs multiplied element by element:
+  delta = ((w1_a @ w1_b) * (w2_a @ w2_b)) x alpha / rank, so the change can reach rank r squared with twice a LoRA's
+  weights. It uses `lora_rank` and `lora_alpha` like a LoRA. Init as LyCORIS (no scalar): w1_b and w2_b normal(0, 1),
+  w1_a normal(0, 0.1), w2_a zero, so the change is zero at step 0. The forward goes through the rank-r squared factors
+  when that is cheaper than the full [out, in] change, else builds the change; gradients reach all four factors either
+  way. Keys: `<stem>.hada_w1_a` [out, r], `.hada_w1_b` [r, in], `.hada_w2_a`, `.hada_w2_b` and `.alpha`. Tucker
+  (`hada_t1` / `hada_t2`, conv layers) is not written or read.
+- **GLoRA.** A change that scales with the layer's own weight plus a low-rank part:
+  delta = (W @ a1 @ a2 + b1 @ b2) x alpha / rank. It trains as `base(x + s a1 a2 x) + s b1 b2 x` (s = alpha / rank),
+  so the frozen layer runs on a modified input, which works on int8 / fp8 / nvfp4 layers as they are; the bias is not
+  changed. Init: a1 and b1 kaiming-uniform, a2 and b2 zero. Keys: `<stem>.a1.weight` [in, r], `.a2.weight` [r, in],
+  `.b1.weight` [out, r], `.b2.weight` [r, in] and `.alpha`. ComfyUI tells GLoRA's new and old layouts apart by shape
+  and reads a square layer as the old one when the rank equals its size, so a GLoRA rank must stay **below the smaller
+  side of every targeted layer** (a layer that cannot take it refuses the run with the module's name). Because
+  `W @ a1 @ a2` comes from the base weights, **a GLoRA file is exact for the base precision it was trained on** and
+  slightly different when ComfyUI applies it to a base of another precision.
+- Saved stems are LoKr's (`diffusion_model.<module>`, or `transformer.<module>` for the PEFT-layout families); the
+  metadata carries `rulztrainer_network: loha | glora`, `ss_network_module: lycoris.kohya` and
+  `ss_network_args: {"algo": "loha" | "glora"}` (+ `dora_wd` with DoRA). Kohya-layout families (SDXL, Anima) refuse both
+  kinds, as they refuse LoKr.
+- **DoRA** works on both (ComfyUI applies `dora_scale` to LoHa and GLoRA in `weight_decompose`, on the input axis this
+  trainer writes). Their changes are built densely for the norm, once per forward, like a LoRA's norm but without the
+  column-wise shortcut: expect the DoRA slowdown to be at least LoRA's.
+- Where they differ from LoKr: LoHa and GLoRA use rank and alpha (alpha / rank scales them; `lr_alpha_scale` applies);
+  LoRA+ and Keel's pairs do not (they go in the plain parameter group, like LoKr's); Hull refuses them. Weight noise,
+  EMA, the configuration race (`network_type=loha` / `glora` rows), the sampling model, data parallel, block swap,
+  `resume_from` and the Lora Tester (GLoRA on one device) handle them. A LoHa file can be souped and post-hoc averaged (read as a
+  rank r squared LoRA, saved as a LoRA) and used as a sampling-only `turbo_lora` / `sample_lora` or a training adapter;
+  a GLoRA file cannot
+  (its change needs the base weights), and neither can a Tucker LoHa.
+
 ## EVA start (`lora_init: eva`, 4.53.0)
 
 A plain LoRA starts with `lora_down` (A) random and `lora_up` (B) zero. EVA (Explained Variance Adaptation,
@@ -3632,8 +3674,8 @@ zero, so step 0 is the base model, and the saved file is a normal LoRA that load
 never touched (unlike PiSSA, which rewrites them: PRISM-LoRA measured PiSSA diverging on diffusion, FID 450-500,
 while EVA only sets A). The PCA is ported from PEFT's EVA (Apache-2.0).
 
-- **Settings.** `lora_init: default | eva` (LoRA only; refused with LoKr, OFT, a fine-tune and the Wan 2.2 A14B
-  expert pair; DoRA is fine). Ignored while `lora_init` is `default`: `eva_batches` (32, the most batches read; the
+- **Settings.** `lora_init: default | eva` (LoRA only; refused with every other `network_type` (LoKr, OFT, LoHa,
+  GLoRA, ...), a fine-tune and the Wan 2.2 A14B expert pair; DoRA is fine). Ignored while `lora_init` is `default`: `eva_batches` (32, the most batches read; the
   pass stops sooner when every layer has settled, and needs at least 2), `eva_rho` (2.0, 1 to 8), `eva_tau` (0.99:
   a layer has settled when the cosine between its directions and the previous batch's reaches this) and
   `eva_whiten` (false: divide each direction by the square root of its singular value).
@@ -3972,7 +4014,8 @@ LoRA layers (`lora_down/up`, `lora_A/B`), `diff_b` bias offsets and `diff` offse
 in only while sampling) are applied; Krea 2 LoRAs may use ComfyUI's module names (`blocks.N.attn.wq`) or ours, and a
 FIBO 2.0 LoRA in ComfyUI's fused layout (Comfy-Org's Turbo LoRA) is split back into the model's own, and so is a
 Qwen-Image 2.1 LoRA on ComfyUI's fused feed-forward (`img_mlp.gate_up`, Comfy-Org's Turbo LoRA). LoKr
-(`lokr_w1` / `lokr_w2`, also stored low-rank) is applied too. LoHa, DoRA scales, Tucker LoKr (`lokr_t2`) and
+(`lokr_w1` / `lokr_w2`, also stored low-rank) and LoHa (`hada_w1_a` ... `hada_w2_b`) are applied too; GLoRA is
+refused with a message, as its change needs the base weights. DoRA scales, Tucker LoKr (`lokr_t2`), Tucker LoHa and
 full-weight diffs of linear layers cannot be applied while sampling and are named in a warning. With a turbo LoRA,
 Krea 2 samples on its distilled schedule (fixed shift, as ComfyUI does), and the log warns about guidance other than
 CFG 1.
