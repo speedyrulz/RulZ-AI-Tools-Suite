@@ -2144,6 +2144,9 @@ class Trainer(RaceParallelMixin):
                 cfg.oft_constraint, cfg.delora_lambda), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
                 " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
+                " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
+                " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
+                if cfg.network_type == "glora" else
                 " (DeLoRA: untested on real weights; saved as a plain LoRA, resumes from the state folder)"
                 if cfg.network_type == "delora" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
