@@ -622,9 +622,12 @@ def test_the_progress_has_an_eta_from_the_mean_time_per_layer(run, monkeypatch):
             written.append((self.data["layer"], self.data["eta_s"]))
 
     monkeypatch.setattr(I._Status, "update", spy)
+    ticks = iter(range(100))  # a clock that moves 1 s per reading: CI's fast runner read a tiny layer as 0 s
+    monkeypatch.setattr(I, "_clock", lambda: float(next(ticks)))
     reduce(run, src, status=run.dir / "s.json")
     assert [layer for layer, _ in written] == [1, 2, 3] and written[-1][1] == 0.0
-    assert all(eta >= 0 for _, eta in written) and written[0][1] > 0  # (mean time so far x layers left)
+    # mean time so far x layers left: started at 0, layer 1 read at 1 (2 left), layer 2 at 2 (1 left)
+    assert [eta for _, eta in written] == [2.0, 1.0, 0.0]
 
 
 def test_main_exit_codes(run, capsys, monkeypatch):

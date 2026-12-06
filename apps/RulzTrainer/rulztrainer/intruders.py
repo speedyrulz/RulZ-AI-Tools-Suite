@@ -69,6 +69,9 @@ LAMBDA = 0.75
 NITER = 320
 
 STATUS_EVERY = 2.0  # seconds: the status file is rewritten at least this often while the run is going
+# the per-layer timing behind the ETA: perf_counter, as time.monotonic moves in ~16 ms steps on Windows and read a
+# fast first layer as 0 s (an ETA of 0); a name of its own so tests can drive it
+_clock = time.perf_counter
 KOHYA_PREFIX = "lora_unet_"
 _FACTOR_SUFFIXES = (".lora_down.weight", ".lora_up.weight", ".lora_A.weight", ".lora_B.weight")
 
@@ -619,7 +622,7 @@ def _reduce(path, lams, outs, top_k, threshold, lowrank, niter, device, config, 
         st.update(force=True, state="running", layer=0, layers=len(layers))
         found: dict[str, tuple] = {}
         per_layer: dict[str, int] = {}
-        started = time.monotonic()
+        started = _clock()
         for i, (lname, layer) in enumerate(layers.items(), 1):
             st.update(current=layer.module, layer=i - 1)
             dW = layer.delta()
@@ -634,7 +637,7 @@ def _reduce(path, lams, outs, top_k, threshold, lowrank, niter, device, config, 
                     found[lname] = (B_I, A_I)
                     per_layer[layer.module] = len(idx)
             del W, dW
-            done = time.monotonic() - started
+            done = _clock() - started
             st.update(layer=i, directions=sum(per_layer.values()), eta_s=done / i * (len(layers) - i))
             if i % 50 == 0:
                 _log(log_fn, f"{i}/{len(layers)} layers, {sum(per_layer.values())} intruder directions so far")
