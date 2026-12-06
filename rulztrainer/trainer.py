@@ -32,6 +32,7 @@ from . import history
 from . import int8_attention
 from . import lora as lora_mod
 from . import profiling
+from . import psoft as psoft_mod
 from . import race as race_mod
 from . import sampleprompts as SP
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
@@ -2049,6 +2050,11 @@ class Trainer(RaceParallelMixin):
                      "LoRA before the blocks too (text fusion / projections), so the backward runs through every block")
         if not injected and not cfg.finetune:
             raise ValueError("No LoRA modules selected: check lora_targets / lora_blocks")
+        if cfg.network_type == "psoft" and injected:  # the SVD of every layer, once (a resumed state holds the basis)
+            dev = self.devices[0]
+            psoft_mod.prepare(injected, psoft_mod.settings(cfg),
+                              dev if str(dev).startswith("cuda") and torch.cuda.is_available() else "cpu",
+                              resumed=bool(cfg.resume_state))
         self._attach_training_adapter(model, log_it=True)
         if self.pair is not None:  # Wan 2.2 A14B: its own draw, and a line naming what it leaves out
             self._log_pair_sigmas(cfg)
@@ -2152,6 +2158,8 @@ class Trainer(RaceParallelMixin):
                 if cfg.network_type == "glora" else
                 " (DeLoRA: untested on real weights; saved as a plain LoRA, resumes from the state folder)"
                 if cfg.network_type == "delora" else
+                " (PSOFT: a rotation inside each layer's top-r singular directions)" if cfg.network_type == "psoft"
+                else
                 " (HRA: Householder reflections on the layer's input; untested on real weights; saved as a plain LoRA "
                 "of the weight change, resumes from the state folder)" if cfg.network_type == "hra" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
@@ -3339,8 +3347,9 @@ class Trainer(RaceParallelMixin):
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
                                                                                                cfg.lora_rank)),
                 "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "delora": float(cfg.lora_rank),
-                                         "hra": float(cfg.lora_rank)}
-                                        .get(cfg.network_type, cfg.lora_alpha)),  # (delora, hra: the file is at scale 1)
+                                         "psoft": float(cfg.lora_rank), "hra": float(cfg.lora_rank)}
+                                        .get(cfg.network_type, cfg.lora_alpha)),
+                # (delora, psoft, hra: the file is a plain LoRA at scale 1)
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -3380,8 +3389,10 @@ class Trainer(RaceParallelMixin):
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
         lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
-        # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds)
+        # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
+        # before train_state.pt)
         delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)
         hra_mod.save_native(injected, state_dir / hra_mod.NATIVE_FILE)
         controller = getattr(self, "controller", None)
         align_state = align_opt_state = align_layer = id_loss_state = None
@@ -3654,8 +3665,10 @@ class Trainer(RaceParallelMixin):
             state_dir = state_dir.parent
         if getattr(self, "arch", None) is not None:  # (Anima: a state of the 2.9B's 40 blocks)
             self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
-        kinds = {m.kind for m in injected.values()} if isinstance(injected, dict) else set()
-        if "delora" in kinds:  # a converted kind: its own file, not the LoRA's (which holds only the converted change)
+        kinds = {getattr(m, "kind", "") for m in (injected.values() if hasattr(injected, "values") else ())}
+        if "psoft" in kinds:  # PSOFT: the native rotation and basis, no SVD
+            n = psoft_mod.load_native(injected, state_dir / psoft_mod.NATIVE_FILE)
+        elif "delora" in kinds:  # DeLoRA: its own file, not the LoRA's (which holds only the converted change)
             n = delora_mod.load_native(injected, state_dir / delora_mod.NATIVE_FILE)
         elif "hra" in kinds:
             n = hra_mod.load_native(injected, state_dir / hra_mod.NATIVE_FILE)
@@ -3664,6 +3677,8 @@ class Trainer(RaceParallelMixin):
         if n != len(injected):
             raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank, targets and "
                              "blocks (lora_targets / lora_blocks)?")
+        if getattr(self, "dp", None) is not None:
+            self.dp.sync_weights()  # Native PSOFT basis must reach replicas before their first forward.
         cached = getattr(self, "_resume_state_cache", None)
         key = state_cache_key(state_dir)
         if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:

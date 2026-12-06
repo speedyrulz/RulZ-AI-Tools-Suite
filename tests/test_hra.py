@@ -598,3 +598,12 @@ def test_a_resumed_hra_run_continues_exactly_like_an_uninterrupted_one(tmp_path)
     refusals, _ = resume_identity(saved, TrainConfig(network_type="lora", lora_rank=8))
     assert any("network type hra" in r for r in refusals)
     assert not resume_identity(saved, tr.cfg)[0]
+
+
+def test_the_model_card_calls_an_hra_file_a_lora_trained_as_hra():
+    """Like DeLoRA's and PSOFT's: the file is a plain LoRA, so the card's network is LoRA, with what it was trained as."""
+    from rulztrainer import modelcard
+
+    assert modelcard._network({}, {"network_type": "hra", "lora_rank": 16}) == ("lora", "LoRA (trained as HRA, rank 16)")
+    header = {"rulztrainer_trained_as": json.dumps(hra.trained_as(8)), "ss_network_dim": "8"}
+    assert modelcard._network(header, {}) == ("lora", "LoRA (trained as HRA, rank 8)")

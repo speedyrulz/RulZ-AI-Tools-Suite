@@ -1120,7 +1120,8 @@ class Fleet:
                 if remote.listing_problem(files, under=rec["job"]):
                     raise Refused("Invalid training state listing.")
                 paths = [f["path"].replace("\\", "/").split("/") for f in files]
-                names = {p[-1] for p in paths}  # (adapter_native.safetensors: a converted kind's own tensors, optional)
+                names = {p[-1] for p in paths}  # (adapter_native.safetensors: a DeLoRA / PSOFT / HRA state's own
+                #                                  tensors, optional)
                 if (len(paths) != len(names) or any(len(p) != 3 for p in paths) or
                         len({p[1] for p in paths}) != 1 or not re.fullmatch(r"state_\d+", paths[0][1]) or
                         names not in ({"train_state.pt", "lora.safetensors"},
@@ -1150,9 +1151,11 @@ class Fleet:
                             marker_file = Path(tmp) / "pulled.json"
                             marker_file.write_text(json.dumps(marker or {"v": 1, "run": key}), encoding="utf-8")
                             rulz_files.upload_file(target, marker_file, f"{state}/pulled.json")
+                            # train_state.pt last: the agent counts a folder with it as a complete state, so a
+                            # DeLoRA / PSOFT / HRA native file cut off mid-upload must not be followed by it
                             for name in ("lora.safetensors", "adapter_native.safetensors", "train_state.pt"):
                                 if name == "adapter_native.safetensors" and not (folder / name).is_file():
-                                    continue  # (only a converted kind's state has it: DeLoRA, HRA)
+                                    continue  # (only a DeLoRA, PSOFT or HRA state has it)
                                 rulz_files.upload_file(target, folder / name, f"{state}/{name}")
                     except rulz_files.FilesError as e:
                         raise Refused(str(e)) from e

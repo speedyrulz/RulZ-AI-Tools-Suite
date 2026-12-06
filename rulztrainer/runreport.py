@@ -250,6 +250,8 @@ def _network(c: dict) -> str:
         return "full fine-tune"
     if kind == "oft":
         return f"OFT, block {c.get('oft_block_size')}"
+    if kind == "psoft":
+        return f"PSOFT, rank {c.get('lora_rank')}"
     if kind == "hra":
         return f"HRA, {c.get('lora_rank')} reflections (saved as a plain LoRA of rank {c.get('lora_rank')})"
     if kind == "lokr":

@@ -252,8 +252,12 @@ def _network(header: dict, cfg: dict) -> tuple[str, str]:
         trained = ""
     if kind == "delora" or trained == "delora":  # a converted kind: the file is a plain LoRA of the DeLoRA's change
         return "lora", "LoRA (trained as DeLoRA)"
+    if kind == "psoft" or trained == "psoft":  # a converted kind: the file is a plain LoRA of rank r
+        return "lora", f"LoRA (trained as PSOFT, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
+    if kind == "hra" or trained == "hra":  # a converted kind: the file is a plain LoRA of HRA's weight change
+        return "lora", f"LoRA (trained as HRA, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
     dora = bool(cfg.get("dora"))
-    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "loha": "LoHa", "glora": "GLoRA", "hra": "HRA"}.get(kind, kind)
+    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "loha": "LoHa", "glora": "GLoRA"}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -307,9 +311,25 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     return h
 
 
+def _trained_as_text(header: dict) -> str:
+    """The header's rulztrainer_trained_as (a PSOFT run's record: the file is a plain LoRA) as a sentence, "" without it."""
+    try:
+        data = json.loads(header.get("rulztrainer_trained_as") or "null")
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(data, dict) or data.get("kind") != "psoft":
+        return ""
+    note = str(data.get("note") or "").strip()
+    return (f"PSOFT (a rotation inside each layer's top {data.get('rank', '?')} singular directions), saved as a plain "
+            f"LoRA of rank {data.get('rank', '?')}" + (f"; {note}" if note else ""))
+
+
 def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
     _, net = _network(header, cfg)
     rows = [("Network", net)]
+    trained = _trained_as_text(header)
+    if trained:
+        rows.append(("Trained as", trained))
     pairs = (("Rank / factor", "ss_network_dim"), ("Alpha", "ss_network_alpha"), ("Optimizer", "ss_optimizer"),
              ("Learning rate", "ss_learning_rate"), ("Scheduler", "ss_lr_scheduler"), ("Steps (this file)", "ss_steps"),
              ("Max steps", "ss_max_train_steps"), ("Batch size", "ss_batch_size_per_device"),
@@ -352,7 +372,7 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
               "the strength (1.0 is a good start).",
               f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
               "as you do with the base model.", ""]
-    if _network(header, cfg)[0] == "hra":
+    if "(trained as HRA" in _network(header, cfg)[1]:
         lines += ["This file was trained as HRA (Householder reflection adaptation) and saved as a plain LoRA of HRA's "
                   "weight change: it is exact for the base weights it was trained on and slightly off on a base of "
                   "another precision.", ""]
@@ -422,7 +442,7 @@ def build_readme(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores,
 
 def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n_images: int) -> str:
     kind, label = _network(header, cfg)
-    ctype = "DoRA" if label == "DoRA" else "LoRA" if kind in ("lora", "hra") else "LoCon"
+    ctype = "DoRA" if label == "DoRA" else "LoRA" if kind == "lora" else "LoCon"
     base = CIVITAI_BASES.get(arch.get("name") or "")
     base_line = base or "Other"
     real = f"{arch['label']}" + (f" ({header['ss_base_model']})" if header.get("ss_base_model") else "") \
