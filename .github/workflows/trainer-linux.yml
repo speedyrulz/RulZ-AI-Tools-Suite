@@ -1,0 +1,33 @@
+name: Trainer on Linux
+
+# RulZ AI Trainer's tests run on Windows (apps.yml). What a vast.ai instance runs to bring the WebUI up is bash and
+# Linux socket behaviour, which that run skips: provision.sh, install.sh, the supervisor wrapper and the port check.
+# This runs those tests on Linux. A workflow of its own, because apps.yml builds every app when it is changed.
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/RulzTrainer/**', '.github/workflows/trainer-linux.yml']
+  pull_request:
+    paths: ['apps/RulzTrainer/**', '.github/workflows/trainer-linux.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  vast-template:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/RulzTrainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the vast.ai template's scripts
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m pip install --quiet pytest
+          python -m pytest -q -p no:cacheprovider -rs tests/test_vast_template.py
