@@ -156,22 +156,29 @@ VERIFY_ROUNDS = 3  # at most this many verify rounds (each is two forward+backwa
 MEASURED_KEPT = 3  # the calibration measured 1 and this many kept blocks: counts up to here are known to fit
 
 
-def verify_margin(total: float, identity_loss: bool = False) -> float:
-    """Memory that must stay free during verification: max(0.5 GB, 2%), plus 1.5 GB while the identity loss runs. It is
-    smaller than memory_margin on purpose: verification only ever lowers the count, it never raises it."""
-    return max(0.5 * GB, 0.02 * total) + (1.5 * GB if identity_loss else 0.0)
+def verify_margin(total: float, identity_loss: bool = False, thinning: bool = False,
+                  platform: str | None = None) -> float:
+    """Memory that must stay free during verification: max(0.5 GB, 2%), plus 1.5 GB while the identity loss runs, plus
+    memory_margin's 1 GB on Windows with background_kept (verification runs every token at one fixed shape, so the
+    spare a changing token count leaves in the allocator never shows in it). It is smaller than memory_margin on
+    purpose: verification only ever lowers the count, it never raises it."""
+    import sys
+
+    extra = 1.0 * GB if thinning and (platform or sys.platform) == "win32" else 0.0
+    return max(0.5 * GB, 0.02 * total) + (1.5 * GB if identity_loss else 0.0) + extra
 
 
-def verify_passes(oom: bool, retries: int, peak_reserved: float, capacity: float, identity_loss: bool = False) -> bool:
+def verify_passes(oom: bool, retries: int, peak_reserved: float, capacity: float, identity_loss: bool = False,
+                  thinning: bool = False) -> bool:
     """One GPU passes a verify round with no out-of-memory error, no allocator retries (the allocator freed its cache
     and tried again: slow) and a reserved peak that leaves the verify margin free below `capacity`. The capacity is
     the one the budget used (min(free + reserved, total) at the start of the round), not the card's raw total: memory
     another program holds is not ours to use."""
-    return not oom and retries <= 0 and peak_reserved <= capacity - verify_margin(capacity, identity_loss)
+    return not oom and retries <= 0 and peak_reserved <= capacity - verify_margin(capacity, identity_loss, thinning)
 
 
-def verify_outcomes(searching: Iterable[str], stats: dict, oom: bool, identity_loss: bool = False
-                    ) -> dict[str, bool | None]:
+def verify_outcomes(searching: Iterable[str], stats: dict, oom: bool, identity_loss: bool = False,
+                    thinning: bool = False) -> dict[str, bool | None]:
     """Pass (True), fail (False) or undetermined (None) for every GPU in `searching` after one verify round.
     `stats[d]` = (max reserved, allocator retries, capacity, increase in the allocator's out-of-memory count).
     Without an out-of-memory error each GPU is judged by verify_passes. With one, the GPUs whose own out-of-memory
@@ -179,7 +186,7 @@ def verify_outcomes(searching: Iterable[str], stats: dict, oom: bool, identity_l
     is undetermined: the joint step was aborted, so nothing is proven for it, whatever its reserved peak."""
     searching = list(searching)
     if not oom:
-        return {d: verify_passes(False, stats[d][1], stats[d][0], stats[d][2], identity_loss) for d in searching}
+        return {d: verify_passes(False, stats[d][1], stats[d][0], stats[d][2], identity_loss, thinning) for d in searching}
     hit = {d for d in searching if stats[d][3] > 0}
     if not hit:
         return {d: False for d in searching}

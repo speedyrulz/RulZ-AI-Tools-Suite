@@ -341,13 +341,35 @@ def test_all_passes_everything_and_the_default_is_all():
     ({"isolation": True}, "isolation: false"),
     ({"race": True}, "race: false"),
     ({"multi_gpu": "data_parallel"}, "multi_gpu: off or model_split"),
-    ({"race_parallel": True}, "race_parallel: false"),
     ({"model_arch": "moss_image"}, "background_kept: all"),
 ])
 def test_each_refusal_names_the_setting(kw, setting):
     with pytest.raises(ValueError, match="background_kept") as e:
         _cfg(**kw).validate_background_kept()
     assert setting in str(e.value)
+
+
+def test_a_leftover_race_parallel_with_race_off_is_not_refused():
+    _cfg(race_parallel=True).validate_background_kept()  # (a hidden switch from an earlier race: no race runs)
+
+
+def test_verify_keeps_the_windows_gigabyte_free_too():
+    gb, total = ckpt.GB, 32 * ckpt.GB
+    assert ckpt.verify_margin(total, thinning=True, platform="win32") == ckpt.verify_margin(total) + 1.0 * gb
+    assert ckpt.verify_margin(total, thinning=True, platform="linux") == ckpt.verify_margin(total)
+    peak = total - ckpt.verify_margin(total) - 0.5 * gb  # fits the plain margin, not the thinned one on Windows
+    assert ckpt.verify_passes(False, 0, peak, total)
+    assert ckpt.verify_passes(False, 0, peak, total, thinning=True) == (sys.platform != "win32")
+    out = ckpt.verify_outcomes(["cuda:0"], {"cuda:0": (peak, 0, total, 0)}, False, thinning=True)
+    assert out["cuda:0"] == (sys.platform != "win32")
+
+
+def test_measured_fit_counts_the_thinning_margin_from_either_share():
+    import inspect
+
+    src = inspect.getsource(measured.fit)
+    assert 'extras.get("background_half") or extras.get("background_quarter")' in src
+    assert 'extras.get("background_kept")' not in src
 
 
 def test_unknown_value_and_other_families_in_capabilities():
@@ -393,9 +415,12 @@ def test_the_wizard_plan_swaps_more_when_tight(monkeypatch):
 
 
 def test_measured_rows_with_another_background_kept_do_not_compare():
-    get_on = {"background_kept": "quarter"}.get
-    assert measured.EXTRAS["background_kept"](get_on) is True
-    assert measured.EXTRAS["background_kept"]({}.get) is False  # an old row: all
+    flags = lambda v: {k: measured.EXTRAS[k](({"background_kept": v} if v else {}).get)
+                       for k in ("background_half", "background_quarter")}
+    assert flags("quarter") == {"background_half": False, "background_quarter": True}
+    assert flags("half") == {"background_half": True, "background_quarter": False}
+    assert flags("quarter") != flags("half")  # a quarter run's row never plans a half run
+    assert flags("all") == flags(None) == {"background_half": False, "background_quarter": False}  # an old row: all
 
 
 def test_metadata():
