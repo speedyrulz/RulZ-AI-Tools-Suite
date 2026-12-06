@@ -227,8 +227,9 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
                    dora: bool = False) -> int:
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
-    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); DoRA adds a
-    magnitude per input on LoRA and LoKr; HRA in * rank (its Householder vectors)."""
+    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); LoHa two LoRA
+    pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); HRA in * rank (its Householder vectors);
+    DoRA adds a magnitude per input on every kind but OFT and HRA."""
     from .lora import factorization
 
     total = 0
@@ -240,11 +241,15 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "oft":
             size, _ = factorization(out_f, block)
             total += out_f * size
+        elif kind == "loha":
+            total += 2 * int(rank) * (in_f + out_f)
+        elif kind == "glora":
+            total += int(rank) * 2 * in_f + int(rank) * (in_f + out_f)
         elif kind == "hra":
             total += in_f * int(rank)
         else:
             total += int(rank) * (in_f + out_f)
-        if dora and kind in ("lora", "lokr"):
+        if dora and kind not in ("oft", "hra"):
             total += in_f
     return total
 

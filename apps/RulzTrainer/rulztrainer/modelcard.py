@@ -247,7 +247,7 @@ def _base_model_id(value) -> str | None:
 def _network(header: dict, cfg: dict) -> tuple[str, str]:
     kind = str(cfg.get("network_type") or "lora").lower()
     dora = bool(cfg.get("dora"))
-    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "hra": "HRA"}.get(kind, kind)
+    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "loha": "LoHa", "glora": "GLoRA", "hra": "HRA"}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -278,7 +278,7 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     put("ss_network_dim", pick(size_key))
     own = str(header.get("rulztrainer_alpha") or "")  # lora.py writes "folded into lora_B: read at alpha = rank"
     own = "same as rank" if "alpha = rank" in own else own if re.fullmatch(r"[0-9.eE+-]+", own) else ""
-    put("ss_network_alpha", own or (pick("lora_alpha") if kind == "lora" else None))
+    put("ss_network_alpha", own or (pick("lora_alpha") if kind in ("lora", "loha", "glora") else None))
     put("ss_optimizer", pick("optimizer"))
     put("ss_learning_rate", pick("learning_rate"))
     put("ss_lr_scheduler", pick("lr_scheduler"))
