@@ -313,6 +313,13 @@ def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
         v = str(header.get(key) or "").strip()
         if v:
             rows.append((label, v))
+    try:  # a LoRA from an EVA start says so (eva.metadata); a default one has no such key
+        start = json.loads(header.get("rulztrainer_lora_init") or "{}")
+    except (TypeError, ValueError):
+        start = {}
+    if isinstance(start, dict) and start.get("lora_init") == "eva":
+        rows.append(("LoRA start", "EVA: A started from the data's principal directions (per-layer ranks when "
+                                   f"redistributed, eva_rho {start.get('eva_rho', 1):g})"))
     return rows
 
 
@@ -425,7 +432,8 @@ def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores
 # ---------------------------------------------------------------- the cleaned copy and the images
 
 HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_dora", "rulztrainer_alpha",
-               "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_config", "lora_adapter_metadata", "license",
+               "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_lora_init", "rulztrainer_config",
+               "lora_adapter_metadata", "license",
                "license_link", "license_notice", "likeness_best"}
 
 def clean_header(header: dict, job_dir, scanner=None) -> dict:
