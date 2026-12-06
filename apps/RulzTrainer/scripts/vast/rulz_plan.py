@@ -9,13 +9,31 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
-             "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
-             "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
-             "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs", "merge_loras"}
-NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora"}
-_MODELS = PATH_KEYS - {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "face_refs", "body_refs"}
+             "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path",
+             "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from",
+             "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs",
+             "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images", "merge_loras"}
+NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora", "holdout_images", "training_maps_images",
+             "selftrain_images"}
+# the pictures a run reads (likeness references, the sample clips' first / last frames and reference pictures): sent as
+# a dataset's files, the rest of the path settings as model files
+_REFS = {"face_refs", "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images"}
+_MODELS = PATH_KEYS - {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir"} - _REFS
+# settings whose list items are rows ({"path", "strength", "expert"} for merge_loras): only the row's `path` names a
+# file (rewritten in place; the rest of the row is kept), and such a file is the person's own, never a standard download
+_ROWS = {"merge_loras": "path"}
 _REPO_KEYS = {"model_path", "sample_model_path", "sam3_model"}
-_REFS = {"face_refs", "body_refs"}
+# settings whose list items each hold up to a few paths separated by ";" (one sample prompt's reference pictures,
+# h3.reference.parse_reference_entry); an item is read by its index, so an empty one stays in place
+_JOINED = {"sample_reference_images"}
+# Wan 2.2 A14B's expert pair: the trainer refuses one of them empty, so neither is ever made "standard" alone
+_PAIRED = {"transformer_file": "transformer_file_2", "transformer_file_2": "transformer_file"}
+# the settings whose names tell the model family (TrainConfig.arch_name reads these two)
+_FAMILY_NAMES = ("model_path", "transformer_file")
+# settings whose "auto" also hangs on a variant told by the model's names (Turbo, Base: samples_on_distilled_model,
+# samples_on_base_model, zimage_variant_resolved), the sampling model's included
+_VARIANT_KEYS = {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"}
+_VARIANT_NAMES = _FAMILY_NAMES + ("sample_model_path",)
 
 
 @dataclass
@@ -109,23 +127,214 @@ def _hf_sources(datasets_root):
     return find
 
 
-def _standard(config, key, path):
-    """Ask the trainer's own download planner, with this setting reset to its default."""
-    if key == "merge_loras":  # the user's own files: never a standard download
+def network_text(value) -> bool:
+    """rulz_fleet.network_path's rule (kept here: this module does not load the fleet): a Windows network or device
+    path, told by its text alone after the surrounding spaces (\\\\host\\share\\x, //host/share/x, \\\\?\\...,
+    \\\\.\\...)."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
+
+
+def _without_network(value, joined: bool = False):
+    """value with every network path in it (a text, or one inside a list or a row) replaced by "". joined: the value
+    of a _JOINED setting, whose texts are items of several paths separated by ";": each piece is judged on its own."""
+    if isinstance(value, str):
+        if joined and ";" in value:
+            return ";".join("" if network_text(piece) else piece for piece in value.split(";"))
+        return "" if network_text(value) else value
+    if isinstance(value, list):
+        return [_without_network(v, joined) for v in value]
+    if isinstance(value, dict):
+        return {k: _without_network(v, k in _JOINED) for k, v in value.items()}
+    return value
+
+
+def _standard(config, key, path, lexical=False):
+    """Ask the trainer's own download planner, with this setting reset to its default. Wan 2.2 A14B's experts go as a
+    pair: one of them is the standard file only when the other is its standard partner too (both reset; the trainer
+    refuses a pair with one of them empty). lexical: the config came from an instance (Fleet.plan "refuse"), so no
+    file it names is looked at on this computer: the model family is told by the names (never a file's header), and an
+    Anima run with a sampling model set has no standard file (the planner would look that model up). In any mode a
+    network path is never handed to the planner; a network model_path or transformer_file still tells the family by
+    its name (a local transformer file's header first, outside lexical), and none when no name tells one. A setting
+    whose auto hangs on the model's variant (_VARIANT_KEYS) has no standard file while a network model_path,
+    transformer_file or sample_model_path is set. A merge LoRA (_ROWS) is the person's own file: never a standard
+    download."""
+    if key in _ROWS:
         return None
     try:
-        from rulztrainer.config import TrainConfig
+        from rulztrainer.config import TrainConfig, family_named_in
         from rulztrainer.comfy_files import planned_downloads
         fields = TrainConfig.__dataclass_fields__
-        values = {k: v for k, v in config.items() if k in fields}
-        values[key] = "auto" if key in {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"} else ""
-        cfg = TrainConfig(**values)
-        for field_name, repo, filename in planned_downloads(cfg):
-            if field_name == key and Path(filename).name.casefold() == path.name.casefold():
-                return {"repo": repo, "file": filename, "bytes": None}
+        written = {k: v for k, v in config.items() if k in fields}  # (as written: a network path read as a name only)
+        written[key] = "auto" if key in _VARIANT_KEYS else ""
+        partner = _PAIRED.get(key)
+        partner_value = config.get(partner) if partner in fields else None  # (its name only is compared below)
+        if partner_value:
+            written[partner] = ""
+        if key in _VARIANT_KEYS and any(network_text(written.get(k)) for k in _VARIANT_NAMES):
+            # the planner never sees a network model's name, so it cannot tell a Turbo or Base model by it: never
+            # judged standard on a guessed variant (the file goes up as the person's own)
+            return None
+        # (a network path is never handed to the planner, in any mode: it stats transformer_file to tell the family
+        # and sample_model_path for Anima, which on Windows reaches the host over SMB)
+        values = {k: _without_network(v, k in _JOINED) for k, v in written.items()}
+        arch = values.get("model_arch")
+        # a network model file still tells the family by its name: model_path and transformer_file are the names
+        # arch_name reads, so taking one of them out would plan the fallback family's files
+        lost = any(network_text(written.get(k)) for k in _FAMILY_NAMES)
+        if (lexical or lost) and not (isinstance(arch, str) and arch and arch != "auto"):  # (JSON: false, 0, [], {})
+            family = None
+            if not lexical:  # the person's own local transformer file names its family first, as guess_arch_name does
+                cfg = TrainConfig(**values)
+                if cfg.model_source == "files" and cfg.transformer_file:
+                    from rulztrainer.archs import arch_from_transformer_file
+                    family = arch_from_transformer_file(cfg.transformer_file)
+            # by the names as written (family_named_in reads no file; guess_arch_name would read transformer_file's
+            # header, and a network path is never looked up)
+            family = family or family_named_in(" ".join([written.get("model_path") or "",
+                                                         written.get("transformer_file") or ""]))
+            if family is None:
+                if lost:
+                    return None  # (no name tells the family: never a guessed family's standard file)
+                family = "moss_image"  # (arch_name's own fallback)
+            values["model_arch"] = family
+        if lexical and values.get("model_arch") == "anima" and values.get("sample_model_path"):
+            return None
+        planned = planned_downloads(TrainConfig(**values))
+
+        def named(field_name, name):
+            return next(((repo, filename) for fn, repo, filename in planned
+                         if fn == field_name and Path(filename).name.casefold() == name.casefold()), None)
+
+        hit = named(key, path.name)
+        if hit is None:
+            return None
+        if (partner_value and any(fn == partner for fn, _, _ in planned)
+                and named(partner, PurePosixPath(str(partner_value).replace("\\", "/")).name) is None):
+            return None  # (the other expert is a file of its own: neither is cleared)
+        return {"repo": hit[0], "file": hit[1], "bytes": None}
     except (ImportError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return None
+
+
+def _standard_of(effectives, key, path, lexical=False):
+    """_standard's answer when every effective config that reads the setting gives the same one, else None."""
+    answers = [_standard(e, key, path, lexical) for e in effectives]
+    return answers[0] if answers and all(a == answers[0] for a in answers) else None
+
+
+def _unused(effective):
+    """The model keys a run with this effective config does not read (those of the other model_source)."""
+    return {"model_path"} if effective.get("model_source", "files") == "files" else {
+        "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path"}
+
+
+def racing(effective) -> bool:
+    """Whether a run with this effective config is a configuration race: only then does it read its race_configs rows
+    (the trainer: rows = cfg.race_configs if cfg.race else []; a relay, race_follow, is a race with race on too)."""
+    value = effective.get("race", False)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "on", "yes", "1")
+    return bool(value)
+
+
+def race_rows(config, overrides=None) -> list:
+    """(index, row) of the race_configs rows a run reads: none unless it is a race (racing: the config with the
+    overrides over it)."""
+    if not racing({**config, **(overrides or {})}):
+        return []
+    return [(i, row) for i, row in enumerate(config.get("race_configs") or []) if isinstance(row, dict)]
+
+
+def base_reading(config, overrides=None) -> dict:
+    """{key: (effective configs, owners)} for each model or reference key of the base config that a run reads. When
+    the base's effective config (config with the overrides over it) reads it: ([that], {"base"}). Else the race rows
+    that read the base's value (a row that switches model_source and does not set the key itself): (their merged
+    configs, {their indexes}), so a standard file is told by a config that reads it, and a split race's part without
+    those rows does not take the file along. A key no run reads is left out."""
+    base = {**config, **(overrides or {})}
+    rows = race_rows(config, overrides)
+    out = {}
+    for key in _REFS | _MODELS:
+        if key not in _unused(base):
+            out[key] = ([base], {"base"})
+            continue
+        readers = [(i, merged) for i, row in rows if key not in row
+                   for merged in [{**base, **row}] if key not in _unused(merged)]
+        if readers:
+            out[key] = ([merged for _, merged in readers], {i for i, _ in readers})
+    return out
+
+
+def _base_unused(config, overrides=None):
+    """The keys of the base config that no run reads (base_reading leaves them out)."""
+    return (_REFS | _MODELS) - set(base_reading(config, overrides))
+
+
+def _file_settings(row, prefix=(), effective=None, unused=None, skip=()):
+    """(location, key, value, effective config) of each file setting of one settings row that the run reads: the
+    model files and the reference files (_MODELS | _REFS), a list setting item by item (location ends in the index),
+    an item of several paths (_JOINED, separated by ";") path by path (the location then ends in the path's place in
+    the item), a row item (_ROWS, merge_loras) by its path (the location then ends in "path"; an item that is not a
+    row with a text path is left out), empty values and "auto" / "none" left out. The keys the run does not read for
+    its model_source are skipped (`unused`, else the effective config's own), and so are the keys in `skip`."""
+    effective = effective or row
+    unused = _unused(effective) if unused is None else unused
+    for key in sorted((_REFS | _MODELS) - unused - set(skip)):  # (the other model source's files are not read by the run)
+        if key not in row:
+            continue
+        value = row[key]
+        for index, val in enumerate(value if isinstance(value, list) else [value]):
+            at = prefix + (key,) + ((index,) if isinstance(value, list) else ())
+            if key in _ROWS:
+                if not isinstance(val, dict) or not isinstance(val.get(_ROWS[key]), str):
+                    continue
+                at, val = at + (_ROWS[key],), val[_ROWS[key]]
+            if key in _JOINED and isinstance(val, str):
+                for place, text in enumerate(val.split(";")):
+                    text = text.strip()
+                    if text and text not in ("auto", "none"):
+                        yield at + (place,), key, text, effective
+                continue
+            if not val or val in ("auto", "none"):
+                continue
+            yield at, key, val, effective
+
+
+def set_at(config, loc, value) -> None:
+    """Put value at a location of local_files / plan_send in a config: a list item by its index, and one path of an
+    item of several (_JOINED, separated by ";") by its place in that item (the others stay as they are)."""
+    obj = config
+    for n, part in enumerate(loc[:-1]):
+        inner = obj[part]
+        if isinstance(inner, str) and n == len(loc) - 2:
+            pieces = inner.split(";")
+            pieces[loc[-1]] = value
+            obj[part] = ";".join(pieces)
+            return
+        obj = inner
+    obj[loc[-1]] = value
+
+
+def local_files(config: dict, overrides: dict | None = None) -> list:
+    """Every file setting of a config and, in a race, of each of its race_configs rows, as plan_send walks them: a list
+    of (location, key, value, effective config) with the location a tuple into the config (("race_configs", 1,
+    "sample_lora"), ("soup_files", 0)) and the effective config the row merged over the config (and over overrides,
+    the KEY=VALUE changes put over the base config on the instance). A base key is left out when no run reads it (the
+    base's and every row's model_source say so) or when overrides replace it; one read only by race rows comes with
+    the first such row's merged config (base_reading)."""
+    overrides = overrides or {}
+    base = {**config, **overrides}
+    reading = base_reading(config, overrides)
+    found = [(loc, key, val, reading[key][0][0]) for loc, key, val, _ in
+             _file_settings(config, (), base, (_REFS | _MODELS) - set(reading), overrides)]
+    for i, row in race_rows(config, overrides):
+        found += _file_settings(row, ("race_configs", i), {**base, **row})
+    return found
 
 
 def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None) -> SendPlan:
@@ -160,6 +369,9 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     def blocker(key, value, reason):
         plan.blockers.append({"key": key, "path": value, "reason": reason})
 
+    reading = base_reading(config)  # a base key read only by race rows: told standard by their configs
+    base_unused = (_REFS | _MODELS) - set(reading)
+
     def gather(row, prefix=(), effective=None):
         effective = effective or row
         def dataset(value, loc, required=False):
@@ -183,33 +395,19 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             dataset(row["dataset_dir"], prefix + ("dataset_dir",), True)
         if row.get("reg_dir"):
             dataset(row["reg_dir"], prefix + ("reg_dir",))
-        source = effective.get("model_source", "files")
-        unused = {"model_path"} if source == "files" else {"transformer_file", "text_encoder_file", "vae_file",
-                                                            "tokenizer_path"}
-        for key in _REFS | _MODELS:
-            if key not in row or key in unused:  # (the other model source's files are not read by the run)
+        for loc, key, val, _ in _file_settings(row, prefix, effective, None if prefix else base_unused):
+            readers = [effective] if prefix else reading[key][0]
+            p = location(val)
+            if not p.exists():
+                hf = hf_of(p) if key in _REFS else None
+                if hf is not None:  # inside a zip dataset that is not on this PC
+                    hf_refs.append((p, loc, key, readers, hf))
+                    continue
+                if key in _REPO_KEYS and not _absolute(val) and _repo(val):
+                    continue
+                blocker(key, val, "missing merge LoRA file" if key == "merge_loras" else "missing file or folder")
                 continue
-            value = row[key]
-            for index, val in enumerate(value if isinstance(value, list) else [value]):
-                loc = prefix + (key,) + ((index,) if isinstance(value, list) else ())
-                if key == "merge_loras":  # a list of {"path", "strength", "expert"}: the path is the file
-                    if not isinstance(val, dict):
-                        continue
-                    loc += ("path",)
-                    val = val.get("path")
-                if not val or val in ("auto", "none"):
-                    continue
-                p = location(val)
-                if not p.exists():
-                    hf = hf_of(p) if key in _REFS else None
-                    if hf is not None:  # inside a zip dataset that is not on this PC
-                        hf_refs.append((p, loc, key, effective, hf))
-                        continue
-                    if key in _REPO_KEYS and not _absolute(val) and _repo(val):
-                        continue
-                    blocker(key, val, "missing merge LoRA file" if key == "merge_loras" else "missing file or folder")
-                    continue
-                (references if key in _REFS else model_requests).append((p, loc, key, effective))
+            (references if key in _REFS else model_requests).append((p, loc, key, readers))
         for key, new in (("output_dir", "output"), ("models_dir", "models")):
             if key in row and row[key] != new:
                 plan.changes.append({"key": key, "path": list(prefix + (key,)), "old": row[key], "new": new, "reason": "instance folder"})
@@ -224,7 +422,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
                     plan.changes.append({"key": key, "path": list(prefix + (key,)), "old": row[key], "new": new, "reason": "GPU unavailable"})
 
     gather(config)
-    for i, row in enumerate(config.get("race_configs") or []):
+    for i, row in race_rows(config):
         gather(row, ("race_configs", i), {**config, **row})
     # Parents precede children so an inner dataset is sent only once.
     dataset_requests.sort(key=lambda item: len(item[0].parts))
@@ -330,7 +528,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
         if entries:
             plan.datasets.append({"path": "", "name": name, "kind": "files", "files": entries, "bytes": sum(e["bytes"] for e in entries)})
     by_path = {}
-    for p, loc, key, effective in model_requests:
+    for p, loc, key, readers in model_requests:
         ident = _identity(p)
         if ident not in by_path:
             try:
@@ -338,13 +536,13 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             except OSError as exc:
                 blocker(key, str(p), f"unreadable: {exc}")
                 continue
-            entry = {"keys": [], "path": str(p), "bytes": size, "kind": "folder" if p.is_dir() else "file", "standard": _standard(effective, key, p)}
+            entry = {"keys": [], "path": str(p), "bytes": size, "kind": "folder" if p.is_dir() else "file", "standard": _standard_of(readers, key, p)}
             by_path[ident] = entry
             plan.files.append(entry)
         entry = by_path[ident]
         if key not in entry["keys"]:
             entry["keys"].append(key)
-        standard = _standard(effective, key, p)
+        standard = _standard_of(readers, key, p)
         if entry["standard"] != standard:
             entry["standard"] = None
         plan._rewrites.append((loc, ("file", entry["path"])))
@@ -357,13 +555,8 @@ def apply(plan: SendPlan, choices: dict) -> dict:
     if plan.blockers:
         raise ValueError("Cannot apply a plan with blockers")
     result = copy.deepcopy(plan.config)
-    def set_at(loc, value):
-        obj = result
-        for part in loc[:-1]:
-            obj = obj[part]
-        obj[loc[-1]] = value
     for change in plan.changes:
-        set_at(change["path"], change["new"])
+        set_at(result, change["path"], change["new"])
     for loc, target in plan._rewrites:
         if isinstance(target, tuple):
             path = target[1]
@@ -381,5 +574,5 @@ def apply(plan: SendPlan, choices: dict) -> dict:
                 target = choice.get("remote", "")
                 if not remote_ok(target):
                     raise ValueError(f"Invalid remote path for {path}")
-        set_at(loc, target)
+        set_at(result, loc, target)
     return result

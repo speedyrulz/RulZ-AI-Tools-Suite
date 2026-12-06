@@ -885,19 +885,37 @@ def fleet_module():
     return rulz_fleet
 
 
-def queue_fleet(manifest: dict, fleet=None, instance=None, push=(), check: bool = True) -> dict:
+def queue_fleet(manifest: dict, fleet=None, instance=None, push=(), check: bool = True, upload: bool = False) -> dict:
     """Add the planned runs to the fleet's queue (scripts/vast/rulz_fleet.py): each goes to the first instance that
     falls idle, or to `instance`. push: folders on this computer sent to the instance first (the dataset, the
     regularisation folder). check: the trainer's own checks on a reachable instance before a run is queued; a run it
-    refuses is left out and says why (state "refused")."""
+    refuses is left out and says why (state "refused"). The configs come from the person's own base config, so the
+    files and folders of this computer they name outside `push` (a reference file, a model file, the regularisation
+    folder) may go up with the run (rulz_fleet's local="upload"), but only with `upload` (--upload-local-files): without
+    it such a run is left out (state "refused") with each path and size listed. With it the list is printed (stderr)
+    before the run is queued and kept in the manifest (the case's "uploads"), so the flag never stands for a list
+    nobody saw."""
     module = fleet_module()
     fleet = fleet or module.Fleet()
+    from .storage import human_size
+
     for entry in manifest["cases"]:
         if entry["state"] != "queued":
             continue
         try:
             made = fleet.plan(entry["job"], entry["config"], instance=instance, push=list(push),
-                              download=dict(FLEET_DOWNLOAD), label=f"check run {manifest['tag']}: {entry['name']}")
+                              download=dict(FLEET_DOWNLOAD), label=f"check run {manifest['tag']}: {entry['name']}",
+                              local="upload", take_known=True)
+            uploads = module.uploads_of(made, list(push))
+            if uploads and not upload:
+                entry.update(state="refused", reason="it would upload these from this computer: " + "; ".join(
+                    f"{u['path']} ({human_size(u['size'])})" for u in uploads)
+                    + ": add --upload-local-files to send them")
+                continue
+            if uploads:
+                print(f"{entry['job']}: uploads these from this computer to the instance when it starts:\n"
+                      + module.upload_list_text(uploads), file=sys.stderr)
+                entry["uploads"] = uploads
             if check:
                 entry["checked"] = module.check_entries(fleet, made)
             fleet.enqueue(entries=made)
@@ -1540,7 +1558,8 @@ def cmd_queue(args) -> int:
         return 1
     prepare_files(manifest)
     if args.fleet:
-        state = queue_fleet(manifest, instance=args.instance, push=args.push, check=not args.no_check)
+        state = queue_fleet(manifest, instance=args.instance, push=args.push, check=not args.no_check,
+                            upload=args.upload_local_files)
         note = ("Something is looking after the fleet's queue, so the runs go out as instances fall idle."
                 if state["looking"] else "Nothing is looking after the fleet's queue: start `python "
                 "scripts/vast/rulz_fleet.py daemon`, or open the WebUI's Fleet tab on this computer.")
@@ -1627,6 +1646,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--push", action="append", default=[], metavar="FOLDER",
                    help="--fleet: a folder on this computer to send to the instance first (the dataset)")
     p.add_argument("--no-check", action="store_true", help="--fleet: skip the instance's own check of each run")
+    p.add_argument("--upload-local-files", action="store_true",
+                   help="--fleet: upload the files and folders of this computer the runs name, after listing them")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_queue)
     p = sub.add_parser("report", help="read the finished job folders: the table, saved as Markdown and JSON")

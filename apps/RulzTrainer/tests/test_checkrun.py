@@ -303,7 +303,8 @@ def test_the_runs_go_into_the_fleet_queue(tmp_path):
     module = checkrun.fleet_module()
     fleet = module.Fleet(home=tmp_path / "fleet", list_instances=lambda: [])
     manifest = planned(tmp_path, ["baseline", "block_swap_rank64"], fleet=True)
-    state = checkrun.queue_fleet(manifest, fleet=fleet, check=False)
+    push = [tmp_path / "ds", tmp_path / "reg"]  # (the refs inside ds read datasets/ds/... there)
+    state = checkrun.queue_fleet(manifest, fleet=fleet, push=push, check=False)
     waiting = fleet.read()["queue"]["waiting"]
     assert [e["job"] for e in waiting] == ["check_t1_baseline", "check_t1_block_swap_rank64"]
     assert waiting[1]["config"]["lora_rank"] == 64 and waiting[1]["config"]["block_swap"] == 12
@@ -311,9 +312,53 @@ def test_the_runs_go_into_the_fleet_queue(tmp_path):
     assert state["looking"] is False and len(state["queue"]["waiting"]) == 2
     # a run the fleet refuses is left out with its reason; the others still go
     again = planned(tmp_path, ["baseline", "normuon"], fleet=True)
-    checkrun.queue_fleet(again, fleet=fleet, check=False)
+    checkrun.queue_fleet(again, fleet=fleet, push=push, check=False)
     assert entry_of(again, "baseline")["state"] == "refused" and "Already queued" in entry_of(again, "baseline")["reason"]
     assert entry_of(again, "normuon")["state"] == "queued" and len(fleet.read()["queue"]["waiting"]) == 3
+
+
+def test_files_of_this_computer_outside_the_push_go_to_the_fleet_only_with_upload(tmp_path, capsys):
+    """The base config is the person's own, so its files may go up, but only once listed and asked for
+    (--upload-local-files): a reference file or the regularisation folder outside the folders sent is listed, and
+    with the flag the list is printed (stderr) and kept in the manifest before the run is queued."""
+    module = checkrun.fleet_module()
+    fleet = module.Fleet(home=tmp_path / "fleet", list_instances=lambda: [])
+    face = tmp_path / "refs" / "face.png"
+    face.parent.mkdir()
+    face.write_bytes(b"png")
+    (tmp_path / "reg" / "1.png").parent.mkdir(exist_ok=True)
+    (tmp_path / "reg" / "1.png").write_bytes(b"abc")
+    manifest = planned(tmp_path, ["baseline", "reg_dir"], fleet=True, face_refs=[str(face)], body_refs=[])
+    checkrun.queue_fleet(manifest, fleet=fleet, push=[tmp_path / "ds"], check=False)
+    base, reg = entry_of(manifest, "baseline"), entry_of(manifest, "reg_dir")
+    assert base["state"] == reg["state"] == "refused" and fleet.read()["queue"]["waiting"] == []
+    assert str(face.resolve()) in base["reason"] and "(3 B)" in base["reason"]
+    assert base["reason"].endswith("add --upload-local-files to send them")
+    assert str((tmp_path / "reg").resolve()) in reg["reason"] and str(face.resolve()) in reg["reason"]
+    capsys.readouterr()
+    again = planned(tmp_path, ["baseline", "reg_dir"], fleet=True, face_refs=[str(face)], body_refs=[], tag="t2")
+    checkrun.queue_fleet(again, fleet=fleet, push=[tmp_path / "ds"], check=False, upload=True)
+    assert entry_of(again, "baseline")["state"] == entry_of(again, "reg_dir")["state"] == "queued"
+    err = capsys.readouterr().err
+    assert "check_t2_baseline: uploads these from this computer to the instance when it starts:\n" in err
+    assert f"  {face.resolve()} (file, 3 B)\n  3 B in all (1 item)" in err
+    assert f"  {(tmp_path / 'reg').resolve()} (folder, 3 B)" in err
+    assert entry_of(again, "baseline")["uploads"] == [{"path": str(face.resolve()), "size": 3, "kind": "file"}]
+    assert {u["path"] for u in entry_of(again, "reg_dir")["uploads"]} == {str(face.resolve()),
+                                                                          str((tmp_path / "reg").resolve())}
+    waiting = {e["job"]: e for e in fleet.read()["queue"]["waiting"]}
+    assert [f["path"] for f in waiting["check_t2_baseline"]["files"]] == [str(face.resolve())]
+    assert waiting["check_t2_reg_dir"]["push"][-1] == str((tmp_path / "reg").resolve())
+    assert waiting["check_t2_reg_dir"]["config"]["reg_dir"] == "datasets/reg"
+
+
+def test_checkrun_queue_takes_the_upload_flag_through_to_the_fleet(monkeypatch):
+    args = checkrun.parser().parse_args(["queue", "--config", "base.yaml", "--fleet", "--upload-local-files"])
+    assert args.upload_local_files is True
+    assert checkrun.parser().parse_args(["queue", "--config", "base.yaml", "--fleet"]).upload_local_files is False
+    import inspect
+
+    assert "upload=args.upload_local_files" in inspect.getsource(checkrun.cmd_queue)
 
 
 def test_the_card_size_comes_from_nvidia_smi(monkeypatch):

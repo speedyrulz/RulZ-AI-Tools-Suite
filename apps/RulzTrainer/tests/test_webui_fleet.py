@@ -596,3 +596,236 @@ def test_the_fleet_tab_gets_the_pages_vast_panel_for_its_machine_items():
     assert 'mark_machine(i, "favorite")' in src and 'mark_machine(i, "ignore")' in src
     assert "paint_machine_marks(force=force or drew)" in src
     assert "goto=goto, vast=vast_ui)" in inspect.getsource(webui.build_page)
+
+
+# ---------------------------------------------------------------- Add to the fleet queue: files of this computer
+
+
+def test_the_upload_dialog_lists_each_path_in_full_with_its_size_and_the_total():
+    lines, total = webui.fleet_upload_lines([{"path": "C:/Users/me/Downloads/a.safetensors", "size": 2048, "kind": "file"},
+                                             {"path": "C:/sets/reg", "size": 5, "kind": "folder"}])
+    assert lines == ["C:/Users/me/Downloads/a.safetensors · 2.0 KB", "C:/sets/reg · folder, 5 B"]
+    assert total == "2 items, 2.0 KB in all"
+    assert webui.fleet_upload_lines([{"path": "x", "size": 0}])[1] == "1 item, 0 B in all"
+
+
+def _queue_flow_fleet(tmp_path):
+    import rulz_fleet
+
+    fl = rulz_fleet.Fleet(home=tmp_path / "fleet", list_instances=lambda: [])
+    lora = tmp_path / "Downloads" / "x.safetensors"
+    lora.parent.mkdir()
+    lora.write_bytes(b"lora")
+    planned, asked, committed = [], [], []
+
+    def plan_with(config, local, sets=()):
+        async def plan():
+            try:
+                entries = fl.plan("q", config, sets=list(sets), local=local)
+            except rulz_fleet.Refused:
+                return None  # (the page's act() shows the refusal and answers None)
+            planned.append(entries)
+            return entries, rulz_fleet.uploads_of(entries)
+        return plan
+
+    def answer(yes):
+        async def confirm(rows):
+            asked.append(rows)
+            return yes
+        return confirm
+
+    async def commit(entries, uploads):
+        committed.append(entries)
+        fl.enqueue(entries=entries)
+        return []
+
+    return fl, lora, plan_with, answer, commit, planned, asked, committed
+
+
+def test_a_cancelled_upload_dialog_queues_nothing_and_a_yes_queues_what_it_showed(tmp_path):
+    import asyncio
+
+    fl, lora, plan_with, answer, commit, planned, asked, committed = _queue_flow_fleet(tmp_path)
+    config = {"steps": 1, "sample_lora": str(lora)}
+    assert asyncio.run(webui.fleet_queue_add_flow(plan_with(config, "upload"), answer(False), commit)) is False
+    assert [r["path"] for r in asked[0]] == [str(lora.resolve())] and committed == []
+    assert fl.read()["queue"]["waiting"] == [] and fl.read()["sent_files"] == {}
+    assert asyncio.run(webui.fleet_queue_add_flow(plan_with(config, "upload"), answer(True), commit)) == []
+    assert committed == [planned[-1]] and committed[0] is planned[-1]  # the entries shown, never planned again
+    assert [e["job"] for e in fl.read()["queue"]["waiting"]] == ["q"]
+
+
+def test_a_past_runs_settings_naming_a_file_here_stop_before_the_dialog(tmp_path):
+    """Settings from: Past run plans with local="refuse": a record naming a file of this computer is refused (nothing
+    asked, nothing queued); what the person types under Changes still goes, after the dialog."""
+    import asyncio
+
+    fl, lora, plan_with, answer, commit, planned, asked, committed = _queue_flow_fleet(tmp_path)
+    record = {"steps": 1, "sample_lora": str(lora)}
+    assert asyncio.run(webui.fleet_queue_add_flow(plan_with(record, "refuse"), answer(True), commit)) is None
+    assert asked == [] and committed == [] and fl.read()["queue"]["waiting"] == []
+    typed = plan_with({"steps": 1}, "refuse", sets=[f"turbo_lora={lora}"])
+    assert asyncio.run(webui.fleet_queue_add_flow(typed, answer(False), commit)) is False
+    assert [r["path"] for r in asked[0]] == [str(lora.resolve())] and fl.read()["queue"]["waiting"] == []
+    asked.clear()
+    plain = plan_with({"steps": 1}, "refuse")
+    assert asyncio.run(webui.fleet_queue_add_flow(plain, answer(False), commit)) == []  # nothing to upload: not asked
+    assert asked == [] and len(fl.read()["queue"]["waiting"]) == 1
+
+
+def test_the_fleet_tab_and_history_plan_a_past_runs_settings_with_refuse():
+    import inspect
+
+    src = inspect.getsource(webui.build_fleet_tab)
+    assert 'local = "refuse" if q_source.value == "run" else "upload"' in src
+    assert "fleet_queue_add_flow(" in src and "confirm_fleet_uploads" in src
+    assert "local=local,\n                          take_known=True)" in src  # (listed for the confirm)
+    history = inspect.getsource(webui.build_history_tab)
+    # Queue again on the Fleet: planned with refuse, a known file listed, queued only after the same confirm
+    assert "fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound)" in history
+    assert 'fl.plan(job, config, local="refuse", take_known=True)' in inspect.getsource(webui.fleet_again_flow)
+    assert "fleet_queue_add_flow(" in inspect.getsource(webui.fleet_again_flow)
+    # a vast.ai run's record only (the instance wrote it; a run of this computer's own is the person's): the job name
+    # must be a plain name, and a network path in its settings is never looked up (SMB)
+    assert history.count("if instance_record(rec):") == 2
+    assert "checked_job_name(job)" in history
+    assert "far = record_network_paths(config) if fl is None else []" in history
+    assert ("out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)\n"
+            "                                   if fl is not None else (cfg.output_dir, cfg.resume_state))") in history
+    assert "job = free_job_name(job, busy, out, resume)" in history
+    # Open in Train tab: the same name check, a network path refused, and a network output_dir / resume_state left out
+    assert "checked_job_name(cfg.job_name)" in history
+    assert "far = [p for p in record_network_paths(data)" in history
+    assert "if network_path_text(getattr(cfg, key)):" in history
+
+
+@pytest.mark.parametrize("rec, expected", [
+    ({"source": {"kind": "vast", "instance": 1}}, True), ({"source": {"kind": "local"}}, False), ({}, False),
+    ({"source": "vast"}, False), ({"source": None}, False), (None, False), ("vast", False)], ids=repr)
+def test_only_a_vast_runs_record_counts_as_written_by_an_instance(rec, expected):
+    assert webui.instance_record(rec) is expected
+
+
+def test_every_path_setting_of_a_record_is_checked_for_network_paths_by_its_text():
+    """record_network_paths walks every path setting by its text alone: merge LoRA rows, ";"-joined pictures,
+    datasets and their control folders, and the race configurations; a drive path or a relative one is not a network
+    path."""
+    share = "\\\\host\\share\\x.safetensors"
+    config = {"sample_lora": share, "output_dir": "//host/out", "transformer_file": "C:/models/t.safetensors",
+              "merge_loras": [{"path": "D:/a.safetensors", "strength": 1.0}, {"path": share, "strength": 0.5}],
+              "sample_reference_images": [f"pics/a.png; {share}"],
+              "datasets": [{"path": "datasets/anna", "control_dir": share}, share],
+              "race": True, "race_configs": [{"name": "r", "turbo_lora": share}, "not a row"]}
+    assert webui.record_network_paths(config) == [
+        "output_dir (//host/out)", f"sample_lora ({share})", f"sample_reference_images ({share})",
+        f"merge_loras ({share})", f"datasets[0].control_dir ({share})", f"datasets[1].path ({share})",
+        f"race_configs[0].turbo_lora ({share})"]
+    assert webui.record_network_paths({"sample_lora": "C:/x", "output_dir": "output"}) == []
+    assert webui.record_network_paths(None) == [] and webui.record_network_paths({"datasets": "x"}) == []
+    # settings no upload walks but the trainer reads and writes (RECORD_FOLDER_KEYS): compile_cache's folder
+    assert webui.RECORD_FOLDER_KEYS == ("compile_cache",)
+    assert webui.record_network_paths({"compile_cache": " //host/cache", "race_configs": [
+        {"compile_cache": share}]}) == ["compile_cache (//host/cache)", f"race_configs[0].compile_cache ({share})"]
+    assert webui.record_network_paths({"compile_cache": "auto"}) == []
+    assert webui.record_network_paths({"compile_cache": "off"}) == []
+
+
+@pytest.mark.parametrize("name", ["", " ", ".", "..", "a/b", "a\\b", "C:x", "C:\\out\\x", "//host/share/x",
+                                  "\\\\host\\share\\x", "/etc/x", "x/"])
+def test_a_recorded_job_name_that_is_a_path_is_refused(name):
+    with pytest.raises(ValueError, match="is not a job name"):
+        webui.checked_job_name(name)
+
+
+def test_a_plain_recorded_job_name_passes():
+    assert webui.checked_job_name("anna_v2.1 (s3)") == "anna_v2.1 (s3)"
+
+
+def test_a_records_network_paths_are_left_out_of_what_this_computer_looks_at():
+    import rulz_fleet
+
+    import rulz_plan
+
+    for value in ("\\\\host\\share\\out", "//host/share/out", "\\\\?\\C:\\out", "\\\\.\\pipe\\x", "/\\host\\x",
+                  "C:/out", "output", "/workspace/out", "", "\\out", None, 5,
+                  " \\\\host\\share\\out", "\t//host/share/out ", "  C:/out", " \\out", "   "):
+        assert webui.network_path_text(value) == (isinstance(value, str) and rulz_fleet.network_path(value)), value
+        assert rulz_plan.network_text(value) == webui.network_path_text(value), value
+    # (judged after the surrounding spaces, as the Train form strips them)
+    assert webui.network_path_text(" \\\\host\\share\\out") and rulz_fleet.network_path("\t//host/share/out ")
+    assert not webui.network_path_text("  C:/out") and not webui.network_path_text(" \\out")
+    assert webui.record_lookup_paths("\\\\host\\share\\out", "D:/states/s1") == ("", "D:/states/s1")
+    assert webui.record_lookup_paths("output", "//host/s/state") == ("output", "")
+    # bound for the Fleet: the instance reads them, so this computer looks up none of them (a relative one too: it
+    # may lead through a link)
+    for far in ("Z:\\out", "Z:out", "D:/states/s1", "/workspace/output", "\\out", "\\\\host\\share\\out",
+                "../../elsewhere", "output\\..\\..\\x", "output/../../x", "output", "linked_share/output"):
+        assert webui.record_lookup_paths(far, far, instance=True) == ("", "")
+    assert webui.record_lookup_paths("output", "output/job/state_1") == ("output", "output/job/state_1")
+
+
+def test_queue_again_on_the_fleet_asks_before_a_known_file_goes_along_again(tmp_path):
+    """History's Queue again on the Fleet (fleet_again_flow): a record naming the models/sent place this computer
+    sent a file to for the run takes that file along again only after the confirm; a no queues nothing; a run with
+    nothing to upload is not asked about; a path of this computer in a record is refused before anything is asked."""
+    import asyncio
+
+    import rulz_fleet
+
+    fl, lora, _plan, answer, _commit, _planned, asked, _committed = _queue_flow_fleet(tmp_path)
+    [rec] = fl.plan("first", {"steps": 1, "sample_lora": str(lora)}, local="upload")[0]["files"]
+    fl.remember_sent(rec["dest"], rec["path"])  # (what a send of that run wrote down)
+    record = {"steps": 1, "sample_lora": rec["dest"]}
+
+    async def io(func, *args):
+        return func(*args)
+
+    assert asyncio.run(webui.fleet_again_flow(fl, "q", record, answer(False), io)) is False
+    assert [r["path"] for r in asked[0]] == [str(lora.resolve())] and fl.read()["queue"]["waiting"] == []
+    assert asyncio.run(webui.fleet_again_flow(fl, "q", record, answer(True), io)) is True
+    [queued] = fl.read()["queue"]["waiting"]
+    assert queued["config"]["sample_lora"] == rec["dest"] and [f.get("optional") for f in queued["files"]] == [True]
+    asked.clear()
+    assert asyncio.run(webui.fleet_again_flow(fl, "p", {"steps": 1}, answer(False), io)) is True
+    assert asked == [] and len(fl.read()["queue"]["waiting"]) == 2
+    with pytest.raises(rulz_fleet.Refused):
+        asyncio.run(webui.fleet_again_flow(fl, "r", {"steps": 1, "sample_lora": str(lora)}, answer(True), io))
+    assert asked == [] and len(fl.read()["queue"]["waiting"]) == 2
+
+
+# ---------------------------------------------------------------- round 5: Continue on this PC, ";" items
+
+
+def test_continue_on_this_pc_refuses_a_fleet_records_network_paths():
+    """Continue on this PC fills the form from the Fleet's record when no sends.json entry kept the config this
+    computer sent: the instance wrote those settings, so a network path in them is reported (and the form is not
+    filled). The config this computer sent (config_in) is its own; the record's resume_state is replaced by the
+    pulled state, a folder this computer downloaded."""
+    share = "\\\\host\\share\\x"
+    pulled = [{"path": "C:/pulls/job/state_000400"}]
+    record = {"job": "j", "config": {"dataset_dir": share, "resume_state": share, "compile_cache": f" {share}",
+                                     "sample_lora": "C:/mine.safetensors"}, "states_pulled": pulled}
+    assert webui.continue_pc_network_paths(record) == [f"dataset_dir ({share})", f"compile_cache ({share})"]
+    assert webui.continue_pc_network_paths(dict(record, states_pulled=[])) == [
+        f"dataset_dir ({share})", f"resume_state ({share})", f"compile_cache ({share})"]
+    sent = {"job": "j", "config_in": {"dataset_dir": "D:/sets/anna"}}
+    assert webui.continue_pc_network_paths(record, sent) == []  # (this computer's own config)
+    assert webui.continue_pc_network_paths(record, {"job": "j", "config_in": {}}) != []  # (an empty one is none)
+    assert webui.continue_pc_network_paths({"job": "j", "config": {"dataset_dir": "datasets/anna"}}) == []
+    assert webui.continue_pc_network_paths({}) == [] and webui.continue_pc_network_paths({"config": "x"}) == []
+    import inspect
+
+    src = inspect.getsource(webui.continue_on_this_pc)
+    assert src.index("far = continue_pc_network_paths(record, send)") < src.index("train_form.from_config(cfg)")
+
+
+def test_the_hf_zip_refresh_reads_each_path_of_an_item_of_several():
+    from rulztrainer import vastui
+
+    config = {"sample_reference_images": ["a.png; datasets/one/b.png", "", "datasets/two/c.png"],
+              "race_configs": [{"sample_reference_images": ["x.png;datasets/three/d.png"]}],
+              "sample_lora": "datasets/one/l.safetensors;x"}
+    assert vastui.hf_config_paths(config) == [
+        "datasets/one/l.safetensors;x", "a.png", "datasets/one/b.png", "datasets/two/c.png", "x.png",
+        "datasets/three/d.png"]
+    assert vastui._JOINED_SETTINGS == ("sample_reference_images",)

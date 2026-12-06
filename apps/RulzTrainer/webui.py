@@ -5940,6 +5940,108 @@ def free_job_name(name: str, busy, output_dir, resume_state: str = "") -> str:
     return runplan.next_free_name(name, busy, output_dir)
 
 
+def network_path_text(value) -> bool:
+    """rulz_fleet.network_path's rule, here so the History tab need not load the fleet: a Windows network or device
+    path (\\\\host\\share\\x, //host/share/x, \\\\?\\..., \\\\.\\...), told by its text alone. A run's record may come
+    from an instance, which writes what it likes; such a path from it is never looked up on this computer (on Windows
+    that can reach the host over SMB and hand it the person's credentials). Judged after the surrounding spaces: the
+    Train form strips them, so " \\\\host\\share\\out" is a network path there."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
+
+
+def checked_job_name(job) -> str:
+    """A recorded run's job name, or ValueError when it is not a plain name: a network path, a name with a folder
+    separator or a drive, "." or ".." (a run's folder is <output_dir>/<job name>, so such a name would put it, and
+    free_job_name's look at it, somewhere else)."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    text = str(job or "")
+    if (not text.strip() or text in (".", "..") or network_path_text(text) or PureWindowsPath(text).name != text
+            or PurePosixPath(text).name != text):
+        raise ValueError(f"{text!r} is not a job name a run can use (no folders, drives or network paths): rename it "
+                         "on the Train tab")
+    return text
+
+
+def record_lookup_paths(output_dir, resume_state, instance: bool = False) -> tuple[str, str]:
+    """A recorded run's output_dir and resume_state as free_job_name may look at them: a network path is left out
+    (""), never looked up here (network_path_text). instance: the run goes to the Fleet, where the instance reads
+    them and writes its output, so this computer looks up none of them (a mapped drive is another computer's share,
+    /workspace/... the instance's own, and even a relative one may lead through a link): ("", ""), the job name is
+    then checked against this computer's own folder only."""
+    if instance:
+        return "", ""
+
+    def kept(value):
+        return "" if network_path_text(value) else value
+
+    return kept(output_dir), kept(resume_state)
+
+
+def instance_record(rec) -> bool:
+    """Whether a History record is a vast.ai run's: the Fleet filled it from what the instance wrote, so its settings
+    are that instance's text and are never trusted to name places on this computer. A run of this computer's own is
+    not (its settings are the person's, a network share included)."""
+    return isinstance(rec, dict) and isinstance(rec.get("source"), dict) and rec["source"].get("kind") == "vast"
+
+
+# Settings that name a folder the trainer reads and writes but no upload or zip-dataset guard walks (so they are not in
+# HF_RUN_PATH_KEYS / rulz_plan.PATH_KEYS): compile_cache (compiled kernels, rulztrainer/compiling.py; "auto" and
+# "off" are words, any other value a folder).
+RECORD_FOLDER_KEYS = ("compile_cache",)
+
+
+def record_network_paths(config) -> list[str]:
+    """'setting (path)' for each path a run's settings name that is a network path by its text (network_path_text):
+    every path setting (HF_RUN_PATH_KEYS: merge LoRA rows and ";"-joined items included, and RECORD_FOLDER_KEYS),
+    the datasets and their control folders, and the same in each race configuration. Looks nothing up."""
+    found: list[str] = []
+
+    def walk(row, prefix=""):
+        if not isinstance(row, dict):
+            return
+        for key in HF_RUN_PATH_KEYS + RECORD_FOLDER_KEYS:
+            found.extend(f"{prefix}{key} ({p})" for p in _hf_path_values(row.get(key), key in HF_JOINED_PATH_KEYS)
+                         if network_path_text(p))
+        datasets = row.get("datasets")
+        for i, d in enumerate(datasets if isinstance(datasets, list) else []):
+            for field in ("path", "control_dir"):
+                value = d.get(field) if isinstance(d, dict) else (d if field == "path" else None)
+                if isinstance(value, str) and network_path_text(value.strip()):
+                    found.append(f"{prefix}datasets[{i}].{field} ({value.strip()})")
+
+    if isinstance(config, dict):
+        walk(config)
+        rows = config.get("race_configs")
+        for i, row in enumerate(rows if isinstance(rows, list) else []):
+            walk(row, f"race_configs[{i}].")
+    return found
+
+
+async def fleet_again_flow(fl, job: str, config: dict, confirm, io) -> bool:
+    """Queue again on the Fleet, one run: plan it from its record (local="refuse": paths of this computer in it are
+    refused; a file this computer sent for it before goes along again as an optional upload), ask about what it
+    would upload from this computer (confirm(uploads) -> bool, only when there is any), then the instance's checks
+    and the queue, exactly the entries the person saw. io(func, *args) runs a call off the page's thread
+    (run.io_bound). True when queued, False when the person said no (nothing queued); a refusal raises."""
+    import rulz_fleet
+
+    def plan():
+        entries = fl.plan(job, config, local="refuse", take_known=True)
+        return entries, rulz_fleet.uploads_of(entries)
+
+    def commit(entries, uploads):
+        rulz_fleet.check_entries(fl, entries)
+        fl.enqueue(entries=entries)
+        return True
+
+    return bool(await fleet_queue_add_flow(lambda: io(plan), confirm,
+                                           lambda entries, uploads: io(commit, entries, uploads)))
+
+
 def continue_pc_config(record: dict, send: dict | None = None) -> dict:
     """Settings for Continue on this PC. The config as it was sent from this computer (sends.json config_in) when
     that entry is given, else the fleet record's config. resume_state is the newest pulled state folder
@@ -5958,6 +6060,20 @@ def continue_pc_config(record: dict, send: dict | None = None) -> dict:
     if job:
         data["job_name"] = job
     return data
+
+
+def continue_pc_network_paths(record: dict, send: dict | None = None) -> list[str]:
+    """record_network_paths of the settings Continue on this PC fills the form with, when they come from the Fleet's
+    record (the instance wrote them, so a network path in them is never looked up here); [] when sends.json's
+    config_in gives them (this computer wrote it). The record's resume_state is not checked when a pulled state
+    replaces it (continue_pc_config: a folder this computer downloaded). Looks nothing up."""
+    send = send if isinstance(send, dict) else None
+    config_in = send.get("config_in") if send else None
+    config = (record or {}).get("config")
+    if (isinstance(config_in, dict) and config_in) or not isinstance(config, dict):
+        return []
+    replaced = _newest_pulled(record) is not None
+    return record_network_paths({k: v for k, v in config.items() if not (replaced and k == "resume_state")})
 
 
 def send_entry_for_job(job: str) -> dict | None:
@@ -6013,9 +6129,16 @@ def continue_on_this_pc(record: dict, train_form, goto) -> None:
     if train_form is None or goto is None:
         ui.notify("The Train tab is not available from here.", type="warning")
         return
-    data = continue_pc_config(record, send_entry_for_job(str(record.get("job") or "")))
+    send = send_entry_for_job(str(record.get("job") or ""))
+    data = continue_pc_config(record, send)
     if not data:
         ui.notify("This run has no settings on record.", type="warning")
+        return
+    far = continue_pc_network_paths(record, send)
+    if far:  # (the instance wrote these settings: a network path in them is never looked up here, nor put in the form)
+        ui.notify(f"Could not open the settings: they name a network path ({'; '.join(far)}), which this computer "
+                  "never looks up for a vast.ai run's record: pick the files on the Train tab and continue from there",
+                  type="negative", multi_line=True)
         return
     before, before_base = train_form.snapshot(), copy.deepcopy(getattr(train_form, "_base", None))
 
@@ -7005,20 +7128,25 @@ def hf_save_password(name: str, text: str) -> str:
 # keeps them equal): any of them may point into a Hugging Face zip dataset's folder (face and body references most
 # often), so a download replacing that folder would pull the file from under the run.
 HF_RUN_PATH_KEYS = ("output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
-                    "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
-                    "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
-                    "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs",
-                    "merge_loras")
+                    "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path",
+                    "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter",
+                    "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files",
+                    "noise_files", "face_refs", "body_refs", "sample_start_images", "sample_end_images",
+                    "sample_reference_images", "merge_loras")
+HF_JOINED_PATH_KEYS = ("sample_reference_images",)  # each item: up to 2 paths separated by ";"
 
 
-def _hf_path_values(value) -> list[str]:
-    """The paths in one setting's value: a text, or a list of texts (or of {"path": text})."""
+def _hf_path_values(value, joined: bool = False) -> list[str]:
+    """The paths in one setting's value: a text, or a list of texts (or of {"path": text}); joined: a text may hold
+    several paths separated by ";" (sample_reference_images)."""
     if isinstance(value, (list, tuple)):
         out: list[str] = []
         for v in value:
-            out += _hf_path_values(v.get("path") if isinstance(v, dict) else v)
+            out += _hf_path_values(v.get("path") if isinstance(v, dict) else v, joined)
         return out
     text = str(value or "").strip() if isinstance(value, (str, os.PathLike)) else ""
+    if joined:
+        return [t.strip() for t in text.split(";") if t.strip()]
     return [text] if text else []
 
 
@@ -7028,12 +7156,12 @@ def hf_run_dataset_paths(cfg) -> list[str]:
     datasets). A path may be a folder inside a dataset or a file in it."""
     paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
     for key in HF_RUN_PATH_KEYS:
-        paths += _hf_path_values(getattr(cfg, key, None))
+        paths += _hf_path_values(getattr(cfg, key, None), key in HF_JOINED_PATH_KEYS)
     for row in getattr(cfg, "race_configs", None) or []:
         if not isinstance(row, dict):
             continue
         for key in HF_RUN_PATH_KEYS:
-            paths += _hf_path_values(row.get(key))
+            paths += _hf_path_values(row.get(key), key in HF_JOINED_PATH_KEYS)
         paths += _hf_path_values(row.get("datasets"))
     return paths
 
@@ -17159,8 +17287,20 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             f.restore(before)
             f._base = before_base
 
+        cleared = []
         try:
             cfg, unknown = config_from_dict(data)
+            if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
+                checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
+                far = [p for p in record_network_paths(data) if not p.startswith(("output_dir ", "resume_state "))]
+                if far:
+                    raise ValueError(f"its settings name a network path ({'; '.join(far)}), which this computer never "
+                                     "looks up for a vast.ai run's record: open your own run's settings, or pick the "
+                                     "file on the Train tab")
+                for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
+                    if network_path_text(getattr(cfg, key)):
+                        cleared.append(f"{key} ({getattr(cfg, key)})")
+                        setattr(cfg, key, default)
             cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
             f.from_config(cfg)
         except Exception as e:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
@@ -17184,9 +17324,12 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                     "were left at their defaults, so check them before you start.")
         if unknown:
             msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
+        if cleared:
+            msg += (f" Left out a network path the record names (not looked at on this computer): "
+                    f"{', '.join(cleared)}; pick the folder again if the run needs it.")
         # a notice cannot carry a Python handler, so the Undo is a small card at the bottom of the window
         with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
-            hint(msg, warn=bool(notrec))
+            hint(msg, warn=bool(notrec or cleared))
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Undo", icon="undo", on_click=undo).props("flat dense")
                 ui.button("Dismiss", on_click=dismiss).props("flat dense")
@@ -17224,7 +17367,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             if has_fleet:
                 where = ui.radio({"pc": "This PC", "fleet": "Fleet"}, value="fleet" if vast else "pc").props("inline")
                 hint("On the Fleet the first idle instance takes each run and reads its settings there, so the "
-                     "dataset and model folders in them must exist on the instance.")
+                     "dataset and model folders in them must exist on the instance. A file this computer sent for "
+                     "the run before goes along again only after you confirm the list it asks about.")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
                 ui.button("Queue", on_click=lambda: dlg.submit((seeds.value, where.value if where else "pc",
@@ -17265,22 +17409,29 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
                 config = {**config, **tags}  # the Fleet path carries them inside the config
                 try:
+                    # a vast.ai run's record was written by the instance: its job name must be a plain name, and a
+                    # network path in it is never looked up here (SMB); a run of this computer's own is the person's
                     cfg, _ = config_from_dict(config)
-                    job = free_job_name(job, busy, cfg.output_dir, cfg.resume_state)
+                    if instance_record(rec):
+                        checked_job_name(job)
+                        far = record_network_paths(config) if fl is None else []
+                        if far:  # this PC would read and write them: refused, with what to do instead
+                            raise ValueError(f"its settings name a network path ({'; '.join(far)}), which a vast.ai "
+                                             "run queued again here never reads or writes: pick the files on the "
+                                             "Train tab and queue from there")
+                    # (on the Fleet the instance reads them, so this computer looks up none of them, and fl.plan
+                    # refuses a network path it would read)
+                    out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)
+                                   if fl is not None else (cfg.output_dir, cfg.resume_state))
+                    job = free_job_name(job, busy, out, resume)
                     config = {**config, "job_name": job}
                     cfg.job_name = job
                     if fl is None:
                         ok, msg = queue_run(validated_config(cfg))
-                    else:
-                        import rulz_fleet
-
-                        def enqueue(job=job, config=config):
-                            entries = fl.plan(job, config)
-                            rulz_fleet.check_entries(fl, entries)
-                            fl.enqueue(entries=entries)
-
-                        await run.io_bound(enqueue)
+                    elif await fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound):
                         ok, msg = True, ""
+                    else:  # the person said no to what it would upload from this computer: nothing queued for it
+                        ok, msg = False, "not queued: its uploads from this computer were not confirmed"
                 except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
                     ok, msg = False, str(e) or type(e).__name__
                 if ok:
@@ -18971,6 +19122,50 @@ async def confirm_clear_queue(detail: str) -> bool:
     return bool(go)
 
 
+def fleet_upload_lines(rows: list[dict]) -> tuple[list[str], str]:
+    """The upload confirm dialog's text for rulz_fleet.uploads_of's rows: one line per file or folder (its full path
+    and size) and the total line."""
+    lines = [f"{r['path']} · {'folder, ' if r.get('kind') == 'folder' else ''}{storage.human_size(r.get('size') or 0)}"
+             for r in rows]
+    n = len(rows)
+    total = f"{n} item{'s' if n != 1 else ''}, {storage.human_size(sum(r.get('size') or 0 for r in rows))} in all"
+    return lines, total
+
+
+async def confirm_fleet_uploads(rows: list[dict]) -> bool:
+    """Ask before a run that uploads files of this computer to an instance is queued (the style of the Clear queue
+    dialog): each path in full with its size, and the total; True on Upload and queue."""
+    lines, total = fleet_upload_lines(rows)
+    with ui.dialog() as dlg, ui.card().classes("w-[40rem] max-w-full"):
+        ui.label("Upload these from this computer?").classes("text-base font-medium")
+        ui.label("The run's settings name these files and folders of this computer. They go to the instance when the "
+                 "run starts (a file it has already is not sent again).").classes("rz-hint")
+        with ui.column().classes("w-full gap-1 max-h-72 overflow-auto"):
+            for line in lines:
+                ui.label(line).classes("text-sm break-all")
+        ui.label(total).classes("text-sm font-medium")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+            ui.button("Upload and queue", icon="upload", on_click=lambda: dlg.submit(True)).props("flat")
+    go = await dlg
+    dlg.delete()
+    return bool(go)
+
+
+async def fleet_queue_add_flow(plan, confirm, commit):
+    """Add a run to the Fleet queue in three steps. plan() -> (entries, uploads) plans it and writes nothing (None:
+    it was refused and said why); confirm(uploads) -> bool asks about the files of this computer it would upload,
+    only when there are any; commit(entries, uploads) runs the instance's checks and queues exactly those entries.
+    Returns commit's answer, None when planning failed, False when the person said no (nothing queued)."""
+    planned = await plan()
+    if not planned:
+        return None
+    entries, uploads = planned
+    if uploads and not await confirm(uploads):
+        return False
+    return await commit(entries, uploads)
+
+
 def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None, *, train_form=None, goto=None,
                     vast=None):
     """Fleet: every vast.ai instance's run on one page, a queue whose next run goes to the first idle instance,
@@ -19640,7 +19835,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             q_push = path_field("Dataset folder to send first (optional)", "dir", "", "w-96")
         hint("The settings are read on the instance: a dataset must be in its datasets folder (name a local folder "
              "to send first and the settings' paths into it are pointed there), and model files left empty are "
-             "downloaded there.")
+             "downloaded there. Files picked on this computer (a sampling LoRA, a turbo LoRA, a model file) are "
+             "uploaded to the instance when the run starts, unless it has them already, once you confirm the list. A "
+             "past run's settings were written by the instance, so files of this computer named in them are refused, "
+             "never uploaded: type them under Changes.")
         with ui.row().classes("w-full items-center gap-3"):
             q_split = ui.switch("Split a race over the instances")
             q_parts = ui.number("Parts (0: one per instance)", value=0, min=0, max=32, precision=0).classes("w-56")
@@ -19666,11 +19864,22 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             raise rulz_fleet.Refused("Pick a past run whose settings are on record.")
         return rec["config"], ""
 
-    def queue_plan(job: str, config: dict, sets: list[str], instance, push: list[str], split: int):
-        entries = fl.plan(job, config, sets=sets, instance=instance or None, push=push, split=split)
+    def queue_plan(job: str, config: dict, sets: list[str], instance, push: list[str], split: int, local: str):
+        """The entries and what they would upload from this computer (rulz_fleet.uploads_of); nothing written."""
+        # (take_known: a file this computer sent for an earlier run goes along again, listed for the confirm)
+        entries = fl.plan(job, config, sets=sets, instance=instance or None, push=push, split=split, local=local,
+                          take_known=True)
+        return entries, rulz_fleet.uploads_of(entries, push)
+
+    def queue_commit(entries: list[dict], uploads: list[dict]):
+        """The instance's checks, then the queue: the entries the person saw, never planned again."""
         checks = rulz_fleet.check_entries(fl, entries)
         fl.enqueue(entries=entries)
-        return [c.get("note") for c in checks if c.get("note")]
+        notes = [c.get("note") for c in checks if c.get("note")]
+        if uploads:
+            notes.append(f"uploads {len(uploads)} item{'s' if len(uploads) != 1 else ''} from this computer "
+                         f"({storage.human_size(sum(u['size'] for u in uploads))}) to the instance before it starts")
+        return notes
 
     async def queue_add():
         try:
@@ -19684,13 +19893,21 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         if q_split.value:
             split = int(q_parts.value or 0) or len([i for i in fl.read()["instances"].values()
                                                     if i.get("enabled", True) and not i.get("gone")])
+        job, sets = (q_job.value or name or "").strip(), (q_sets.value or "").split()
+        push = [q_push.value] if q_push.value else []
+        # the Train tab's settings and a config file are the person's own (uploaded once they confirm the list); a
+        # past run's were written by the instance, so paths of this computer in them are refused (Changes still go)
+        local = "refuse" if q_source.value == "run" else "upload"
         q_add.disable()
         try:
-            notes = await act(queue_plan, (q_job.value or name or "").strip(), config, (q_sets.value or "").split(),
-                              q_instance.value, [q_push.value] if q_push.value else [], split)
+            notes = await fleet_queue_add_flow(
+                lambda: act(queue_plan, job, config, sets, q_instance.value, push, split, local),
+                confirm_fleet_uploads, lambda entries, uploads: act(queue_commit, entries, uploads))
         finally:
             q_add.enable()
-        if notes is not None:
+        if notes is False:
+            ui.notify("Nothing was queued.", type="info")
+        elif notes is not None:
             ui.notify("Added to the fleet queue" + (": " + "; ".join(notes) if notes and notes is not True else ""),
                       type="positive", multi_line=True)
 
@@ -25767,7 +25984,17 @@ the last likeness probe and a small chart.
 **Fleet queue**: a run added here goes to the first instance with nothing running and nothing waiting, and an
 instance that finishes takes the next one. The settings come from the Train tab, a config file or a past run; a
 local dataset folder can be sent first. **Split a race over the instances** deals a race's configurations over the
-instances, one part each; the parts are compared by best likeness under Past runs (a relay cannot be split).
+instances, one part each; the parts are compared by best likeness under Past runs (a relay cannot be split). Model and
+reference files of this computer named in the Train tab's settings, in a config file or typed under Changes (a
+sampling LoRA, a turbo LoRA, a model file), and those settings' regularisation folder, are uploaded to the instance
+when the run starts, after you confirm the list of paths and sizes; a file it already has is not sent again, and a
+file changed since you queued the run is refused. A past run's settings were written by the instance, so they never
+upload files of this computer and nothing in them is looked up here: a path with a drive in them is refused (pick the
+file on the Train tab, or type it under Changes), any other path is the instance's own. A file this computer sent for
+that run before goes along again only when you confirm the list (here, and under Previous Runs > Queue again on the
+Fleet); a continue never takes one along. A drive, the home folder or a folder holding it is never uploaded, and a
+network path (a file on a shared folder of another computer) is refused without being looked up: copy the file to
+this computer first. Relative paths are read on the instance.
 
 **Automatic downloads**: logs, probe images, sample images, training maps, the best LoRA and every LoRA each have
 their own rule: never, when the run ends, or while it runs. **Watches** raise an event when a number goes above or
@@ -26187,7 +26414,7 @@ their probes are not the same test then. The images are kept with the run, as sm
 `output/_history/<run id>/`, so a later run with the same job name does not replace them; *Remove from history* deletes
 them too. Runs saved before v2.4.0 get theirs from *Import old runs* while their job folder still holds that same run.
 
-**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
+**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run; when a run would upload files of this computer, files it sent for that run before, it lists them with their sizes first and queues that run only on **Upload and queue**). A run whose settings were only partly recorded is not queued, and the notice says why. A vast.ai run's settings were written by the instance, so a job name in them that is a path is refused, and so is a network path (a shared folder of another computer) in any of its settings when it is queued again on This PC or opened in the Train tab (which leaves a network output folder or resume state out); a run of this computer's own is taken as it is. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
 
 **Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
 
