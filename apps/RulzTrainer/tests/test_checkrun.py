@@ -86,6 +86,8 @@ MESSAGES = {
     "hra": ['"%s: %d modules, %.2fM trainable params%s"'],
     "oft_scaled_lr": ['"Scaled OFT (experimental): %s"', 'f"block {g[\'name\'][5:]} lr {g[\'lr\']:.2e}',
                       '"oft_scaled_lr is ignored with %s (it sets its own step sizes)"'],
+    "psoft": ['"%s: %d modules, %.2fM trainable params%s"',
+              '" (PSOFT: a rotation inside each layer\'s top-r singular directions)" if cfg.network_type == "psoft"'],
     "oom_recovery": ['f"[oom recovery] try {len(tries)} of {cfg.oom_retries}: the last try ran out of {what} at step',
                      'f"\\n[oom recovery] The run ran out of {what} at step {step} and is not retried'],
     "face_antelopev2": ['"Could not initialise face scoring (%s); disabled"',
@@ -341,6 +343,8 @@ LINES = {
     "normuon": ["normuon is experimental and untested in RulZ AI Trainer"],
     "hra": ["HRA rank 16: 300 modules, 12.00M trainable params (HRA: Householder reflections)"],
     "oft_scaled_lr": ["Scaled OFT (experimental): block 64 lr 7.01e-05 (300 layers)"],
+    "psoft": ["Krea 2 PSOFT rank 16 (saved as LoRA rank 16): 300 modules, 3.01M trainable params (PSOFT: a rotation "
+              "inside each layer's top-r singular directions)"],
     "oom_recovery": ["[oom recovery] try 1 of 3: the last try ran out of GPU memory at step 0; nothing saved yet"],
     "body_smplx_ratio": ["NLF loaded from nlf_l_multi.torchscript; SMPL-X shape scored on cuda:0",
                          "Body references (smplx_ratio): 4 of 4 measurable; profile ok; references' own level 80"],
@@ -751,7 +755,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "14 of 28 cases" in out
+    assert "dry run: nothing is queued" in out and "15 of 29 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out
