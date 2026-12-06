@@ -257,7 +257,8 @@ def _network(header: dict, cfg: dict) -> tuple[str, str]:
     if kind == "hra" or trained == "hra":  # a converted kind: the file is a plain LoRA of HRA's weight change
         return "lora", f"LoRA (trained as HRA, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
     dora = bool(cfg.get("dora"))
-    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT", "loha": "LoHa", "glora": "GLoRA"}.get(kind, kind)
+    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT", "loha": "LoHa", "glora": "GLoRA",
+             "oftlora": "OFT + LoRA"}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -288,7 +289,7 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     put("ss_network_dim", pick(size_key))
     own = str(header.get("rulztrainer_alpha") or "")  # lora.py writes "folded into lora_B: read at alpha = rank"
     own = "same as rank" if "alpha = rank" in own else own if re.fullmatch(r"[0-9.eE+-]+", own) else ""
-    put("ss_network_alpha", own or (pick("lora_alpha") if kind in ("lora", "loha", "glora") else None))
+    put("ss_network_alpha", own or (pick("lora_alpha") if kind in ("lora", "loha", "glora", "oftlora") else None))
     put("ss_optimizer", pick("optimizer"))
     put("ss_learning_rate", pick("learning_rate"))
     put("ss_lr_scheduler", pick("lr_scheduler"))
@@ -327,6 +328,10 @@ def _trained_as_text(header: dict) -> str:
 def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
     _, net = _network(header, cfg)
     rows = [("Network", net)]
+    if _network(header, cfg)[0] == "oftlora":  # (its rank and alpha are the LoRA half's; the rotation has a block size)
+        block = cfg.get("oft_block_size")
+        if block:
+            rows.append(("OFT block size", str(block)))
     trained = _trained_as_text(header)
     if trained:
         rows.append(("Trained as", trained))
@@ -367,11 +372,19 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
         lines += [f"Base model: {arch['label']}", ""]
     if opts.trigger_word.strip():
         lines += ["## Trigger word", "", f"`{opts.trigger_word.strip()}`", ""]
-    lines += ["## How to use", "",
-              f"- ComfyUI: put `{opts.repo_file}` in `models/loras`, add a LoRA loader node after the base model, and set "
-              "the strength (1.0 is a good start).",
-              f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
-              "as you do with the base model.", ""]
+    if _network(header, cfg)[0] == "oftlora":  # an OFT rotation plus a LoRA in one file: only one ComfyUI node reads it
+        lines += ["## How to use", "",
+                  f"- ComfyUI: put `{opts.repo_file}` in `models/loras` and load it with the RulZ OFT + LoRA Loader node "
+                  "from ComfyUI-RulZnodes 1.17.0 or later, straight after the model loader (its OFT half rotates "
+                  "whatever patches came before it). It has separate OFT and LoRA strengths (1.0 is a good start). "
+                  "Stock LoRA loader nodes load nothing from this file.",
+                  "- diffusers cannot load this file.", ""]
+    else:
+        lines += ["## How to use", "",
+                  f"- ComfyUI: put `{opts.repo_file}` in `models/loras`, add a LoRA loader node after the base model, and set "
+                  "the strength (1.0 is a good start).",
+                  f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
+                  "as you do with the base model.", ""]
     if "(trained as HRA" in _network(header, cfg)[1]:
         lines += ["This file was trained as HRA (Householder reflection adaptation) and saved as a plain LoRA of HRA's "
                   "weight change: it is exact for the base weights it was trained on and slightly off on a base of "
@@ -461,7 +474,7 @@ def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores
 
 # ---------------------------------------------------------------- the cleaned copy and the images
 
-HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_dora", "rulztrainer_alpha",
+HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_oftlora_layout", "rulztrainer_dora", "rulztrainer_alpha",
                "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_lora_init", "rulztrainer_config", "rulztrainer_trained_as", "lora_adapter_metadata", "license",
                "license_link", "license_notice", "likeness_best"}
 

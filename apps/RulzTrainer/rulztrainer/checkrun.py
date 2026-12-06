@@ -176,6 +176,13 @@ CASES: tuple[Case, ...] = (
          expect={"log": [r"HRA rank 16: \d+ modules"]},
          compare="baseline",
          note="Untested on real weights: the saved file should load in ComfyUI as a plain LoRA of the weight change."),
+    Case("oftlora", "OFT + LoRA (network_type oftlora): an OFT rotation and a LoRA trained together, saved as one file",
+         overrides={"network_type": "oftlora", "lora_rank": 16, "dora": False, "lora_dropout": 0.0, "optimizer": "adamw",
+                    "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"OFT \+ LoRA block \d+, rank 16, alpha [\d.]+: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA Loader node "
+              "(ComfyUI-RulZnodes 1.17.0 or later); stock LoRA loaders load nothing from it."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,

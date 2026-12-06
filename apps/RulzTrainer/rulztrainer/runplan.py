@@ -230,7 +230,8 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
                    dora: bool = False, stages: int = 2, psoft_scales: bool = True) -> int:
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
-    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); BOFT m * out * b
+    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); OFT + LoRA that
+    plus the LoRA's rank * (in + out); BOFT m * out * b
     per layer (m stages and block size b as boft.boft_shape gives them for that layer: m * n * b * b); LoHa two LoRA
     pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); PSOFT r * r (the rotation) + 2 r (the
     magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; HRA in * rank (its
@@ -253,6 +254,9 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             except ValueError:  # an odd output size: the run refuses the layer when it injects; no count for it here
                 continue
             total += m * out_f * size
+        elif kind == "oftlora":  # the rotation's blocks and the LoRA pair
+            size, _ = factorization(out_f, block)
+            total += out_f * size + int(rank) * (in_f + out_f)
         elif kind == "loha":
             total += 2 * int(rank) * (in_f + out_f)
         elif kind == "glora":
@@ -268,7 +272,7 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
             total += int(rank) * (in_f + out_f)
         else:
             raise ValueError(f"unknown network_type {kind!r}")
-        if dora and kind not in ("oft", "boft", "hra"):
+        if dora and kind not in ("oft", "boft", "hra", "oftlora"):
             total += in_f
     return total
 
