@@ -215,6 +215,12 @@ export function trackWindowState(
         if (s) doSave(s)
       }
       await pending
+      // A save that failed while quitting (its state was already "saved" when the close looked) gets one more try.
+      // Only lastCaptured is used: the window is destroyed by now.
+      if (lastCaptured && !same(lastSaved, lastCaptured)) {
+        doSave(lastCaptured)
+        await pending
+      }
     }
   }
 }

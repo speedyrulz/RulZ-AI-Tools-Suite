@@ -264,6 +264,59 @@ describe('trackWindowState', () => {
     await expect(t.flush()).resolves.toBeUndefined()
   })
 
+  it('flush tries again once when a save that was in flight at close fails', async () => {
+    const win = fakeWindow()
+    let rejectFirst: (e: Error) => void = () => undefined
+    const save = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_, rej) => (rejectFirst = rej)))
+      .mockResolvedValue(undefined)
+    const t = trackWindowState(win, save)
+    win.emit('move')
+    await vi.advanceTimersByTimeAsync(600) // save in flight
+    win.emit('close', { defaultPrevented: false }) // same state: skipped
+    expect(save).toHaveBeenCalledTimes(1)
+    win.destroyed = true
+    rejectFirst(new Error('locked'))
+    await expect(t.flush()).resolves.toBeUndefined()
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith(good)
+  })
+
+  it("flush tries again once when the close listener's own save fails", async () => {
+    const win = fakeWindow()
+    const save = vi.fn().mockRejectedValueOnce(new Error('locked')).mockResolvedValue(undefined)
+    const t = trackWindowState(win, save)
+    win.emit('move')
+    win.emit('close', { defaultPrevented: false })
+    win.destroyed = true
+    await expect(t.flush()).resolves.toBeUndefined()
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+
+  it('flush retries only once when the retry fails too', async () => {
+    const win = fakeWindow()
+    const save = vi.fn(async () => {
+      throw new Error('locked')
+    })
+    const t = trackWindowState(win, save)
+    win.emit('move')
+    win.emit('close', { defaultPrevented: false })
+    win.destroyed = true
+    await expect(t.flush()).resolves.toBeUndefined()
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+
+  it('flush saves nothing when nothing changed', async () => {
+    const win = fakeWindow()
+    const save = vi.fn(async () => undefined)
+    const t = trackWindowState(win, save, 500, good)
+    win.emit('close', { defaultPrevented: false })
+    win.destroyed = true
+    await t.flush()
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('saves a move that was followed by a minimize before the timer fired', async () => {
     for (const how of ['close', 'flush'] as const) {
       const win = fakeWindow()
@@ -323,7 +376,7 @@ describe('trackWindowState', () => {
     await expect(t.flush()).resolves.toBeUndefined()
     win.emit('move')
     await expect(t.flush()).resolves.toBeUndefined()
-    expect(save).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledTimes(2) // the failed save gets its one retry
   })
 })
 
