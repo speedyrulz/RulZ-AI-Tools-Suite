@@ -257,7 +257,10 @@ def _network(c: dict) -> str:
     from .config import alpha_equivalent_text
 
     equal = alpha_equivalent_text(c)
-    return (f"{'DoRA' if c.get('dora') else 'LoRA'}, rank {c.get('lora_rank')} "
+    label = {"loha": "LoHa", "glora": "GLoRA"}.get(kind, "LoRA")
+    if c.get("dora"):
+        label = "DoRA" if label == "LoRA" else f"{label} + DoRA"
+    return (f"{label}, rank {c.get('lora_rank')} "
             f"(alpha {_value(c.get('lora_alpha'))}{'; ' + equal if equal else ''})")
 
 
