@@ -1,9 +1,36 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { CATALOG, findApp, launchEnv } from '@shared/catalog'
+import { CATALOG, CATEGORIES, findApp, launchEnv } from '@shared/catalog'
 
 const CATALOG_DIR = join(__dirname, '..', 'catalog')
+
+describe('categories', () => {
+  const idsIn = (name: string): string[] => CATALOG.filter((a) => a.category === name).map((a) => a.id)
+
+  it('lists the seven categories in this order', () => {
+    expect(CATEGORIES.map((c) => c.name)).toEqual(['Training', 'Datasets', 'Models', 'Images', 'Video', 'LLM', 'ComfyUI'])
+  })
+
+  it.each([
+    ['Training', ['rulz-trainer', 'music-trainer', 'llm-trainer', 'trainer-optimizer']],
+    ['Datasets', ['training-captioner', 'image-preparer']],
+    ['Models', ['model-library', 'hf-manager']],
+    ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid']],
+    ['Video', ['clip-extractor']],
+    ['LLM', ['llm-suite', 'coding-agent']],
+    ['ComfyUI', ['comfyui-launcher', 'model-merger']]
+  ])('%s holds exactly these apps', (name, ids) => {
+    expect(idsIn(name).sort()).toEqual([...ids].sort())
+    expect(idsIn(name)).toHaveLength(ids.length)
+  })
+
+  it('puts every app in a listed category, and every category has apps', () => {
+    const names = CATEGORIES.map((c) => c.name)
+    for (const app of CATALOG) expect(names, app.id).toContain(app.category)
+    for (const name of names) expect(idsIn(name).length, name).toBeGreaterThan(0)
+  })
+})
 
 describe('catalog', () => {
   it('has unique ids and folder names', () => {

@@ -10,13 +10,13 @@ describe('RulZ Model Library', () => {
   const app = findApp('model-library')!
   const appDir = join(ROOT, 'apps', 'RulZ-Model-Library')
 
-  it('is in the catalog as a source app in the AI Training category', () => {
+  it('is in the catalog as a source app in the Models category', () => {
     expect(app).toBeDefined()
     expect(app.name).toBe('RulZ Model Library')
     expect(app.path).toBe('apps/RulZ-Model-Library')
     expect(app.tagPrefix).toBe('model-library-v')
     expect(app.branch).toBe('app/model-library')
-    expect(app.category).toBe('AI Training')
+    expect(app.category).toBe('Models')
     expect(app.install.kind).toBe('source')
     expect(app.launch.target).toBe('start-windows.bat')
     expect(app.tagline.length).toBeLessThanOrEqual(72)

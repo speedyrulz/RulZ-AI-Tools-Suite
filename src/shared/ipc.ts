@@ -39,6 +39,8 @@ export interface IpcInvoke {
   'apps:list': () => AppView[]
   /** Checks GitHub for the latest versions again. */
   'apps:refresh': () => AppView[]
+  /** The user opened the app's page: it is no longer New. */
+  'apps:markSeen': (appId: string) => void
   'apps:readme': (appId: string) => ReadmeDoc
   'apps:defaultDir': (appId: string) => string
   'apps:install': (appId: string, opts: InstallOptions) => void

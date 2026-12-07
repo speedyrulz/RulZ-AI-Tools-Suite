@@ -196,6 +196,7 @@ describe('enterAction', () => {
     updateAvailable: false,
     running: false,
     job: null,
+    isNew: false,
     ...over
   })
 

@@ -156,6 +156,7 @@ async function main(): Promise<void> {
     await apps.refreshLatest(true)
     return apps.views()
   })
+  handle('apps:markSeen', (id) => apps.markSeen(id))
   handle('apps:readme', (id) => apps.readme(id, store.getSettings().liveReadme))
   handle('apps:defaultDir', (id) => apps.defaultDir(id))
   handle('apps:install', (id, opts) => apps.install(id, opts))

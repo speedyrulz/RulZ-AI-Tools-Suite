@@ -167,6 +167,8 @@ export interface AppView {
   updateAvailable: boolean
   running: boolean
   job: JobState | null
+  /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
+  isNew: boolean
 }
 
 export interface RequirementStatus {
@@ -265,4 +267,6 @@ export interface Settings {
   launchOptions?: Record<string, string[]>
   /** The window's last size and place, used at start while it is still on a screen. Written by the main process only. */
   windowState?: WindowState
+  /** Ids of the apps the user has seen (opened the page of, or installed). An app not listed and not installed is New. Only grows; kept by the main process. */
+  seenApps?: string[]
 }
