@@ -415,7 +415,7 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
                 tries_in = ui.number("Tries per task", value=2, min=1, precision=0) \
                     .props("outlined dense").classes("w-full rz-num").mark("ts-tries")
             with ui.column().classes("w-48"):
-                minutes_in = ui.number("Minutes per task", value=5, min=0.5) \
+                minutes_in = ui.number("Minutes per task", value=30, min=0.5) \
                     .props("outlined dense step=any").classes("w-full rz-num").mark("ts-minutes")
         with ui.row().classes("items-center gap-3"):
             start_btn = button("Start task scores", icon="play_arrow", kind="primary").mark("ts-start")
@@ -518,7 +518,7 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
             return
         try:
             tries = int(tries_in.value or 2)
-            minutes = float(minutes_in.value or 5.0)
+            minutes = float(minutes_in.value or 30.0)
             per_fam = int(per_family_in.value or 3) if set_sel.value == NEW_SET else None
             seed = int(seed_in.value) if (set_sel.value == NEW_SET and seed_in.value not in (None, "")) else None
         except (TypeError, ValueError):

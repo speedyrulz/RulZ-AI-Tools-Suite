@@ -318,7 +318,8 @@ def _adapters_of(run: dict) -> list[tuple[str, float]]:
     return [(str(a.get("name")), float(a.get("scale", 1.0))) for a in raw if isinstance(a, dict)]
 
 
-SCORED = ("solved", "wrong", "no-answer", "rounds", "timeout")  # LLM Suite's isScored: the model had its chance
+# LLM Suite's isScored: the model had its chance. "cutoff" = its reply was cut off at the token limit (a failed try).
+SCORED = ("solved", "wrong", "no-answer", "rounds", "timeout", "cutoff")
 
 
 def incomparable_reasons(base: dict, adapter: dict, pairs: dict | None = None) -> list[str]:
