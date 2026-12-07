@@ -164,18 +164,23 @@ def test_unarmed_taps_get_no_grid_on_a_thinned_forward():
     with torch.no_grad():
         m(x, T, enc, mask)  # (the full forward still sets it, as before)
     assert all(b.attn.rz_grid == (7, 3, 5) for b in m.blocks)
+    with torch.no_grad():  # ... and a thinned forward clears the grid a full one left: the kept tokens are no grid
+        m(x, T, enc, mask, token_keep=torch.tensor([1, 4, 14]))
+    assert all(b.attn.rz_grid is None for b in m.blocks)
 
 
 @pytest.mark.parametrize("padded", [False, True])
-def test_thinned_forward_equals_a_masked_full_forward(monkeypatch, padded):
+@pytest.mark.parametrize("t", [900.0, 600.0, 300.0])  # PDD heads 0, 1 and 2 of GRID (head 0 full, the others offsets)
+def test_thinned_forward_equals_a_masked_full_forward(monkeypatch, padded, t):
     """Key lengths: the token refiner's 7 (text), the blocks' 7 + 15 = 22."""
     m = _model(3)
     x, enc, mask = _inputs(padded=padded)
+    t = torch.tensor([t])
     keep = torch.tensor([1, 2, 4, 6, 9, 10, 13, 14])  # scattered, token 0 left out, the last token in
     with torch.no_grad():
-        thin = m(x, T, enc, mask, token_keep=keep)
-        plain = m(x, T, enc, mask)
-    masked = _masked_full(monkeypatch, m, x, T, enc, mask, keep)
+        thin = m(x, t, enc, mask, token_keep=keep)
+        plain = m(x, t, enc, mask)
+    masked = _masked_full(monkeypatch, m, x, t, enc, mask, keep)
     cells = thinning.token_cells(keep, WT, 2)
     want = thinning.take(masked, cells)
     assert thin.shape == (1, 24, 1, 4 * keep.numel())
@@ -183,7 +188,47 @@ def test_thinned_forward_equals_a_masked_full_forward(monkeypatch, padded):
     # not vacuous: hiding the other tokens changes the kept tokens' prediction
     assert not torch.allclose(thinning.take(plain, cells), want, atol=1e-3)
     # and the wrapper with nothing hidden is the model's own forward
-    assert torch.allclose(_masked_full(monkeypatch, m, x, T, enc, mask, torch.arange(15)), plain, atol=1e-5)
+    assert torch.allclose(_masked_full(monkeypatch, m, x, t, enc, mask, torch.arange(15)), plain, atol=1e-5)
+
+
+def test_the_pdd_heads_differ():
+    m = _model(3)
+    x, enc, mask = _inputs()
+    keep = torch.tensor([1, 2, 4, 6, 9, 10, 13, 14])
+    with torch.no_grad():  # (so the three timesteps above really run three heads)
+        outs = [m(x, torch.tensor([t]), enc, mask, token_keep=keep) for t in (900.0, 600.0, 300.0)]
+    # the head blocks each sigma blends (block 0 is head 0 in full, the others are offsets from it)
+    weights = [tuple(m.pdd_weights(torch.tensor([s]), None)[0].tolist()) for s in (0.9, 0.6, 0.3)]
+    assert len(set(weights)) == 3 and all(len(w) == 3 for w in weights)
+    assert not torch.allclose(outs[0], outs[1], atol=1e-3) and not torch.allclose(outs[1], outs[2], atol=1e-3)
+
+
+def test_model_split_hands_a_thinned_forward_over():
+    from rulztrainer.multigpu import split_model
+
+    m = _model(5)
+    x, enc, mask = _inputs(padded=True)
+    keep = torch.tensor([0, 3, 4, 8, 11, 14])
+    with torch.no_grad():
+        want = m(x, T, enc, mask, token_keep=keep)
+        split_model(m, ["cpu", "cpu"])  # same device twice: exercises the hand-off path
+        assert torch.equal(m(x, T, enc, mask, token_keep=keep), want)
+
+
+def test_gradient_checkpointing_gives_the_same_gradients_on_a_thinned_forward():
+    x, enc, mask = _inputs()
+    keep = torch.tensor([1, 2, 6, 9, 13])
+    grads = []
+    for checkpointing in (False, True):
+        m = _model(6).train()
+        m.gradient_checkpointing = checkpointing
+        for p in m.parameters():
+            p.requires_grad_(True)
+        m(x, T, enc, mask, token_keep=keep).pow(2).mean().backward()
+        assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in m.blocks.parameters())
+        grads.append([p.grad.clone() for p in m.parameters() if p.grad is not None])
+    assert len(grads[0]) == len(grads[1])
+    assert all(torch.allclose(a, b, rtol=1e-4, atol=1e-5) for a, b in zip(*grads))
 
 
 def test_tiny_is_the_ordinary_forward():

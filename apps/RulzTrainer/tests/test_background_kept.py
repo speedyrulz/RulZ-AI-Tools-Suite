@@ -641,6 +641,13 @@ def test_the_draw_with_patch_factor_1_is_unchanged(family):
     assert torch.equal(reg.keep, thinning.pick(~reg.prior[0, 0], 77, 0.25, gen))
 
 
+def test_a_picture_without_a_person_mask_is_decided_before_its_maps_are_read():
+    fake = _drawer_of("p_h3_image")
+    reg = SimpleNamespace(meta=[SimpleNamespace(has_person=False)], prior=None, weight=None, keep=1, token_keep=1)
+    Trainer._draw_keep(fake, reg, 77, 0.25, 1, 0)  # (prior is not touched: as before the patch factor)
+    assert reg.keep is None and reg.token_keep is None and fake.thin_stats.whole == 1
+
+
 def test_a_thinned_forward_with_sound_is_refused():
     fake = SimpleNamespace(cfg=SimpleNamespace(has_edit_data=lambda: False))
     with pytest.raises(RuntimeError, match="sound"):

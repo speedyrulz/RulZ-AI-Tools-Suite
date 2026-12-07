@@ -147,6 +147,28 @@ def test_the_refusals():
     m._rz_taps = SimpleNamespace(armed=True)
     with pytest.raises(RuntimeError, match="background_kept"):
         m(x, T, enc, mask, token_keep=keep)
+    assert m.audio_noise_seed == 0  # (the armed taps too are refused before the draw)
+
+
+def test_unarmed_taps_get_no_grid_on_a_thinned_forward():
+    m = _model()
+    x, enc, mask = _inputs()
+    m._rz_taps = SimpleNamespace(armed=False)
+    _run(m, x, T, enc, mask)
+    assert all(b.attn.rz_grid == (7 + N_AUDIO, 3, 5) for b in m.blocks)
+    _run(m, x, T, enc, mask, token_keep=torch.tensor([1, 4, 14]))  # clears the grid the full forward left
+    assert all(b.attn.rz_grid is None for b in m.blocks)
+
+
+def test_model_split_hands_a_thinned_forward_over():
+    from rulztrainer.multigpu import split_model
+
+    m = _model(5)
+    x, enc, mask = _inputs(padded=True)
+    keep = torch.tensor([0, 3, 4, 8, 11, 14])
+    want = _run(m, x, T, enc, mask, token_keep=keep)
+    split_model(m, ["cpu", "cpu"])  # same device twice: exercises the hand-off path
+    assert torch.equal(_run(m, x, T, enc, mask, token_keep=keep), want)
 
 
 @pytest.mark.parametrize("padded", [False, True])

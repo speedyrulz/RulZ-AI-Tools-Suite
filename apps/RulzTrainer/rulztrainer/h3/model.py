@@ -778,6 +778,9 @@ class MiniMaxH3Transformer(nn.Module):
                 raise ValueError("token_keep (background_kept) needs whole 2x2 tokens: an even latent grid")
             if return_audio or audio_states is not None:
                 raise ValueError("token_keep (background_kept) runs on the silent-audio placeholder only")
+            if getattr(getattr(self, "_rz_taps", None), "armed", False):
+                raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does "
+                                   "not hold: the settings that read them are refused with it (config.py)")
             keep = token_keep.to(device=hidden_states.device, dtype=torch.long).reshape(-1)
         if hidden_states.ndim not in (4, 5) or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be latents [B, {self.latent_channels}, H/16, W/16] or a clip "
@@ -849,11 +852,10 @@ class MiniMaxH3Transformer(nn.Module):
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses), on the latent cells
         if clip:
             taps = None
-        if keep is not None and taps is not None:
-            if taps.armed:
-                raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does "
-                                   "not hold: the settings that read them are refused with it (config.py)")
-            taps = None  # (nor is rz_grid set: the kept tokens are no grid)
+        if keep is not None and taps is not None:  # unarmed taps (armed ones were refused above): the kept tokens
+            taps = None  # are no grid, so none is set, and the one a full forward left is cleared (an unarmed tap
+            for blk in self.blocks:  # would else spread K tokens over that grid when K happens to match its size)
+                blk.attn.rz_grid = None
         hp, wp = height // PATCH, width // PATCH
         if taps is not None:
             for blk in self.blocks:
