@@ -62,18 +62,26 @@ def _train_tokenizer():
     return fast
 
 
+def pytest_sessionstart(session):
+    """The CPU this run is on, first and with -q too. fp32 results depend on its instruction set (torch, MKL and
+    oneDNN pick their kernels by it; see TOL in test_model_memory.py) and CI's runners are not all alike: one run
+    there died of an illegal instruction, and a run that dies prints no summary."""
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        import platform
+
+        # (Windows sets PROCESSOR_IDENTIFIER: no WMI query through platform)
+        cpu = os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or platform.machine()
+        reporter.write_line(f"CPU: {cpu}, {os.cpu_count()} logical cores")
+
+
 def pytest_terminal_summary(terminalreporter):
-    """One line saying what the numeric tests ran on, with -q too. fp32 results depend on the CPU's instruction set
-    (torch, MKL and oneDNN pick their kernels by it) and CI's runners are not all alike: see TOL in
-    test_model_memory.py. A failing comparison can then be matched to the CPU it ran on."""
+    """What torch ran the numeric tests with, to match a failing comparison to its kernels."""
     torch = sys.modules.get("torch")
     if torch is None:  # no test of this run imported it
         return
-    import platform
-
-    terminalreporter.write_line(
-        f"torch {torch.__version__}, {torch.get_num_threads()} threads, CPU capability "
-        f"{torch.backends.cpu.get_cpu_capability()}, {platform.processor() or platform.machine()}")
+    terminalreporter.write_line(f"torch {torch.__version__}, {torch.get_num_threads()} threads, CPU capability "
+                                f"{torch.backends.cpu.get_cpu_capability()}")
 
 
 @pytest.fixture(scope="session")
