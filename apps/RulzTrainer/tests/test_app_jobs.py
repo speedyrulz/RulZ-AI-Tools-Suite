@@ -46,6 +46,20 @@ def test_every_old_name_forwards_and_has_no_stale_global(monkeypatch):
     assert "_FLEET" not in vars(webui) and "_FLEET_LOCK" not in vars(webui)
 
 
+def test_webui_code_never_names_an_old_job_global():
+    """Since 4.72.0 the job state lives in rulztrainer/app/jobs.py (JOB) and the fleet in app/fleet.py. A change
+    written against an older webui.py merges cleanly but breaks at run time: a bare `_proc` read is a NameError, and
+    `global _job_dir; _job_dir = ...` writes a stale global nobody else reads. Inside webui.py use JOB.<field>
+    (jobs.JOB_NAMES maps the old names) and fleet() / app_fleet.HOLDER."""
+    old = set(jobs.JOB_NAMES) | {"_FLEET", "_FLEET_LOCK"}
+    tree = ast.parse((ROOT / "webui.py").read_text(encoding="utf-8"))
+    found = sorted({(n.lineno, n.id) for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in old}
+                   | {(n.lineno, name) for n in ast.walk(tree) if isinstance(n, ast.Global)
+                      for name in n.names if name in old}
+                   | {(n.lineno, n.arg) for n in ast.walk(tree) if isinstance(n, ast.arg) and n.arg in old})
+    assert not found, f"webui.py uses old job globals (line, name): {found}; use JOB.<field> instead"
+
+
 def test_running_and_the_pid_follow_JOB(monkeypatch):
     class Live:
         pid = 4242
@@ -60,9 +74,10 @@ def test_running_and_the_pid_follow_JOB(monkeypatch):
     assert not webui._running() and not jobs.running() and webui._job_pid() is None
 
 
-def test_current_never_mixes_two_jobs(tmp_path):
-    """A start swaps the process before the folder (webui.start_job): a reader that caught the new process must not
-    report it with the old folder."""
+def test_current_reads_again_when_a_start_swaps_the_job_meanwhile(tmp_path):
+    """A start swaps the process before the folder (webui.start_job): a reader that sees the folder change during its
+    read reads again. (This narrows the race, it does not close it: a whole read between the two stores still pairs
+    the new process with the old folder, for one pill tick.)"""
     state = jobs.JobState(job_file=tmp_path / "j.json")
     old, new = tmp_path / "old", tmp_path / "new"
 

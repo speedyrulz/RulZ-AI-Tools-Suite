@@ -34,8 +34,10 @@ draft and the shared Model rules; its routes are listed at the end and are not b
 - Every non-GET request under `/api/v1/` carries it as the header `X-RulZ-Token`. Missing or unknown: 401
   `{"error": "token", "message": "..."}`.
 - The WebSocket sends it in its first message (below).
-- The browser reads it from the meta tag. On a 401 or a WebSocket close code 4401 it reloads the page once to get a new
-  token (at most once per 30 s, so a broken server does not cause a reload loop).
+- The browser reads it from the meta tag. On a 401 or a WebSocket close code 4401 it reloads the page to get a new
+  token, at most once per 30 s (the time of the last reload is kept in `sessionStorage["rulz.reloadAt"]`). When that
+  guard refuses (a reload in the last 30 s, or session storage is blocked, so a loop could not be stopped), it does not
+  reload: it stops the live connection and shows a banner "Lost the connection. Reload the page." with a Reload button.
 - **What the token is for, and what it is not.** Reads (GET) need no token. The token and the Host and Origin checks
   stop other web sites open in the same browser, and DNS-rebinding pages, from changing anything or reading through the
   live socket; plain cross-site reads are already blocked by the browser (no CORS headers are sent). They do not stop a
@@ -153,12 +155,17 @@ across restarts, and never holds a file path.
 
 1. The browser opens the socket and sends `{"type": "hello", "token": "<token>"}` within 10 s. Wrong or late: close
    4401. The server answers `{"type": "hello", "version": "4.72.0"}`.
-2. The browser sends `{"type": "subscribe", "topics": ["current", "machine"]}`. It may send `subscribe` again to
-   replace the set. Unknown topics are ignored.
+2. After the server's hello the browser sends `{"type": "subscribe", "topics": ["current", "machine"]}`. It may send
+   `subscribe` again to replace the set. Unknown topics are ignored.
 3. Right after a subscribe the server sends each subscribed topic's current value, then only changes:
    `{"type": "event", "topic": "current", "data": {...}}`.
 4. The server sends `{"type": "ping"}` every 25 s; the browser needs no answer. The browser reconnects after a close
-   with backoff (1 s, 2 s, 4 s ... 15 s at most) and sends `hello` and `subscribe` again.
+   with backoff (1 s, 2 s, 4 s ... 15 s at most) and sends `hello` and `subscribe` again; a hello resets the backoff.
+5. Two closes end the connection for good, with no reconnect: 4401 (unknown token: the guarded reload of the Token
+   section, else the banner) and 4403 (Origin refused: a reload cannot fix it, so the banner).
+
+In the browser: the pill and the chip say "reconnecting" (and dim) only after a live connection dropped, not while
+the first one is still being made. When the first `GET /api/v1/state` failed, each later hello fetches it again.
 
 Topics in release 1:
 
@@ -180,8 +187,15 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   `2 queued` when the queue has runs. Idle: "No run yet". Clicking it opens Runs.
 - **Places:** each place page says in one line what it will hold and which release brings it, with a link to the
   classic UI part that does it today. Runs also shows the current run's line from the pill.
-- **Phone** (below 700 px): the five places move to a bottom bar; the pill shrinks to the dot, the step and the time
-  left.
+- **Narrower windows** (700 to 1,700 px): the bar gives up parts in steps so every control stays on screen, with no
+  sideways scrolling: the search box becomes an icon that opens on focus (below 1,500 px), the chip drops the credit
+  and the pill the time left (below 1,240 px), the pill drops the job name and the bar (keeping the state word of a
+  run that is not running) and AI TRAINER goes (below 1,100 px), the places become icons with a tooltip, their names kept for screen readers (below 1,000 px), and
+  the help button goes (below 800 px).
+- **Phone** (below 700 px): the five places move to a bottom bar; search, the machine chip and help are hidden; the
+  pill shrinks to the dot, the state word when the run is not running, the step (cut short with an ellipsis when it
+  does not fit; the job name when there is no step) and the time left. The pill's link has an `aria-label` with the
+  whole line (Runs, state, job, step, time left, queued, reconnecting).
 - **Theme:** dark by default; reads and writes `localStorage["rulz.theme"]` (`"light"` or `"dark"`), the classic UI's
   key, so the look carries over. The toggle is the sun/moon icon button.
 - **Back to the classic UI:** a link in the settings menu and on every empty place page, to `/`.
@@ -194,8 +208,10 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
 - File names are stable (no content hashes): `assets/index.js`, `assets/vendor.js`, `assets/index.css`, so a UI change
   touches the small files only.
 - `web/dist/BUILD_STAMP` holds `sha256:<hex>` over `web/src/**`, `web/index.html`, `web/package.json`,
-  `web/package-lock.json`, `web/vite.config.ts`, `web/tsconfig*.json` and `web/public/**`, each file's path (relative to
-  `web/`, forward slashes) and content with CRLF turned into LF, in sorted path order. A pytest recomputes it and fails
+  `web/package-lock.json`, `web/vite.config.ts`, `web/tsconfig*.json`, `web/.env` and `web/.env.*` (Vite builds them
+  in, when there are any) and `web/public/**` (when it exists), each file's path (relative to `web/`, forward slashes)
+  and content with CRLF turned into LF, in sorted path order. Names match case-sensitively; only regular files count
+  (symlinks and folders are skipped). A pytest recomputes it and fails
   when it differs, so a source change without a rebuild cannot merge. The same hash code is in Python
   (`rulztrainer/app/buildstamp.py`) and in `web/scripts/stamp.mjs`.
 - Alarm when `web/dist/` is over 3 MB uncompressed (a pytest).

@@ -117,10 +117,11 @@ button { font: inherit; color: inherit; }
   .rz-gpuchip__credit, .rz-gpuchip__prefix { display: none; }
   .rz-pill .rz-pill__eta { display: none; }
 }
-/* narrower still: the brand word, the job name and the bar go; the dot, the step and the state stay */
+/* narrower still: the brand word, the job name and the bar go; the dot, the step and the state word (failed, stopped,
+   finished: never told by the dot's colour alone) stay */
 @media (max-width: 1099.98px) and (min-width: 700px) {
   .rz-brand__label { display: none; }
-  .rz-pill__name, .rz-pill__bar, .rz-pill__state { display: none; }
+  .rz-pill__name, .rz-pill__bar { display: none; }
   .rz-pill--idle .rz-pill__name { display: inline; }
   .rz-pill__step { max-width: 120px; }
 }

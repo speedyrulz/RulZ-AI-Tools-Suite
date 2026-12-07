@@ -56,9 +56,10 @@ def running(state: JobState = JOB) -> bool:
 
 
 def current(state: JobState = JOB) -> tuple[Path | None, bool]:
-    """The job's folder and whether its process runs, from one job: a start swaps proc, adopted and job_dir one at a
-    time without a lock (webui's start_job), so a reader can catch the new process with the old folder. Read again
-    until nothing changed under the read (a start is rare, so this is nearly always one pass)."""
+    """The job's folder and whether its process runs: a start swaps proc, adopted and job_dir one at a time without
+    a lock (webui's start_job), so a reader can catch the new process with the old folder. Read again while something
+    changed under the read (a start is rare, so this is nearly always one pass). This narrows that race, it does not
+    close it: a read that falls wholly between the start's two stores still pairs them, for one pill tick."""
     job_dir, alive = state.job_dir, False
     for _ in range(5):
         job_dir, proc, adopted = state.job_dir, state.proc, state.adopted
