@@ -1,0 +1,657 @@
+"""The classic Train tab's Model rules, recorded on the real page: what happens to the form when a user picks another
+model, changes the turbo mode or the optimizer, loads a config or reloads the page.
+
+It builds the page headless with NiceGUI's user simulation (no browser, no GPU), runs SCENARIOS on it and either
+writes the recording (--write: tests/golden/model_rules.json, or --out PATH) or compares with it (--check: a readable
+difference per scenario step, exit 1 on any). tests/test_model_rules_golden.py runs --check.
+
+"fresh" is a fresh page: to_config() where it differs from TrainConfig(), the settings the model restricts
+(family_limited), what is greyed out, and the choices of the restricted settings and the two download format selects.
+Per step it records, after the page has settled (read twice, equal), what differs from the fresh page:
+- cfg: to_config().to_dict() (or the error to_config raised)
+- snapshot: the widgets' raw values (Form.snapshot()), the download formats among them, except a value cfg already
+  shows under the same name
+- family_limited: the settings the model restricts now; limited_enabled: those of them left enabled (only their
+  choices are cut; the others are greyed out)
+- disabled, enabled: any other setting greyed out, or no longer greyed out (those restricted before the step, the
+  prodigyplus locks)
+- options: the choices of any setting (the download formats among them)
+- notices: the ui.notify messages (type, text; the settings a "... reset: not available for" message names sorted,
+  as they come in a set's order); errors: what a change handler raised (NiceGUI logs it and carries on)
+- changed_by_reload (reload steps): the values the reloaded page holds that the page before it did not
+
+A user's change is a widget's .value set inside the page's client: the same path NiceGUI's own User.click / type take,
+and the one every on_value_change handler hangs on. Numbers are set as floats, as the browser's change event sends
+them. The "both_paths" scenario runs once that way and once through NiceGUI's User API, and records a failure if the
+two differ. A change the user could not make (a control greyed out or hidden, a value not in its list) is a failure
+too, and so is a step that changes nothing (the value is already there).
+
+Machine-dependent widgets (EXCLUDED, EXCLUDED_OPTIONS) are left out; every state file the page reads or writes is
+redirected into a temporary folder. An intended change to the model rules: run
+`python tests/golden/record_model_rules.py --write` and review the golden's diff in the PR."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[2]  # apps/RulzTrainer
+GOLDEN = Path(__file__).resolve().with_name("model_rules.json")
+REGENERATE = ("An intended change to the model rules: run `python tests/golden/record_model_rules.py --write` and "
+              "review the golden's diff in the PR.")
+
+# widgets whose value or choices depend on the machine, not on the rules (left out of every record)
+EXCLUDED = {
+    "device": "the Training GPU select holds this machine's GPUs (cpu without one; CUDA_VISIBLE_DEVICES=-1 here)",
+}
+EXCLUDED_OPTIONS = {
+    "text_encoder_device": "auto, this machine's GPUs, then cpu (cpu twice on a machine without a GPU)",
+}
+LOOPS = ("outbox loop", "refresh bindings")  # NiceGUI's own tasks that run as long as a page or the app
+QUANT = ("model_file_quant", "text_encoder_file_quant")
+
+# ---------------------------------------------------------------- the scenarios
+# A scenario starts on a fresh page; each step is one user action, recorded after it. Actions:
+#   ("set", key, value)    a user's change of the form widget `key` (Form.w)
+#   ("extra", key, value)  a user's change of a page control that is not a setting (Form.extras: the Training data menu)
+#   ("type", key, text)    `text` typed into a text box one character at a time (each keystroke a change)
+#   ("load", {field: value})  a config loaded into the form (Load / Upload: Form.from_config of TrainConfig(**fields))
+#   ("reload",)            the page opened again: it restores what its last persist() saved, as a browser reload does
+CUSTOM = "Custom path / repo id"
+HF = "Hugging Face repo / diffusers folder"
+FILES = "Single safetensors files (ComfyUI)"
+KREA_TURBO = "loras/krea2_turbo_lora_rank_64_bf16.safetensors"
+FIBO_TURBO = "loras/fibo_2.0_turbo_lora_avg_rank_270_bf16.safetensors"
+WAN_TURBO = "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/{}_noise_model.safetensors"
+
+
+def preset(name):
+    return ("set", "model_preset", name)
+
+
+def turbo(name, *modes):
+    return [preset(name)] + [("set", "turbo_mode", m) for m in modes]
+
+
+SCENARIOS: list[tuple[str, list[tuple]]] = [
+    # every preset reached by a switch, each one from another family (MOSS-Image-SFT: a variant of the fresh page's
+    # MOSS-Image-Base)
+    ("all_presets", [preset(p) for p in (
+        "MOSS-Image-SFT", "FIBO-2.0-dev", "Wan 2.2 TI2V-5B", "Krea-2-Turbo", "LTX-2.3", "Qwen-Image-2.1-Turbo",
+        "MiniMax-H3-FL2VA", "FLUX-3-Klein-Base", "PAN-2", "FLUX-2-Klein-9B", "Wan 2.2 I2V-A14B", "FLUX-2-Klein-4B-Base",
+        "LTX-2.5", "Z-Image-Turbo", "MiniMax-H3-Ref2VA", "Anima", "Wan 2.2 T2V-A14B", "Ideogram-4", "P-H3-Image",
+        "MiniMax-H3-Image", "SDXL-Base-1.0", "FIBO-2.0-edit-turbo", "Krea-2-Raw", "Qwen-Image-2.1", "FLUX-3-Klein",
+        "FLUX-2-Klein-9B-Base", "FLUX-2-Klein-4B", "Z-Image", "Anima-2.9B", "MOSS-Image-Base")]),
+    # variants of one family keep the user's targets and sample steps; another family does not
+    ("same_family_variants", [
+        ("set", "target_q", False), preset("MOSS-Image-SFT"), preset("Krea-2-Raw"),
+        ("set", "target_text_fusion", False), ("set", "sample_steps", 10), preset("Krea-2-Turbo"), preset("Krea-2-Raw"),
+        preset("Qwen-Image-2.1"), preset("Qwen-Image-2.1-Turbo"), preset("FIBO-2.0-edit-turbo"), preset("FIBO-2.0-dev"),
+        preset("FLUX-3-Klein"), preset("FLUX-3-Klein-Base"), preset("FLUX-2-Klein-9B-Base"), preset("FLUX-2-Klein-9B"),
+        preset("FLUX-2-Klein-4B-Base"), preset("FLUX-2-Klein-4B"), preset("Z-Image"), preset("Z-Image-Turbo"),
+        preset("Anima-2.9B"), preset("Anima"), preset("MiniMax-H3-Ref2VA"), preset("MiniMax-H3-FL2VA")]),
+    # Ideogram 4 starts with turbo none and gives auto back on leaving; the user's auto stays; a reload in between
+    ("ideogram_krea_turbo", [
+        preset("Ideogram-4"), preset("Krea-2-Raw"), preset("Ideogram-4"), ("set", "turbo_mode", "auto"),
+        preset("Krea-2-Raw"), preset("Ideogram-4"), ("reload",), preset("Krea-2-Raw"), preset("Ideogram-4")]),
+    # LTX-2.5 reads Hugging Face only: it moves the model source there and back; the user's choice stays; a reload in
+    # between; a Custom path typed (through LTX-2.3 on the way) and pasted, from single files
+    ("ltx25_source_custom", [
+        preset("LTX-2.5"), preset("MOSS-Image-Base"), preset("LTX-2.5"), preset("Krea-2-Raw"),
+        ("set", "model_source", HF), preset("LTX-2.5"), preset("MOSS-Image-Base"), ("set", "model_source", FILES),
+        preset("LTX-2.5"), ("reload",), preset("MOSS-Image-Base"), ("set", "model_source", FILES), preset(CUSTOM),
+        ("type", "model_path", "me/ltx-2.5-ft"), preset("MOSS-Image-Base"), preset(CUSTOM),
+        ("set", "model_path", "my/krea-2-finetune"), preset("LTX-2.5")]),
+    # SDXL against a Klein; Keel, prodigyplus and fine-tuning across them; blocks typed
+    ("sdxl_klein_optimizers", [
+        preset("SDXL-Base-1.0"), preset("FLUX-2-Klein-9B"), preset("SDXL-Base-1.0"), ("set", "optimizer", "keel"),
+        ("set", "sample_steps", 6), preset("FLUX-2-Klein-9B"), ("set", "keel_face_gain", 0.5), preset("SDXL-Base-1.0"),
+        ("set", "optimizer", "adamw8bit"), ("set", "optimizer", "prodigyplus"), preset("FLUX-2-Klein-9B"),
+        ("set", "optimizer", "adamw8bit"), ("type", "lora_blocks", "0-3"), ("set", "finetune", True),
+        preset("SDXL-Base-1.0"), preset("FLUX-2-Klein-9B")]),
+    # the Wan 2.2 experts against the 5B; the Training data menu; the two experts' turbo files
+    ("wan_experts", [
+        preset("Wan 2.2 T2V-A14B"), preset("Wan 2.2 TI2V-5B"), preset("Wan 2.2 T2V-A14B"),
+        ("extra", "video_data_preset", "photos"), ("set", "turbo_mode", "file"),
+        ("set", "turbo_lora", WAN_TURBO.format("high")), ("set", "turbo_lora_2", WAN_TURBO.format("low")),
+        preset("Wan 2.2 I2V-A14B"), preset("Wan 2.2 TI2V-5B"), ("extra", "video_data_preset", "mixed"),
+        preset("Wan 2.2 T2V-A14B")]),
+    # MiniMax H3 (video) against the H3 image models, PAN-2 and LTX-2.3
+    ("h3_video_image", [
+        preset("MiniMax-H3-FL2VA"), preset("P-H3-Image"), preset("MiniMax-H3-FL2VA"),
+        ("extra", "video_data_preset", "photos"), preset("MiniMax-H3-Image"), preset("MiniMax-H3-Ref2VA"),
+        ("extra", "video_data_preset", "video"), preset("PAN-2"), preset("LTX-2.3")]),
+    # turbo none, auto and file on every model with a turbo LoRA, each left in another mode for the next switch; a
+    # Krea 2 turbo file named for FIBO 2.0
+    ("turbo_modes", [
+        *turbo("Krea-2-Raw", "none", "file"), ("set", "turbo_lora", FIBO_TURBO), *turbo("FIBO-2.0-dev", "auto", "none"),
+        *turbo("Qwen-Image-2.1", "file", "auto"), *turbo("MiniMax-H3-FL2VA", "none", "file"),
+        *turbo("FLUX-2-Klein-9B", "file", "none"), *turbo("Ideogram-4", "auto", "file"),
+        *turbo("Wan 2.2 T2V-A14B", "none", "auto"), *turbo("Wan 2.2 I2V-A14B", "file", "none"),
+        *turbo("LTX-2.3", "auto", "file"), *turbo("LTX-2.5", "none", "auto"), *turbo("SDXL-Base-1.0", "file", "none"),
+        *turbo("MOSS-Image-Base", "auto", "file"), ("set", "turbo_lora", KREA_TURBO), preset("Krea-2-Raw"),
+        preset("Qwen-Image-2.1")]),
+    # a saved config of each family loaded, then another model picked
+    ("loads", [step for load, switch in (
+        ({"model_path": "OpenMOSS-Team/MOSS-Image-SFT", "sample_steps": 20, "lora_targets": ["q", "k", "v", "o"]},
+         "FIBO-2.0-dev"),
+        ({"model_path": "briaai/Fibo-2.0-dev", "turbo_lora": ""}, "Krea-2-Raw"),
+        ({"model_path": "krea/Krea-2-Turbo", "turbo_lora": KREA_TURBO}, "Qwen-Image-2.1"),
+        ({"model_path": "Qwen/Qwen-Image-2.1", "finetune": True}, "SDXL-Base-1.0"),
+        ({"model_path": "black-forest-labs/flux-3-image-klein-base", "lora_blocks": "0-5"}, "FLUX-2-Klein-9B"),
+        ({"model_path": "black-forest-labs/FLUX.2-klein-base-9B", "optimizer": "prodigyplus"}, "FLUX-2-Klein-4B-Base"),
+        ({"model_path": "black-forest-labs/FLUX.2-klein-base-4B", "optimizer": "keel"}, "Z-Image"),
+        ({"model_path": "Tongyi-MAI/Z-Image-Turbo", "zimage_variant": "turbo"}, "Anima"),
+        ({"model_path": "circlestone-labs/Anima", "model_source": "hf"}, "LTX-2.5"),
+        ({"model_path": "MiniMaxAI/MiniMax-H3", "train_frames": 17}, "P-H3-Image"),
+        ({"model_path": "ideogram-ai/ideogram-4-fp8", "turbo_lora": "auto"}, "Krea-2-Raw"),
+        ({"model_path": "PrunaAI/P-H3-Image"}, "MiniMax-H3-Image"),
+        ({"model_path": "MiniMaxAI/MiniMax-H3-Image"}, "MiniMax-H3-FL2VA"),
+        ({"model_path": "IFM/PAN2"}, "Wan 2.2 TI2V-5B"),
+        ({"model_path": "Wan-AI/Wan2.2-TI2V-5B-Diffusers"}, "Wan 2.2 T2V-A14B"),
+        ({"model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers", "soup_files": ["a.safetensors", "b.safetensors"],
+          "noise_files": ["c.safetensors"]}, "Wan 2.2 I2V-A14B"),
+        ({"model_path": "Wan-AI/Wan2.2-I2V-A14B-Diffusers", "turbo_lora": "",
+          "turbo_lora_2": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"},
+         "Wan 2.2 T2V-A14B"),
+        ({"model_path": "Lightricks/LTX-2.3"}, "LTX-2.5"),
+        ({"model_path": "Lightricks/LTX-2.5-Diffusers", "model_source": "files"}, "MOSS-Image-Base"),
+        ({"model_path": "stabilityai/stable-diffusion-xl-base-1.0", "optimizer": "keel", "keel_face_gain": 0.5,
+          "finetune": True}, "FLUX-2-Klein-9B"),  # two settings SDXL refuses: one notice names both
+    ) for step in (("load", load), preset(switch))]),
+]
+
+# the scenario run once through .value and once through NiceGUI's User API (UserInteraction): both must record alike
+BOTH_PATHS = ("both_paths", [preset("Krea-2-Raw"), ("set", "target_ffn_down", False), ("set", "turbo_mode", "none"),
+                             ("set", "optimizer", "prodigyplus"), preset("SDXL-Base-1.0"),
+                             ("set", "optimizer", "adamw8bit"), preset("Qwen-Image-2.1"), ("set", "finetune", True),
+                             preset("MOSS-Image-Base")])
+
+
+# ---------------------------------------------------------------- the page, headless
+def setup_environment() -> Path:
+    """Before nicegui or webui is imported: no GPU, NiceGUI's test mode, and a temporary home, APPDATA, vast.ai and
+    trainer state, NiceGUI storage and working folder (a fresh page reads relative paths, such as the default dataset
+    folder and the output folder, from it)."""
+    tmp = Path(tempfile.mkdtemp(prefix="rulz_model_rules_"))
+    for sub in ("cwd", "home", "appdata", "nicegui", "state", "trainer_home", "vast_home"):
+        (tmp / sub).mkdir()
+    os.environ.update({
+        "CUDA_VISIBLE_DEVICES": "-1",
+        # without it NiceGUI's reset touches context.client, which flips it into script mode
+        "PYTEST_CURRENT_TEST": os.environ.get("PYTEST_CURRENT_TEST") or "record_model_rules.py (call)",
+        "NICEGUI_STORAGE_PATH": str(tmp / "nicegui"),  # not the working folder: the reset removes it
+        "HOME": str(tmp / "home"), "USERPROFILE": str(tmp / "home"), "APPDATA": str(tmp / "appdata"),
+        "HF_HOME": str(tmp / "home" / "hf"), "RULZ_TRAINER_HOME": str(tmp / "trainer_home"),
+        "RULZ_VAST_HOME": str(tmp / "vast_home"), "RULZ_VAST_MACHINES_FILE": str(tmp / "vast_home" / "machines.json"),
+    })
+    for name in ("VAST_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "RULZ_VAST_KEY", "CONTAINER_ID",
+                 "VAST_CONTAINERLABEL", "CONTAINER_API_KEY", "RULZ_TAILSCALE"):
+        os.environ.pop(name, None)
+    os.chdir(tmp / "cwd")
+    sys.path.insert(0, str(APP))
+    return tmp
+
+
+RESETS = re.compile(r"^(.+) reset: (not available for .+)$")
+
+
+class Notices:
+    """Takes ui.notify's place (and the simulated user's, which keeps the text only): (type, text) of each message
+    (contains() is the User API's)."""
+
+    def __init__(self):
+        self.messages: list[str] = []
+        self.seen: list[list] = []
+
+    def __call__(self, message, **kwargs):
+        text = str(message)
+        self.messages.append(text)
+        reset = RESETS.match(text)
+        if reset:  # the reset settings are named in a set's order, which changes with the hash seed: sorted
+            text = f"{', '.join(sorted(reset.group(1).split(', ')))} reset: {reset.group(2)}"
+        self.seen.append([kwargs.get("type"), text])
+
+    def contains(self, needle) -> bool:
+        return isinstance(needle, str) and any(needle in m for m in self.messages)
+
+
+def plain(value):
+    """A JSON value (tuples as lists); anything else is a recording error, not a repr with an address in it."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    raise TypeError(f"not a plain value: {type(value).__name__}")
+
+
+def option_keys(widget):
+    options = getattr(widget, "options", None)
+    if options is None:
+        return None
+    return [plain(k) for k in (options.keys() if isinstance(options, dict) else options)]
+
+
+class Recorder:
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        import webui
+        from nicegui import app, background_tasks, ui
+        from rulztrainer import machine, measured
+        from rulztrainer.config import TrainConfig
+        from rulztrainer.train_queue import TrainQueue
+
+        self.webui, self.ui, self.app, self.tasks, self.TrainConfig = webui, ui, app, background_tasks, TrainConfig
+        os.chdir(tmp / "cwd")  # (webui changes to its own folder on import)
+        state = tmp / "state"
+        webui.SETTINGS_FILE = state / ".rulz_settings.json"
+        webui.PROBE_PRESETS_FILE = state / "probe_presets.json"
+        webui.DATASETS_ROOT = state / "datasets"
+        webui.COMPARE_DIR = state / "_compare"
+        webui.JOB.job_file = state / ".webui_job.json"
+        webui.QUEUE = TrainQueue(state / "_queue.json")
+        webui.AUTOSTOP = machine.AutoStop(state / "_autostop.json")
+        measured.RECORD_FILE = state / "_vram_measured.json"
+        webui.gpu_stats = lambda: []  # nvidia-smi: the wizard's GPU cards and recommendations follow this machine
+        self.forms: list = []
+        init = webui.Form.__init__
+
+        def track(form, *args, **kwargs):
+            init(form, *args, **kwargs)
+            self.forms.append(form)
+
+        webui.Form.__init__ = track
+        self.defaults = TrainConfig().to_dict()
+        self.pages = 0
+        self.user = None
+        self.client = None
+        self.form = None
+        self.fresh: dict | None = None  # the first fresh page: snapshot, enabled, options
+        self.fresh_cfg: dict = {}  # its to_config().to_dict()
+        self.notices = Notices()
+        self.errors: list[str] = []  # raised by a handler during the step's action
+        self.background: list[str] = []  # raised later, in a task or timer (reported, not recorded)
+        self.in_action = False
+        self.failures: list[str] = []
+        self.timings: list[tuple[str, float]] = []  # (page or step, seconds), for --verbose
+
+    # ---- pages
+    def on_exception(self, e) -> None:
+        text = f"{type(e).__name__}: {e}"
+        (self.errors if self.in_action else self.background).append(text)
+
+    async def new_page(self, reload: bool = False) -> None:
+        """A fresh page, with a settings file of its own (persist() writes one, and the next page would restore it).
+        reload: the page opened again on the same file, once its persist() has saved the form as it is."""
+        self.pages += 1
+        t0 = time.monotonic()
+        if reload:
+            await self.saved()
+        if self.client is not None:  # first: its timers stop with it (its persist() would save into the new file)
+            self.client.delete()
+            await asyncio.sleep(0.05)
+        if not reload:
+            self.webui.FORM_FILE = self.tmp / "state" / f"form_{self.pages}.json"
+        start = len(self.forms)
+        self.client = await self.user.open("/")
+        made = [f for f in self.forms[start:] if "model_preset" in f.w]
+        if len(made) != 1:
+            raise RuntimeError(f"expected one Form on the page, found {len(made)}")
+        self.form = made[0]
+        self.user.notify = self.notices  # (re-set: NiceGUI 3.x puts user.notify into ui.notify on every access)
+        self.ui.notify = self.notices
+        await asyncio.sleep(0.6)  # the page's own start-up timers (the wizard's GPU look, 0.2 s)
+        await self.settle(set())
+        self.timings.append((f"page {self.pages}", time.monotonic() - t0))
+        if reload:
+            return
+        self.notices.seen.clear()
+        state = self.page_state()
+        if self.fresh is None:
+            self.fresh = state
+            self.fresh_cfg = self.form.to_config().to_dict()
+        elif state != self.fresh:
+            changed = sorted(k for k in state["snapshot"] if state["snapshot"][k] != self.fresh["snapshot"].get(k))
+            self.failures.append(f"page {self.pages} did not start fresh: {changed}")
+
+    async def saved(self) -> None:
+        """Until the page's persist() timer (0.4 s) has written the form as it is now."""
+        want = json.loads(json.dumps(self.form.snapshot(), default=str))
+        end = time.monotonic() + 5.0
+        while time.monotonic() < end:
+            await asyncio.sleep(0.05)
+            try:
+                if json.loads(self.webui.FORM_FILE.read_text(encoding="utf-8")).get("form") == want:
+                    return
+            except (OSError, ValueError, AttributeError):
+                pass
+        self.failures.append(f"page {self.pages - 1} did not save its form for the reload")
+
+    def page_state(self) -> dict:
+        f = self.form
+        snap = {k: plain(v) for k, v in f.snapshot().items() if k not in EXCLUDED}
+        enabled = {k: bool(getattr(w, "enabled", True)) for k, w in f.w.items()}
+        options = {k: option_keys(w) for k, w in f.w.items() if option_keys(w) is not None
+                   and k not in EXCLUDED and k not in EXCLUDED_OPTIONS}
+        return {"snapshot": snap, "enabled": enabled, "options": options}
+
+    async def settle(self, before: set) -> None:
+        """Until the tasks the step started are done (never done, so not waited for: a timer's loop, a page's outbox
+        loop and NiceGUI's binding refresh)."""
+        end = time.monotonic() + 10.0
+        while True:
+            await asyncio.sleep(0.02)
+            left = [t for t in self.tasks.running_tasks
+                    if t not in before and not t.done() and not t.get_name().startswith(LOOPS)
+                    and not getattr(t.get_coro(), "__qualname__", "").endswith("_run_in_loop")]
+            if not left:
+                return
+            if time.monotonic() > end:
+                self.failures.append(f"did not settle: {sorted(t.get_name() for t in left)}")
+                return
+
+    # ---- one step
+    def record(self, full: bool = False) -> dict:
+        """What differs from the fresh page (full: the fresh page itself, against TrainConfig())."""
+        f = self.form
+        out: dict = {}
+        base = self.defaults if full else self.fresh_cfg
+        try:
+            cfg = f.to_config().to_dict()
+            out["cfg"] = {k: plain(v) for k, v in cfg.items() if k not in EXCLUDED and v != base.get(k)}
+        except Exception as e:  # noqa: BLE001 - the form holds what to_config refuses: recorded
+            out["cfg_error"] = f"{type(e).__name__}: {e}"
+        state = self.page_state()
+        fresh = self.fresh
+        if not full:  # (a value cfg already shows under the same name is not repeated)
+            shown = out.get("cfg", {})
+            out["snapshot"] = {k: v for k, v in state["snapshot"].items()
+                               if fresh["snapshot"].get(k, "<none>") != v and not (k in shown and shown[k] == v)}
+        limited = set(f.family_limited)
+        out["family_limited"] = sorted(limited)
+        # enabled state: of the limited settings, those left enabled (only their choices are cut); of every other
+        # setting (those limited before the step and the prodigyplus locks among them), where it differs from the
+        # fresh page's. Choices: of every setting, where they differ (full: the limited ones and the formats)
+        enabled, fresh_enabled = state["enabled"], fresh["enabled"]
+        out["limited_enabled"] = [k for k in sorted(limited) if enabled.get(k, True)]
+        out["disabled"] = [k for k in sorted(enabled) if k not in limited and not enabled[k]
+                           and (full or fresh_enabled[k])]
+        out["enabled"] = [k for k in sorted(enabled) if k not in limited and enabled[k] and not full
+                          and not fresh_enabled[k]]
+        out["options"] = {k: v for k, v in state["options"].items() if (
+            (k in f.family_limited or k in QUANT) if full else v != fresh["options"].get(k))}
+        return {k: v for k, v in out.items() if v not in ({}, [])}
+
+    async def step(self, action: tuple, via: str = "value") -> dict:
+        kind = action[0]
+        t0 = time.monotonic()
+        before = set(self.tasks.running_tasks)
+        self.notices.seen.clear()
+        self.errors.clear()
+        label = describe(action)
+        if kind == "reload":
+            was = self.page_state()["snapshot"]
+            self.in_action = True
+            try:
+                await self.new_page(reload=True)
+            finally:
+                self.in_action = False
+            out = await self.after(label, before)
+            now = self.page_state()["snapshot"]
+            changed = {k: [was.get(k), now.get(k)] for k in sorted(set(was) | set(now)) if was.get(k) != now.get(k)}
+            if changed:
+                out["changed_by_reload"] = changed
+            self.timings.append((label, time.monotonic() - t0))
+            return out
+        f = self.form
+        with self.client:
+            self.in_action = True
+            try:
+                if kind == "load":
+                    fields = {"device": f.w["device"].value, **action[1]}  # saved on this machine
+                    f.from_config(self.TrainConfig(**fields))
+                elif kind == "type":
+                    widget = f.w[action[1]]
+                    self.check_user_can(widget, None, label)
+                    widget.value = ""
+                    for i in range(len(action[2])):
+                        widget.value = action[2][:i + 1]
+                else:
+                    widget = f.w[action[1]] if kind == "set" else f.extras[action[1]]
+                    self.check_user_can(widget, action[2], label)
+                    if widget.value == browser_value(widget, action[2]):
+                        self.failures.append(f"{label}: the control already holds that value (a step that does "
+                                             "nothing)")
+                    if via == "user":
+                        self.user_change(widget, action[2])
+                    else:
+                        widget.value = browser_value(widget, action[2])
+            finally:
+                self.in_action = False
+        out = await self.after(label, before)
+        self.timings.append((label, time.monotonic() - t0))
+        return out
+
+    async def after(self, label: str, before: set) -> dict:
+        await self.settle(before)
+        first = self.record()
+        await self.settle(set(self.tasks.running_tasks))
+        second = self.record()
+        if first != second:
+            self.failures.append(f"{label}: two reads differ")
+        if self.notices.seen:
+            first["notices"] = [list(n) for n in self.notices.seen]
+        if self.errors:
+            first["errors"] = list(self.errors)
+        return {"step": label, **first}
+
+    def check_user_can(self, widget, value, label) -> None:
+        """A user cannot change a control that is greyed out or hidden, or pick a value its list lacks."""
+        if not getattr(widget, "enabled", True):
+            self.failures.append(f"{label}: the control is disabled")
+        element = widget
+        while element is not None:  # hidden by its own visibility binding or a container's (not a section's pane,
+            if not element.visible and "rz-pane" not in element.classes:  # which the side menu opens)
+                self.failures.append(f"{label}: the control is hidden")
+                break
+            slot = element.parent_slot
+            element = slot.parent if slot is not None else None
+        options = option_keys(widget)
+        if options is not None and value is not None and value not in options and not isinstance(value, list):
+            self.failures.append(f"{label}: not one of its choices")
+
+    def user_change(self, widget, value) -> None:
+        """The same change through NiceGUI's User API (a select: open it, click the option's label)."""
+        from nicegui import ui
+        from nicegui.testing.user_interaction import UserInteraction
+
+        if isinstance(widget, (ui.select, ui.radio)):
+            options = widget.options
+            target = options[value] if isinstance(options, dict) else value
+            if isinstance(widget, ui.select):
+                UserInteraction(self.user, {widget}, target).click()  # opens it
+            UserInteraction(self.user, {widget}, target).click()
+        elif isinstance(widget, (ui.checkbox, ui.switch)):
+            if bool(widget.value) != bool(value):
+                UserInteraction(self.user, {widget}, None).click()
+        elif isinstance(widget, (ui.input, ui.number)):
+            UserInteraction(self.user, {widget}, None).clear().type(str(value))
+        else:
+            raise TypeError(f"no User API change for {type(widget).__name__}")
+
+    # ---- the whole run
+    async def run(self) -> dict:
+        from nicegui.testing.user_simulation import user_simulation
+
+        timing = {}
+        t0 = time.monotonic()
+        async with user_simulation(root=lambda: self.webui.build_page(local=True)) as user:
+            self.user = user
+            # the page's localStorage reads (last tab, look, Monitor view) would each wait 3 s for an answer
+            user.javascript_rules[re.compile(r".*localStorage\.getItem\((.*?)\).*", re.S)] = \
+                lambda m: "dark" if "rulz.theme" in m.group(1) else None
+            self.app.on_exception(self.on_exception)
+            await self.new_page()
+            timing["first_page"] = round(time.monotonic() - t0, 1)
+            out = {"fresh": self.record(full=True), "scenarios": {}}
+            for i, (name, steps) in enumerate(SCENARIOS + [BOTH_PATHS]):
+                if i:
+                    await self.new_page()
+                out["scenarios"][name] = [await self.step(a) for a in steps]
+            name, steps = BOTH_PATHS
+            await self.new_page()
+            via_user = [await self.step(a, via="user") for a in steps]
+            if via_user != out["scenarios"][name]:
+                bad = next(i for i, (a, b) in enumerate(zip(via_user, out["scenarios"][name])) if a != b)
+                self.failures.append(f"{name}: the User API path differs from the .value path at step {bad + 1}")
+        timing["total"] = round(time.monotonic() - t0, 1)
+        timing["pages"] = self.pages
+        out["failures"] = list(self.failures)
+        return out, timing
+
+
+def browser_value(widget, value):
+    """What the browser's change event sends: a number box sends a float."""
+    from nicegui import ui
+
+    if isinstance(widget, ui.number) and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return value
+
+
+def describe(action: tuple) -> str:
+    kind = action[0]
+    if kind in ("set", "extra"):
+        return f"{action[1]}={action[2]}"
+    if kind == "type":
+        return f"{action[1]} typed {action[2]}"
+    if kind == "load":
+        return "load " + ", ".join(f"{k}={v}" for k, v in sorted(action[1].items()))
+    return kind
+
+
+# ---------------------------------------------------------------- the golden file
+def dumps(value, indent: int = 0) -> str:
+    """JSON with sorted keys, one key per line; a list on one line, except a scenario's list of steps."""
+    pad, inner = " " * indent, " " * (indent + 1)
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        items = [f"{inner}{json.dumps(k)}: {dumps(value[k], indent + 1)}" for k in sorted(value)]
+        return "{\n" + ",\n".join(items) + "\n" + pad + "}"
+    if isinstance(value, list) and any(isinstance(v, dict) and "step" in v for v in value):
+        return "[\n" + ",\n".join(inner + dumps(v, indent + 1) for v in value) + "\n" + pad + "]"
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def compare(golden: dict, now: dict) -> list[str]:
+    """Readable differences: per scenario step, each record field that changed ("(absent)": not recorded, so as on a
+    fresh page, or no notices)."""
+    out = []
+    absent = object()
+
+    def show(value) -> str:
+        return "(absent)" if value is absent else json.dumps(value)
+
+    def fields(where: str, a: dict, b: dict) -> None:
+        for key in sorted(set(a) | set(b)):
+            av, bv = a.get(key, absent), b.get(key, absent)
+            if key == "step" or av == bv:
+                continue
+            if isinstance(av, dict) or isinstance(bv, dict):
+                av, bv = ({} if v is absent else v for v in (av, bv))
+                for k in sorted(set(av) | set(bv)):
+                    x, y = av.get(k, absent), bv.get(k, absent)
+                    if x != y:
+                        out.append(f"{where} {key}.{k}: golden {show(x)}, now {show(y)}")
+            elif key in ("family_limited", "limited_enabled", "disabled", "enabled"):  # lists of setting names
+                av, bv = ([] if v is absent else v for v in (av, bv))
+                out.append(f"{where} {key}: now also {json.dumps([k for k in bv if k not in av])}, "
+                           f"no longer {json.dumps([k for k in av if k not in bv])}")
+            else:
+                out.append(f"{where} {key}: golden {show(av)}, now {show(bv)}")
+
+    fields("fresh page:", golden.get("fresh", {}), now.get("fresh", {}))
+    gs, ns = golden.get("scenarios", {}), now.get("scenarios", {})
+    for name in sorted(set(gs) | set(ns)):
+        if name not in ns or name not in gs:
+            out.append(f"scenario {name}: {'gone' if name not in ns else 'new'}")
+            continue
+        a, b = gs[name], ns[name]
+        for i in range(max(len(a), len(b))):
+            if i >= len(a) or i >= len(b):
+                out.append(f"{name} step {i + 1}: {'gone' if i >= len(b) else 'new'}")
+                continue
+            where = f"{name} step {i + 1} ({b[i].get('step')}):"
+            if a[i].get("step") != b[i].get("step"):
+                out.append(f"{where} the golden's step is {a[i].get('step')}")
+            fields(where, a[i], b[i])
+    if golden.get("failures") != now.get("failures"):
+        out.append(f"failures: golden {golden.get('failures')}, now {now.get('failures')}")
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--write", action="store_true", help=f"write the recording to {GOLDEN.name}")
+    mode.add_argument("--out", type=Path, help="write the recording to this file instead")
+    mode.add_argument("--check", action="store_true", help="compare with the golden; exit 1 on any difference")
+    ap.add_argument("--verbose", action="store_true", help="also print the slowest pages and steps")
+    args = ap.parse_args(argv)
+    out_path = args.out.resolve() if args.out else None
+    t0 = time.monotonic()
+    tmp = setup_environment()
+    try:
+        recorder = Recorder(tmp)
+        imported = round(time.monotonic() - t0, 1)
+        recording, timing = asyncio.run(recorder.run())
+    finally:
+        os.chdir(APP)
+        for _ in range(20):  # a lock file a page's worker thread still holds open cannot go yet on Windows
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not tmp.exists():
+                break
+            time.sleep(0.25)
+    import nicegui
+
+    steps = sum(len(s) for s in recording["scenarios"].values())
+    print(f"NiceGUI {nicegui.__version__}: {len(recording['scenarios'])} scenarios, {steps} steps, {timing['pages']} "
+          f"pages; import {imported} s, first page {timing['first_page']} s, run {timing['total']} s", flush=True)
+    if args.verbose:
+        for what, seconds in sorted(recorder.timings, key=lambda x: -x[1])[:12]:
+            print(f"  {seconds:5.2f} s  {what}")
+        steps_time = sum(s for w, s in recorder.timings if not w.startswith("page "))
+        print(f"  steps {steps_time:.1f} s, pages {sum(s for w, s in recorder.timings if w.startswith('page ')):.1f} s")
+    for text in sorted(set(recorder.background)):
+        print(f"(a background task raised: {text})", flush=True)
+    text = dumps(recording) + "\n"
+    if args.write or out_path:
+        target = out_path or GOLDEN
+        target.write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {target} ({text.count(chr(10))} lines, {len(text.encode('utf-8'))} bytes)")
+        return 1 if recording["failures"] else 0
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    diffs = compare(golden, json.loads(text))
+    for line in diffs[:200]:
+        print(line)
+    if len(diffs) > 200:
+        print(f"... and {len(diffs) - 200} more")
+    if diffs:
+        print(f"\n{len(diffs)} differences from {GOLDEN.name}. {REGENERATE}")
+        return 1
+    print(f"the recording matches {GOLDEN.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
