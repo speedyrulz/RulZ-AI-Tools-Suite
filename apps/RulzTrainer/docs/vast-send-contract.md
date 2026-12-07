@@ -119,7 +119,9 @@ actual loading / created / scheduling / connecting), else `storage_total_cost` (
 
 ### Templates
 `templates(api)`: the account's own (`creator_id`), only those that set RulZ Trainer up: env names RULZ_* or a
-PROVISIONING_SCRIPT containing `rulz` and `provision.sh`, or an image named rulztrainer. Deduplicated by `hash_id`,
+PROVISIONING_SCRIPT containing `rulz` and `provision.sh`, or an image named rulztrainer. A script on GitHub (raw
+files, gists) is read without its account's name, so another tool's `provision.sh` under an account called
+...rulz... is not counted (since 4.71.1; the same rule gives an instance its `is_rulz`). Deduplicated by `hash_id`,
 newest first; `current: True` when its provisioning script is the suite's `app/rulz-trainer` branch, older ones
 listed as "older setup". Default: the newest current one, else `BUILTIN` (the payload of `create_template.sh`).
 Fields kept: id, hash_id, name, image, tag, disk, created, current. Nothing of `env` is kept.
