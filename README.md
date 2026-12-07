@@ -36,10 +36,6 @@ together with, with one line on what each does there and whether it is installed
 another one (RulZ Coding Agent needs RulZ LLM Suite), the box marks that app as **Needed**, and the install dialog
 says so if it is not installed yet. The launcher never installs a second app for you.
 
-| Start here | Works with |
-| --- | --- |
-| ![The home page before anything is installed, with the Start here panel](docs/screenshots/home-start-here.png) | ![RulZ Coding Agent's page, with RulZ LLM Suite marked as needed in the Works with box](docs/screenshots/app-works-with.png) |
-
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.
