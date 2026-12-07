@@ -31,6 +31,7 @@ class Hooks:
     history_root: Callable[[], Any] | None = None  # rulztrainer.history.history_dir (None: api.mount's default)
     # webui.headless_form(notify=None): the classic Train form and its Model rules without a page (the settings draft)
     form_factory: Callable[..., Any] | None = None
+    draft_file: Any = None  # webui.DRAFT_FILE (.webui_draft.json): where the draft is kept (None: in memory only)
     job: JobState = field(default_factory=lambda: JOB)
 
 

@@ -3,7 +3,9 @@
 settings_schema.json holds one entry per TrainConfig field (level, section, subgroup, label, hint ...) and is edited by
 hand; tests/test_settings_schema.py fails when a TrainConfig field has no entry. What is not stored is added when the
 document is built, so it never goes stale: each setting's default (read from TrainConfig()) and the families that
-restrict it (computed from rulztrainer/capabilities.py)."""
+restrict it (computed from rulztrainer/capabilities.py). Which controls of the classic form (the settings draft's keys)
+edit each setting comes from settings_form_keys.json, computed by tests/golden/form_keys.py (the schema test fails when
+it is stale)."""
 from __future__ import annotations
 
 import dataclasses
@@ -13,6 +15,8 @@ import json
 from pathlib import Path
 
 SCHEMA_FILE = Path(__file__).with_name("settings_schema.json")
+# which controls of the classic form (the draft's keys) edit each field: computed by tests/golden/form_keys.py --write
+FORM_KEYS_FILE = Path(__file__).with_name("settings_form_keys.json")
 VERSION = 1
 LEVELS = ("guided", "all", "experimental", "config")
 TYPES = ("str", "int", "float", "bool", "list", "list[str]", "list[int]", "list[float]", "list[dict]", "bool | str")
@@ -118,16 +122,46 @@ def availability() -> dict[str, dict[str, dict]]:
     return out
 
 
-def build(path: Path = SCHEMA_FILE) -> dict:
+def load_form_keys(path: Path = FORM_KEYS_FILE) -> dict[str, list[str]]:
+    """{field: [the classic form's control keys that edit it, in the page's order]} ([] : no control; the page keeps
+    the loaded config's value)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("version") != VERSION:
+        raise SchemaError(f"{Path(path).name}: version {data.get('version')!r}, expected {VERSION}")
+    return {k: list(v) for k, v in data["form_keys"].items()}
+
+
+def form_key(field: str, keys: list[str]) -> str | None:
+    """The one control that holds the field: the one of the same name, else the only one; None when there is none or
+    several hold it together (form_keys lists them: lora_targets, the target_* boxes)."""
+    if field in keys:
+        return field
+    return keys[0] if len(keys) == 1 else None
+
+
+@functools.lru_cache(maxsize=1)
+def _form_keys() -> dict[str, list[str]]:
+    return load_form_keys()
+
+
+def form_key_of(field: str) -> str | None:
+    return form_key(field, _form_keys().get(field, []))
+
+
+def build(path: Path = SCHEMA_FILE, form_keys_path: Path = FORM_KEYS_FILE) -> dict:
     """The served document: {"version", "sections", "families", "levels", "settings"}. Each setting is its stored entry
-    plus "default" and "restricted" ({family: {...}} from availability(); {} when no family restricts it)."""
+    plus "default", "restricted" ({family: {...}} from availability(); {} when no family restricts it), "form_keys"
+    (the draft's keys that edit it, from settings_form_keys.json) and "form_key" (form_key())."""
     entries = load_entries(path)
     default, restricted = defaults(), availability()
+    keys_of = load_form_keys(form_keys_path)
     settings = []
     for e in sorted(entries, key=lambda e: (e["section_order"], e["order"])):
         item = dict(e)
         item["default"] = default.get(e["key"])
         item["restricted"] = restricted.get(e["key"], {})
+        item["form_keys"] = keys_of.get(e["key"], [])
+        item["form_key"] = form_key(e["key"], item["form_keys"])
         settings.append(item)
     used = sorted({(e["section_order"], e["section"]) for e in entries})
     return {"version": VERSION, "sections": [{"name": n, "order": o} for o, n in used], "families": families(),
