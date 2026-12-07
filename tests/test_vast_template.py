@@ -409,7 +409,10 @@ class Installer:
         (self.app / "requirements.txt").write_text(REQUIREMENTS, encoding="utf-8", newline="\n")
         self.bin = tmp / "bin"
         self.python = program(self.bin / "python3", 'case "$1" in\n  --version) echo "Python 3.12.0";;\n'
-                              '  -c) echo "torch (stand-in)";;\n  -m) shift\n' + INSTALLER % ("pip", "PIP") + ";;\nesac\n")
+                              '  -c) echo "torch (stand-in)";;\n'
+                              '  scripts/fix_onnxruntime.py) shift; echo "fix $*" >> "$RULZ_TEST_LOG"; '
+                              'exit "${FIX_EXIT:-0}";;\n'
+                              '  -m) shift\n' + INSTALLER % ("pip", "PIP") + ";;\nesac\n")
         if uv:
             program(self.bin / "uv", INSTALLER % ("uv", "UV"))
 
@@ -422,7 +425,8 @@ class Installer:
                               env=full, timeout=60)
 
     def calls(self) -> list[str]:
-        """Who was asked to install which file, in order: 'uv full', 'pip core', ..."""
+        """Who was asked to install which file, in order: 'uv full', 'pip core', ...; 'fix --uv' / 'fix': the
+        onnxruntime check (scripts/fix_onnxruntime.py) with uv or without."""
         return [" ".join(line.split()[:2]) for line in lines(self.log)]
 
 
@@ -431,7 +435,20 @@ def test_uv_installs_the_requirements_into_the_python_that_is_active(tmp_path):
     installer = Installer(tmp_path)
     r = installer.run()
     assert r.returncode == 0 and "Install complete." in r.stdout and "[WARN]" not in r.stdout, r.stdout + r.stderr
-    assert lines(installer.log) == [f"uv full pip install --python {installer.python} -r requirements.txt"]
+    assert lines(installer.log) == [f"uv full pip install --python {installer.python} -r requirements.txt",
+                                    f"fix --uv {installer.bin / 'uv'}"]
+
+
+@scripts
+def test_onnxruntime_is_checked_after_every_install_and_a_failure_only_warns(tmp_path):
+    """insightface 1.0+ brings the CPU onnxruntime back on every install: the GPU build is put back alone each time
+    (by the Python that was installed into). A check that fails leaves the install standing, with a warning."""
+    installer = Installer(tmp_path)
+    r = installer.run(FIX_EXIT="1")
+    assert r.returncode == 0 and "Install complete." in r.stdout, r.stdout + r.stderr
+    assert installer.calls() == ["uv full", "fix --uv"]
+    assert "Checking onnxruntime ..." in r.stdout
+    assert "[WARN] onnxruntime does not import: face scoring will be unavailable" in r.stdout
 
 
 @scripts
@@ -441,7 +458,7 @@ def test_pip_installs_what_uv_could_not_before_any_package_is_given_up(tmp_path)
     installer = Installer(tmp_path)
     r = installer.run(UV_full_EXIT="1")
     assert r.returncode == 0 and "Install complete." in r.stdout, r.stdout + r.stderr
-    assert installer.calls() == ["uv full", "pip full"]
+    assert installer.calls() == ["uv full", "pip full", "fix --uv"]
     assert lines(installer.log)[1] == "pip full pip install -r requirements.txt"
     assert "[WARN] uv could not install requirements.txt; trying pip" in r.stdout
     assert "[WARN] Full install failed" not in r.stdout
@@ -452,7 +469,7 @@ def test_the_core_requirements_are_installed_when_the_full_install_fails_both_wa
     installer = Installer(tmp_path)
     r = installer.run(UV_full_EXIT="1", PIP_full_EXIT="1")
     assert r.returncode == 0 and "Install complete." in r.stdout, r.stdout + r.stderr
-    assert installer.calls() == ["uv full", "pip full", "uv core"]
+    assert installer.calls() == ["uv full", "pip full", "uv core", "fix --uv"]  # (a GPU build left from before)
     assert "[WARN] Full install failed" in r.stdout
     assert lines(Path(f"{installer.log}.core")) == ["numpy", "pillow"]
     core_file = Path(lines(Path(f"{installer.log}.core.path"))[0])
@@ -472,13 +489,13 @@ def test_pip_alone_installs_where_uv_is_switched_off_or_missing(tmp_path):
     (tmp_path / "a").mkdir()
     switched_off = Installer(tmp_path / "a")
     r = switched_off.run(RULZ_NO_UV="1")
-    assert r.returncode == 0 and switched_off.calls() == ["pip full"], r.stdout + r.stderr
+    assert r.returncode == 0 and switched_off.calls() == ["pip full", "fix"], r.stdout + r.stderr
     if shutil.which("uv", path=f"/usr/bin{os.pathsep}/bin"):
         return  # a real uv beside the system's tools: the second half cannot be shown on this computer
     (tmp_path / "b").mkdir()
     missing = Installer(tmp_path / "b", uv=False)
     r = missing.run()
-    assert r.returncode == 0 and missing.calls() == ["pip full"], r.stdout + r.stderr
+    assert r.returncode == 0 and missing.calls() == ["pip full", "fix"], r.stdout + r.stderr
     assert "[WARN]" not in r.stdout
 
 

@@ -14,6 +14,8 @@ bitsandbytes>=0.45
 triton-windows>=3.8; sys_platform == "win32"
 # optional: face / body similarity scoring for character LoRAs
 insightface>=0.7
+# insightface 1.0+ also pulls in the CPU onnxruntime, which breaks this one (same package folder): install.sh and
+# install.bat remove it afterwards (scripts/fix_onnxruntime.py). Installed by hand: run that script after pip.
 onnxruntime-gpu>=1.17
 mediapipe>=0.10
 # optional: identity loss with the arcface backend (id_loss_backend: arcface)
