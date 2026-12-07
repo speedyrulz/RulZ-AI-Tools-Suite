@@ -1,10 +1,11 @@
 import { Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Toaster } from 'sonner'
+import { toast, Toaster } from 'sonner'
 import { arrangeHome, cleanSort, homeOrder, neighbors, type HomeSort } from '@shared/arrange'
+import type { OpenAppRequest } from '@shared/launchRequest'
 import { enterAction } from '@shared/search'
 import { holdRecent } from '@shared/usage'
-import { invoke } from './lib/api'
+import { invoke, on } from './lib/api'
 import { InstallDialog } from './components/InstallDialog'
 import { RequirementGuide } from './components/RequirementGuide'
 import { SelfUpdateDialog } from './components/SelfUpdateDialog'
@@ -72,6 +73,25 @@ export function App() {
     [select]
   )
   const back = useCallback((): void => select(null), [select])
+
+  // A start from the taskbar's jump list that the launcher refused: that app's page, with the same toast as a failed
+  // Launch button. Those refused before this page loaded are pulled once (a toast each, the last one's page); later
+  // ones are sent. Listening first, so none falls between the two. The Settings and Install dialogs close, so the page
+  // and the toast are seen.
+  useEffect(() => {
+    if (!loaded) return
+    const show = (list: OpenAppRequest[]): void => {
+      const last = list.at(-1)
+      if (!last) return
+      setSettingsOpen(false)
+      setInstallId(null)
+      open(last.appId)
+      for (const r of list) toast.error(r.message)
+    }
+    const off = on('launcher:openApp', (r) => show([r]))
+    void invoke('startup:pending').then(show, () => undefined)
+    return off
+  }, [loaded, open])
   const onQuery = useCallback(
     (q: string): void => {
       const starting = !queryNow.current.trim() && !!q.trim()

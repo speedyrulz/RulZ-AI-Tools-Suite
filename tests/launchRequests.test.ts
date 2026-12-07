@@ -1,0 +1,322 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HEADLESS_LIMIT_MS, HEADLESS_QUIT_DELAY_MS, LaunchRequests, type LaunchRequestDeps } from '../src/main/launchRequests'
+
+interface Fake {
+  deps: LaunchRequestDeps
+  calls: string[]
+  /** Settles the start of `id` that is waiting (see `hold`). */
+  settle(id: string, error?: Error): void
+  hold: Set<string>
+  windowUp: boolean
+}
+
+/** Fake launcher: records every call. Starts settle at once unless held; ids starting with "bad" are refused. */
+function fake(): Fake {
+  const calls: string[] = []
+  const waiting = new Map<string, { resolve: () => void; reject: (e: Error) => void }>()
+  const f: Fake = {
+    calls,
+    hold: new Set(),
+    windowUp: false,
+    settle(id, error) {
+      const w = waiting.get(id)
+      waiting.delete(id)
+      if (error) w?.reject(error)
+      else w?.resolve()
+    },
+    deps: {
+      launch: (id) => {
+        calls.push(`launch ${id}`)
+        if (f.hold.has(id)) return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }))
+        if (id.startsWith('bad')) return Promise.reject(new Error(`${id} refused`))
+        return Promise.resolve()
+      },
+      openWindow: () => {
+        calls.push('openWindow')
+        f.windowUp = true
+      },
+      hasWindow: () => f.windowUp,
+      showWindow: () => calls.push('showWindow'),
+      sendOpenApp: (r) => calls.push(`sendOpenApp ${r.appId}: ${r.message}`),
+      quit: () => calls.push('quit'),
+      fail: () => calls.push('fail')
+    }
+  }
+  return f
+}
+
+/** Lets the promise callbacks run (fake timers do not hold them). */
+async function tick(): Promise<void> {
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('a normal start (no flag)', () => {
+  it('opens the window and does nothing else', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, null)
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 2)
+    expect(f.calls).toEqual(['openWindow'])
+    expect(r.state).toBe('window')
+    expect(r.takePending()).toEqual([])
+  })
+
+  it('a plain open held from before the start brings the window forward', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.request(null)
+    r.start(f.deps, null)
+    expect(f.calls).toEqual(['openWindow', 'showWindow'])
+  })
+
+  it('a start held from before the start runs through the window', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.request('app-a')
+    expect(f.calls).toEqual([])
+    r.start(f.deps, null)
+    await tick()
+    expect(f.calls).toEqual(['openWindow', 'launch app-a'])
+  })
+})
+
+describe('first copy started from the jump list', () => {
+  it('starts the app without a window and quits after the delay', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    expect(f.calls).toEqual(['launch app-a'])
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS - 1)
+    expect(f.calls).toEqual(['launch app-a'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.calls).toEqual(['launch app-a', 'quit'])
+    expect(r.state).toBe('quitting')
+  })
+
+  it('a refused start opens the window with the refusal waiting for the page', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, 'bad-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 2)
+    expect(f.calls).toEqual(['launch bad-a', 'openWindow'])
+    expect(r.takePending()).toEqual([{ appId: 'bad-a', message: 'bad-a refused' }])
+    // Taken once.
+    expect(r.takePending()).toEqual([])
+  })
+
+  it('a plain open while the start is still under way opens the window; the start settling later does not quit', async () => {
+    const f = fake()
+    f.hold.add('app-a')
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    r.request(null)
+    expect(f.calls).toEqual(['launch app-a', 'openWindow'])
+    expect(r.state).toBe('window')
+    f.settle('app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 2)
+    expect(f.calls).toEqual(['launch app-a', 'openWindow'])
+    expect(r.state).toBe('window')
+  })
+
+  it('keeps every refusal from before the page loaded, in order', async () => {
+    const f = fake()
+    f.hold.add('bad-b')
+    const r = new LaunchRequests()
+    r.start(f.deps, 'bad-a')
+    await tick()
+    r.request('bad-b')
+    await tick()
+    f.settle('bad-b', new Error('bad-b refused'))
+    await tick()
+    r.request('bad-c')
+    await tick()
+    expect(f.calls.filter((c) => c === 'openWindow')).toHaveLength(1)
+    expect(f.calls.filter((c) => c.startsWith('sendOpenApp'))).toEqual([])
+    expect(r.takePending()).toEqual([
+      { appId: 'bad-a', message: 'bad-a refused' },
+      { appId: 'bad-b', message: 'bad-b refused' },
+      { appId: 'bad-c', message: 'bad-c refused' }
+    ])
+    expect(r.takePending()).toEqual([])
+  })
+
+  it('a plain open during the delay before quitting opens the window', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS / 2)
+    r.request(null)
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 2)
+    expect(f.calls).toEqual(['launch app-a', 'openWindow'])
+  })
+
+  it('two starts both run before the quit', async () => {
+    const f = fake()
+    f.hold.add('app-a')
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    r.request('app-b')
+    await tick()
+    // app-b has settled, app-a not yet: no quit.
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS * 3)
+    expect(f.calls).toEqual(['launch app-a', 'launch app-b'])
+    f.settle('app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS)
+    expect(f.calls).toEqual(['launch app-a', 'launch app-b', 'quit'])
+  })
+
+  it('a start during the delay before quitting runs, and the delay starts again', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS - 100)
+    r.request('app-b')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS - 1)
+    expect(f.calls).toEqual(['launch app-a', 'launch app-b'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.calls).toEqual(['launch app-a', 'launch app-b', 'quit'])
+  })
+
+  it('a start held from before the start runs too', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.request('app-b')
+    r.start(f.deps, 'app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS)
+    expect(f.calls).toEqual(['launch app-a', 'launch app-b', 'quit'])
+  })
+
+  it('a start that has not settled in time opens the window; settling later does not quit', async () => {
+    const f = fake()
+    f.hold.add('app-a')
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS)
+    expect(f.calls).toEqual(['launch app-a', 'openWindow'])
+    f.settle('app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS * 2)
+    expect(f.calls).toEqual(['launch app-a', 'openWindow'])
+  })
+
+  it('a start that throws at once is a refusal', async () => {
+    const f = fake()
+    f.deps.launch = () => {
+      throw new Error('boom')
+    }
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    expect(f.calls).toEqual(['openWindow'])
+    expect(r.takePending()).toEqual([{ appId: 'app-a', message: 'boom' }])
+  })
+
+  it('a quit that throws opens the window', async () => {
+    const f = fake()
+    f.deps.quit = () => {
+      throw new Error('no')
+    }
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS)
+    expect(f.calls).toEqual(['launch app-a', 'openWindow'])
+  })
+
+  it('a window that cannot be opened fails the start', async () => {
+    const f = fake()
+    f.deps.openWindow = () => {
+      throw new Error('no window')
+    }
+    const r = new LaunchRequests()
+    r.start(f.deps, 'bad-a')
+    await tick()
+    expect(f.calls).toEqual(['launch bad-a', 'fail'])
+  })
+
+  it('requests after the quit began are dropped', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS)
+    r.request('app-b')
+    r.request(null)
+    await tick()
+    expect(f.calls).toEqual(['launch app-a', 'quit'])
+  })
+})
+
+describe('second copy into an open window', () => {
+  async function windowUp(): Promise<{ f: Fake; r: LaunchRequests }> {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, null)
+    f.calls.length = 0
+    return { f, r }
+  }
+
+  it('a start leaves the window as it is and never quits', async () => {
+    const { f, r } = await windowUp()
+    r.request('app-a')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 2)
+    expect(f.calls).toEqual(['launch app-a'])
+  })
+
+  it('a refused start brings the window forward and sends the refusal once the page has loaded', async () => {
+    const { f, r } = await windowUp()
+    expect(r.takePending()).toEqual([])
+    r.request('bad-a')
+    await tick()
+    expect(f.calls).toEqual(['launch bad-a', 'showWindow', 'sendOpenApp bad-a: bad-a refused'])
+  })
+
+  it('a refusal before the page has loaded waits for it', async () => {
+    const { f, r } = await windowUp()
+    r.request('bad-a')
+    await tick()
+    expect(f.calls).toEqual(['launch bad-a', 'showWindow'])
+    expect(r.takePending()).toEqual([{ appId: 'bad-a', message: 'bad-a refused' }])
+  })
+
+  it('a plain open brings the window forward', async () => {
+    const { f, r } = await windowUp()
+    r.request(null)
+    expect(f.calls).toEqual(['showWindow'])
+  })
+
+  it('does nothing while the window is gone (the wait at quit)', async () => {
+    const { f, r } = await windowUp()
+    f.windowUp = false
+    r.request('app-a')
+    r.request(null)
+    await tick()
+    expect(f.calls).toEqual([])
+  })
+
+  it('a refused start after the window opened from a headless refusal is sent too', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, 'bad-a')
+    await tick()
+    expect(r.takePending()).toEqual([{ appId: 'bad-a', message: 'bad-a refused' }])
+    r.request('bad-b')
+    await tick()
+    expect(f.calls).toEqual(['launch bad-a', 'openWindow', 'launch bad-b', 'showWindow', 'sendOpenApp bad-b: bad-b refused'])
+  })
+})
