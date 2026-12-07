@@ -1,4 +1,5 @@
 // Single source of truth for IPC channels between the renderer and the main process.
+import type { OpenAppRequest } from './launchRequest'
 import type {
   AppView,
   InstallOptions,
@@ -35,6 +36,8 @@ export interface IpcInvoke {
   'settings:launchOption': (appId: string, optionId: string, on: boolean) => Settings
   /** Forgets when each app was last started (the Recently used order and the "last used" lines). */
   'usage:clear': () => void
+  /** Starts from the taskbar's jump list refused before the page loaded, in order: given once, then empty. */
+  'startup:pending': () => OpenAppRequest[]
   'dialog:pickFolder': (opts: { title?: string; defaultPath?: string }) => string | null
   'shell:openExternal': (url: string) => void
 
@@ -77,6 +80,8 @@ export interface IpcEvents {
   'job:update': JobState
   /** Lines in order, sent in batches. */
   'job:log': LogLine[]
+  /** A start from the taskbar's jump list was refused: open that app's page and show why. */
+  'launcher:openApp': OpenAppRequest
 }
 
 export type InvokeChannel = keyof IpcInvoke

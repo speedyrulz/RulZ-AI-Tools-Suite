@@ -40,6 +40,13 @@ says so if it is not installed yet. The launcher never installs a second app for
 | --- | --- |
 | ![The home page before anything is installed, with the Start here panel](docs/screenshots/home-start-here.png) | ![RulZ Coding Agent's page, with RulZ LLM Suite marked as needed in the Works with box](docs/screenshots/app-works-with.png) |
 
+Pin the launcher to the taskbar and right-click its icon to start an app without opening the launcher: the list shows
+**Recently used** (up to 5 apps) and **My apps** (the next 7 in your own order). If the launcher is closed, it starts
+the app and closes again without showing a window; if it is open, it starts the app and stays as it is. When an app
+can't start (it was uninstalled, its setup didn't finish or its files are missing), the launcher opens on that app's
+page and says why. Starts from this list count as Recently used. An app you remove from the list in Windows stays off
+it until you clear that history in Settings.
+
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.

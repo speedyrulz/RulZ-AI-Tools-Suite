@@ -1,11 +1,15 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, nativeTheme, net, protocol, screen, shell } from 'electron'
+import { existsSync } from 'node:fs'
 import { findApp } from '@shared/catalog'
+import { cleanLaunchData, parseLaunchArg, type LaunchData } from '@shared/launchRequest'
 import type { ThemeName } from '@shared/types'
 import { AppManager } from './apps'
 import { setFetch } from './github'
 import { broadcast, handle } from './ipc'
+import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
+import { LaunchRequests } from './launchRequests'
 import { latestPhoneApp } from './phoneApp'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
@@ -15,9 +19,19 @@ import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type S
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
-// A second copy hands over to the first (see 'second-instance') and does nothing else.
-const primary = app.requestSingleInstanceLock()
+// Started from the taskbar's jump list (--rulz-launch=<app>): start that app without a window (see launchRequests.ts).
+const launchAtStart = parseLaunchArg(process.argv)
+
+// A second copy hands over to the first (see 'second-instance') and does nothing else. The app to start goes as
+// additionalData: Chromium adds and reorders switches in the argv the first copy receives.
+const primary = launchAtStart
+  ? app.requestSingleInstanceLock({ launch: launchAtStart } satisfies LaunchData)
+  : app.requestSingleInstanceLock()
 if (!primary) app.quit()
+
+// Listening from the start: a jump list click that arrives while this copy is still starting is held until it is ready.
+const requests = new LaunchRequests()
+if (primary) app.on('second-instance', (_e, _argv, _cwd, data) => requests.request(cleanLaunchData(data)))
 
 // rulz://catalog/<app>/... serves the screenshots, icons and README copies shipped with the launcher.
 protocol.registerSchemesAsPrivileged([
@@ -95,7 +109,16 @@ function createWindow(theme: ThemeName, start: StartBounds): BrowserWindow {
 
 async function main(): Promise<void> {
   await app.whenReady()
-  app.setAppUserModelId('com.rulz.aitoolssuite')
+  // The jump list belongs to the AppUserModelID: only the installed launcher on its normal profile sets the owner's
+  // (see jumpList.ts). A test run with its own profile may name another one to set a real list on.
+  // Only a --user-data-dir=<folder> that Chromium takes is a profile of its own (a bare switch may be the owner's).
+  const jumpMode = jumpListMode({
+    packaged: app.isPackaged,
+    userDataDirGiven: app.commandLine.hasSwitch('user-data-dir') || hasUserDataDir(process.argv),
+    userDataDirValue: app.commandLine.getSwitchValue('user-data-dir'),
+    testAumid: process.env.RULZ_JUMPLIST_TEST_AUMID
+  })
+  app.setAppUserModelId(jumpMode.aumid)
   setFetch((url, init) => net.fetch(url, init))
 
   const userData = app.getPath('userData')
@@ -105,6 +128,7 @@ async function main(): Promise<void> {
   await store.init()
   const usage = new UsageStore(join(userData, 'usage.json'))
   await usage.init()
+  let jumpList: JumpList | null = null
   const apps = new AppManager({
     store,
     usage,
@@ -114,12 +138,48 @@ async function main(): Promise<void> {
     launcherVersion: app.getVersion(),
     downloadsDir: join(app.getPath('temp'), 'RulZ AI Tools Suite'),
     iconsDir: join(userData, 'icons'),
-    emitApps: (list) => broadcast('apps:changed', list),
+    emitApps: (list) => {
+      broadcast('apps:changed', list)
+      // A start, install, uninstall or cleared history changes what the jump list holds.
+      jumpList?.schedule()
+    },
     emitJob: (job) => broadcast('job:update', job),
     emitLog: (lines) => broadcast('job:log', lines)
   })
   // Quick (cached answers and the bundled files); the registry search for outside installs runs once the window is up.
   await apps.init()
+
+  // The taskbar jump list: set once now, then after each change. Nothing in it may stop a start. Not at all ('off')
+  // when the profile may be the owner's but the run is not the installed launcher's normal start.
+  if (jumpMode.mode !== 'off') {
+    try {
+      const argsPrefix = jumpListArgsPrefix({
+        // A dev run's program is electron.exe, which needs the app's folder first.
+        appPath: app.isPackaged ? null : app.getAppPath(),
+        // A test run's items start its own profile (the absolute folder Chromium uses), never the owner's launcher.
+        userDataDir: jumpMode.mode === 'test' ? userData : null
+      })
+      jumpList = new JumpList({
+        mode: jumpMode.mode,
+        source: () => ({ views: apps.views(), installedOrder: store.getSettings().installedOrder }),
+        item: (view) => {
+          // The catalog's icon (the one shortcuts use), else the launcher's own.
+          const ico = join(catalogDir, view.app.id, 'icon.ico')
+          return jumpListItem(view, { program: process.execPath, argsPrefix, iconPath: existsSync(ico) ? ico : process.execPath })
+        },
+        setJumpList: (categories) => app.setJumpList(categories),
+        removedArgs: () => app.getJumpListSettings().removedItems.map((i) => i.args),
+        removedFile: join(userData, 'jumplist-removed.json'),
+        previewFile: join(userData, 'jumplist-preview.json'),
+        resultFile: join(userData, 'jumplist-result.json'),
+        log: (message) => console.warn(message)
+      })
+      jumpList.update()
+    } catch (e) {
+      jumpList = null
+      console.warn('Jump list not set up:', e)
+    }
+  }
 
   // Newer copies fetched from GitHub first (catalog-cache), then the files shipped with the launcher. The ?v= that
   // screenshot URLs carry only keeps Chromium from showing an old picture; it isn't part of the file name.
@@ -144,6 +204,8 @@ async function main(): Promise<void> {
     const next = await store.updateSettings(patch)
     if (patch.theme) applyTheme(mainWindow, patch.theme)
     if ('liveReadme' in patch) apps.settingsChanged()
+    // "My apps" in the jump list follows the saved order.
+    if ('installedOrder' in patch) jumpList?.schedule()
     return next
   })
   handle('dialog:pickFolder', async ({ title, defaultPath }) => {
@@ -172,7 +234,13 @@ async function main(): Promise<void> {
     // The app runs on its own, so the launcher can go. Not while an install is still running: quitting would cancel it.
     if (store.getSettings().closeOnLaunch && !apps.hasActiveJobs()) setTimeout(() => app.quit(), 800)
   })
-  handle('usage:clear', () => apps.clearUsage())
+  handle('usage:clear', () => {
+    // Apps taken off the jump list come back with a cleared history. First, so the list rebuilt after it has them.
+    jumpList?.clearRemoved()
+    return apps.clearUsage()
+  })
+  // A start from the jump list that was refused before the page had loaded (null once taken).
+  handle('startup:pending', () => requests.takePending())
   handle('apps:uninstall', (id) => apps.uninstall(id))
   handle('apps:locate', async (id) => {
     const r = await dialog.showOpenDialog(mainWindow!, {
@@ -211,16 +279,6 @@ async function main(): Promise<void> {
   // ---- Lifecycle ----
   const theme = store.getSettings().theme ?? 'dark'
   applyTheme(null, theme)
-  const start = startBounds(
-    store.getSettings().windowState,
-    screen.getAllDisplays().map((d) => d.workArea)
-  )
-  mainWindow = createWindow(theme, start)
-  void apps.detectInstalls().then(() => {
-    if (store.getSettings().checkUpdatesOnStart) void apps.refreshLatest(false)
-    // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
-    else void apps.syncCatalog(false)
-  })
 
   // Quitting mid-install would leave pip, git or a setup program running on their own, with a half-made install
   // behind; ask first, and cancel the jobs properly when the answer is to quit.
@@ -245,20 +303,47 @@ async function main(): Promise<void> {
     void apps.cancelAll().finally(() => app.quit())
     return false
   }
-  mainWindow.on('close', (e) => {
-    if (!confirmQuit()) e.preventDefault()
-  })
   app.on('before-quit', (e) => {
     if (!confirmQuit()) e.preventDefault()
   })
 
-  // After the close listener above, so its preventDefault is visible to the tracker's own close listener.
-  const tracker = trackWindowState(
-    mainWindow,
-    (s) => store.updateSettings({ windowState: s }),
-    500,
-    cleanWindowState(store.getSettings().windowState)
-  )
+  // Saves the window's place; there is none while the launcher only starts an app from the jump list.
+  let tracker: { flush(): Promise<void> } | null = null
+  /** Set once the window has shown itself (it focuses itself then; bringing it forward before would show it blank). */
+  let windowShown = false
+
+  /** The window and everything that comes with it. Once: every path that shows the launcher comes here. */
+  const openWindow = (): void => {
+    if (mainWindow) return
+    const start = startBounds(
+      store.getSettings().windowState,
+      screen.getAllDisplays().map((d) => d.workArea)
+    )
+    const win = createWindow(theme, start)
+    mainWindow = win
+    win.once('ready-to-show', () => {
+      windowShown = true
+    })
+    void apps.detectInstalls().then(() => {
+      if (store.getSettings().checkUpdatesOnStart) void apps.refreshLatest(false)
+      // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
+      else void apps.syncCatalog(false)
+    })
+    win.on('close', (e) => {
+      if (!confirmQuit()) e.preventDefault()
+    })
+    // After the close listener above, so its preventDefault is visible to the tracker's own close listener.
+    tracker = trackWindowState(
+      win,
+      (s) => store.updateSettings({ windowState: s }),
+      500,
+      cleanWindowState(store.getSettings().windowState)
+    )
+  }
+
+  // A start just made must be in Recently used even when the launcher quits right after it (headless, close-on-launch
+  // or a plain close): the waiting jump list update is made now, before the wait below.
+  app.on('will-quit', () => jumpList?.flush())
   // The one wait at quit: the last window state gets up to 2 seconds to reach the disk, then the quit goes through.
   // It must stay bounded: a process that never exits keeps the single-instance lock.
   // A further quit during the wait (the close-on-launch timer, say) is held until it is over. The exit is app.exit(0),
@@ -267,19 +352,42 @@ async function main(): Promise<void> {
   app.on(
     'will-quit',
     quitAfterFlush(
-      // The window state and the launch record (a start can be the last thing before a close-on-launch quit).
-      () => Promise.all([tracker.flush(), usage.flush()]),
+      // The window state and the launch record (a start can be the last thing before a close-on-launch quit). Then the
+      // jump list once more: a usage write that ends in this wait (a locked usage.json read again) sends the views
+      // again, which schedules an update. One task later, so the callbacks of that write have run. Within the same
+      // 2-second bound.
+      () =>
+        Promise.all([tracker?.flush(), usage.flush()])
+          .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+          .then(() => jumpList?.flush()),
       () => app.exit(0)
     )
   )
-
-  app.on('second-instance', () => {
-    // The window is already destroyed during the wait at quit.
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.focus()
-  })
   app.on('window-all-closed', () => app.quit())
+
+  // A normal start opens the window. A start from the jump list starts its app without one (see launchRequests.ts),
+  // and the requests of second copies held since the start are handled now.
+  requests.start(
+    {
+      launch: (id) => apps.launch(id),
+      openWindow,
+      hasWindow: () => !!mainWindow && !mainWindow.isDestroyed(),
+      showWindow: () => {
+        const win = mainWindow
+        if (!win || win.isDestroyed() || !windowShown) return
+        if (win.isMinimized()) win.restore()
+        win.focus()
+      },
+      sendOpenApp: (request) => broadcast('launcher:openApp', request),
+      quit: () => app.quit(),
+      fail: (e) => {
+        dialog.showErrorBox("RulZ AI Tools Suite couldn't start", e instanceof Error ? e.message : String(e))
+        app.exit(1)
+      },
+      log: (e) => console.warn(e)
+    },
+    launchAtStart
+  )
 }
 
 if (primary) {
