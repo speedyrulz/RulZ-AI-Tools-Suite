@@ -1,5 +1,5 @@
-# Copied from rulztrainer 4.9.0 apps/RulzTrainer/rulztrainer/optimizers/muon.py
-"""Muon (MomentUm Orthogonalized by Newton-Schulz) for LoRA, LoKr, OFT and fine-tune weights.
+# Copied from rulztrainer 4.71.0 apps/RulzTrainer/rulztrainer/optimizers/muon.py
+"""Muon (MomentUm Orthogonalized by Newton-Schulz) for LoRA, LoKr, OFT, BOFT and fine-tune weights.
 
 The update is PyTorch's `torch.optim.Muon` (torch/optim/_muon.py, BSD-3-Clause, Copyright (c) 2016- Facebook, Inc.
 and the PyTorch contributors; Keller Jordan's Newton-Schulz constants): momentum, a Nesterov look-ahead, five
@@ -18,7 +18,8 @@ Departures from torch.optim.Muon, none of which changes a 2-D matrix's update:
    matrices, each orthogonalized on its own with its own step size; a 1-D or 0-D tensor (DoRA's magnitude) takes
    its momentum update scaled to an RMS of 0.2, the RMS `match_rms_adamw` gives a matrix, so it moves about as far as
    under AdamW; anything above 3-D is one matrix of its first dimension by the rest (Keller Jordan's convolution
-   rule).
+   rule), except a parameter marked `rz_block_stack` (lora.mark_block_stack, set on the oft_blocks Parameter): BOFT's
+   rotation blocks [stages, blocks, b, b] are a stack of b x b matrices like OFT's, not a convolution weight.
 
 The state per parameter is torch's: one `momentum_buffer` the parameter's shape and dtype (fp32 for RulzTrainer's
 adapters), so a state saved by torch.optim.Muon on 2-D parameters loads here.
@@ -103,6 +104,8 @@ def matrix_view(p: torch.Tensor) -> tuple[int, int, int] | None:
         return 1, p.shape[0], p.shape[1]
     if p.ndim == 3:
         return p.shape[0], p.shape[1], p.shape[2]
+    if getattr(p, "rz_block_stack", False):  # BOFT's [m, n, b, b]: m * n matrices of b x b
+        return p.numel() // (p.shape[-2] * p.shape[-1]), p.shape[-2], p.shape[-1]
     return 1, p.shape[0], p.numel() // p.shape[0]
 
 
