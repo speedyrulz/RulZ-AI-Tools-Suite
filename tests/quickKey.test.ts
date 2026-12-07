@@ -23,6 +23,30 @@ function fake(allowed = true, taken: string[] = []) {
 }
 
 describe('QuickKey', () => {
+  it("in 'off' mode (no preview file) nothing is registered and nothing written", () => {
+    const files: Record<string, string> = {}
+    const calls: string[] = []
+    const key = new QuickKey({
+      allowed: false,
+      register: () => {
+        calls.push('register')
+        return true
+      },
+      unregister: () => calls.push('unregister'),
+      onPress: () => undefined,
+      previewFile: null,
+      log: () => undefined,
+      writeFile: (path, text) => {
+        files[path] = text
+      }
+    })
+    key.start('Ctrl+Alt+Space')
+    expect(key.change('Ctrl+Alt+Shift+F9')).toBe(true)
+    expect(key.change(null)).toBe(true)
+    expect(calls).toEqual([])
+    expect(files).toEqual({})
+  })
+
   it('registers nothing before the launcher stays (a headless start), and lets the setting be saved', () => {
     const f = fake()
     expect(f.key.change('Ctrl+Alt+Space')).toBe(true)

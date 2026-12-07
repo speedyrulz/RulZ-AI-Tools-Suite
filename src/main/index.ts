@@ -25,7 +25,7 @@ import { HOTKEY_TAKEN, QuickKey } from './quickKey'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
-import { closeDecision, hotkeyAllowed, loginItemPlan, systemMode } from './tray'
+import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
@@ -362,14 +362,16 @@ async function main(): Promise<void> {
       const before = store.getSettings().quickLaunchKey ?? null
       if (!quickKey.change(key)) throw new Error(HOTKEY_TAKEN)
       patch = { ...patch, quickLaunchKey: key }
+      let saved: Settings
       try {
-        const saved = await store.updateSettings(patch)
-        return afterSettings(patch, saved)
+        saved = await store.updateSettings(patch)
       } catch (e) {
         // Not saved: the shortcut goes back to the saved one, so the key that works is the one in settings.json.
         quickKey.change(before)
         throw e
       }
+      // Outside the try: the key is saved by now, so nothing after this may take it back.
+      return afterSettings(patch, saved)
     }
     return afterSettings(patch, await store.updateSettings(patch))
   })
@@ -477,15 +479,17 @@ async function main(): Promise<void> {
   /** The question is open: a second quit (the tray's Quit again) must not open a second one on top. */
   let asking = false
   const confirmQuit = (): boolean => {
-    if (quitting || !apps.hasActiveJobs()) return true
+    const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking })
+    if (decision === 'quit') return true
     // Windows is shutting down or signing out: never hold it up with a question. The jobs end with the session.
-    if (sessionEnding) {
+    if (decision === 'stop-and-quit') {
       quitting = true
       void apps.cancelAll().catch(() => undefined)
       return true
     }
-    // The quit comes by itself once the jobs are stopped (below); quitting now would leave them running half-stopped.
-    if (cancelling || asking) return false
+    // The quit comes by itself once the jobs are stopped (below, at most 15 s); quitting now would leave them running
+    // half-stopped. The open question is not asked twice.
+    if (decision === 'wait') return false
     const names = apps.activeJobNames()
     const options: Electron.MessageBoxSyncOptions = {
       type: 'warning',

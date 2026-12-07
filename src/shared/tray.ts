@@ -6,10 +6,11 @@ import type { AppView } from './types'
 
 /**
  * What the launcher uses while it runs in the tray, in MB, shown in Settings. Measured 2026-12-07 (1.31.0 dev build,
- * GPU off): private memory of all its processes with the window opened and then hidden, 182 MB (114 MB after a tray
- * start that never opened the window). Task Manager's Memory column shows private memory.
+ * GPU off), private memory of all its processes: 174-186 MB with the window opened and then hidden, 217 MB with the
+ * quick-launch box made as well, 112-118 MB after a tray start that never opened the window (151 MB with the box).
+ * Task Manager's Memory column shows private memory.
  */
-export const TRAY_MEMORY_MB = 180
+export const TRAY_MEMORY_MB = 200
 
 export const TRAY_TITLE = 'RulZ AI Tools Suite'
 export const TRAY_OPEN = 'Open launcher'

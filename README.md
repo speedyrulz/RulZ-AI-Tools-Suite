@@ -54,7 +54,7 @@ it until you clear that history in Settings.
 
 Three settings, all off at first, keep the launcher close at hand:
 
-- **Keep the launcher in the tray**: closing the window keeps the launcher running next to the clock (about 180 MB
+- **Keep the launcher in the tray**: closing the window keeps the launcher running next to the clock (about 200 MB
   of memory). Its menu has the same Recently used and My apps as the taskbar list, plus Open launcher, Check for
   updates and Quit; the tooltip says how many updates there are, and it looks for them every 6 hours (when the update check at start is on). Quit asks
   first while something is being installed. "Close the launcher when an app is opened" then hides it instead.

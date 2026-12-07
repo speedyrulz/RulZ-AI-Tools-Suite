@@ -5,7 +5,29 @@ import { jumpListGroups, MY_APPS_GROUP, RECENT_GROUP } from '@shared/jumpList'
 import { isTrayData, parseTrayArg, trayStart } from '@shared/launchRequest'
 import { TRAY_MEMORY_MB, trayMenu, trayTooltip, type TrayMenuLine } from '@shared/tray'
 import type { AppView, InstalledInfo } from '@shared/types'
-import { closeDecision, hotkeyAllowed, loginItemPlan, systemMode } from '../src/main/tray'
+import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, systemMode } from '../src/main/tray'
+
+describe('quitDecision (a quit while installs may run)', () => {
+  const base = { quitting: false, hasJobs: true, sessionEnding: false, cancelling: false, asking: false }
+  it('quits at once with no jobs, or once the jobs were stopped', () => {
+    expect(quitDecision({ ...base, hasJobs: false })).toBe('quit')
+    expect(quitDecision({ ...base, quitting: true })).toBe('quit')
+    // Jobs gone during the cancel wait: nothing left to wait for.
+    expect(quitDecision({ ...base, hasJobs: false, cancelling: true })).toBe('quit')
+  })
+  it('asks while an install runs', () => {
+    expect(quitDecision(base)).toBe('ask')
+  })
+  it('a second quit while the question is open, or while the jobs are being stopped, waits', () => {
+    expect(quitDecision({ ...base, asking: true })).toBe('wait')
+    expect(quitDecision({ ...base, cancelling: true })).toBe('wait')
+  })
+  it('Windows ending the session never waits or asks', () => {
+    expect(quitDecision({ ...base, sessionEnding: true })).toBe('stop-and-quit')
+    expect(quitDecision({ ...base, sessionEnding: true, cancelling: true })).toBe('stop-and-quit')
+    expect(quitDecision({ ...base, sessionEnding: true, asking: true })).toBe('stop-and-quit')
+  })
+})
 
 const INSTALLED: InstalledInfo = {
   dir: 'C:\\Apps\\x',

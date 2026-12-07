@@ -15,6 +15,27 @@ export function closeDecision(o: { trayActive: boolean; realQuit: boolean }): 'h
   return o.trayActive && !o.realQuit ? 'hide' : 'close'
 }
 
+/**
+ * What a quit does while installs may be running (confirmQuit in index.ts):
+ * - quit: nothing to stop it (no jobs, or the jobs were stopped already).
+ * - stop-and-quit: Windows is ending the session; the jobs are told to stop and nothing is asked.
+ * - wait: the question is open, or "Cancel install and quit" is stopping the jobs (at most CANCEL_WAIT_MS): the quit
+ *   that follows that comes by itself.
+ * - ask: ask whether to cancel the installs.
+ */
+export function quitDecision(o: {
+  quitting: boolean
+  hasJobs: boolean
+  sessionEnding: boolean
+  cancelling: boolean
+  asking: boolean
+}): 'quit' | 'stop-and-quit' | 'wait' | 'ask' {
+  if (o.quitting || !o.hasJobs) return 'quit'
+  if (o.sessionEnding) return 'stop-and-quit'
+  if (o.cancelling || o.asking) return 'wait'
+  return 'ask'
+}
+
 /** The login item the setting asks for: on only while the tray and Start with Windows are both on. */
 export function loginItemPlan(o: { trayMode: boolean | undefined; startWithWindows: boolean | undefined }): {
   openAtLogin: boolean
