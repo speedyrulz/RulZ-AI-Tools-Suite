@@ -64,18 +64,41 @@ export function mergeLoaded(loaded: AppState, live: AppState | null, topics: Set
   return out
 }
 
+let client: LiveClient | null = null
+let retry: ReturnType<typeof setTimeout> | null = null
+export const STATE_RETRY_MS = 5000
+
+/** The connection is over for good: the banner, and nothing keeps trying behind it. */
+function giveUp(): void {
+  set({ fatal: true })
+  client?.stop()
+  if (retry != null) clearTimeout(retry)
+  retry = null
+}
+
 function fetchState(token: string): void {
   fetch('/api/v1/state', { headers: { 'X-RulZ-Token': token }, cache: 'no-store' })
     .then(async (r) => {
       if (r.status === 401) {
-        if (!reloadForToken()) set({ fatal: true })
+        if (!reloadForToken()) giveUp()
         throw new Error('token')
       }
       if (!r.ok) throw new Error(String(r.status))
       return (await r.json()) as AppState
     })
     .then((s) => set({ state: mergeLoaded(s, snap.state, seen), loaded: true, error: false }))
-    .catch(() => set({ loaded: true, error: true }))
+    .catch((e: unknown) => {
+      set({ loaded: true, error: true })
+      // Failed while the socket is up (its hello came first): the next hello may be far away, so try again here,
+      // else version and instance stay empty. Not after a 401 (a reload or the banner deals with that).
+      if (e instanceof Error && e.message === 'token') return
+      if (retry == null && snap.connected && !snap.fatal) {
+        retry = setTimeout(() => {
+          retry = null
+          if (snap.error && snap.connected && !snap.fatal) fetchState(token)
+        }, STATE_RETRY_MS)
+      }
+    })
 }
 
 let started = false
@@ -86,7 +109,7 @@ export function startData(): void {
   const token = readToken()
   fetchState(token)
 
-  new LiveClient({
+  client = new LiveClient({
     url: liveUrl(location),
     token,
     topics: ['current', 'machine'],
@@ -108,9 +131,10 @@ export function startData(): void {
     onFatal: (code) => {
       // 4401: the token is unknown, so a reload gets a new one (guarded). 4403 (origin) is not fixed by a reload.
       if (code === 4401 && reloadForToken()) return
-      set({ fatal: true })
+      giveUp()
     }
-  }).start()
+  })
+  client.start()
 }
 
 export function useSnapshot(): Snapshot {

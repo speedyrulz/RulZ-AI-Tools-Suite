@@ -210,8 +210,9 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
 - `web/dist/BUILD_STAMP` holds `sha256:<hex>` over `web/src/**`, `web/index.html`, `web/package.json`,
   `web/package-lock.json`, `web/vite.config.ts`, `web/tsconfig*.json`, `web/.env` and `web/.env.*` (Vite builds them
   in, when there are any) and `web/public/**` (when it exists), each file's path (relative to `web/`, forward slashes)
-  and content with CRLF turned into LF, in sorted path order. Names match case-sensitively; only regular files count
-  (symlinks and folders are skipped). A pytest recomputes it and fails
+  and content with CRLF turned into LF, in sorted path order. Names match case-sensitively. Inside `src/` and `public/`
+  only regular files count (links found there are skipped); the named files and the two folders themselves are read
+  as they are. A pytest recomputes it and fails
   when it differs, so a source change without a rebuild cannot merge. The same hash code is in Python
   (`rulztrainer/app/buildstamp.py`) and in `web/scripts/stamp.mjs`.
 - Alarm when `web/dist/` is over 3 MB uncompressed (a pytest).

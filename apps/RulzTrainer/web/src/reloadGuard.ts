@@ -11,7 +11,7 @@ export function reloadOnce(now: number, store: Store | null, reload: () => void)
   try {
     last = Number(store?.getItem(RELOAD_KEY) ?? 0) || 0
   } catch {
-    last = 0
+    return false // cannot read the last reload's time: a reload might be the next of a loop, so do not reload
   }
   if (last && now - last < RELOAD_GAP_MS && now >= last) return false
   try {
