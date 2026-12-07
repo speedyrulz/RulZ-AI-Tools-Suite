@@ -534,6 +534,23 @@ def test_the_wizard_plan_swaps_more_when_tight(monkeypatch):
     assert found
 
 
+def test_the_h3_plan_counts_the_gigabyte_and_names_it(monkeypatch):
+    """MiniMax H3's families plan their block swap in h3_recommendations, not in block_swap_fit."""
+    import webui
+
+    monkeypatch.setattr(runplan, "thinning_extra_gb", lambda cfg, platform=None: 1.0
+                        if getattr(cfg, "background_kept", "all") != "all" else 0.0)
+    monkeypatch.setattr(webui, "measured_swap", lambda *a, **k: (None, False))
+    plans = {}
+    for kept in ("all", "half"):
+        cfg = TrainConfig(model_arch="minimax_h3_image", region_weights=True, background_kept=kept)
+        plans[kept] = webui.wizard_recommendations(cfg, "style", [{"total": 16000}], None)["block_swap"]
+    assert plans["half"][0] > plans["all"][0]  # 1 GB less for resident blocks (0.387 GB each)
+    assert "+1 GB for the background left out (Windows)" in plans["half"][1]
+    assert "background left out" not in plans["all"][1]
+    assert "counting" not in plans["half"][1]  # (the default LoRA adds nothing: the gigabyte is not the adapter's)
+
+
 def test_measured_rows_with_another_background_kept_do_not_compare():
     flags = lambda v: {k: measured.EXTRAS[k](({"background_kept": v} if v else {}).get)
                        for k in ("background_half", "background_quarter")}
