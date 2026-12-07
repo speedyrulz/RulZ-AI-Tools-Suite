@@ -329,9 +329,15 @@ class FiboTransformer(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
                 encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
-                context_latents: list[torch.Tensor] | None = None) -> torch.Tensor:
+                context_latents: list[torch.Tensor] | None = None,
+                token_keep: torch.Tensor | None = None) -> torch.Tensor:
         """timestep: noise level in 0..1000 (sigma * 1000, as the MOSS model takes it). Returns the predicted velocity
-        in the input's layout. context_latents: edit images in the same [B, 128, h, w] layout (clean tokens)."""
+        in the input's layout. context_latents: edit images in the same [B, 128, h, w] layout (clean tokens).
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1, no context images): sorted
+        image-token indices (row-major over (H/16, W/16)). Only those image tokens run, each with its own RoPE
+        position; the gist tokens are untouched. The prediction is then the kept tokens' alone, as a [1, 128, 1, K]
+        "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
@@ -339,6 +345,13 @@ class FiboTransformer(nn.Module):
             raise ValueError("encoder_hidden_states must be [B, 6, S, cap_feat_dim] (the Qwen3-VL bundles)")
         batch, _, height, width = hidden_states.shape
         device = hidden_states.device
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            if context_latents:
+                raise ValueError("token_keep (background_kept) does not run with context (edit) images")
+            keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
         cfg = self.config
         dtype = _wdtype(self.x_embedder)
         if encoder_attention_mask is not None and bool(encoder_attention_mask.all()):
@@ -358,6 +371,10 @@ class FiboTransformer(nn.Module):
             tokens.append(ctx.flatten(2).transpose(1, 2))
             ids.append(self._grid((1, ctx.shape[2], ctx.shape[3]), (image_plane + k + 1, 0, 0), device))
         num_image_tokens = height * width
+        if keep is not None:  # the kept image tokens, each with its own (plane, h, w) position
+            tokens[0] = tokens[0][:, keep]
+            ids[0] = ids[0][keep]
+            num_image_tokens = keep.numel()
         x = self.x_embedder(torch.cat(tokens, dim=1).to(dtype))
         image_freqs = self.rope_embedder(torch.cat(ids)).unsqueeze(0)
 
@@ -403,6 +420,9 @@ class FiboTransformer(nn.Module):
         bundle_index = {lid: i + 1 for i, lid in enumerate(self.injection_layer_ids)}
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
+        if taps is not None and taps.armed and keep is not None:
+            raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does not "
+                               "hold: the settings that read them are refused with it (config.py)")
         if taps is not None and taps.armed:  # the injection blocks' cross-attention reads the caption token by token
             text_valid = (encoder_attention_mask.to(device=device, dtype=torch.bool)
                           if encoder_attention_mask is not None else None)
@@ -432,4 +452,6 @@ class FiboTransformer(nn.Module):
             if x.device != fdev:
                 x, adaln_noisy = x.to(fdev), adaln_noisy.to(fdev)
         out = self.final_layer(x[:, image_start:image_start + num_image_tokens], adaln_noisy)
+        if keep is not None:
+            return out.transpose(1, 2).reshape(batch, self.latent_channels, 1, num_image_tokens).to(device)
         return out.transpose(1, 2).reshape(batch, self.latent_channels, height, width).to(device)

@@ -298,9 +298,13 @@ class Flux3KleinTransformer(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
                 encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
-                target_timestep=None) -> torch.Tensor:
+                target_timestep=None, token_keep: torch.Tensor | None = None) -> torch.Tensor:
         """timestep: noise level in 0..1000 (sigma * 1000); target_timestep (flow-map models only, the same units):
-        the noise level this step jumps to. Returns the predicted velocity in the input's layout."""
+        the noise level this step jumps to. Returns the predicted velocity in the input's layout.
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
+        (row-major over (H/16, W/16)). Only those image tokens run, each with its own RoPE position; the text tokens
+        are untouched. The prediction is then the kept tokens' alone, as a [1, C, 1, K] "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
@@ -313,6 +317,12 @@ class Flux3KleinTransformer(nn.Module):
         device = hidden_states.device
         dtype = _wdtype(self.emb_in["image"])
         text_len = encoder_hidden_states.shape[1]
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
+        n_img = height * width if keep is None else keep.numel()
 
         def level(t):
             return torch.as_tensor(t, device=device, dtype=torch.float32).reshape(-1).expand(batch) / 1000.0
@@ -329,8 +339,10 @@ class Flux3KleinTransformer(nn.Module):
             self.single_stream_modulations["image"](img_act)
 
         txt_cos, txt_sin = rope_tables(text_ids(text_len, device), self.axes_dims, self.rope_theta)
-        img_cos, img_sin = rope_tables(image_ids(height, width, self.image_rope_scale, device), self.axes_dims,
-                                       self.rope_theta)
+        img_pos = image_ids(height, width, self.image_rope_scale, device)
+        if keep is not None:  # the kept image tokens, each with its own grid position
+            img_pos = img_pos[keep]
+        img_cos, img_sin = rope_tables(img_pos, self.axes_dims, self.rope_theta)
         cos, sin = torch.cat([txt_cos, img_cos]), torch.cat([txt_sin, img_sin])
 
         valid, txt_mask, joint_mask = None, None, None
@@ -338,10 +350,13 @@ class Flux3KleinTransformer(nn.Module):
             valid = encoder_attention_mask.to(device=device, dtype=torch.bool)
             if not bool(valid.all()):  # the batch's padding rows: no sample's real query sees them
                 txt_mask = valid[:, None, None, :]
-                joint_mask = torch.cat([valid, valid.new_ones(batch, height * width)], dim=1)[:, None, None, :]
+                joint_mask = torch.cat([valid, valid.new_ones(batch, n_img)], dim=1)[:, None, None, :]
 
         txt = self.txt_in(encoder_hidden_states.to(device, dtype))
-        img = self.emb_in["image"](hidden_states.flatten(2).transpose(1, 2).to(dtype))
+        hs = hidden_states.flatten(2).transpose(1, 2)
+        if keep is not None:
+            hs = hs[:, keep]
+        img = self.emb_in["image"](hs.to(dtype))
         for block in self.txt_mode_blocks:
             txt = self._run(block, txt, txt_early, txt_cos, txt_sin, txt_mask)
         for block in self.content_mode_blocks["image"]:
@@ -349,6 +364,9 @@ class Flux3KleinTransformer(nn.Module):
 
         split = getattr(self, "split_devices", None)  # joint blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
+        if taps is not None and taps.armed and keep is not None:
+            raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does not "
+                               "hold: the settings that read them are refused with it (config.py)")
         if taps is not None and taps.armed:
             taps.set_layout(0, (text_len, height * width), (0, text_len), valid)
         for i, block in enumerate(self.single_blocks):
@@ -370,4 +388,6 @@ class Flux3KleinTransformer(nn.Module):
             if fdev is not None and img.device != fdev:
                 img = img.to(fdev)
         out = self.final_layer["image"](img, img_temb.to(img.device))
+        if keep is not None:
+            return out.transpose(1, 2).reshape(batch, -1, 1, n_img).to(device)
         return out.transpose(1, 2).reshape(batch, -1, height, width).to(device)

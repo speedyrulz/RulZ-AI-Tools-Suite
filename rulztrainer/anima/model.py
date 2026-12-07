@@ -590,10 +590,16 @@ class AnimaTransformer(nn.Module):
         return ctx
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
-                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None) -> torch.Tensor:
+                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
+                token_keep: torch.Tensor | None = None) -> torch.Tensor:
         """timestep: noise level in 0..1000 (sigma * 1000), scalar or [B]. encoder_hidden_states: the cached adapter
         context [B, S, 1024] with a [B, S] bool mask (None: every row valid). Returns the velocity (noise - x0) in the
-        input's layout."""
+        input's layout.
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
+        (row-major over (H/16, W/16)). Only those image tokens run the self-attention, each with its own RoPE row; the
+        text context is cross-attended as always. The prediction is then the kept tokens' alone, as a [1, 64, 1, K]
+        "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
@@ -602,6 +608,15 @@ class AnimaTransformer(nn.Module):
         batch, _, h, w = hidden_states.shape
         device = hidden_states.device
         dtype = _wdtype(self.x_embedder.proj[1])
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            taps = getattr(self, "_rz_taps", None)
+            if taps is not None and taps.armed:
+                raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout "
+                                   "does not hold: the settings that read them are refused with it (config.py)")
+            keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
 
         # 1. time: the model reads sigma in [0, 1]; the sinusoid is made in fp32
         sigma = torch.as_tensor(timestep, device=device, dtype=torch.float32).reshape(-1).expand(batch) / SIGMA_SCALE
@@ -623,6 +638,8 @@ class AnimaTransformer(nn.Module):
         rope = self.pos_embedder(1, h, w, device)  # [h * w, 1, 1, head_dim]
         rope = rope.reshape(1, h * w, 1, -1)
         rope = torch.stack([rope.cos(), rope.sin()])  # [2, 1, L, 1, head_dim], fp32
+        if keep is not None:  # the kept image tokens (embedded per token), each with its own RoPE row
+            x, rope = x[:, keep], rope[:, :, keep]
 
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
         if taps is not None and taps.armed:  # the cross-attention reads the caption row by row (image queries only)
@@ -649,4 +666,6 @@ class AnimaTransformer(nn.Module):
             if fdev is not None and x.device != fdev:
                 x, emb, adaln_lora = x.to(fdev), emb.to(fdev), adaln_lora.to(fdev)
         out = self.final_layer(x, emb, adaln_lora)
+        if keep is not None:  # the kept tokens as a 1 x K "image", features back to the house order
+            return tokens_to_house(out, 1, keep.numel()).to(device)
         return tokens_to_house(out, h, w).to(device)

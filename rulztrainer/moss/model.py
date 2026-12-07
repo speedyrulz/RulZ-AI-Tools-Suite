@@ -192,11 +192,20 @@ class MOSSImageTransformer(nn.Module):
         return layer(x, rope, mod)
 
     def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None,
-                skip_layers=None):
+                skip_layers=None, token_keep=None):
+        """token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
+        (row-major over the (H, W) latent grid). Only those image tokens run, each with its own RoPE position; the
+        text tokens are untouched. The prediction is then the kept tokens' alone, as a [1, C, 1, K] "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError("hidden_states must be [B, latent_channels, H, W].")
         batch, _, height, width = hidden_states.shape
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            keep = token_keep.to(device=hidden_states.device, dtype=torch.long).reshape(-1)
+        n_img = height * width if keep is None else keep.numel()
         if encoder_hidden_states.ndim != 3 or encoder_hidden_states.shape[0] != batch:
             raise ValueError("encoder_hidden_states must be [B, S, text_dim].")
         mask = encoder_attention_mask
@@ -217,14 +226,21 @@ class MOSSImageTransformer(nn.Module):
             if context.shape[1] == 0:
                 raise ValueError("Each sample needs at least one valid text token.")
             video = hidden_states[index:index + 1].flatten(2).transpose(1, 2)
+            if keep is not None:  # the kept image tokens only
+                video = video[:, keep]
             video = self.video_embedder(video.to(_wdtype(self.video_embedder)).contiguous())
             rope = self.rope(height, width, context.shape[1], hidden_states.device).to(video.dtype)
             text = self.text_embedder(context, rope[:, height * width:])
+            if keep is not None:  # each kept token keeps its own row of the full grid's table
+                rope = torch.cat((rope[:, :height * width][:, keep], rope[:, height * width:]), 1)
             x = torch.cat((video, text), 1)
             mod_i = mod[index:index + 1]
             rope_i = rope
             split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
             taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
+            if taps is not None and taps.armed and keep is not None:
+                raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does "
+                                   "not hold: the settings that read them are refused with it (config.py)")
             if taps is not None and taps.armed:
                 taps.set_layout(index, (0, height * width), (height * width, -1))
             for layer_index, layer in enumerate(self.layers):
@@ -244,8 +260,11 @@ class MOSSImageTransformer(nn.Module):
                     x = x.to(fdev)
                 if head_i.device != fdev:
                     head_i = head_i.to(fdev)
-            x = self.final_norm_video(x[:, :height * width].to(self.final_norm_video.weight.dtype))
+            x = self.final_norm_video(x[:, :n_img].to(self.final_norm_video.weight.dtype))
             x = x * (1 + head_i[:, 1, None]) + head_i[:, 0, None]
             x = self.final_linear_video(x.to(_wdtype(self.final_linear_video)))
-            outputs.append(x.transpose(1, 2).reshape(1, -1, height, width))
+            if keep is not None:
+                outputs.append(x.transpose(1, 2).reshape(1, -1, 1, n_img))
+            else:
+                outputs.append(x.transpose(1, 2).reshape(1, -1, height, width))
         return torch.cat(outputs).to(hidden_states.device)

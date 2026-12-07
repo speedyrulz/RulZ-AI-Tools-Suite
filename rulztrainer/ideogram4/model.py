@@ -253,8 +253,14 @@ class Ideogram4Transformer(nn.Module):
         return torch.cat([txt, img], dim=0)[None]
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
-                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None) -> torch.Tensor:
-        """timestep: noise level in 0..1000 (sigma * 1000). Returns the velocity (noise - clean) in the input's layout."""
+                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
+                token_keep: torch.Tensor | None = None) -> torch.Tensor:
+        """timestep: noise level in 0..1000 (sigma * 1000). Returns the velocity (noise - clean) in the input's layout.
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
+        (row-major over (H/16, W/16); one token is one 16 px cell). Only those image tokens run, each with its own
+        RoPE position; the text tokens (if any) are untouched. The prediction (negated like the full one) is then
+        the kept tokens' alone, as a [1, 128, 1, K] "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
@@ -264,6 +270,12 @@ class Ideogram4Transformer(nn.Module):
         device = hidden_states.device
         dtype = _wdtype(self.input_proj)
         text_len = encoder_hidden_states.shape[1]
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
+        n_img = height * width if keep is None else keep.numel()
 
         # the model's own time runs the other way (0 = noise, 1 = clean); the pipelines hand it in the model's dtype
         sigma = torch.as_tensor(timestep, device=device, dtype=torch.float32).reshape(-1).expand(batch) / 1000.0
@@ -273,15 +285,19 @@ class Ideogram4Transformer(nn.Module):
         if encoder_attention_mask is not None and text_len:
             valid = encoder_attention_mask.to(device=device, dtype=torch.bool)
             key_mask = None if bool(valid.all()) else (
-                torch.cat([valid, valid.new_ones(batch, height * width)], dim=1)[:, None, None, :])
+                torch.cat([valid, valid.new_ones(batch, n_img)], dim=1)[:, None, None, :])
         else:
             valid, key_mask = None, None
-        cos, sin = rope_tables(self.positions(text_len, height, width, device), self.head_dim, self.mrope_section,
-                               self.rope_theta)
+        pos = self.positions(text_len, height, width, device)
+        hs = hidden_states.flatten(2).transpose(1, 2)
+        if keep is not None:  # the kept image tokens, each with its own position (built for the full grid)
+            pos = torch.cat([pos[:, :text_len], pos[:, text_len:][:, keep]], dim=1)
+            hs = hs[:, keep]
+        cos, sin = rope_tables(pos, self.head_dim, self.mrope_section, self.rope_theta)
         cos, sin = cos.to(dtype), sin.to(dtype)
 
         indicator = self.embed_image_indicator.weight.to(device, dtype)
-        img = self.input_proj(hidden_states.flatten(2).transpose(1, 2).to(dtype)) + indicator[1]
+        img = self.input_proj(hs.to(dtype)) + indicator[1]
         if text_len:
             enc = self.llm_cond_proj(self.llm_cond_norm(encoder_hidden_states.to(device, dtype))) + indicator[0]
             x = torch.cat([enc, img], dim=1)
@@ -290,6 +306,9 @@ class Ideogram4Transformer(nn.Module):
 
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
+        if taps is not None and taps.armed and keep is not None:
+            raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does not "
+                               "hold: the settings that read them are refused with it (config.py)")
         if taps is not None and taps.armed:
             taps.set_layout(0, (text_len, height * width), (0, text_len), valid)
         for i, block in enumerate(self.layers):
@@ -310,4 +329,6 @@ class Ideogram4Transformer(nn.Module):
             if fdev is not None and x.device != fdev:
                 x, adaln_input = x.to(fdev), adaln_input.to(fdev)
         out = self.final_layer(x[:, text_len:], adaln_input)  # clean - noise, Ideogram's convention
+        if keep is not None:
+            return (-out).transpose(1, 2).reshape(batch, -1, 1, n_img).to(device)
         return (-out).transpose(1, 2).reshape(batch, -1, height, width).to(device)

@@ -237,7 +237,7 @@ def test_the_trainer_uses_the_helpers():
     assert "wmap = thinning.kept_weight(wmap, keep)" in src
     assert "edit_batch=any(it.ref is not None for it in batch), keep=keep).float()" in src  # the LoRA-off pass
     assert "prior_cells = regions.prior if keep is None else thinning.take(regions.prior, keep)" in src
-    assert "self._draw_keep(regions, embeds.shape[1], thin_frac, step + 1, bk)" in src
+    assert "self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)" in src
     assert "step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)" in src
 
 
@@ -341,7 +341,8 @@ def test_all_passes_everything_and_the_default_is_all():
     ({"isolation": True}, "isolation: false"),
     ({"race": True}, "race: false"),
     ({"multi_gpu": "data_parallel"}, "multi_gpu: off or model_split"),
-    ({"model_arch": "moss_image"}, "background_kept: all"),
+    ({"model_arch": "sdxl"}, "background_kept: all"),
+    ({"model_arch": "wan22_5b"}, "background_kept: all"),
 ])
 def test_each_refusal_names_the_setting(kw, setting):
     with pytest.raises(ValueError, match="background_kept") as e:
@@ -375,10 +376,115 @@ def test_measured_fit_counts_the_thinning_margin_from_either_share():
 def test_unknown_value_and_other_families_in_capabilities():
     with pytest.raises(ValueError, match="all, half or quarter"):
         _cfg(background_kept="tenth").validate_background_kept()
-    assert "background_kept" in capabilities.violations("moss_image", {"background_kept": "half"})
-    assert "background_kept: all" in capabilities.violations("zimage", {"background_kept": "half"})["background_kept"]
+    assert "background_kept" in capabilities.violations("sdxl", {"background_kept": "half"})
+    assert "background_kept: all" in capabilities.violations("wan22_5b", {"background_kept": "half"})["background_kept"]
     assert "background_kept" not in capabilities.violations("krea2", {"background_kept": "half"})
-    assert not capabilities.rules_for("moss_image")["background_kept"].ignored
+    assert not capabilities.rules_for("sdxl")["background_kept"].ignored
+
+
+# ---------------------------------------------------------------- the table of families
+
+# every family that may ever be listed in capabilities.BACKGROUND_KEPT -> the class whose forward must take token_keep
+_FORWARDS = {
+    "krea2": "rulztrainer.krea2.model.Krea2Transformer",
+    "moss_image": "rulztrainer.moss.model.MOSSImageTransformer",
+    "fibo2": "rulztrainer.fibo.model.FiboTransformer",
+    "qwen_image21": "rulztrainer.qwen21.model.QwenImage21Transformer",
+    "flux3_klein": "rulztrainer.flux3.model.Flux3KleinTransformer",
+    "flux2_klein": "rulztrainer.flux2.model.Flux2KleinTransformer",
+    "flux2_klein4b": "rulztrainer.flux2.model.Flux2KleinTransformer",
+    "ideogram4": "rulztrainer.ideogram4.model.Ideogram4Transformer",
+    "zimage": "rulztrainer.zimage.model.ZImageTransformer",
+    "anima": "rulztrainer.anima.model.AnimaTransformer",
+}
+
+
+@pytest.mark.parametrize("family", list(capabilities.BACKGROUND_KEPT))
+def test_a_listed_family_has_a_forward_that_takes_token_keep(family):
+    import importlib
+    import inspect
+
+    assert family in _FORWARDS, f"{family} is listed in BACKGROUND_KEPT: add its transformer class to _FORWARDS"
+    module, _, cls = _FORWARDS[family].rpartition(".")
+    forward = getattr(importlib.import_module(module), cls).forward
+    assert "token_keep" in inspect.signature(forward).parameters
+    assert capabilities.BACKGROUND_KEPT[family] >= 1
+    # ... and its own model tests (a thinned forward equals a full one with the dropped tokens hidden); Krea 2's are here
+    proof = Path(__file__).with_name("test_background_kept.py" if family == "krea2" else
+                                     f"test_background_kept_{_PROOFS[family]}.py")
+    assert "token_keep=" in proof.read_text(encoding="utf-8"), proof.name
+
+
+# family -> the suffix of its tests/test_background_kept_<suffix>.py (one class, and one file, serves both FLUX.2 Kleins)
+_PROOFS = {"moss_image": "moss", "fibo2": "fibo", "qwen_image21": "qwen21", "flux3_klein": "flux3",
+           "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4", "zimage": "zimage",
+           "anima": "anima"}
+
+
+@pytest.mark.parametrize("family", list(capabilities.BACKGROUND_KEPT))
+def test_every_listed_family_passes_the_validation(family):
+    for share in ("half", "quarter"):  # (a default config has no edit data, which FIBO 2.0 would refuse)
+        _cfg(model_arch=family, background_kept=share).validate_background_kept()
+
+
+@pytest.mark.parametrize("family", ["sdxl", "wan22_5b"])
+def test_other_families_are_refused_and_the_text_names_the_list(family):
+    with pytest.raises(ValueError, match="background_kept") as e:
+        _cfg(model_arch=family).validate_background_kept()
+    assert capabilities.background_kept_names() in str(e.value)
+    assert capabilities.background_kept_names() in capabilities.violations(
+        family, {"background_kept": "half"})["background_kept"]
+
+
+def test_the_refusal_text_names_the_families_wherever_it_is_read():
+    for family in ("sdxl", "wan22_5b", "minimax_h3_image"):
+        rule = capabilities.rules_for(family)["background_kept"]
+        assert "{" not in rule.reason and capabilities.background_kept_names() in rule.reason
+        assert "{" not in capabilities.reason(family, "background_kept")
+    assert "background_kept" not in capabilities.rules_for("zimage")
+
+
+def test_the_family_found_at_run_start_is_checked_again():
+    # a folder that names no family: validate() guesses MOSS-Image, which takes background_kept ...
+    cfg = _cfg(model_arch="auto", model_path="models/an-unnamed-folder")
+    assert cfg.family() == "moss_image"
+    cfg.validate_background_kept()
+    cfg.model_arch = "pan2"  # ... and the trainer then finds the real family (detect_arch) and checks again
+    with pytest.raises(ValueError, match="background_kept"):
+        cfg.validate_background_kept()
+    src = (ROOT / "rulztrainer" / "trainer.py").read_text(encoding="utf-8")
+    found = src.index("cfg.model_arch = self.arch.name")
+    assert 0 < src.index("cfg.validate_background_kept()", found) - found < 1500  # right after, before any caching
+
+
+def test_background_kept_names_reads_the_table(monkeypatch):
+    names = capabilities.background_kept_names()
+    assert names.startswith("Krea 2, ") and " and " in names
+    assert all(capabilities.display_name(f) in names for f in capabilities.BACKGROUND_KEPT)
+    monkeypatch.setattr(capabilities, "BACKGROUND_KEPT", {"krea2": 1})
+    assert capabilities.background_kept_names() == "Krea 2"
+    monkeypatch.setattr(capabilities, "BACKGROUND_KEPT", {"krea2": 1, "moss_image": 1})
+    assert capabilities.background_kept_names() == "Krea 2 and MOSS-Image"
+    monkeypatch.setattr(capabilities, "BACKGROUND_KEPT", {"krea2": 1, "moss_image": 1, "anima": 1})
+    assert capabilities.background_kept_names() == "Krea 2, MOSS-Image and Anima"
+
+
+# ---------------------------------------------------------------- the text-length hook
+
+def test_thin_text_len_per_family():
+    from rulztrainer.archs import arch_by_name
+
+    mask = torch.zeros(1, 20, dtype=torch.bool)
+    mask[0, :17] = True
+    embeds = torch.zeros(1, 20, 4)
+    assert arch_by_name("moss_image").thin_text_len(embeds, mask) == 17
+    assert arch_by_name("moss_image").thin_text_len(embeds, None) == 20
+    assert arch_by_name("zimage").thin_text_len(embeds, mask) == 32
+    assert arch_by_name("zimage").thin_text_len(embeds, None) == 32  # (the model pads an unmasked caption too)
+    assert arch_by_name("anima").thin_text_len(embeds, mask) == 0
+    assert arch_by_name("fibo2").thin_text_len(torch.zeros(1, 6, 20, 4), mask) == 0
+    for family in ("krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4"):
+        assert arch_by_name(family).thin_text_len(embeds, mask) == 20, family
 
 
 # ---------------------------------------------------------------- memory plan and metadata
