@@ -11018,8 +11018,11 @@ def h3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[d
         # a pruned int8 block holds 0.387 GB; the 2 swapped blocks streaming through the GPU take room too
         # (rulztrainer.measured.INFLIGHT_BLOCKS), so the resident blocks are 2 fewer than the room holds
         swap = max(1, min(48, math.ceil(50 - resident / 0.387 - 1e-9) + 2))
-        counted = (f", counting {extra:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 LoRA's"
-                   if extra >= 0.1 else "")
+        thin = thinning_extra_gb(cfg)  # (part of `extra`: background_kept on Windows, the two image models)
+        counted = (f", counting {extra - thin:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 "
+                   "LoRA's" if extra - thin >= 0.1 else "")
+        if thin > 0:
+            counted += f", +{thin:.0f} GB for the background left out (Windows)"
         r["multi_gpu"] = ("off", "one GPU found")
         # a comparable finished run of the user's own beats the count (the three H3 families train at 1 MP, set below)
         measured, recorded = measured_swap(cfg, vram, r["transformer_quant"][0], r, per_block_gb=0.387, max_swap=48,

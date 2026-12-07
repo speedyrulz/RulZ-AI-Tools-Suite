@@ -191,6 +191,47 @@ def test_thinned_forward_equals_a_masked_full_forward(monkeypatch, padded, t):
     assert torch.allclose(_masked_full(monkeypatch, m, x, t, enc, mask, torch.arange(15)), plain, atol=1e-5)
 
 
+def test_the_trainers_draw_forward_and_loss_run_together(monkeypatch):
+    """What work_batch chains (trainer.py), on the real pieces: Trainer._draw_keep picks the tokens from the region
+    maps at the arch's text length, Trainer._forward hands them to the model at sigma * 1000, and the loss reads the
+    kept tokens' cells from the target, the weights and the prior map."""
+    from rulztrainer.archs import arch_by_name
+    from rulztrainer.dataset import RegionBatch
+    from rulztrainer.losses import elementwise_loss
+    from rulztrainer.trainer import Trainer
+
+    arch = arch_by_name("minimax_h3_image")
+    h, w = 16, 24  # cells: 8 x 12 tokens
+    m = _model(6)
+    latents, enc, mask = _inputs(h, w, padded=True, seed=11)
+    noise = torch.randn(latents.shape, generator=torch.Generator().manual_seed(12))
+    sigma = torch.tensor([0.6])
+    noisy, target = (1 - sigma) * latents + sigma * noise, noise - latents
+    subject = torch.zeros(h, w, dtype=torch.bool)
+    subject[5:8, 9:12] = True  # (off the token borders: its tokens hold background cells too)
+    weight = torch.where(subject, 3.0, 0.3)[None, None]
+    regions = RegionBatch(weight / weight.mean(), (~subject)[None, None], [SimpleNamespace(has_person=True)], ["t"])
+    fake = SimpleNamespace(cfg=SimpleNamespace(seed=5, has_edit_data=lambda: False), arch=arch,
+                           thin_stats=thinning.Stats("quarter"))
+    Trainer._draw_keep(fake, regions, arch.thin_text_len(enc, mask), 0.25, 1, 0)
+    tk, keep = regions.token_keep, regions.keep
+    assert tk is not None and 0 < tk.numel() < 96 and keep.numel() == 4 * tk.numel()
+    with torch.no_grad():
+        pred = Trainer._forward(fake, m, noisy, sigma * 1000.0, enc, mask, None, edit_batch=False, keep=tk).float()
+    tgt = thinning.take(target, keep)
+    assert pred.shape == tgt.shape == (1, 24, 1, keep.numel())
+    # the cells the loss reads are the cells the model returned: the full forward with the other tokens hidden
+    masked = thinning.take(_masked_full(monkeypatch, m, noisy, sigma * 1000.0, enc, mask, tk), keep)
+    assert torch.allclose(pred, masked, atol=1e-5)
+    sq = elementwise_loss("mse", pred, tgt, thinning.take(latents, keep), thinning.take(noise, keep), sigma)
+    wmap = thinning.kept_weight(regions.weight, keep)
+    per = (sq * wmap).mean(dim=tuple(range(1, sq.ndim)))
+    assert wmap.mean().item() == pytest.approx(1.0, abs=1e-5)
+    assert torch.allclose(per[0], ((masked - tgt).pow(2) * wmap).mean(), rtol=1e-4)
+    prior_cells = thinning.take(regions.prior, keep)  # the prior-preservation map over the same cells
+    assert prior_cells.shape == (1, 1, 1, keep.numel()) and bool(prior_cells.any()) and not bool(prior_cells.all())
+
+
 def test_the_pdd_heads_differ():
     m = _model(3)
     x, enc, mask = _inputs()
