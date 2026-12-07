@@ -209,7 +209,7 @@ export function AppPage({
             >
               <img src={view.icon} alt="" draggable={false} className="size-7 shrink-0 rounded-md border border-border bg-panel-2" />
               <span className="truncate font-[family-name:var(--font-display)] text-[14px] font-semibold">{app.name}</span>
-              <StatusBadge view={view} />
+              <StatusBadge view={view} showNew={false} />
             </button>
           )}
           <div className="flex-1" />
@@ -246,7 +246,7 @@ export function AppPage({
           <div className="min-w-[260px] flex-1">
             <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <Badge>{app.category}</Badge>
-              <StatusBadge view={view} />
+              <StatusBadge view={view} showNew={false} />
             </div>
             <h1 className="font-[family-name:var(--font-display)] text-[28px] leading-tight font-bold tracking-tight">{app.name}</h1>
             <p className="mt-1 text-[15px] text-muted">{app.tagline}</p>

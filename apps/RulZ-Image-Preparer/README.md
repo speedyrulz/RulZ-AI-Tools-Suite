@@ -3,7 +3,7 @@
 A Windows app for preparing image datasets before training models.
 
 Part of the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite): the easiest way to install
-it is the suite's launcher (under **AI Training**). Guide: [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Preparer).
+it is the suite's launcher (under **Datasets**). Guide: [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Preparer).
 
 ## Adjustments
 

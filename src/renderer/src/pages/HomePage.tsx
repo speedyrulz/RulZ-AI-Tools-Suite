@@ -1,9 +1,12 @@
-import { GripVertical, LayoutGrid, List, SearchX, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { homeCounts, moveInOrder, type HomeFilter, type HomeSection } from '@shared/arrange'
+import { ChevronDown, GripVertical, LayoutGrid, List, SearchX, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { homeCounts, moveInOrder, type HomeCounts, type HomeFilter, type HomeSection } from '@shared/arrange'
+import { layoutChipRow } from '@shared/chipRow'
 import type { AppView } from '@shared/types'
 import { AppCard, AppRow } from '../components/AppCard'
 import { PhoneAppButton } from '../components/PhoneAppQr'
+import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '../components/ui'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
 import { act, useApps } from '../stores/apps'
@@ -85,37 +88,14 @@ export function HomePage({
         </div>
       </section>
 
-      <div className="mb-6 flex flex-wrap items-center gap-2">
-        <Chip active={filter === 'all'} count={counts.all} onClick={() => setFilter('all')}>
-          All
-        </Chip>
-        {counts.categories.map((c) => (
-          <Chip key={c.name} active={filter === `cat:${c.name}`} count={c.count} onClick={() => setFilter(`cat:${c.name}`)}>
-            {c.name}
-          </Chip>
-        ))}
-        <span className="mx-1.5 h-5 w-px bg-border-strong" aria-hidden />
-        <Chip active={filter === 'installed'} count={counts.installed} onClick={() => setFilter('installed')}>
-          Installed
-        </Chip>
-        {/* Stays while it is the picked filter, so the last update finishing doesn't leave no chip selected. */}
-        {(counts.updates > 0 || filter === 'updates') && (
-          <Chip active={filter === 'updates'} count={counts.updates} highlight onClick={() => setFilter('updates')}>
-            Updates
-          </Chip>
-        )}
-
-        <div className="flex-1" />
-
-        <div className="flex rounded-lg border border-border bg-panel p-0.5" role="group" aria-label="How the apps are listed">
-          <ViewButton label="Cards" active={view === 'grid'} onClick={() => void act(() => updateSettings({ homeView: 'grid' }))}>
-            <LayoutGrid className="size-4" />
-          </ViewButton>
-          <ViewButton label="List" active={view === 'list'} onClick={() => void act(() => updateSettings({ homeView: 'list' }))}>
-            <List className="size-4" />
-          </ViewButton>
-        </div>
-      </div>
+      <ChipRow counts={counts} filter={filter} setFilter={setFilter}>
+        <ViewButton label="Cards" active={view === 'grid'} onClick={() => void act(() => updateSettings({ homeView: 'grid' }))}>
+          <LayoutGrid className="size-4" />
+        </ViewButton>
+        <ViewButton label="List" active={view === 'list'} onClick={() => void act(() => updateSettings({ homeView: 'list' }))}>
+          <List className="size-4" />
+        </ViewButton>
+      </ChipRow>
 
       {searching && shown > 0 && (
         <div className="mb-4 flex items-center gap-3 text-[13px] text-muted">
@@ -329,10 +309,34 @@ function emptyText(filter: HomeFilter, searching: boolean): string {
   return 'No apps here.'
 }
 
+const chipClass = (active: boolean, highlight?: boolean): string =>
+  cn(
+    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-full border pr-2.5 pl-3.5 text-[13px] whitespace-nowrap transition-colors',
+    active
+      ? 'border-accent bg-accent text-white'
+      : highlight
+        ? 'border-accent/50 bg-accent-soft text-accent-text hover:border-accent'
+        : 'border-border bg-panel text-muted hover:border-border-strong hover:text-text'
+  )
+
+function Count({ active, count }: { active: boolean; count: number }) {
+  return (
+    <span
+      className={cn(
+        'min-w-5 rounded-full px-1.5 text-center text-[11.5px] leading-5 tabular-nums',
+        active ? 'bg-white/20' : 'bg-subtle'
+      )}
+    >
+      {count}
+    </span>
+  )
+}
+
 function Chip({
   active,
   count,
   highlight,
+  fixed,
   onClick,
   children
 }: {
@@ -340,32 +344,188 @@ function Chip({
   count: number
   /** Drawn in the accent color while it isn't the picked one (the Updates chip). */
   highlight?: boolean
+  /** Always in the row, never moved into More: the row measures it. */
+  fixed?: boolean
   onClick: () => void
   children: ReactNode
 }) {
   return (
-    <button
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        'inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border pr-2.5 pl-3.5 text-[13px] transition-colors',
-        active
-          ? 'border-accent bg-accent text-white'
-          : highlight
-            ? 'border-accent/50 bg-accent-soft text-accent-text hover:border-accent'
-            : 'border-border bg-panel text-muted hover:border-border-strong hover:text-text'
-      )}
-    >
+    <button onClick={onClick} aria-pressed={active} className={chipClass(active, highlight)} data-fixed={fixed ? '' : undefined}>
       {children}
-      <span
-        className={cn(
-          'min-w-5 rounded-full px-1.5 text-center text-[11.5px] leading-5 tabular-nums',
-          active ? 'bg-white/20' : 'bg-subtle'
-        )}
-      >
-        {count}
-      </span>
+      <Count active={active} count={count} />
     </button>
+  )
+}
+
+/**
+ * What is inside the More chip. Nothing picked inside it: "More" and a chevron. A category inside it is the picked
+ * filter: the picked look, with that category's name and count, then the chevron.
+ */
+function MoreFace({ picked }: { picked: { name: string; count: number } | null }) {
+  return (
+    <>
+      {picked ? picked.name : 'More'}
+      {picked && <Count active count={picked.count} />}
+      <ChevronDown className="size-4" aria-hidden />
+    </>
+  )
+}
+
+/**
+ * The row of filter chips: All, the categories, a divider, Installed and Updates, and the view switch (the children)
+ * at the end. It is always one line: the categories that do not fit move, from the last one back, into a More chip
+ * that opens a menu. How many fit is worked out (visibleCategoryCount) from the widths of the real chips, which are
+ * measured on an invisible copy of them; it is re-measured when the row changes width, a count changes, the Updates
+ * chip comes or goes, and when the fonts have loaded. The More chip is counted at its widest, so picking from its menu
+ * moves no category in or out of the row; the chip is drawn at its natural width, so Installed and Updates shift by
+ * the difference between "More" and the picked name.
+ */
+function ChipRow({
+  counts,
+  filter,
+  setFilter,
+  children
+}: {
+  counts: HomeCounts
+  filter: HomeFilter
+  setFilter: (f: HomeFilter) => void
+  children: ReactNode
+}) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  const probeRef = useRef<HTMLDivElement>(null)
+  /** How many categories stay in the row, and whether the row has to wrap; null until the first measure (before the first paint). */
+  const [fit, setFit] = useState<{ visible: number; wrap: boolean } | null>(null)
+  const showUpdates = counts.updates > 0 || filter === 'updates'
+  // Anything that changes the width of a chip.
+  const signature = `${counts.all}|${counts.installed}|${counts.updates}|${showUpdates}|${counts.categories.map((c) => `${c.name}:${c.count}`).join(',')}`
+
+  const measure = useCallback((): void => {
+    const row = rowRef.current
+    const probe = probeRef.current
+    if (!row || !probe) return
+    const widthOf = (el: Element): number => el.getBoundingClientRect().width
+    let fixedWidth = 0
+    const fixed = row.querySelectorAll<HTMLElement>('[data-fixed]')
+    fixed.forEach((el) => {
+      // The spacer grows to fill the row: it counts as an item with a gap beside it, but takes no width.
+      if (el.dataset.fixed === 'spacer') return
+      const s = getComputedStyle(el)
+      fixedWidth += widthOf(el) + (parseFloat(s.marginLeft) || 0) + (parseFloat(s.marginRight) || 0)
+    })
+    const widths = (kind: string): number[] => [...probe.querySelectorAll(`[data-probe="${kind}"]`)].map(widthOf)
+    const next = layoutChipRow({
+        // The exact width: clientWidth is rounded to a whole pixel.
+        available: row.getBoundingClientRect().width,
+        gap: parseFloat(getComputedStyle(row).columnGap) || 8,
+        fixedWidth,
+        fixedCount: fixed.length,
+        categoryWidths: widths('cat'),
+        morePlainWidth: widths('more')[0] ?? 0,
+        moreWithWidths: widths('more-with')
+      })
+    setFit((prev) => (prev && prev.visible === next.visible && prev.wrap === next.wrap ? prev : next))
+  }, [])
+
+  // Before paint, so no frame is drawn with a wrapped or overflowing row.
+  useLayoutEffect(measure, [measure, signature])
+  useEffect(() => {
+    const row = rowRef.current
+    if (!row) return
+    // flushSync: the row changes in the same frame as the window, not one frame later.
+    const observer = new ResizeObserver(() => flushSync(measure))
+    observer.observe(row)
+    let live = true
+    // The chips are wider or narrower once the fonts are in.
+    void document.fonts.ready.then(() => {
+      if (live) measure()
+    })
+    return () => {
+      live = false
+      observer.disconnect()
+    }
+  }, [measure])
+
+  const cats = counts.categories
+  const shown = Math.min(fit?.visible ?? cats.length, cats.length)
+  // Not even All, More, Installed and the view switch fit (a zoomed page in a small window): wrap, as before the More chip.
+  const wrap = !!fit?.wrap
+  const visible = cats.slice(0, shown)
+  const hidden = cats.slice(shown)
+  const picked = hidden.find((c) => filter === `cat:${c.name}`) ?? null
+
+  return (
+    <div className="relative mb-6">
+      <div ref={rowRef} className={cn('flex items-center gap-2', wrap ? 'flex-wrap' : 'flex-nowrap')}>
+        <Chip fixed active={filter === 'all'} count={counts.all} onClick={() => setFilter('all')}>
+          All
+        </Chip>
+        {visible.map((c) => (
+          <Chip key={c.name} active={filter === `cat:${c.name}`} count={c.count} onClick={() => setFilter(`cat:${c.name}`)}>
+            {c.name}
+          </Chip>
+        ))}
+        {hidden.length > 0 && (
+          <Menu>
+            <MenuTrigger asChild>
+              <button
+                className={chipClass(!!picked)}
+                aria-label={picked ? `More categories, ${picked.name} picked` : 'More categories'}
+              >
+                <MoreFace picked={picked} />
+              </button>
+            </MenuTrigger>
+            <MenuContent>
+              <MenuRadioGroup value={picked?.name ?? ''} onValueChange={(name) => setFilter(`cat:${name}`)}>
+                {hidden.map((c) => (
+                  <MenuRadioItem key={c.name} value={c.name} hint={c.count}>
+                    {c.name}
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuContent>
+          </Menu>
+        )}
+        <span data-fixed="" className="mx-1.5 h-5 w-px shrink-0 bg-border-strong" aria-hidden />
+        <Chip fixed active={filter === 'installed'} count={counts.installed} onClick={() => setFilter('installed')}>
+          Installed
+        </Chip>
+        {/* Stays while it is the picked filter, so the last update finishing doesn't leave no chip selected. */}
+        {showUpdates && (
+          <Chip fixed active={filter === 'updates'} count={counts.updates} highlight onClick={() => setFilter('updates')}>
+            Updates
+          </Chip>
+        )}
+
+        <div data-fixed="spacer" className="flex-1" />
+
+        <div data-fixed="" className="flex shrink-0 rounded-lg border border-border bg-panel p-0.5" role="group" aria-label="How the apps are listed">
+          {children}
+        </div>
+      </div>
+
+      {/* An invisible copy of the chips that may move into More, to know their widths while they are not in the row. */}
+      <div
+        ref={probeRef}
+        aria-hidden
+        inert
+        className="pointer-events-none invisible absolute top-0 left-0 flex h-0 w-max gap-2 overflow-hidden"
+      >
+        {cats.map((c) => (
+          <span key={c.name} data-probe="cat" className={chipClass(false)}>
+            {c.name}
+            <Count active={false} count={c.count} />
+          </span>
+        ))}
+        <span data-probe="more" className={chipClass(false)}>
+          <MoreFace picked={null} />
+        </span>
+        {cats.map((c) => (
+          <span key={c.name} data-probe="more-with" className={chipClass(true)}>
+            <MoreFace picked={c} />
+          </span>
+        ))}
+      </div>
+    </div>
   )
 }
 

@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
 import { requirementRefLabel } from '@shared/requirements'
+import { isNewApp } from '@shared/seen'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppView,
@@ -347,8 +348,22 @@ export class AppManager {
       latestError: latest?.error ?? null,
       updateAvailable: this.updateAvailable(app, installed, latest?.info ?? null),
       running: this.running.has(app.id),
-      job: this.jobs.get(app.id)?.state ?? null
+      job: this.jobs.get(app.id)?.state ?? null,
+      isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps)
     }
+  }
+
+  private isNewNow(id: string): boolean {
+    return isNewApp(!!this.o.store.getInstalled(id), id, this.o.store.getSettings().seenApps)
+  }
+
+  /** The user opened the app's page: it is not New any more. */
+  async markSeen(id: string): Promise<void> {
+    if (!findApp(id)) return
+    const was = this.isNewNow(id)
+    await this.o.store.markSeen(id)
+    // The views are sent again only when this changed what a card shows.
+    if (was !== this.isNewNow(id)) this.changed()
   }
 
   private updateAvailable(app: CatalogApp, installed: InstalledInfo | null, latest: LatestInfo | null): boolean {
