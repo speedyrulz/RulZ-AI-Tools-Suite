@@ -1,7 +1,7 @@
-import { FolderOpen } from 'lucide-react'
+import { ExternalLink, FolderOpen } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
-import type { AppInfo } from '@shared/ipc'
+import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus } from '@shared/ipc'
 import { TRAY_MEMORY_MB } from '@shared/tray'
 import { errorMessage, invoke } from '../lib/api'
 import { act, useApps } from '../stores/apps'
@@ -115,6 +115,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </div>
         </section>
 
+        <GitHubTokenField />
+
         <section>
           <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Tools on this PC</div>
           <RequirementList refs={[{ id: 'python' }, { id: 'git' }, { id: 'ffmpeg' }, { id: 'nvidia' }, { id: 'dotnet-fx' }]} />
@@ -190,6 +192,151 @@ function ShortcutField({ value, onSave }: { value: string | null; onSave: (key: 
       </div>
       {error && <p className="mt-1.5 text-xs text-danger-text">{error}</p>}
     </div>
+  )
+}
+
+/** "Using octo's token · 4,990 of 5,000 requests left this hour, resets at 14:05" */
+function limitLine(l: GitHubLimitStatus): string {
+  const who = !l.authenticated ? 'No token' : l.login ? `Using ${l.login}'s token` : 'Using the saved token'
+  const time = new Date(l.resetAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return `${who} · ${l.remaining.toLocaleString()} of ${l.limit.toLocaleString()} requests left this hour, resets at ${time}`
+}
+
+/**
+ * The optional GitHub token. It is pasted here and handed to the main process, which checks it with GitHub and keeps
+ * it encrypted; it never comes back, so the field is never filled from it. Check asks GitHub how many requests are left.
+ */
+function GitHubTokenField() {
+  const [value, setValue] = useState('')
+  const [status, setStatus] = useState<GitHubTokenStatus | null>(null)
+  const [limit, setLimit] = useState<GitHubLimitStatus | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  /** Set at once (busy only shows after a render): an Enter and a click in quick succession start one action, not two. */
+  const running = useRef(false)
+
+  const readStatus = (): Promise<void> =>
+    invoke('github:tokenStatus').then(
+      (s) => setStatus(s),
+      () => undefined
+    )
+  useEffect(() => {
+    void invoke('github:tokenStatus').then(
+      (s) => setStatus(s),
+      () => undefined
+    )
+  }, [])
+
+  /** Asks for the figures; a Check can find that GitHub rejects the saved token, so the status is read again after. */
+  const check = async (): Promise<void> => {
+    setLimit(null)
+    try {
+      setLimit(await invoke('github:test'))
+    } finally {
+      await readStatus()
+    }
+  }
+
+  /** Save, Check and Remove: one at a time. */
+  const run = (task: () => Promise<void>): void => {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    setError(null)
+    setNote(null)
+    void task()
+      .catch((e: unknown) => setError(errorMessage(e)))
+      .finally(() => {
+        running.current = false
+        setBusy(false)
+      })
+  }
+
+  const save = (): void => {
+    if (!value.trim()) return
+    run(async () => {
+      // The figures shown are the old token's (or none's): gone at once, also when the new one can't be checked.
+      setLimit(null)
+      const result = await invoke('github:setToken', value)
+      setValue('')
+      setStatus(result)
+      // GitHub couldn't be reached just now: a Check would only wait as long again.
+      if (result.unchecked) {
+        setNote("Saved. GitHub couldn't be reached to check it.")
+        return
+      }
+      try {
+        await check()
+      } catch (e) {
+        // The token was saved all the same.
+        setNote('Saved.')
+        throw e
+      }
+    })
+  }
+
+  const remove = (): void =>
+    run(async () => {
+      setStatus(await invoke('github:setToken', null))
+      setLimit(null)
+    })
+
+  const saved = status?.saved === true
+  // An unreadable saved token can be removed too (pasting a new one replaces it as well).
+  const removable = saved || status?.unreadable === true
+
+  return (
+    <section>
+      <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">GitHub</div>
+      <div className="flex gap-2">
+        <input
+          type="password"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return
+            e.preventDefault()
+            if (!e.repeat) save()
+          }}
+          placeholder={saved ? 'A token is saved. Paste a new one to replace it' : 'Paste a GitHub token'}
+          aria-label="GitHub token"
+          autoComplete="off"
+          spellCheck={false}
+          className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-panel-2 px-3 text-[13px] outline-none placeholder:text-faint focus:border-accent"
+        />
+        <Button disabled={!value.trim() || busy} onClick={save}>
+          Save
+        </Button>
+        <Button disabled={busy} onClick={() => run(check)}>
+          Check
+        </Button>
+        <Button disabled={!removable || busy} onClick={remove}>
+          Remove
+        </Button>
+      </div>
+      <p className="mt-1.5 text-xs text-faint">
+        Optional. Without a token the launcher can ask GitHub 60 times an hour; with one, 5,000. A token with read-only access
+        to public repositories is enough. It is kept encrypted on this PC.{' '}
+        <button
+          className="inline-flex cursor-pointer items-center gap-1 text-link hover:underline"
+          onClick={() => void invoke('shell:openExternal', 'https://github.com/settings/personal-access-tokens/new')}
+        >
+          Create a token on GitHub <ExternalLink className="size-3" />
+        </button>
+      </p>
+      {status?.unreadable && (
+        <p className="mt-1.5 text-xs text-danger-text">{"The saved token couldn't be read on this PC. Paste it again."}</p>
+      )}
+      {status?.rejected && (
+        <p className="mt-1.5 text-xs text-danger-text">
+          GitHub rejected the saved token (expired or revoked), so the launcher is working without it. Paste a new one.
+        </p>
+      )}
+      {note && <p className="mt-1.5 text-xs text-faint">{note}</p>}
+      {error && <p className="mt-1.5 text-xs text-danger-text">{error}</p>}
+      {limit &&<p className="mt-1.5 text-xs text-faint">{limitLine(limit)}</p>}
+    </section>
   )
 }
 

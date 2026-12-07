@@ -63,6 +63,11 @@ Three settings, all off at first, keep the launcher close at hand:
   search box. Type, then press Enter to start the app; Esc closes the box. If another program already uses the
   combination, Settings says so.
 
+The launcher asks GitHub for updates, READMEs and its own new versions. Without a token GitHub allows 60 of those
+requests an hour from your internet connection; paste a **GitHub token** in Settings to raise that to 5,000. A
+fine-grained token with read-only access to public repositories is enough. The launcher keeps it encrypted on this PC
+and sends it only to GitHub's API. **Check** shows whose token it is and how many requests are left this hour.
+
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.

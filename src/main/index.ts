@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
 import { cleanAccelerator } from '@shared/accelerator'
 import { findApp } from '@shared/catalog'
@@ -15,7 +15,8 @@ import {
 } from '@shared/launchRequest'
 import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
-import { setFetch } from './github'
+import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
+import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { broadcast, handle } from './ipc'
 import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
 import { LaunchRequests } from './launchRequests'
@@ -144,6 +145,15 @@ async function main(): Promise<void> {
   setFetch((url, init) => net.fetch(url, init))
 
   const userData = app.getPath('userData')
+  // The optional GitHub token, set before anything can ask GitHub (safeStorage needs the app ready).
+  const githubToken = new GitHubTokenSettings({
+    store: new GitHubTokenStore(join(userData, 'github-token.json'), safeStorage),
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    checkToken,
+    setToken,
+    tokenState
+  })
+  await githubToken.load()
   const catalogDir = app.isPackaged ? join(process.resourcesPath, 'catalog') : join(app.getAppPath(), 'catalog')
 
   const store = new Store(userData)
@@ -394,6 +404,10 @@ async function main(): Promise<void> {
     if (!/^https?:\/\//i.test(url)) throw new Error('Only web links can be opened.')
     await shell.openExternal(url)
   })
+  // The GitHub token: checked, saved encrypted, and never sent back, logged or put in an error (see githubToken.ts).
+  handle('github:tokenStatus', () => githubToken.status())
+  handle('github:setToken', (token) => githubToken.set(token))
+  handle('github:test', () => rateLimitStatus())
 
   handle('apps:list', () => apps.views())
   handle('apps:refresh', async () => {
