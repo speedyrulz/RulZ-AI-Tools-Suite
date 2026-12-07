@@ -1,9 +1,10 @@
 // A demo profile for the launcher's own screenshots: made-up installs, so nothing that is really installed on the PC
 // appears in a picture or can be started from it (in Tiles view one click starts an installed app).
 //
-//   node make_demo_launcher_profile.mjs <profileDir> <installRoot> [--installed all|id,id,...] [--not id,id,...]
+//   node make_demo_launcher_profile.mjs <profileDir> <installRoot> [--installed all|none|id,id,...] [--not id,id,...]
 //        [--theme dark|light] [--view grid|tiles|list]
 //
+// "--installed none" is a launcher nobody has installed anything with: its home page shows the Start here panel.
 // <profileDir> must be new or empty; it becomes the launcher's --user-data-dir. Each "install" is an empty folder
 // under <installRoot> whose program is a batch file that does nothing. Every catalog id goes into detect-hidden.json,
 // which keeps the launcher from listing the real installs it would otherwise find. Without --theme the launcher
@@ -31,9 +32,10 @@ const suite = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const { CATALOG } = await import(pathToFileURL(join(suite, 'src', 'shared', 'catalog.ts')).href)
 const ids = CATALOG.map((a) => a.id)
 const list = (text) => text.split(',').map((s) => s.trim()).filter(Boolean)
-const unknown = [...list(notArg), ...(installedArg === 'all' ? [] : list(installedArg))].filter((id) => !ids.includes(id))
+const named = installedArg === 'all' || installedArg === 'none' ? [] : list(installedArg)
+const unknown = [...list(notArg), ...named].filter((id) => !ids.includes(id))
 if (unknown.length) throw new Error(`not in the catalog: ${unknown.join(', ')}`)
-const wanted = (installedArg === 'all' ? ids : list(installedArg)).filter((id) => !list(notArg).includes(id))
+const wanted = (installedArg === 'all' ? ids : named).filter((id) => !list(notArg).includes(id))
 
 mkdirSync(profile, { recursive: true })
 mkdirSync(installRoot, { recursive: true })
