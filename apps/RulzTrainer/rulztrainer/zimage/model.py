@@ -345,9 +345,15 @@ class ZImageTransformer(nn.Module):
         return out
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
-                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None) -> torch.Tensor:
+                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
+                token_keep: torch.Tensor | None = None) -> torch.Tensor:
         """timestep: noise level in 0..1000 (sigma * 1000), scalar or [B]. Returns the velocity (noise - x0) in the
-        input's layout."""
+        input's layout.
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
+        (row-major over (H/16, W/16)). Only those image tokens run, each with its own (cap_len + 1, y, x) position,
+        re-padded to a multiple of 32 with x_pad_token (the model's own rule); the caption is untouched. The
+        prediction is then the kept tokens' alone (negated as on the full path), as a [1, 64, 1, K] "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
@@ -357,6 +363,15 @@ class ZImageTransformer(nn.Module):
         device = hidden_states.device
         dtype = _wdtype(self.all_x_embedder[PATCH_KEY])
         seq = encoder_hidden_states.shape[1]
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            taps = getattr(self, "_rz_taps", None)
+            if taps is not None and taps.armed:
+                raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout "
+                                   "does not hold: the settings that read them are refused with it (config.py)")
+            keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
 
         # 1. time: Z-Image's t = 1 - sigma (0..1), times t_scale, in fp32 until the sinusoid (a bf16 round of
         # 1 - sigma near sigma = 0 would be off by up to 4e-3 in t, which the embedding amplifies)
@@ -391,15 +406,21 @@ class ZImageTransformer(nn.Module):
             cap = self._run(block, cap, cap_mask, cap_freqs)
 
         # 3. image tokens (ph, pw, c features), padded to a multiple of 32 with x_pad_token; ids (cap_len + 1, y, x)
-        n_img = height * width
+        # (background_kept: the K kept tokens only, re-padded to a multiple of 32; n_img = K from here on)
+        n_img = height * width if keep is None else keep.numel()
         pad_img = (-n_img) % SEQ_MULTI_OF
         n_pad = n_img + pad_img
-        x = self.all_x_embedder[PATCH_KEY](_house_to_tokens(hidden_states).to(dtype))
+        tokens = _house_to_tokens(hidden_states)
+        if keep is not None:
+            tokens = tokens[:, keep]
+        x = self.all_x_embedder[PATCH_KEY](tokens.to(dtype))
         if pad_img:
             x = torch.cat([x, self.x_pad_token.to(x.dtype).expand(batch, pad_img, -1)], dim=1)
         ys, xs = torch.meshgrid(torch.arange(height, dtype=torch.int32, device=device),
                                 torch.arange(width, dtype=torch.int32, device=device), indexing="ij")
-        grid = torch.stack([torch.zeros_like(ys), ys, xs], dim=-1).reshape(n_img, 3)
+        grid = torch.stack([torch.zeros_like(ys), ys, xs], dim=-1).reshape(height * width, 3)
+        if keep is not None:  # each kept token at its own (y, x) of the full grid
+            grid = grid[keep]
         img_ids = torch.zeros(batch, n_pad, 3, dtype=torch.int32, device=device)
         img_ids[:, :n_img] = grid
         img_ids[:, :n_img, 0] = torch.tensor(cap_lens, dtype=torch.int32, device=device)[:, None] + 1
@@ -446,4 +467,6 @@ class ZImageTransformer(nn.Module):
             if fdev is not None and img.device != fdev:
                 img, adaln_input = img.to(fdev), adaln_input.to(fdev)
         out = final(img, adaln_input)
+        if keep is not None:  # the kept tokens as a 1 x K "image", features back to the house order, negated
+            return (-_tokens_to_house(out, 1, n_img)).to(device)
         return (-_tokens_to_house(out, height, width)).to(device)

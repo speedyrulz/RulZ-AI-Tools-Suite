@@ -1547,9 +1547,10 @@ class TrainConfig:
     face_margin: float = 0.25  # face box dilation as a fraction of its size
     region_feather_cells: int = 1  # 3x3 averaging passes on the cell map (0 = hard edges)
     region_prior_weight: float = 0.0  # background cells regularised toward the base model's prediction (0 = off)
-    background_kept: str = "all"  # all | half | quarter: background tokens sent through the model per step (Krea 2,
-    #                               needs region_weights, batch 1; thinning.py): the person, a 2-cell ring and this
-    #                               share of the rest run; samples and probes always run every token
+    background_kept: str = "all"  # all | half | quarter: background tokens sent through the model per step (the
+    #                               families in capabilities.BACKGROUND_KEPT; needs region_weights, batch 1;
+    #                               thinning.py): the person, a 2-cell ring and this share of the rest run; samples
+    #                               and probes always run every token
     # --- identity training: timesteps ---
     content_power: float = 3.0  # timestep_sampling=content/style: sigma = u^p (content) or 1 - u^p (style)
     sigma_min: float = 0.0  # training sigma range (rescaled after timestep_shift; 0..1)
@@ -2091,8 +2092,9 @@ class TrainConfig:
             return
         fam = self.family()
         why = f"background_kept {value} "
-        if fam != "krea2":
-            raise ValueError(why + "is available for Krea 2 only so far: set background_kept: all")
+        if fam not in _capabilities.BACKGROUND_KEPT:
+            raise ValueError(why + f"is available for {_capabilities.background_kept_names()} so far: "
+                                   "set background_kept: all")
         checks = [
             (not self.region_weights, "thins around the region maps' person mask and takes the region-weighted loss "
                                       "over the kept cells: set region_weights: true"),

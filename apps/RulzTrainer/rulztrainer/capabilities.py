@@ -18,7 +18,21 @@ from dataclasses import dataclass
 VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b", "ltx2", "ltx25", "wan22_14b", "wan22_14b_i2v")
 # families that train edit LoRAs from control + target picture pairs (DatasetSpec.control_dir)
 EDIT_FAMILIES = ("fibo2",)
+# families whose model forward takes `token_keep` (thinning.py: background_kept half / quarter), mapped to the patch
+# factor (how many 16 px latent cells one image token of the model covers per side). A family is added only when its
+# forward honours `token_keep` (tests/test_background_kept.py guards it, tests/test_background_kept_<family>.py prove
+# it). Nothing reads the factor yet: it is 1 for all. Only Krea 2 is measured on a GPU (README).
+BACKGROUND_KEPT = {"krea2": 1, "moss_image": 1, "fibo2": 1, "qwen_image21": 1, "flux3_klein": 1, "flux2_klein": 1,
+                   "flux2_klein4b": 1, "ideogram4": 1, "zimage": 1, "anima": 1}
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
+
+
+def background_kept_names() -> str:
+    """The background_kept families as a readable list: "Krea 2", "A and B", "A, B and C"."""
+    names = [display_name(f) for f in BACKGROUND_KEPT]
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def edit_training(family: str) -> bool:
@@ -327,8 +341,9 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
       _only("still_lora_blocks", "only video models mix clips and stills (it picks what a batch of stills trains)",
             "", ignored=True)], VIDEO_FAMILIES),
     # refused, not ignored: a thinned run on another family would silently train every token
-    ([_only("background_kept", "reducing the background sent through the model is built for Krea 2 only so far: set "
-                               "background_kept: all", "all")], ("krea2",)),
+    # ({background_kept} is filled in by rules_for: the names come from archs.py, which imports this module)
+    ([_only("background_kept", "reducing the background sent through the model is built for {background_kept} so far: "
+                               "set background_kept: all", "all")], tuple(BACKGROUND_KEPT)),
 ]
 
 
@@ -342,6 +357,10 @@ def rules_for(family: str) -> dict[str, Rule]:
     if family not in VIDEO_FAMILIES:
         for key in FRAME_KEYS:
             rules[key] = _only(key, _FRAME_REASONS[key].format(video=", ".join(VIDEO_FAMILIES)), 1)
+    thin = rules.get("background_kept")
+    if thin is not None:  # the families it is built for, by name
+        rules["background_kept"] = dataclasses.replace(
+            thin, reason=thin.reason.replace("{background_kept}", background_kept_names()))
     return rules
 
 

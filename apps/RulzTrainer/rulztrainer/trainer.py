@@ -1901,7 +1901,8 @@ class Trainer(RaceParallelMixin):
     def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None, keep=None):
         """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the
         model then returns (video, audio) predictions; without it, the video prediction alone. keep: background_kept's
-        image-token indices (Krea 2 only, thinning.py): the prediction is then [1, C, 1, K], the kept tokens'."""
+        image-token indices (the families in capabilities.BACKGROUND_KEPT, thinning.py): the prediction is then
+        [1, C, 1, K], the kept tokens'."""
         if self.cfg.has_edit_data() and edit_batch and refs is None:
             raise RuntimeError("edit batch is missing reference latents")
         if keep is not None:
@@ -1970,6 +1971,9 @@ class Trainer(RaceParallelMixin):
         if self.arch.name == "sdxl":  # found by its folder or file only now: validate() may have guessed another family
             cfg.validate_sdxl()
             self.ts_strata = make_strata(cfg)  # (validate_sdxl may move timestep_sampling to reference)
+        # background_kept again, for the family found: validate() guesses MOSS-Image for a folder that names no family,
+        # and MOSS-Image takes it, so a model without token_keep would fail at its first step (nothing runs with all)
+        cfg.validate_background_kept()
         if self.arch.max_text_tokens and cfg.max_token_length != self.arch.max_text_tokens:
             log.info("max_token_length %d -> %d: %s's text encoders read %d tokens", cfg.max_token_length,
                      self.arch.max_text_tokens, self.arch.label, self.arch.max_text_tokens)
@@ -2417,7 +2421,8 @@ class Trainer(RaceParallelMixin):
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
         self.recent_step_times = step_times  # (sweep_split sizes a sweep from them)
         self.slowwatch = SlowWatch()  # steps getting slower than at their fastest (slowwatch.py)
-        thin_frac = thinning.share(getattr(cfg, "background_kept", "all"))  # background_kept (Krea 2): None = all
+        # background_kept (the families in capabilities.BACKGROUND_KEPT): None = all
+        thin_frac = thinning.share(getattr(cfg, "background_kept", "all"))
         self.thin_stats = thinning.Stats(cfg.background_kept) if thin_frac is not None else None
         self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
@@ -2732,7 +2737,8 @@ class Trainer(RaceParallelMixin):
                                                     if self.pair is not None else None)
                     noise = torch.randn(latents.shape, generator=gen)
                     if thin_frac is not None and regions is not None:  # background_kept: its own generator, so
-                        self._draw_keep(regions, embeds.shape[1], thin_frac, step + 1, bk)  # `gen` is untouched
+                        self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)
+                        # (`gen` is untouched)
                     audio = getattr(loaded, "audio", None)  # a batch with sound: its own noise, drawn after the video's
                     sound = (audio, torch.randn(audio.shape, generator=gen)) if audio is not None else None
                     if not audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch (the noise is still

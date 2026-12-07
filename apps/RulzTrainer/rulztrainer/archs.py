@@ -112,6 +112,12 @@ class Arch:
 
     def pad_embeds(self, rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]: ...
 
+    def thin_text_len(self, embeds, mask) -> int:
+        """background_kept (thinning.py): how many rows that are not image tokens share the model's sequence with
+        them (one picture). The picker rounds image + these rows to a multiple of 64, so compiled blocks see few
+        shapes. It only rounds: a wrong value costs compile shapes, never correctness."""
+        return int(embeds.shape[1])
+
     def get_tokenizer(self, cfg: TrainConfig, model_dir: Path | None):
         """The text encoder's tokenizer alone (a few MB), for finding the trigger word's tokens."""
         return self._loading.get_tokenizer(cfg, model_dir)
@@ -335,6 +341,10 @@ class MossArch(Arch):
     def pad_embeds(self, rows):
         return self._loading.pad_embeds(rows)
 
+    def thin_text_len(self, embeds, mask) -> int:
+        # the model keeps only the masked text rows (moss/model.py:216)
+        return int(mask.sum()) if mask is not None else int(embeds.shape[1])
+
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .sampler import sample
 
@@ -442,6 +452,11 @@ class FiboArch(Arch):
 
     def pad_embeds(self, rows):
         return self._loading.pad_embeds(rows)
+
+    def thin_text_len(self, embeds, mask) -> int:
+        # embeds are [B, 6, S, D] (six text bundles, cross-attended): the sequence holds gist tokens, not the text.
+        # FIBO 2.0 makes 256 to 512 of them in steps of 64, a multiple of the picker's rounding, so 0 rounds the same
+        return 0
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .fibo.sampler import sample
@@ -2468,6 +2483,12 @@ class ZImageArch(Arch):
 
         self._loading = loading
 
+    def thin_text_len(self, embeds, mask) -> int:
+        # the model pads the caption's real tokens (every row without a mask) to a multiple of 32 (zimage/model.py
+        # SEQ_MULTI_OF)
+        n = int(mask.sum()) if mask is not None else int(embeds.shape[1])
+        return n + (-n) % 32
+
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
@@ -2597,6 +2618,10 @@ class AnimaArch(Arch):
         from .anima import loading
 
         self._loading = loading
+
+    def thin_text_len(self, embeds, mask) -> int:
+        # the text is cross-attended only: it is not in the self-attention sequence
+        return 0
 
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)

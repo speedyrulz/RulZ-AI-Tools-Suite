@@ -23167,12 +23167,15 @@ def build_page(local: bool = True):
                                 value=d.background_kept if d.background_kept in ("all", "half", "quarter") else "all",
                                 label="Reduce the background sent through the model (faster training)") \
                                 .classes("w-96 max-w-full").tooltip(
-                                    "Krea 2, with the region-weighted loss: each step runs the person, a 2-cell ring "
+                                    f"{capabilities.background_kept_names()}, with the region-weighted loss: each step "
+                                    "runs the person, a 2-cell ring "
                                     "around them and this share of the rest of the background, re-drawn every step; "
                                     "the loss is taken over those cells. Samples and probes always use the whole "
                                     "picture. Pictures without a person mask train whole. Batch size 1. It also "
                                     "shifts some of the loss weight from the background to the subject. Windows "
-                                    "plans 1 GB more.")
+                                    "plans 1 GB more. Measured on Krea 2 only so far (a quarter: 35% faster steps); "
+                                    "the other models are untested on a GPU. Expect less on FLUX.2 Klein, where the "
+                                    "text rows are a large part of each step.")
                         with advanced():
                             with fields():
                                 w["face_margin"] = ui.number("Face box margin", value=d.face_margin, step=0.05) \
